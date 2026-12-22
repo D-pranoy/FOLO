@@ -262,3 +262,13 @@ Backup and restore needed these choices, which D25 to D27 leave open. They are d
 - **Restore keeps the node's `local/my-presets`** by making it again, empty, when the backup has no such pack, because the node always has one (D1).
 - **The restore body limit is 256 MB** on the route; the decompressed limits protect against an archive that declares false sizes, because they are counted on the bytes read.
 - **Not covered by CI:** a restore interrupted by a real crash (the tests lay out `restore/` and its marker as a crash leaves them), and the 512 MB total on a real archive of that size (the counting is tested with smaller limits).
+
+## Settled in the scene rewrites (RB-09 code change 8)
+
+Putting a rewritten scene (D23) in a pack that is generated from the builders (D18) needed these choices. They are decisions of the implementation, to be confirmed in review of the pull request that landed it.
+
+- **A rewritten scene's source is `scripts/rewritten_scenes.py`,** written by hand from its specification. `build_packs.py` takes the scene from there and nothing from the builder: not its layers, name, description or hints. The packs stay generated, so `build_packs.py check` still covers them.
+- **D20 no longer applies to it.** Its layers are compared with the table of its specification (`tests/test_rewritten_scenes.py`), not with the builder's. Its `tests/golden/renderer/builtin-*.png` are rendered from the rewritten scene.
+- **The studio keeps its own builders** until the switch-over removes `web/` ([RB-11](../runbooks/m4-interface.md)), so `tests/golden/builtins.json` still exports them. The studio's looks and the packs' rewritten scenes may differ from then on.
+- **The rewritten scenes have no `tempo` hint:** their specifications give none, and hints are optional (D17).
+- **`folo/effects` rises by a patch version** with each rewrite pull request (D17).

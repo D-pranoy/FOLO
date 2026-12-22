@@ -2,7 +2,8 @@
 The built-in packs as data (RB-09, ADR-0038 D17 to D20): `packs/folo/core`,
 `packs/folo/genres` and `packs/folo/effects`, and the alias table
 `packs/aliases.json`, generated from the builders of web/studio.js while it
-exists (scripts/export_builtins.mjs --trace).
+exists (scripts/export_builtins.mjs --trace). The scenes rewritten clean-room
+come from scripts/rewritten_scenes.py instead (D23).
 
     uv run python scripts/build_packs.py generate   # rewrite packs/
     uv run python scripts/build_packs.py check      # fail when packs/ is out of date
@@ -27,11 +28,13 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'source'))
 
 from folo_source.contracts import clamp  # noqa: E402
 from folo_source.legacy import v1  # noqa: E402
 from folo_source.legacy.renderer import PARAMS  # noqa: E402
+from scripts.rewritten_scenes import SCENES as REWRITTEN  # noqa: E402
 
 PACKS = ROOT / 'packs'
 ALIASES = 'aliases.json'
@@ -39,7 +42,8 @@ EXPORTER = ROOT / 'scripts' / 'export_builtins.mjs'
 MANIFEST = 'folo-pack.json'
 ROLE = 'strip.main'
 EFFECT = {'id': 'audio-visualizer', 'version': '1.0.0'}
-VERSION = '1.0.0'
+# A change to a pack's items raises its version (D17)
+PACK_VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.1'}
 PACK_LICENSES = {
     'folo/core': 'MIT',
     'folo/genres': 'MIT',
@@ -148,14 +152,24 @@ def scene_item(
     return clamp.clamp('SceneItem', item)
 
 
+def rewritten_scene(item_id: str) -> Json:
+    """A scene rewritten from its specification; nothing of the builder's is used."""
+    scene = REWRITTEN[item_id]
+    description = f'{LEDFX_NOTE} {scene.description}'
+    hints = {'source': 'LedFx'}
+    return scene_item(item_id, scene.name, description, ['LedFx'], hints, list(scene.layers))
+
+
 def look_scene(look: Json) -> Json:
     """A built-in effect or genre preset as a scene item."""
+    item_id = reference(look['id']).split(':', 1)[1]
+    if item_id in REWRITTEN:
+        return rewritten_scene(item_id)
     description = look['desc']
     hints: Json = {'tempo': look['tempo']}
     if look['source']:
         description = f'{LEDFX_NOTE} {description}'
         hints['source'] = look['source']
-    item_id = reference(look['id']).split(':', 1)[1]
     return scene_item(item_id, look['name'], description, look['tags'], hints, look['layers'])
 
 
@@ -209,7 +223,7 @@ def manifest(pack_id: str, contents: Json, files: Json, categories: list[Json] |
     name, description, tags = PACK_TEXT[pack_id]
     document: Json = {
         'id': pack_id,
-        'version': VERSION,
+        'version': PACK_VERSIONS[pack_id],
         'folo': COMPATIBLE,
         'name': name,
         'description': description,

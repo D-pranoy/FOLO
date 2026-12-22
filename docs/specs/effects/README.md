@@ -15,6 +15,8 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 
 **The gate is a test.** `tests/test_clean_room_gate.py` checks that the table below names exactly the scenes tagged `LedFx` in the built-in packs and the engine's moving modes (`MOTION_MODES`), and that every row past `ported` has its specification file. With `FOLO_RELEASE_GATE=1`, which every publishing workflow sets (`release.yml` and `docker.yml`, `edge` images included), it fails unless every row is `rewritten`, so no public binary is published before that.
 
+**Rewritten scenes** are written by hand in `scripts/rewritten_scenes.py`; `scripts/build_packs.py` puts them in `packs/folo/effects` in place of what the builders of `web/studio.js` make, and `tests/test_rewritten_scenes.py` compares them with the tables of their specifications.
+
 **Statuses:** `ported` (as today), `specified` (the specification is merged) and `rewritten` (reimplemented from it).
 
 | Id | Item | Where | Specification | Status |
@@ -25,9 +27,9 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 | `mode-wipe` | The `wipe` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-wipe.md` | specified |
 | `mode-flow` | The `flow` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-flow.md` | specified |
 | `mode-fire` | The `fire` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-fire.md` | specified |
-| `ledfx-energy` | The Energy scene | `folo/effects:ledfx-energy` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-energy.md` | specified |
+| `ledfx-energy` | The Energy scene | `folo/effects:ledfx-energy` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-energy.md` | rewritten |
 | `ledfx-scroll` | The Scroll scene | `folo/effects:ledfx-scroll` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scroll.md` | ported |
-| `ledfx-wavelength` | The Wavelength scene | `folo/effects:ledfx-wavelength` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-wavelength.md` | specified |
+| `ledfx-wavelength` | The Wavelength scene | `folo/effects:ledfx-wavelength` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-wavelength.md` | rewritten |
 | `ledfx-power` | The Power scene | `folo/effects:ledfx-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-power.md` | ported |
 | `ledfx-rain` | The Rain scene | `folo/effects:ledfx-rain` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-rain.md` | specified |
 | `ledfx-spotlight` | The Spotlight scene | `folo/effects:ledfx-spotlight` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-spotlight.md` | ported |
