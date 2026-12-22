@@ -5542,7 +5542,7 @@ pub struct GridGeometry {
 pub struct Health {
     pub status: ::serde_json::Value,
 }
-///The source's handshake payload.
+///The source's handshake payload: its first message in the finished Noise channel (ADR-0040 D1).
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
@@ -7255,6 +7255,67 @@ impl ::std::convert::TryFrom<::std::string::String> for ItemType {
         value.parse()
     }
 }
+///`JoinController`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct JoinController {
+    ///folo://join?... (docs/specs/pairing-and-connect.md#source-invite).
+    pub code: JoinControllerCode,
+}
+///folo://join?... (docs/specs/pairing-and-connect.md#source-invite).
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct JoinControllerCode(::std::string::String);
+impl ::std::ops::Deref for JoinControllerCode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<JoinControllerCode> for ::std::string::String {
+    fn from(value: JoinControllerCode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for JoinControllerCode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 2048usize {
+            return Err("longer than 2048 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for JoinControllerCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for JoinControllerCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for JoinControllerCode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`JoinRequest`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -7373,6 +7434,188 @@ impl<'de> ::serde::Deserialize<'de> for JoinRequestVerificationCode {
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+///`JoinResult`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct JoinResult {
+    pub controller: JoinResultController,
+    ///connecting: the source keeps trying.
+    pub state: JoinResultState,
+}
+///`JoinResultController`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct JoinResultController {
+    pub id: JoinResultControllerId,
+    pub name: JoinResultControllerName,
+}
+///`JoinResultControllerId`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct JoinResultControllerId(::std::string::String);
+impl ::std::ops::Deref for JoinResultControllerId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<JoinResultControllerId> for ::std::string::String {
+    fn from(value: JoinResultControllerId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for JoinResultControllerId {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for JoinResultControllerId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for JoinResultControllerId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for JoinResultControllerId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`JoinResultControllerName`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct JoinResultControllerName(::std::string::String);
+impl ::std::ops::Deref for JoinResultControllerName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<JoinResultControllerName> for ::std::string::String {
+    fn from(value: JoinResultControllerName) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for JoinResultControllerName {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for JoinResultControllerName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for JoinResultControllerName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for JoinResultControllerName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///connecting: the source keeps trying.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum JoinResultState {
+    #[serde(rename = "connected")]
+    Connected,
+    #[serde(rename = "connecting")]
+    Connecting,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+impl ::std::fmt::Display for JoinResultState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Connected => f.write_str("connected"),
+            Self::Connecting => f.write_str("connecting"),
+            Self::Rejected => f.write_str("rejected"),
+        }
+    }
+}
+impl ::std::str::FromStr for JoinResultState {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "connected" => Ok(Self::Connected),
+            "connecting" => Ok(Self::Connecting),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for JoinResultState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for JoinResultState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`Kernel`
@@ -13117,6 +13360,327 @@ impl<'de> ::serde::Deserialize<'de> for PairWithParamsInvite {
             })
     }
 }
+///`PairedController`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PairedController {
+    ///host:port, in the order to try them.
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub addresses: ::std::vec::Vec<PairedControllerAddressesItem>,
+    ///Its node id.
+    #[serde(default = "defaults::paired_controller_id")]
+    pub id: PairedControllerId,
+    #[serde(default = "defaults::paired_controller_name")]
+    pub name: PairedControllerName,
+    ///Its pinned static X25519 key, base64url.
+    #[serde(default = "defaults::paired_controller_public_key")]
+    pub public_key: PairedControllerPublicKey,
+}
+impl ::std::default::Default for PairedController {
+    fn default() -> Self {
+        Self {
+            addresses: Default::default(),
+            id: defaults::paired_controller_id(),
+            name: defaults::paired_controller_name(),
+            public_key: defaults::paired_controller_public_key(),
+        }
+    }
+}
+///`PairedControllerAddressesItem`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct PairedControllerAddressesItem(::std::string::String);
+impl ::std::ops::Deref for PairedControllerAddressesItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<PairedControllerAddressesItem> for ::std::string::String {
+    fn from(value: PairedControllerAddressesItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for PairedControllerAddressesItem {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 264usize {
+            return Err("longer than 264 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for PairedControllerAddressesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PairedControllerAddressesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for PairedControllerAddressesItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Its node id.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct PairedControllerId(::std::string::String);
+impl ::std::ops::Deref for PairedControllerId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<PairedControllerId> for ::std::string::String {
+    fn from(value: PairedControllerId) -> Self {
+        value.0
+    }
+}
+impl ::std::default::Default for PairedControllerId {
+    fn default() -> Self {
+        PairedControllerId("".to_string())
+    }
+}
+impl ::std::str::FromStr for PairedControllerId {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for PairedControllerId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PairedControllerId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for PairedControllerId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`PairedControllerName`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct PairedControllerName(::std::string::String);
+impl ::std::ops::Deref for PairedControllerName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<PairedControllerName> for ::std::string::String {
+    fn from(value: PairedControllerName) -> Self {
+        value.0
+    }
+}
+impl ::std::default::Default for PairedControllerName {
+    fn default() -> Self {
+        PairedControllerName("".to_string())
+    }
+}
+impl ::std::str::FromStr for PairedControllerName {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for PairedControllerName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PairedControllerName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for PairedControllerName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Its pinned static X25519 key, base64url.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct PairedControllerPublicKey(::std::string::String);
+impl ::std::ops::Deref for PairedControllerPublicKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<PairedControllerPublicKey> for ::std::string::String {
+    fn from(value: PairedControllerPublicKey) -> Self {
+        value.0
+    }
+}
+impl ::std::default::Default for PairedControllerPublicKey {
+    fn default() -> Self {
+        PairedControllerPublicKey("".to_string())
+    }
+}
+impl ::std::str::FromStr for PairedControllerPublicKey {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for PairedControllerPublicKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PairedControllerPublicKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for PairedControllerPublicKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///In the source role: the invite still being tried and the controller this node is paired with (docs/decisions/ADR-0040-pairing-by-invite.md D5). Absent (not defaulted) so existing documents clamp to the same bytes.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct PairingSecrets {
+    ///folo://join?..., until the controller took or refused it.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub invite: ::std::option::Option<PairingSecretsInvite>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub owner: ::std::option::Option<PairedController>,
+}
+///folo://join?..., until the controller took or refused it.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct PairingSecretsInvite(::std::string::String);
+impl ::std::ops::Deref for PairingSecretsInvite {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<PairingSecretsInvite> for ::std::string::String {
+    fn from(value: PairingSecretsInvite) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for PairingSecretsInvite {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 2048usize {
+            return Err("longer than 2048 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for PairingSecretsInvite {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PairingSecretsInvite {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for PairingSecretsInvite {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`PairingStatus`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -14599,7 +15163,7 @@ pub enum Purpose {
     Connect,
     #[serde(rename = "invite")]
     Invite {
-        ///HMAC-SHA256(invite secret, handshake hash), base64url.
+        ///HMAC-SHA256(invite secret, final handshake hash), base64url.
         proof: PurposeProof,
     },
     #[serde(rename = "join_request")]
@@ -14610,7 +15174,7 @@ pub enum Purpose {
         token: PurposeToken,
     },
 }
-///HMAC-SHA256(invite secret, handshake hash), base64url.
+///HMAC-SHA256(invite secret, final handshake hash), base64url.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct PurposeProof(::std::string::String);
@@ -16806,6 +17370,8 @@ pub struct SecretsDocument {
     pub identity: Identity,
     #[serde(default = "defaults::secrets_document_master_key_hash")]
     pub master_key_hash: SecretsDocumentMasterKeyHash,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub pairing: ::std::option::Option<PairingSecrets>,
     ///Hue bridge id (lowercase): the SHA-256 fingerprint, in lowercase hex, of the certificate a person confirmed for a bridge whose certificate doesn't chain to a Signify root (trust on first use, docs/integrations/hue.md).
     #[serde(default, skip_serializing_if = ":: std :: collections :: HashMap::is_empty")]
     pub pinned_certificates: ::std::collections::HashMap<
@@ -16828,6 +17394,7 @@ impl ::std::default::Default for SecretsDocument {
             capture: Default::default(),
             identity: defaults::secrets_document_identity(),
             master_key_hash: defaults::secrets_document_master_key_hash(),
+            pairing: Default::default(),
             pinned_certificates: Default::default(),
             providers: Default::default(),
             revision: defaults::secrets_document_revision(),
@@ -20145,7 +20712,7 @@ impl ::std::default::Default for WarpKind {
         WarpKind::None
     }
 }
-///The controller's handshake payload.
+///The controller's handshake payload, answering the source's.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Welcome {
@@ -21728,6 +22295,15 @@ pub mod defaults {
     }
     pub(super) fn pack_manifest_version() -> super::PackManifestVersion {
         super::PackManifestVersion("1.0.0".to_string())
+    }
+    pub(super) fn paired_controller_id() -> super::PairedControllerId {
+        super::PairedControllerId("".to_string())
+    }
+    pub(super) fn paired_controller_name() -> super::PairedControllerName {
+        super::PairedControllerName("".to_string())
+    }
+    pub(super) fn paired_controller_public_key() -> super::PairedControllerPublicKey {
+        super::PairedControllerPublicKey("".to_string())
     }
     pub(super) fn palette_item_colors() -> ::std::vec::Vec<super::PaletteColor> {
         vec![super::PaletteColor("#FFFFFF".to_string())]

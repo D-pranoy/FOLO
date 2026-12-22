@@ -34,7 +34,7 @@ Every request goes through these checks in order. The first that fails answers:
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
 | The body fits the limit | 413 `body_too_large` |
 
-Routes that answer loopback clients only (`/system/status`, `/system/reload`) answer others with 403 `loopback_only`.
+Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`) answer others with 403 `loopback_only`.
 
 ### Documents
 
@@ -56,12 +56,12 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 |---|---|
 | `/providers/{id}/hue/pair` | [RB-13](../runbooks/m5-devices.md#rb-13-hue-provider-and-zone-sync) |
 | `/clients/...`; `/auth/...`; `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
-| `DELETE /sources/{id}`; `/sources/invites`; `/sources/join-requests/...`; `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
+| `DELETE /sources/{id}`; `/sources/join-requests/...`; `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
 
 Until then:
 - `GET /system` reports `start_at_sign_in` as `false` (until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app)), and the service's `installed` and `running` as whether this node was launched with `--service` (until [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer)).
-- On the live channel, sources other than `local` report `offline` (until RB-16).
+- Paired sources other than `local` report `connected` or `offline` on the live channel. They send nothing yet, and requests to them get 503 `source_offline` (until RB-16 step 5).
 - The node registers the Hyperion, WLED and Hue kinds. An instance of a kind that isn't registered (a node built for a test) reports `off` with "arrives with RB-NN", and its administration answers 501. A malformed administration body is `400 bad_body`; a device that refuses or doesn't answer is `502 provider_error`.
 
 ## Resources
@@ -87,7 +87,7 @@ Until then:
 | `/sources/{id}/media` | GET | Now-playing state: off, unavailable, error, none, playing, paused or stopped; app, title, artist, album, art id, colours |
 | `/sources/{id}/media/art` | GET | The current album art image. Clients add the art id to bust caches. |
 | `/sources/{id}/media/control` | POST | `{"action": "play_pause" \| "next" \| "previous"}` on the source's shown media session |
-| `/sources/invites` | POST | Create an invite ([pairing and connect](pairing-and-connect.md)) |
+| `/sources/invites` | POST | Create an [invite](#source-invites-and-joining) |
 | `/sources/join-requests`, `/{id}/approve`, `/{id}/reject` | GET, POST | Join requests |
 | `/library/packs`, `/library/packs/{pack}` | GET, POST (install), DELETE | Packs; export through `GET …/{pack}/export` ([library](#library)) |
 | `/library/packs/{pack}/items/{type}/{item}` | GET, PUT, DELETE | A pack's item; writing and removing in local packs only |
@@ -99,6 +99,7 @@ Until then:
 | `/updates/policy` | GET, PUT | The update policy |
 | `/system` | GET, PUT | Remote access, start at sign-in and service status (start at sign-in and service are loopback only) |
 | `/system/status` | GET | The node's status, `NodeStatus`, as `folo status --json` prints it ([control plane](../architecture/control-plane.md#status-and-health)); loopback only |
+| `/system/join` | POST | Join a controller with an invite, as `folo join` does ([joining](#source-invites-and-joining)); loopback only |
 | `/system/reload` | POST | Re-reads `node.toml` and the documents, as `folo reload` does, and lists what needs a restart; loopback only |
 | `/system/logs` | GET | Log viewer |
 | `/system/backup`, `/restore` | GET, POST | Backup and restore |
@@ -185,6 +186,12 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 - **Administration:** `GET /providers/{id}/admin/{action}` reads, including what a `POST` to the action would change, and `POST` makes the change. An instance whose kind has no implementation yet gets 501 `not_implemented` naming its run book, an action the kind doesn't have gets 404 `not_found`, and a device that refuses or doesn't answer gets 502 `provider_error`. An instance that is disabled has no provider running and gets 409 `provider_disabled`; one that isn't in `providers.json` gets 404 `not_found`; a body the action can't take gets 400 `bad_body`. In the source role the controller's configuration is dormant ([control plane](../architecture/control-plane.md)): no provider runs, so administration answers 409 `provider_disabled` for every instance and test patterns 404 `not_found`.
 - **States:** `ProviderStatus.state` here and `ProviderLive.state` on the live channel are two lists for one thing, mapped as in [providers](../architecture/providers.md#states): `stopped` is `off`, `connecting` is `disconnected`, `connected` and `error` are the same. A kind without an implementation is `stopped` here and `off` on the live channel, where its `message` says "arrives with RB-NN" (`ProviderStatus` has no message).
 
+### Source invites and joining
+
+- **`POST /sources/invites`** with `{uses, ttl_s}` (an empty body: one use, 600 s) answers 201 with `{id, code, expires}`. The `code` is a [source invite](pairing-and-connect.md#source-invite): treat it like a password. Errors: 400 `bad_body`; 409 `list_full` with 64 usable invites; 409 `no_address` while remote access is on and `remote_access.allowed_hosts` is empty; 409 `not_a_controller` on a source.
+- **`POST /system/join`** with `{code}` gives a source an invite to use, as `folo join` does; loopback only. It waits up to 10 s for the outcome and answers 200 with `{controller: {id, name}, state}`: `connected`, `rejected` (the invite was used, has expired or isn't known), or `connecting` while the source keeps trying. Errors: 400 `bad_body`; 400 `bad_invite`; 409 `not_a_source` on a controller; 409 `already_paired` when the source has another owner.
+- **`public_key`** of a source is its pinned key: `PUT /sources/{id}` keeps the stored one.
+
 ### Requests to sources
 
 The node answers `/sources/{id}/inputs`, `/media/art` and `/media/control` through the source's link, with `inputs.list`, `media.art` and `media.control` ([source link](source-link.md#controller--source-json-rpc-methods)). It answers `/media` from the source's latest `media` notification.
@@ -245,4 +252,4 @@ The node serves the UI's files outside `/api/`, with no key ([ADR-0035](../decis
 |---|---|
 | `GET /api/v1/ingest/surfaces` (WebSocket) | Third parties stream surface frames to the controller using a scoped ingest token. Framing as in the [source link](source-link.md#surface-frames). Appears as a source in the compositor. |
 | `GET /api/v1/capture-link` (WebSocket) | The node's own capture agent, on loopback only, with its launch token in the handshake ([source link](source-link.md#the-capture-link)). No key; the Host, Origin and client-address checks apply before the upgrade, and other machines get 403 `loopback_only`. Served by the node from [RB-14](../runbooks/m6-screen.md) step 6. |
-| `GET /api/v1/source-link` (WebSocket) | Source nodes ([source link](source-link.md)). The `local` purpose is taken from loopback clients only; until RB-16 brings the other purposes, clients on other machines get 403 `loopback_only` before the upgrade. |
+| `GET /api/v1/source-link` (WebSocket) | Source nodes ([source link](source-link.md)). The `local` purpose is taken from loopback clients only; other machines come in with the Noise handshake, on a controller with remote access on. On a source they get 403 `not_a_controller`, and 503 `busy` while 16 others are in the handshake. |

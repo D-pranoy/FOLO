@@ -4,7 +4,7 @@
   "description": "Messages of the source link, contract version 1.0 (docs/specs/source-link.md, specs/asyncapi.yaml): the handshake payloads, JSON-RPC 2.0 messages, and the layout of surface and signal frames.",
   "$defs": {
     "Hello": {
-      "description": "The source's handshake payload.",
+      "description": "The source's handshake payload: its first message in the finished Noise channel (ADR-0040 D1).",
       "type": "object",
       "properties": {
         "version": {"description": "Source-link versions it supports.", "type": "array", "items": {"type": "string", "maxLength": 16}, "minItems": 1},
@@ -17,13 +17,13 @@
     "Purpose": {
       "oneOf": [
         {"type": "object", "properties": {"kind": {"const": "connect"}}, "required": ["kind"], "additionalProperties": false},
-        {"type": "object", "properties": {"kind": {"const": "invite"}, "proof": {"description": "HMAC-SHA256(invite secret, handshake hash), base64url.", "type": "string", "maxLength": 64}}, "required": ["kind", "proof"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "invite"}, "proof": {"description": "HMAC-SHA256(invite secret, final handshake hash), base64url.", "type": "string", "maxLength": 64}}, "required": ["kind", "proof"], "additionalProperties": false},
         {"type": "object", "properties": {"kind": {"const": "join_request"}}, "required": ["kind"], "additionalProperties": false},
         {"type": "object", "properties": {"kind": {"const": "local"}, "token": {"description": "The node's launch token for its own effect engine, on the loopback link only.", "type": "string", "maxLength": 64}}, "required": ["kind", "token"], "additionalProperties": false}
       ]
     },
     "Welcome": {
-      "description": "The controller's handshake payload.",
+      "description": "The controller's handshake payload, answering the source's.",
       "type": "object",
       "properties": {
         "version": {"description": "The version chosen.", "type": "string", "maxLength": 16},

@@ -492,10 +492,17 @@ fn known_sources(node: &Node) -> Vec<String> {
     known
 }
 
-/// A source's `state` (docs/specs/client-api.md#topics-and-delivery): only
-/// the local engine links before RB-16.
+/// A source's `state` (docs/specs/client-api.md#topics-and-delivery): the
+/// local engine's link, or a paired source's.
 fn source_state(node: &Node, id: &str) -> &'static str {
-    if id != LOCAL_SOURCE || !node.engine_runs() {
+    if id != LOCAL_SOURCE {
+        return if node.sources.linked(id) {
+            "connected"
+        } else {
+            "offline"
+        };
+    }
+    if !node.engine_runs() {
         return "offline";
     }
     if node.supervisor.linked() {

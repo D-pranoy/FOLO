@@ -792,6 +792,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give this source a controller's invite, as `folo join` does; loopback only
+         * @description Answers loopback requests only, which need no key (ADR-0040 D6).
+         */
+        post: operations["joinController"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/logs": {
         parameters: {
             query?: never;
@@ -3443,6 +3463,21 @@ export interface components {
             /** @description Changed settings that take effect after a restart. */
             restart_required: string[];
         };
+        JoinController: {
+            /** @description folo://join?... (docs/specs/pairing-and-connect.md#source-invite). */
+            code: string;
+        };
+        JoinResult: {
+            controller: {
+                id: string;
+                name: string;
+            };
+            /**
+             * @description connecting: the source keeps trying.
+             * @enum {unknown}
+             */
+            state: "connected" | "connecting" | "rejected";
+        };
         LogLine: {
             /** @description Unix milliseconds. */
             time_ms: number;
@@ -5006,6 +5041,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReloadResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    joinController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinController"];
+            };
+        };
+        responses: {
+            /** @description How it went, after at most 10 s. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinResult"];
                 };
             };
             default: components["responses"]["Error"];
