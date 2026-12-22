@@ -436,10 +436,17 @@ impl Home {
 
     #[cfg(unix)]
     fn write_listing_script(&self, listing: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = self.path.join("listing.sh");
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' '{listing}'\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by a child process: another test's fork could inherit a write
+        // handle of ours, and running the script would then fail with "Text file
+        // busy".
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&path)
+            .arg(format!("#!/bin/sh\nprintf '%s' '{listing}'\n"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "writing {}: {status}", path.display());
         path
     }
 
