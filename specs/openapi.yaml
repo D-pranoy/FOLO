@@ -854,6 +854,11 @@ paths:
         '101': {description: Switching to the WebSocket protocol.}
         default: {$ref: '#/components/responses/Error'}
 components:
+  schemas:
+    # The live channel's messages (specs/asyncapi.yaml), listed here only so the
+    # generated TypeScript types include them.
+    LiveClientMessage: {$ref: 'schema/live.json#/$defs/LiveClientMessage'}
+    LiveServerMessage: {$ref: 'schema/live.json#/$defs/LiveServerMessage'}
   securitySchemes:
     bearer:
       type: http

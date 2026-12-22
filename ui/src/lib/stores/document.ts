@@ -1,0 +1,232 @@
+// One server document (zones, show, providers, sources) with optimistic edits,
+// keeping the edit flow of docs/specs/ui-parity-checklist.md §3:
+// - an edit changes the local document at once and is saved 60 ms later;
+// - a server response replaces the local document only if no newer edit
+//   happened and no drag is in progress;
+// - a moved revision or server id is reloaded only when nothing is pending.
+// Writes to one document go one after another, so an older one can't land last.
+
+import { writable, type Readable } from "svelte/store";
+
+import { ApiError } from "../api/client";
+
+export const SAVE_DEBOUNCE_MS = 60;
+
+/** `failed` keeps the edits: `retry()` sends them again, `discard()` drops them. */
+export type SaveState = "saved" | "unsaved" | "failed";
+
+/** Why the document was reloaded from the server. */
+export type ReloadReason = "changed" | "restarted";
+
+export interface Stamped {
+  revision: number;
+  server_id: string;
+}
+
+export interface DocumentSnapshot<D> {
+  /** `null` until the first load. Replaced, never changed in place. */
+  doc: D | null;
+  save: SaveState;
+  error: ApiError | null;
+}
+
+export interface DocumentHooks<D> {
+  /** Sends the changed parts of `doc`, and answers the server's document. */
+  write(doc: D, changed: ReadonlySet<string>): Promise<D>;
+  read(): Promise<D>;
+  dragging(): boolean;
+  /** Called when the writes are done, so a waiting reload can happen. */
+  idle(): void;
+}
+
+export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapshot<D>> {
+  private doc: D | null = null;
+  private error: ApiError | null = null;
+  private changed = new Set<string>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private writes = 0;
+  private sequence = 0;
+  private drops = 0;
+  private chain: Promise<unknown> = Promise.resolve();
+  /** A current response that arrived during a drag. */
+  private held: D | null = null;
+  /** The newest the server is known to have. */
+  private seen: Stamped = { revision: 0, server_id: "" };
+  private readonly store = writable<DocumentSnapshot<D>>({ doc: null, save: "saved", error: null });
+
+  constructor(private readonly hooks: DocumentHooks<D>) {}
+
+  readonly subscribe = this.store.subscribe;
+
+  get value(): D | null {
+    return this.doc;
+  }
+
+  get editSequence(): number {
+    return this.sequence;
+  }
+
+  get saveState(): SaveState {
+    if (this.error) return "failed";
+    return this.timer !== null || this.writes > 0 || this.changed.size > 0 ? "unsaved" : "saved";
+  }
+
+  get stale(): boolean {
+    if (!this.doc) return false;
+    return this.seen.revision > this.doc.revision || this.seen.server_id !== this.doc.server_id;
+  }
+
+  /** Nothing pending, being saved or left unsaved, and no drag. */
+  get free(): boolean {
+    return this.saveState === "saved" && !this.hooks.dragging();
+  }
+
+  /** Changes the local document and schedules the save of the part `key` names. */
+  edit(key: string, change: (doc: D) => void): void {
+    if (!this.doc) throw new Error("the document isn't loaded yet");
+    const next = structuredClone(this.doc);
+    change(next);
+    this.doc = next;
+    this.changed.add(key);
+    this.sequence++;
+    this.held = null;
+    this.cancelTimer();
+    this.timer = setTimeout(() => void this.flush(), SAVE_DEBOUNCE_MS);
+    this.emit();
+  }
+
+  /** Saves what is pending now; `false` when it couldn't be saved. */
+  async flush(): Promise<boolean> {
+    this.cancelTimer();
+    const release = await this.lock();
+    try {
+      if (!this.doc || !this.changed.size) return !this.error;
+      const keys = this.changed;
+      this.changed = new Set();
+      const sent = this.sequence;
+      const drops = this.drops;
+      try {
+        const answer = await this.hooks.write(this.doc, keys);
+        this.error = null;
+        this.respond(answer, sent);
+        return true;
+      } catch (cause) {
+        // Dropped on the way: its failure brings nothing back
+        if (drops !== this.drops) return true;
+        for (const key of keys) this.changed.add(key);
+        this.error = cause instanceof ApiError ? cause : new ApiError(0, "client", String(cause));
+        return false;
+      }
+    } finally {
+      release();
+    }
+  }
+
+  retry(): Promise<boolean> {
+    return this.flush();
+  }
+
+  /** Drops the unsaved edits and takes the server's document again; keeps them if it can't be read. */
+  async discard(): Promise<void> {
+    const release = await this.lock();
+    try {
+      const answer = await this.hooks.read();
+      this.drop();
+      this.respond(answer, this.sequence);
+    } finally {
+      release();
+    }
+  }
+
+  /** Forgets pending edits, and any response still on its way. */
+  drop(): void {
+    this.cancelTimer();
+    this.changed.clear();
+    this.error = null;
+    this.held = null;
+    this.sequence++;
+    this.drops++;
+    this.emit();
+  }
+
+  /**
+   * Waits for the writes before this one and holds the later ones back until
+   * the returned function is called.
+   */
+  async lock(): Promise<() => void> {
+    this.writes++;
+    this.emit();
+    const before = this.chain;
+    let open = (): void => undefined;
+    this.chain = new Promise<void>((resolve) => (open = resolve));
+    await before;
+    return () => {
+      open();
+      this.writes--;
+      this.emit();
+      if (!this.writes) this.hooks.idle();
+    };
+  }
+
+  /** A response to a request sent at edit sequence `sent`. */
+  respond(answer: D, sent: number): void {
+    if (sent !== this.sequence) return;
+    if (this.hooks.dragging()) this.held = answer;
+    else this.adopt(answer);
+  }
+
+  /** The drag ended. */
+  released(): void {
+    if (this.held) this.adopt(this.held);
+  }
+
+  /** A `config_changed` message. */
+  told(revision: number): void {
+    this.seen.revision = Math.max(this.seen.revision, revision);
+  }
+
+  /**
+   * The server's document, fetched to see whether it moved. Takes it when it
+   * did and nothing local is in the way, and answers why it took it.
+   */
+  offer(server: D): ReloadReason | null {
+    if (!this.doc) {
+      this.adopt(server);
+      return null;
+    }
+    const restarted = server.server_id !== this.doc.server_id;
+    if (!restarted && server.revision <= this.doc.revision) return null;
+    if (!this.free) {
+      this.seen =
+        server.server_id === this.seen.server_id
+          ? { server_id: server.server_id, revision: Math.max(this.seen.revision, server.revision) }
+          : { server_id: server.server_id, revision: server.revision };
+      return null;
+    }
+    this.adopt(server);
+    return restarted ? "restarted" : "changed";
+  }
+
+  stop(): void {
+    this.cancelTimer();
+  }
+
+  private adopt(server: D): void {
+    // A restarted node's revisions start from what it has, not from what the old one said
+    const revision =
+      server.server_id === this.seen.server_id ? Math.max(this.seen.revision, server.revision) : server.revision;
+    this.seen = { server_id: server.server_id, revision };
+    this.doc = server;
+    this.held = null;
+    this.emit();
+  }
+
+  private cancelTimer(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private emit(): void {
+    this.store.set({ doc: this.doc, save: this.saveState, error: this.error });
+  }
+}
