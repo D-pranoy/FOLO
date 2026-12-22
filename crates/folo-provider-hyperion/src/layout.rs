@@ -3,7 +3,9 @@
 
 use folo_protocol::generated::{Address, ManualRange, Plane, Span, Vec3};
 use folo_provider::DescribedTarget;
+use serde_json::{Value, json};
 
+use crate::provider::instance_number;
 use crate::serverinfo::LedRect;
 
 /// A TV's default size in metres (`docs/specs/config-model.md`, zone reference).
@@ -122,9 +124,8 @@ pub struct LayoutChange {
     pub new_count: u64,
 }
 
-/// The targets present in both describes whose element count differs. The controller runs this
-/// on each round the sender's `describe_every` brings, and rescales what it stores with
-/// [`scale_address`] and [`scale_ranges`].
+/// The targets present in both describes whose element count differs. (The node compares with
+/// the stored zones instead: [`follow_led_counts`].)
 #[must_use]
 pub fn layout_changes(before: &[DescribedTarget], after: &[DescribedTarget]) -> Vec<LayoutChange> {
     after
@@ -138,4 +139,77 @@ pub fn layout_changes(before: &[DescribedTarget], after: &[DescribedTarget]) -> 
             })
         })
         .collect()
+}
+
+/// The most elements a line geometry counts (`docs/specs/config-model.md`).
+const MAX_LINE_COUNT: u64 = 2000;
+
+/// The zones document following the LED counts that `describe` found for the Hyperion instance
+/// `provider`, or `None` when it already does. A line target of that instance whose count differs
+/// gets the new count as its address and geometry, and the element side of its manual mappings
+/// is scaled with [`scale_span`]; surfaces and their cells stay, so a look keeps its share of the
+/// strip. An instance that any target's address starts past LED 0 is split by hand, and is left
+/// as it is.
+#[must_use]
+pub fn follow_led_counts(
+    zones: &Value,
+    provider: &str,
+    described: &[DescribedTarget],
+) -> Option<Value> {
+    let number = |target: &Value| instance_number(target["id"].as_str().unwrap_or_default());
+    let ours = |target: &&Value| target["provider"]["instance"] == provider;
+    let split: Vec<u32> = zones["zones"]
+        .as_array()?
+        .iter()
+        .flat_map(|zone| zone["targets"].as_array().into_iter().flatten())
+        .filter(ours)
+        .filter(|target| target["provider"]["address"]["start"] != 0)
+        .map(number)
+        .collect();
+    let mut changed = false;
+    let mut document = zones.clone();
+    for zone in document["zones"].as_array_mut()? {
+        // (target id, old count, new count)
+        let mut scaled: Vec<(Value, u64, u64)> = Vec::new();
+        for target in zone["targets"].as_array_mut().into_iter().flatten() {
+            if !ours(&&*target) || target["kind"] != "line" || split.contains(&number(target)) {
+                continue;
+            }
+            let wanted = number(target).to_string();
+            let Some(found) = described.iter().find(|t| t.id == wanted) else {
+                continue;
+            };
+            let elements = u64::from(found.elements);
+            let count = elements.min(MAX_LINE_COUNT);
+            let old = target["geometry"]["count"].as_u64().unwrap_or(0);
+            if old == 0 || old == count {
+                continue;
+            }
+            log::info!(
+                "target {}: Hyperion's LED count changed from {old} to {count}",
+                target["id"].as_str().unwrap_or_default()
+            );
+            target["geometry"]["count"] = json!(count);
+            target["provider"]["address"]["count"] = json!(elements);
+            scaled.push((target["id"].clone(), old, count));
+            changed = true;
+        }
+        for mapping in zone["mappings"].as_array_mut().into_iter().flatten() {
+            let Some((_, old, new)) = scaled.iter().find(|(id, ..)| mapping["target"] == *id)
+            else {
+                continue;
+            };
+            for range in mapping["ranges"].as_array_mut().into_iter().flatten() {
+                let span = &mut range["elements"];
+                let (start, count) = scale_span(
+                    span["start"].as_u64().unwrap_or(0),
+                    span["count"].as_u64().unwrap_or(1),
+                    *old,
+                    *new,
+                );
+                *span = json!({"start": start, "count": count});
+            }
+        }
+    }
+    changed.then_some(document)
 }

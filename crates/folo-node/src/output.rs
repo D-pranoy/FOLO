@@ -12,16 +12,19 @@ use folo_protocol::frames::{
     FrameError, Pixels, SURFACE_HEADER_LEN, SurfaceFrame, decode_surface, encode_surface,
 };
 use folo_protocol::generated::{
-    ProviderInstance, ProviderInstanceOutput, ProviderSecrets, Target, Zone,
+    ProviderInstance, ProviderInstanceKind, ProviderInstanceOutput, ProviderSecrets, Target, Zone,
 };
 use folo_provider::{
-    ElementFrame, Provider, ProviderState, ProviderStatus, Registry, SenderConfig, SenderHandle,
-    SenderTarget, spawn_sender,
+    DescribedTarget, ElementFrame, Provider, ProviderState, ProviderStatus, Registry, SenderConfig,
+    SenderHandle, SenderTarget, spawn_sender,
 };
+use folo_provider_hyperion::DESCRIBE_EVERY;
+use folo_provider_hyperion::layout::follow_led_counts;
 use folo_store::Doc;
 use folo_supervisor::Stamped;
 use folo_supervisor::config::LOCAL_SOURCE;
 use serde_json::Value;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -38,6 +41,8 @@ struct Running {
     key: (Value, Vec<SenderTarget>),
     provider: Arc<dyn Provider>,
     sender: SenderHandle,
+    /// Hyperion only: what its sender describes, watched for a changed LED count.
+    layout: Option<watch::Receiver<Option<Vec<DescribedTarget>>>>,
 }
 
 /// What a configured instance is doing.
@@ -151,7 +156,7 @@ impl Output {
 
     /// The task that steps the output until `stop` changes to true: when a frame arrives from
     /// the engine, and at least every 1/60 s.
-    pub async fn run(node: Arc<Node>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    pub async fn run(node: Arc<Node>, mut stop: watch::Receiver<bool>) {
         let mut arrivals = node.supervisor.arrivals();
         let mut tick = tokio::time::interval(STEP_EVERY);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -175,8 +180,15 @@ impl Output {
         let mut out = core.step(now);
         drop(core);
         self.start_ready();
-        for (id, state) in locked(&self.instances).iter() {
+        let mut described = Vec::new();
+        for (id, state) in locked(&self.instances).iter_mut() {
             if let InstanceState::Running(running) = state {
+                if let Some(layout) = &mut running.layout
+                    && layout.has_changed().unwrap_or(false)
+                    && let Some(targets) = layout.borrow_and_update().clone()
+                {
+                    described.push((id.clone(), targets));
+                }
                 // An instance this step leaves out drives nothing: the empty frame releases it
                 let frame = out
                     .frames
@@ -184,6 +196,9 @@ impl Output {
                     .unwrap_or_else(|| ElementFrame::new(now, Vec::new()));
                 running.sender.submit(frame);
             }
+        }
+        for (id, targets) in described {
+            follow_layout(node, &id, &targets);
         }
         self.publish(now, out.targets, out.zones);
     }
@@ -304,8 +319,9 @@ impl Output {
                     key,
                     provider,
                     sender,
+                    layout,
                 } = *running;
-                (Some(key), Some(provider), Some(sender))
+                (Some(key), Some(provider), Some((sender, layout)))
             }
             Some(InstanceState::Starting(starting)) => {
                 (Some(starting.key), Some(starting.provider), None)
@@ -322,22 +338,26 @@ impl Output {
                 Ok(provider) => provider,
                 Err(error) => {
                     log::warn!("provider {id}: {error}");
-                    if let Some(sender) = old_sender {
+                    if let Some((sender, _)) = old_sender {
                         self.retire(id, sender);
                     }
                     return InstanceState::Failed(error.to_string());
                 }
             }
         };
-        let config = SenderConfig::from_instance(instance, provider.delivery_policy(), targets);
+        let mut config = SenderConfig::from_instance(instance, provider.delivery_policy(), targets);
+        if instance.kind == ProviderInstanceKind::Hyperion {
+            config.describe_every = Some(DESCRIBE_EVERY);
+        }
         let key = (raw, config.targets.clone());
         // Only a running sender is kept, and only when nothing it was made from changed
-        if let Some(sender) = old_sender {
+        if let Some((sender, layout)) = old_sender {
             if old_key.as_ref() == Some(&key) {
                 return InstanceState::Running(Box::new(Running {
                     key,
                     provider,
                     sender,
+                    layout,
                 }));
             }
             self.retire(id, sender);
@@ -370,6 +390,7 @@ impl Output {
                 Ok(sender) => InstanceState::Running(Box::new(Running {
                     key: starting.key.clone(),
                     provider: Arc::clone(&starting.provider),
+                    layout: starting.config.describe_every.map(|_| sender.described()),
                     sender,
                 })),
                 Err(error) => {
@@ -584,6 +605,21 @@ impl Output {
         for stop in stopping {
             let _ = stop.await;
         }
+    }
+}
+
+/// Writes a Hyperion instance's changed LED counts into the zones.
+fn follow_layout(node: &Node, provider: &str, described: &[DescribedTarget]) {
+    if follow_led_counts(&node.store.get(Doc::Zones), provider, described).is_none() {
+        return;
+    }
+    let written = node.store.update(Doc::Zones, |zones| {
+        Ok::<_, folo_store::StoreError>(
+            follow_led_counts(zones, provider, described).unwrap_or_else(|| zones.clone()),
+        )
+    });
+    if let Err(error) = written {
+        log::warn!("provider {provider}: following the LED count: {error}");
     }
 }
 
