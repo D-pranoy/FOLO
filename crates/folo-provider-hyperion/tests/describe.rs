@@ -397,6 +397,20 @@ fn a_passing_drop_of_the_count_loses_nothing() {
 }
 
 #[test]
+fn zones_saved_ahead_of_the_count_are_still_followed() {
+    let (_, old) = follow_led_counts(&hand_set(&[]), "hyperion", &strip_of(150), &Seen::new());
+    let longer = follow_led_counts(&hand_set(&[]), "hyperion", &strip_of(300), &old)
+        .0
+        .unwrap();
+    // A crash kept the new zones and the old count
+    let (unchanged, seen) = follow_led_counts(&longer, "hyperion", &strip_of(300), &old);
+    assert_eq!(unchanged, None);
+    assert!(seen["hyperion/0"].partial.is_empty());
+    let back = follow_led_counts(&longer, "hyperion", &strip_of(150), &seen).0;
+    assert_eq!(back.unwrap(), hand_set(&[]));
+}
+
+#[test]
 fn a_target_shorter_than_the_strip_on_purpose_is_left_alone() {
     let partial = serde_json::json!({
         "id": "0", "kind": "line",

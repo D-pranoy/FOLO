@@ -897,6 +897,18 @@ fn stage_from(good: &[u8], data: &Path, skip: &[&str]) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_restore_forgets_the_led_counts() {
+    let home = Home::new();
+    let node = furnished(&home).await;
+    let good = node.get("/api/v1/system/backup").await.body;
+    let counts = data_dir(&home).join("led-counts.json");
+    std::fs::write(&counts, br#"{"hyperion/0": {"count": 300}}"#).unwrap();
+    assert_eq!(node.restore(good).await.status, 204);
+    assert!(!counts.exists());
+    assert_eq!(node.stop().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_restore_is_finished_at_start() {
     let (home_a, home_b) = (Home::new(), Home::new());
     let a = furnished(&home_a).await;
@@ -935,8 +947,10 @@ async fn an_interrupted_restore_is_finished_at_start() {
     )
     .unwrap();
     std::fs::write(data.join("restore.pending"), b"restore/ is complete\n").unwrap();
+    std::fs::write(data.join("led-counts.json"), b"{}").unwrap();
     let node = Node::start(&home_b).await;
     assert!(!data.join("restore").exists() && !data.join("restore.pending").exists());
+    assert!(!data.join("led-counts.json").exists());
     let packs = node.get("/api/v1/library/packs").await.json().to_string();
     assert!(
         packs.contains("acme/lights") && !packs.contains("acme/old"),

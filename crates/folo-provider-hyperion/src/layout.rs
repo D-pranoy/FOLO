@@ -194,8 +194,10 @@ pub fn follow_led_counts(
             let id = target["id"].as_str().unwrap_or_default().to_owned();
             let slot = format!("{zone_id}/{id}");
             let covered = target["provider"]["address"]["count"].as_u64().unwrap_or(1);
+            // One that covers the present strip is whole, even if the count wasn't saved yet
             if let Some(last) = seen.get(&key(number(target)))
-                && (last.partial.get(&slot) == Some(&covered) || covered != last.count)
+                && (last.partial.get(&slot) == Some(&covered)
+                    || (covered != last.count && covered != u64::from(found.elements)))
             {
                 if let Some(strip) = next.get_mut(&key(number(target))) {
                     strip.partial.insert(slot, covered);

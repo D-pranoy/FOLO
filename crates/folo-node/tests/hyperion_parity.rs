@@ -23,6 +23,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 const SCRATCH: &str = env!("CARGO_TARGET_TMPDIR");
 const PLAN: &str = "hyperion-parity-plan.json";
 const GO: &str = "hyperion-parity-go";
+/// Where the engine notes the width it was last asked to publish.
+const WIDTH: &str = "hyperion-parity-width";
 /// Longer than a sender tick (25 ms at 40 Hz) and a node step, so every frame is sent.
 const INTERVAL_MS: u64 = 150;
 /// The parity run counts frames, so no other node of this binary runs beside it.
@@ -126,6 +128,8 @@ async fn engine(url: &str, token: &str) -> i32 {
                     surface = request["params"]["publish"]["surfaces"][0]["index"]
                         .as_u64()
                         .and_then(|i| u16::try_from(i).ok());
+                    let width = &request["params"]["publish"]["surfaces"][0]["width"];
+                    std::fs::write(Path::new(SCRATCH).join(WIDTH), width.to_string()).unwrap();
                 }
                 let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": {}});
                 socket.send(rpc(&reply)).await.unwrap();
@@ -148,6 +152,21 @@ fn fake_engine_replay() {
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     std::process::exit(runtime.block_on(engine(&url, &token)));
+}
+
+/// The fake engine: this test binary run again.
+fn replay_engine() -> EngineCommand {
+    EngineCommand {
+        program: std::env::current_exe().unwrap(),
+        args: [
+            "fake_engine_replay",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ]
+        .map(Into::into)
+        .to_vec(),
+    }
 }
 
 /// A home holding a migrated configuration's documents, pointed at the fake Hyperion.
@@ -237,17 +256,7 @@ async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
         home: Some(home.0.clone()),
         service: false,
     };
-    let command = EngineCommand {
-        program: std::env::current_exe().unwrap(),
-        args: [
-            "fake_engine_replay",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ]
-        .map(Into::into)
-        .to_vec(),
-    };
+    let command = replay_engine();
     let (stop, stopped) = oneshot::channel::<()>();
     let node = tokio::spawn(async move {
         folo_node::node::run_with(&location, &args, Some(command), async {
@@ -327,11 +336,13 @@ async fn a_changed_led_count_rescales_the_stored_zones() {
         home: Some(home.0.clone()),
         service: false,
     };
-    // No engine: watching the layout needs none
-    let command = EngineCommand {
-        program: home.0.join("no-engine"),
-        args: Vec::new(),
-    };
+    std::fs::write(
+        Path::new(SCRATCH).join(PLAN),
+        json!({"rows": []}).to_string(),
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(Path::new(SCRATCH).join(WIDTH));
+    let command = replay_engine();
     let (stop, stopped) = oneshot::channel::<()>();
     let node = tokio::spawn(async move {
         folo_node::node::run_with(&location, &args, Some(command), async {
@@ -346,9 +357,21 @@ async fn a_changed_led_count_rescales_the_stored_zones() {
     }
 
     hyperion.set_leds(0, edge_leds(configured * 2));
-    while count(&home) != (configured * 2) as u64 {
+    let saved = || {
+        let bytes = std::fs::read(home.0.join("led-counts.json")).ok()?;
+        serde_json::from_slice::<Value>(&bytes).ok()?["hyperion/0"]["count"].as_u64()
+    };
+    while saved() != Some((configured * 2) as u64) {
         assert!(Instant::now() < deadline, "the zones never followed");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The zones are on disk by the time the count is
+    assert_eq!(count(&home), (configured * 2) as u64);
+    // And the engine is asked for the new width
+    let width = || std::fs::read_to_string(Path::new(SCRATCH).join(WIDTH)).unwrap_or_default();
+    while width() != (configured * 2).to_string() {
+        assert!(Instant::now() < deadline, "the engine never got the width");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let zone = zones(&home);
     let doubled = json!({"start": 0, "count": configured * 2});

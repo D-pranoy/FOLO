@@ -16,7 +16,7 @@ The lead maintainer decided that a changed count rescales surfaces and scenes.
 - **D1.** When Hyperion's LED count changes, the node gives each line target that covered the whole strip the new count (`geometry.count` and the address `count`), and each strip surface that only such targets read, through manual mappings, the new width.
 - **D2.** The node rewrites no range and no region. A surface gets `cells_width`, the length its layers' and mappings' `cells` are written for, and a mapping gets `elements_count`, the count its `elements` are written for. Both are removed when the strip has that length again.
 - **D3.** Positions are stretched where they are read, with the studio's arithmetic: manual ranges when the controller plans them, and `cells` regions in a copy of the scene, per surface, in `config.apply`. A scene applied to such a surface is scaled to its `cells_width`.
-- **D4.** Only a change is followed. The node keeps the last count of each Hyperion instance in `led-counts.json` in its data folder. A target that covers another number of LEDs than that count is deliberately partial and stays. The first describe of an instance follows every target. An instance split by hand (a target starts past LED 0) is left alone.
+- **D4.** Only a change is followed. The node keeps the last count of each Hyperion instance in `led-counts.json` in its data folder. A target that covers another number of LEDs than that count, and not the present one either, is deliberately partial and stays. The zones are written to disk before the count is, and a restore removes the file, also one finished at the next start. The first describe of an instance follows every target. An instance split by hand (a target starts past LED 0) is left alone.
 
 ## Alternatives considered
 
@@ -29,5 +29,5 @@ The lead maintainer decided that a changed count rescales surfaces and scenes.
 ## Consequences
 
 - After a change, `cells` and `elements` of that surface and mapping are written in the old length's numbers. A client that edits them shows them against `cells_width` and `elements_count`, or removes both fields and writes present numbers.
-- `led-counts.json` isn't part of a backup. Without it, the next describe follows every target.
+- `led-counts.json` isn't part of a backup. Without it, as after a restore, the next describe follows every target.
 - `relative` and `rect` regions, and canvases, are unchanged.

@@ -609,10 +609,19 @@ impl Output {
 }
 
 /// Where the node remembers the LED counts it last saw, in the data folder.
-const LED_COUNTS: &str = "led-counts.json";
+pub(crate) const LED_COUNTS: &str = "led-counts.json";
+
+/// Held while the counts are read, followed and saved, and while a restore replaces the zones
+/// and removes them, so counts of the replaced zones are never saved afterwards.
+static LED_COUNTS_WRITES: Mutex<()> = Mutex::new(());
+
+pub(crate) fn led_counts_writes() -> MutexGuard<'static, ()> {
+    locked(&LED_COUNTS_WRITES)
+}
 
 /// Writes a Hyperion instance's changed LED counts into the zones (ADR-0039).
 fn follow_layout(node: &Node, provider: &str, described: &[DescribedTarget]) {
+    let _writing = led_counts_writes();
     let path = node.store.dir().join(LED_COUNTS);
     let seen: Seen = std::fs::read(&path)
         .ok()
@@ -629,8 +638,15 @@ fn follow_layout(node: &Node, provider: &str, described: &[DescribedTarget]) {
             log::warn!("provider {provider}: following the LED count: {error}");
             return;
         }
+        // The engine renders the new width, or the controller drops its frames
+        crate::api::written(node, Doc::Zones);
     }
     if next != seen {
+        // The zones reach the disk first: saved counts ahead of them would outlive a crash
+        if let Err(error) = node.store.flush() {
+            log::warn!("provider {provider}: following the LED count: {error}");
+            return;
+        }
         let saved = serde_json::to_vec_pretty(&next)
             .map_err(std::io::Error::other)
             .and_then(|bytes| folo_store::files::write_atomic(&path, &bytes, false));
