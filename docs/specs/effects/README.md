@@ -31,11 +31,11 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 | `ledfx-scroll` | The Scroll scene | `folo/effects:ledfx-scroll` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scroll.md` | ported |
 | `ledfx-wavelength` | The Wavelength scene | `folo/effects:ledfx-wavelength` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-wavelength.md` | rewritten |
 | `ledfx-power` | The Power scene | `folo/effects:ledfx-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-power.md` | ported |
-| `ledfx-rain` | The Rain scene | `folo/effects:ledfx-rain` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-rain.md` | specified |
+| `ledfx-rain` | The Rain scene | `folo/effects:ledfx-rain` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-rain.md` | rewritten |
 | `ledfx-spotlight` | The Spotlight scene | `folo/effects:ledfx-spotlight` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-spotlight.md` | ported |
 | `ledfx-scan` | The Scan scene | `folo/effects:ledfx-scan` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan.md` | ported |
 | `ledfx-scan-multi` | The Scan multi scene | `folo/effects:ledfx-scan-multi` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan-multi.md` | ported |
-| `ledfx-strobe` | The Strobe scene | `folo/effects:ledfx-strobe` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-strobe.md` | specified |
+| `ledfx-strobe` | The Strobe scene | `folo/effects:ledfx-strobe` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-strobe.md` | rewritten |
 | `ledfx-blade-power` | The Blade Power+ scene | `folo/effects:ledfx-blade-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-blade-power.md` | specified |
 | `ledfx-bar` | The Bar scene | `folo/effects:ledfx-bar` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-bar.md` | specified |
 | `ledfx-multicolor-bar` | The Multicolor bar scene | `folo/effects:ledfx-multicolor-bar` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-multicolor-bar.md` | specified |

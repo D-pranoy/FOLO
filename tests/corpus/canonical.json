@@ -425,7 +425,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-rain.json",
-      "sha256": "f2e9e7c08eea0d4fff6234fee827cdab2e90b7c21c6870864b0cec3d6b3a5641"
+      "sha256": "8b7d7938e6aeb83e3ed8b3d0a4187eaca26b6f23ff13eb94627c6d0bad690cbc"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-scan-multi.json",
@@ -445,7 +445,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-strobe.json",
-      "sha256": "c76fe20dcdf98acb76ca0de0ba122379449f545599815b04fb70cbf18d3f872e"
+      "sha256": "ad6fdc363bbde9208b6d3f966b11c30b8ce89b9e961e675f29cf436feb478ea5"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-wavelength.json",
