@@ -142,6 +142,8 @@ jobs:
       - run: cargo clippy -p folo-capture-core -p folo-capture-linux -p folo-capture --all-targets --all-features --locked -- -D warnings
       - name: Tests (the portal backend against a fake portal and a real PipeWire daemon)
         run: cargo test -p folo-capture-core -p folo-capture-linux -p folo-capture --all-features --locked
+      - name: GPU downscale tests, showing whether the DMA-BUF import ran or was skipped
+        run: cargo test -p folo-capture-linux --all-features --locked --test gpu -- --nocapture
 
   cargo-deny:
     name: cargo-deny
