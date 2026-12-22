@@ -1,6 +1,6 @@
 # M4 Interface
 
-Status: Accepted · Implementation: Partial (RB-11 steps 1 to 6)
+Status: Accepted · Implementation: Partial (RB-11 steps 1 to 6; of step 7, the spectrum, LED and segment list panels)
 
 ## RB-11: User interface
 
