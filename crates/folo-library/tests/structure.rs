@@ -334,6 +334,15 @@ fn items() {
         &[(ItemType::Palettes, "p", palette(&long))],
     );
     assert!(refused_entries(&files).1.contains("64 characters"));
+    for (pack, id) in [("acme/dot", "."), ("acme/dots", "..")] {
+        let files = build(
+            pack,
+            "1.0.0",
+            json!({}),
+            &[(ItemType::Palettes, "p", palette(id))],
+        );
+        assert!(refused_entries(&files).1.contains("`..`"), "{id}");
+    }
 }
 
 #[test]

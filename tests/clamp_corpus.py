@@ -220,6 +220,8 @@ EXTRA_CASES: list[tuple[str, Json]] = [
             ]
         },
     ),
+    # Ids HTTP clients remove from a path get new ones; other ids with dots stay
+    ('ZonesDocument', {'zones': [{'id': '.'}, {'id': '..'}, {'id': '...'}, {'id': '.a'}]}),
 ]
 
 

@@ -221,10 +221,17 @@ fn clamp_string(
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
             .collect();
     }
-    if schema.get("x-folo-id").and_then(Value::as_bool) == Some(true) && text.is_empty() {
+    if schema.get("x-folo-id").and_then(Value::as_bool) == Some(true) && unusable_id(&text) {
         text = (ctx.new_id)();
     }
     Some(Value::String(text))
+}
+
+/// Whether a clamper replaces this id: there is none, or it is one an HTTP
+/// client removes from a path (RFC 3986, section 5.2.4).
+#[must_use]
+pub fn unusable_id(id: &str) -> bool {
+    matches!(id, "" | "." | "..")
 }
 
 fn full_match(pattern: &str, text: &str) -> bool {
@@ -476,6 +483,24 @@ mod tests {
             clamp("ZonesDocument", &json!({"schema_version": 3}), &mut ids),
             Err(ClampError::Structural(_))
         ));
+    }
+
+    #[test]
+    fn dot_segment_ids_get_new_ones() {
+        let mut ids = numbered();
+        let zones = clamp(
+            "ZonesDocument",
+            &json!({"zones": [{"id": "."}, {"id": ".."}, {"id": "..."}, {"id": ".a"}]}),
+            &mut ids,
+        )
+        .unwrap();
+        let got: Vec<&str> = zones["zones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|zone| zone["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, ["new0001", "new0002", "...", ".a"]);
     }
 
     #[test]

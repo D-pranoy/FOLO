@@ -23,6 +23,8 @@ from typing import Any, TypeGuard, cast
 
 BUNDLE = Path(__file__).resolve().parents[3] / 'specs' / 'generated' / 'folo.schema.json'
 SCHEMA_VERSION = 2
+# Ids a clamper replaces: none, and the two an HTTP client removes from a path (RFC 3986, 5.2.4)
+UNUSABLE_IDS = frozenset({'', '.', '..'})
 
 Json = Any
 NewId = Callable[[], str]
@@ -108,7 +110,7 @@ def _clamp_string(value: Json, schema: Json, ctx: _Context) -> Json:
         value = value.upper()
     if 'maxLength' in schema:
         value = value[: schema['maxLength']]
-    if schema.get('x-folo-id') and not value:
+    if schema.get('x-folo-id') and value in UNUSABLE_IDS:
         value = ctx.new_id()
     return value
 

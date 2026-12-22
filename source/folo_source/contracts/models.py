@@ -1068,7 +1068,7 @@ class PackCategory(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -2305,7 +2305,7 @@ class Client(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -2463,7 +2463,7 @@ class LookItem(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -2527,7 +2527,7 @@ class Mapping(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -2701,7 +2701,7 @@ class PaletteItem(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -2811,7 +2811,7 @@ class ReactionItem(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -2900,7 +2900,7 @@ class Source(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3066,7 +3066,7 @@ class Layer(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3122,7 +3122,7 @@ class Macro(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3140,7 +3140,7 @@ class ProviderInstance(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3201,7 +3201,7 @@ class Scene(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3225,7 +3225,7 @@ class SceneItem(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3369,7 +3369,7 @@ class Surface(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3503,7 +3503,7 @@ class Target(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3558,7 +3558,7 @@ class Zone1(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''
@@ -3612,7 +3612,7 @@ class ZoneTemplateItem(BaseModel):
     id: Annotated[
         str,
         Field(
-            description='An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).',
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
             max_length=64,
         ),
     ] = ''

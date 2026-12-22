@@ -130,6 +130,13 @@ def test_duplicate_ids_get_new_ones() -> None:
     assert [z['id'] for z in zones['zones']] == ['a', 'new0002', 'new0001']
 
 
+def test_dot_segment_ids_get_new_ones() -> None:
+    # HTTP clients remove `.` and `..` from a path, so no item keeps one; others with dots stay
+    ids = ['.', '..', '...', '.a', 'a.']
+    zones = c.clamp('ZonesDocument', {'zones': [{'id': i} for i in ids]}, numbered())
+    assert [z['id'] for z in zones['zones']] == ['new0001', 'new0002', '...', '.a', 'a.']
+
+
 @pytest.mark.parametrize('index', range(len(clamp_corpus.load())), ids=lambda i: f'entry{i:03d}')
 def test_corpus(index: int) -> None:
     entry = clamp_corpus.load()[index]

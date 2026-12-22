@@ -1,6 +1,7 @@
 //! Editing the items of a local pack (ADR-0038 D10): the pack's entries
 //! after a write or a removal, ready to be checked as any pack is.
 
+use folo_protocol::clamp::unusable_id;
 use serde_json::Value;
 
 use crate::archive::Entries;
@@ -30,6 +31,12 @@ pub fn with_item(
     if id.is_empty() || id.chars().count() > limits::ITEM_ID {
         return Err(LibraryError::BadBody {
             reason: "an item id has 1 to 64 characters".to_owned(),
+        });
+    }
+    // The clamper would rename it, and HTTP clients drop it from a path
+    if unusable_id(id) {
+        return Err(LibraryError::BadBody {
+            reason: "an item id is not `.` or `..`".to_owned(),
         });
     }
     if let Some(other) = pack

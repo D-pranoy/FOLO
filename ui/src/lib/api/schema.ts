@@ -1013,7 +1013,7 @@ export interface components {
             capabilities: string[];
         };
         /**
-         * @description An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).
+         * @description An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).
          * @default
          */
         Id: string;
