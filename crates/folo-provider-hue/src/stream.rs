@@ -277,6 +277,7 @@ impl HueProvider {
         };
         if let Some(mut stream) = taken {
             stream.close();
+            self.stream_ended();
             self.set_pending_stop(Some(stream.configuration.clone()));
         }
     }
@@ -284,6 +285,7 @@ impl HueProvider {
     /// `close_notify`, then the area's stop.
     async fn finish_stream(&self, connection: Option<&Connection>, mut stream: ActiveStream) {
         stream.close();
+        self.stream_ended();
         self.set_pending_stop(Some(stream.configuration.clone()));
         if let Some(connection) = connection {
             self.release_area(connection, &stream.configuration).await;
@@ -302,6 +304,7 @@ impl HueProvider {
             self.finish_stream(Some(connection), stream).await;
         }
         self.stop_pending(connection).await;
+        self.restore_ended(connection).await;
     }
 
     /// The bridge's areas, refused when another application streams to one: a bridge has one
@@ -337,6 +340,7 @@ impl HueProvider {
         let dtls = self.dtls_settings(&connection.identity)?;
         let address = self.endpoint.dtls_address().await?;
 
+        self.remember_lights(connection, area).await;
         self.set_pending_stop(Some(area.id.clone()));
         if area.is_active() {
             // A stream of ours that outlived the last run: starting doesn't change an owner
@@ -361,6 +365,7 @@ impl HueProvider {
         match session {
             Ok(session) => {
                 self.set_pending_stop(None);
+                self.restore_left(connection, area).await;
                 Ok(ActiveStream::new(area, encoder, session))
             }
             Err(e) => {
@@ -526,9 +531,12 @@ impl HueProvider {
         let connection = self.connected().ok();
         if let Some(stream) = last {
             self.finish_stream(connection.as_ref(), stream).await;
-        } else if let Some(connection) = connection {
+        } else if let Some(connection) = &connection {
             // A start that was cancelled may have left the area started
-            self.stop_pending(&connection).await;
+            self.stop_pending(connection).await;
+        }
+        if let Some(connection) = &connection {
+            self.restore_ended(connection).await;
         }
         Ok(())
     }
@@ -568,6 +576,7 @@ impl HueProvider {
             // The stream is gone: the connection starts over, and the area is stopped then
             if let Some(mut dead) = state.active.take() {
                 dead.close();
+                self.stream_ended();
                 self.set_pending_stop(Some(dead.configuration.clone()));
             }
             log::warn!("the entertainment stream failed: {e}");

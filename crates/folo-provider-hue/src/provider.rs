@@ -25,6 +25,7 @@ use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
 use crate::model::{EntertainmentConfiguration, HueTarget, Inventory};
 use crate::rest::{BridgeClient, RestError, RestLimits};
+use crate::restore::Restores;
 use crate::stream::StreamState;
 use crate::trust::{Anchors, BridgeTrust, Fingerprint, MemoryPins, PinStore};
 
@@ -41,6 +42,8 @@ pub struct HueOptions {
     /// How often and how far apart `start` and `stop` are tried.
     pub action_tries: u32,
     pub action_pause: Duration,
+    /// How long after a stop FOLO puts lights back itself: past the bridge's own restore.
+    pub restore_pause: Duration,
     pub discovery: DiscoveryConfig,
     /// Certificates people confirmed.
     pub pins: Arc<dyn PinStore>,
@@ -60,6 +63,7 @@ impl Default for HueOptions {
             dtls_retransmit_max: dtls.retransmit_max,
             action_tries: 3,
             action_pause: Duration::from_millis(500),
+            restore_pause: Duration::from_secs(1),
             discovery: DiscoveryConfig::default(),
             pins: Arc::new(MemoryPins::default()),
             areas: Arc::new(MemoryAreas::default()),
@@ -148,6 +152,8 @@ pub struct HueProvider {
     /// A configuration whose stream may be running on the bridge without `stream` knowing: a
     /// `start` in progress, or a stream that failed. The next release or connection stops it.
     pub(crate) pending_stop: Mutex<Option<String>>,
+    /// What the streamed lights showed before.
+    pub(crate) restores: Mutex<Restores>,
 }
 
 impl HueProvider {
@@ -181,6 +187,7 @@ impl HueProvider {
             targets: Mutex::new(HashMap::new()),
             stream: tokio::sync::Mutex::new(StreamState::default()),
             pending_stop: Mutex::new(None),
+            restores: Mutex::new(Restores::default()),
         })
     }
 

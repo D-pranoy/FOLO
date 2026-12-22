@@ -22,6 +22,7 @@ pub mod model;
 pub mod pairing;
 mod provider;
 pub mod rest;
+mod restore;
 mod stream;
 pub mod sync;
 pub mod trust;
