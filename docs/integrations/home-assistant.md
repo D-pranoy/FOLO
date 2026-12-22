@@ -1,6 +1,6 @@
 # Home Assistant
 
-Status: Accepted · Implementation: Partial (the client library, without its live channel; the rest of the readiness in v1, the integration after v1)
+Status: Accepted · Implementation: Partial (the client library, not yet published; the rest of the readiness in v1, the integration after v1)
 
 Decided in [ADR-0022](../decisions/ADR-0022-home-assistant-integration-strategy.md).
 

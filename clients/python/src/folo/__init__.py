@@ -11,6 +11,7 @@ from .errors import (
     FoloError,
     FoloResponseError,
 )
+from .live import LiveChannel, LiveMessage, SignalFrame, SurfaceFrame
 
 __version__ = version('python-folo')
 
@@ -21,6 +22,10 @@ __all__ = [
     'FoloConnectionError',
     'FoloError',
     'FoloResponseError',
+    'LiveChannel',
+    'LiveMessage',
+    'SignalFrame',
+    'SurfaceFrame',
     '__version__',
     'models',
 ]

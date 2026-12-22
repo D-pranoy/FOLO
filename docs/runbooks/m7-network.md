@@ -1,6 +1,6 @@
 # M7 Network
 
-Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the parts of step 2 noted there; RB-18 step 2, part 1)
+Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the parts of step 2 noted there; RB-18 step 2)
 
 ## RB-15: Client access
 
