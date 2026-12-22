@@ -15,7 +15,7 @@ Sparks at the start of the line heat it. The heat rises toward the far end, spre
 
 ## State
 
-A heat value per cell (0 at first; it may exceed 1), the fraction of a cell the heat has yet to rise (0 at first), and the time `T` in seconds: the sum of every `dt`, this frame's included.
+A heat value per cell (0 at first), the fraction of a cell the heat has yet to rise (0 at first), and the time `T` in seconds: the sum of every `dt`, this frame's included.
 
 ## Each frame
 
@@ -28,7 +28,7 @@ In this order:
    `c = 7 + 2.45 · (cos(2π · 4.744 · u + 4π · T) − cos(2π · 13.44 · u − 1.2π · T))`
 
 4. **Spark:** with probability `0.3 + 0.5 · k` (one draw per frame), draw `B` uniform in `[0.6, 1]` once, and for each of the first `z` cells its own `F` uniform in `[0.85, 1]`. Such a cell becomes the larger of its heat and `(0.55 + 0.45 · k) · B · F`.
-5. **Draw:** cell `i` with heat `g` is `palette(min(g, 1)) · min(1, 1.8 · g)`.
+5. **Draw:** cell `i` with heat `g` is `palette(g) · min(1, 1.8 · g)`.
 
 ## Edge cases
 

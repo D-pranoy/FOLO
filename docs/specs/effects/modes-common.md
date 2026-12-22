@@ -30,10 +30,11 @@ A mode uses `v` unless its specification says `x`.
 
 ## Hits
 
-Drops and wipe react to **hits**:
+Drops and wipe react to **hits**. One rule serves every trigger:
 
-- **Level and hits triggers:** a hit happens on a frame where `x ≥ 0.5`, if the detector is armed and at least 60 ms have passed since the last hit. A hit disarms it. A frame with `x < 0.25` arms it. It starts armed. Smoothing (`v`) plays no part.
-- **Beat trigger:** every beat of the layer's grid whose `x` reaches 0.5 is a hit, even when `v` hasn't fallen since the last one. The 60 ms limit still applies.
+- A hit happens on a frame where `x ≥ 0.5`, if the detector is armed and at least 60 ms have passed since the last hit. A hit disarms it. A frame with `x < 0.25` arms it. It starts armed. Smoothing (`v`) plays no part.
+- **Time** is the frames' own: the 60 ms is the sum of `dt` since the last hit's frame, not wall-clock time.
+- **Beat trigger:** `x` is 0 except during a beat's pulse, which starts on the beat's frame and lasts 40 ms or three times the attack, whichever is longer. The hit comes on the first frame of the pulse where `x` reaches 0.5, which needn't be the beat's frame; a beat whose `x` reaches 0.5 only after its pulse gives none. Because `x` falls between pulses, the detector arms again however slowly `v` releases. Pulses that run into each other, with no frame below 0.25, give one hit.
 
 ## Colours
 
