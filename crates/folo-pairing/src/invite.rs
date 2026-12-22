@@ -414,7 +414,10 @@ mod tests {
             assert_eq!(Invite::parse(&code).err(), Some(error), "{code}");
             assert!(!error.to_string().contains("q6ur"));
         }
-        assert!(!format!("{:?}", Invite::parse(&good).unwrap()).contains("171"));
+        // The key's bytes may be any, but not the secret's sixteen in a row
+        let shown = format!("{:?}", Invite::parse(&good).unwrap());
+        assert!(shown.contains("secret: Secret(..)"));
+        assert!(!shown.contains("171, 171, 171"));
         assert!(Invite::parse(&format!("{good}&later=1")).is_ok());
     }
 
