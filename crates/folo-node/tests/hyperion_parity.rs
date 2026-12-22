@@ -216,7 +216,7 @@ fn free_port() -> u16 {
 }
 
 /// Runs the node on `home` with the built-in providers until the case's frames were sent, and
-/// returns the `color` lines the fake Hyperion received, without their newline.
+/// returns the `color` lines the fake Hyperion received, as [`compared`] reads them.
 async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
     let hyperion = FakeHyperion::start().await;
     // As many LEDs as the configuration has, or the node would follow the fake's count
@@ -268,26 +268,24 @@ async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
         assert!(Instant::now() < deadline, "{config}: the sender never sent");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let before_go = hyperion.color_frames().len();
     std::fs::write(Path::new(SCRATCH).join(GO), b"").unwrap();
-    // Until the last frame arrives, then a moment more: a source that goes quiet is stale after
-    // a while, and the compositor then sends black, which is not what is compared here
-    let last = lines.last().unwrap().trim_end().to_owned();
+    // Until as many frames as expected arrived, then a moment more for any extra one. Waiting
+    // for the last line alone is not enough: a case can end in black, which the idle keepalive
+    // sends too. At the deadline the caller's assertions report what is missing
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !hyperion.color_frames()[before_go..]
-        .iter()
-        .any(|r| r.line == last)
+    while compared(hyperion_lines(&hyperion), lines).len() < lines.len()
+        && Instant::now() < deadline
     {
-        assert!(
-            Instant::now() < deadline,
-            "{config}: the last frame never arrived"
-        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     let _ = stop.send(());
     assert_eq!(node.await.unwrap(), 0);
     let _ = std::fs::remove_file(Path::new(SCRATCH).join(GO));
+    compared(hyperion_lines(&hyperion), lines)
+}
+
+fn hyperion_lines(hyperion: &FakeHyperion) -> Vec<String> {
     hyperion
         .color_frames()
         .into_iter()
@@ -304,6 +302,18 @@ fn without_repeats(lines: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+/// The received lines that are compared with `expected`: without keepalives, and without the
+/// idle black the node sends before the engine's first frame, as the studio's sender does for
+/// silence.
+fn compared(lines: Vec<String>, expected: &[String]) -> Vec<String> {
+    let mut sent = without_repeats(lines);
+    let dark = |line: &String| levels_of(line).iter().all(|v| *v == 0);
+    if sent.first().is_some_and(dark) && !expected.first().is_some_and(dark) {
+        sent.remove(0);
+    }
+    sent
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -381,13 +391,7 @@ async fn a_migrated_configuration_sends_the_legacy_bytes_to_hyperion() {
             .iter()
             .map(|l| l.as_str().unwrap().trim_end().to_owned())
             .collect();
-        let mut sent = without_repeats(run_case(config, &expected, origin).await);
-        // Before the engine's first frame the node sends the idle black, as the studio's
-        // sender does for silence: that is not one of the compared frames
-        let dark = |line: &String| levels_of(line).iter().all(|v| *v == 0);
-        if sent.first().is_some_and(dark) && !expected.first().is_some_and(dark) {
-            sent.remove(0);
-        }
+        let sent = run_case(config, &expected, origin).await;
         assert_eq!(
             sent.len(),
             expected.len(),
