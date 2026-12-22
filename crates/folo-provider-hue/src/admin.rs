@@ -16,10 +16,12 @@
 //! | `entertainment_delete` | what would go | deletes an area |
 //! | `entertainment_take_over` | whose stream would stop | stops another app's stream |
 //! | `update_status` | the bridge's software update state | |
+//! | `zone_sync` | what a sync would change | syncs a zone with an area (see [`crate::sync`]) |
 
 use folo_provider::{AdminError, AdminMethod};
 use serde_json::{Value, json};
 
+use crate::encoder::MAX_CHANNELS;
 use crate::model::{EntertainmentConfiguration, Inventory, Light};
 use crate::provider::{Connection, HueProvider};
 use crate::rest::RestError;
@@ -139,6 +141,7 @@ impl HueProvider {
             ("entertainment_update", m) => self.update_area(&connection, m, &body).await,
             ("entertainment_delete", m) => self.delete_area(&connection, m, &body).await,
             ("entertainment_take_over", m) => self.take_over(&connection, m).await,
+            ("zone_sync", m) => self.zone_sync(&connection, m, &body).await,
             ("update_status", Read) => self.update_status(&connection).await,
             ("bridge" | "lights" | "rooms" | "entertainment" | "update_status", Change) => {
                 Err(AdminError::UnknownAction(format!("{action} (read only)")))
@@ -162,11 +165,17 @@ impl HueProvider {
 
     async fn lights(&self, connection: &Connection) -> AdminResult {
         let inventory = self.inventory(&connection.client).await?;
+        let targets = inventory.targets();
         let lights: Vec<Value> = inventory
             .lights
             .iter()
             .map(|light| {
+                let channels = inventory
+                    .service_of_light(&light.id)
+                    .and_then(|service| targets.iter().find(|t| t.id == service))
+                    .map_or(0, |t| t.channels.len());
                 json!({
+                    "channels": channels,
                     "id": light.id,
                     "name": Inventory::light_name(light),
                     "device": light.owner.rid,
@@ -175,7 +184,7 @@ impl HueProvider {
                 })
             })
             .collect();
-        Ok(json!({"lights": lights}))
+        Ok(json!({"lights": lights, "channel_limit": MAX_CHANNELS}))
     }
 
     async fn rename_light(
@@ -270,15 +279,14 @@ impl HueProvider {
     async fn areas(&self, connection: &Connection) -> AdminResult {
         let inventory = self.inventory(&connection.client).await?;
         let me = connection.application_id.as_deref().unwrap_or_default();
-        let targets = inventory.targets();
         let areas: Vec<Value> = inventory
             .configurations
             .iter()
             .map(|area| {
-                let lights: Vec<&str> = targets
-                    .iter()
-                    .filter(|t| t.configuration == area.id)
-                    .map(|t| t.name.as_str())
+                let lights: Vec<String> = area
+                    .services()
+                    .into_iter()
+                    .map(|service| inventory.name_of(service))
                     .collect();
                 json!({
                     "id": area.id,
@@ -383,6 +391,7 @@ impl HueProvider {
             .stream
             .lock()
             .await
+            .active
             .as_ref()
             .is_some_and(|s| s.configuration == id)
         {

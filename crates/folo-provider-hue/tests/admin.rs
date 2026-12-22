@@ -231,7 +231,7 @@ async fn entertainment_areas_are_created_updated_and_deleted() {
     assert!(
         described
             .iter()
-            .any(|t| t.id == format!("{id}/svc-strip") && t.address.channels == vec![1, 2, 3])
+            .any(|t| t.id == "svc-strip" && t.address.channels == vec![1, 2, 3])
     );
     let areas = read(&provider, "entertainment", Value::Null).await.unwrap();
     assert_eq!(areas["areas"].as_array().unwrap().len(), 2);
@@ -282,7 +282,7 @@ async fn an_area_that_folo_streams_to_is_not_edited() {
     provider
         .element_output()
         .unwrap()
-        .start("11111111-2222-3333-4444-555555555555/svc-lamp")
+        .start("svc-lamp")
         .await
         .unwrap();
     for (action, body) in [

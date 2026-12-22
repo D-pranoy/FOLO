@@ -2,20 +2,23 @@
 //! (`docs/integrations/hue.md`, FOLO provider design; `docs/architecture/providers.md`).
 //!
 //! A bridge has one stream, so starts and releases are counted: the stream begins with the first
-//! target started and ends with the last one released. Every packet carries every channel of the
-//! area, so the provider keeps the last colour of each channel and a frame updates the channels
-//! of its targets only. Channels no started target drives stay black.
+//! target started and ends with the last one released. In **managed** mode it goes to FOLO's own
+//! area, which holds exactly the started lights and is rebuilt, at the next send, when that set
+//! changes. In **linked** mode it goes to one of the bridge's areas that holds all of them.
+//! Every packet carries every channel of the area, so the provider keeps the last colour of each
+//! light; channels of lights that aren't started stay black.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use folo_protocol::generated::HueSettingsStreamingMode;
 use folo_provider::{
     BoxFuture, ElementColors, ElementFrame, ElementOutput, ProviderError, TargetOutput,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::dtls::{DtlsError, DtlsSession};
 use crate::encoder::{EncodeError, Encoder, MAX_CHANNELS};
-use crate::model::{EntertainmentConfiguration, HueTarget};
+use crate::model::{EntertainmentConfiguration, HueTarget, MANAGED_AREA_NAME};
 use crate::provider::{Connection, HueProvider};
 use crate::rest::{BridgeClient, RestError};
 
@@ -28,17 +31,32 @@ fn byte(level: f32) -> u8 {
     level as u8
 }
 
+/// What the provider streams: the started lights, their last colours and the open stream.
+#[derive(Default)]
+pub(crate) struct StreamState {
+    wanted: BTreeSet<String>,
+    colors: BTreeMap<String, Vec<[u8; 3]>>,
+    pub(crate) active: Option<ActiveStream>,
+}
+
+/// Which light a channel of the area shows, and which of its segments.
+struct Slot {
+    channel: u8,
+    light: String,
+    segment: usize,
+    of: usize,
+}
+
 /// The stream of one entertainment area.
 pub(crate) struct ActiveStream {
     /// The area's id.
     pub configuration: String,
     pub name: String,
-    channels: Vec<u8>,
-    colors: BTreeMap<u8, [u8; 3]>,
+    /// The lights the area holds.
+    lights: BTreeSet<String>,
+    slots: Vec<Slot>,
     encoder: Encoder,
     session: Option<DtlsSession>,
-    /// The targets started on it.
-    pub started: BTreeSet<String>,
 }
 
 impl ActiveStream {
@@ -47,50 +65,79 @@ impl ActiveStream {
         encoder: Encoder,
         session: DtlsSession,
     ) -> Self {
-        let channels = configuration.channel_ids();
+        // Each light's channels in member order: that is its element order
+        let mut by_light: BTreeMap<&str, Vec<(u32, u8)>> = BTreeMap::new();
+        for channel in &configuration.channels {
+            if let Some(member) = channel.members.first() {
+                by_light
+                    .entry(&member.service.rid)
+                    .or_default()
+                    .push((member.index, channel.channel_id));
+            }
+        }
+        let mut slots: Vec<Slot> = Vec::new();
+        for (light, mut members) in by_light {
+            members.sort_unstable();
+            let of = members.len();
+            slots.extend(
+                members
+                    .into_iter()
+                    .enumerate()
+                    .map(|(segment, (_, channel))| Slot {
+                        channel,
+                        light: light.to_owned(),
+                        segment,
+                        of,
+                    }),
+            );
+        }
+        // A channel with no member still goes in every packet
+        for id in configuration.channel_ids() {
+            if !slots.iter().any(|s| s.channel == id) {
+                slots.push(Slot {
+                    channel: id,
+                    light: String::new(),
+                    segment: 0,
+                    of: 1,
+                });
+            }
+        }
+        slots.sort_by_key(|s| s.channel);
         Self {
             configuration: configuration.id.clone(),
             name: configuration.metadata.name.clone(),
-            colors: channels.iter().map(|id| (*id, [0; 3])).collect(),
-            channels,
+            lights: configuration
+                .services()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            slots,
             encoder,
             session: Some(session),
-            started: BTreeSet::new(),
         }
     }
 
-    /// Sets the colours of a target's channels: element `i` goes to the target's `i`-th channel.
-    /// Elements beyond the channels, and channels beyond the elements, are left alone.
-    pub(crate) fn apply(&mut self, target: &HueTarget, colors: &[[f32; 3]]) {
-        for (channel, rgb) in target.channels.iter().zip(colors) {
-            if let Some(slot) = self.colors.get_mut(channel) {
-                *slot = rgb.map(byte);
-            }
-        }
-    }
-
-    /// Turns a target's channels off.
-    pub(crate) fn silence(&mut self, target: &HueTarget) {
-        for channel in &target.channels {
-            if let Some(slot) = self.colors.get_mut(channel) {
-                *slot = [0; 3];
-            }
-        }
-    }
-
-    /// The packet of the current colours: every channel of the area.
-    pub(crate) fn packet(&mut self) -> Result<Vec<u8>, EncodeError> {
+    /// The packet of the lights' colours: every channel of the area. A light with other than as
+    /// many channels as elements shows the element at the same place along it.
+    fn packet(&mut self, colors: &BTreeMap<String, Vec<[u8; 3]>>) -> Result<Vec<u8>, EncodeError> {
         let records: Vec<(u8, [u8; 3])> = self
-            .channels
+            .slots
             .iter()
-            .map(|id| (*id, self.colors.get(id).copied().unwrap_or([0; 3])))
+            .map(|slot| {
+                let rgb = colors
+                    .get(&slot.light)
+                    .and_then(|c| c.get(slot.segment * c.len() / slot.of))
+                    .copied()
+                    .unwrap_or([0; 3]);
+                (slot.channel, rgb)
+            })
             .collect();
         self.encoder.encode(&records)
     }
 
-    fn send(&mut self) -> Result<(), ProviderError> {
+    fn send(&mut self, colors: &BTreeMap<String, Vec<[u8; 3]>>) -> Result<(), ProviderError> {
         let packet = self
-            .packet()
+            .packet(colors)
             .map_err(|e| ProviderError::Failed(e.to_string()))?;
         let session = self
             .session
@@ -111,8 +158,20 @@ impl ActiveStream {
     }
 }
 
+/// The bridge's entertainment areas.
+pub(crate) async fn read_areas(
+    client: &BridgeClient,
+) -> Result<Vec<EntertainmentConfiguration>, RestError> {
+    Ok(client
+        .resources("entertainment_configuration")
+        .await?
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
 impl HueProvider {
-    fn target(&self, id: &str) -> Option<HueTarget> {
+    pub(crate) fn target(&self, id: &str) -> Option<HueTarget> {
         let targets = self
             .targets
             .lock()
@@ -208,37 +267,50 @@ impl HueProvider {
     }
 
     /// Closes the stream without the bridge: the connection to it is gone. The area is stopped
-    /// when the connection is back.
+    /// when the connection is back, and the targets are started again.
     pub(crate) async fn discard_stream(&self) {
-        let taken = self.stream.lock().await.take();
+        let taken = {
+            let mut state = self.stream.lock().await;
+            state.wanted.clear();
+            state.colors.clear();
+            state.active.take()
+        };
         if let Some(mut stream) = taken {
             stream.close();
             self.set_pending_stop(Some(stream.configuration.clone()));
         }
     }
 
-    /// Ends the stream: `close_notify`, then the area's stop.
-    pub(crate) async fn end_stream(&self, connection: &Connection) {
-        let taken = self.stream.lock().await.take();
-        if let Some(mut stream) = taken {
-            stream.close();
+    /// `close_notify`, then the area's stop.
+    async fn finish_stream(&self, connection: Option<&Connection>, mut stream: ActiveStream) {
+        stream.close();
+        self.set_pending_stop(Some(stream.configuration.clone()));
+        if let Some(connection) = connection {
             self.release_area(connection, &stream.configuration).await;
+        }
+    }
+
+    /// Ends the stream and forgets the started targets.
+    pub(crate) async fn end_stream(&self, connection: &Connection) {
+        let taken = {
+            let mut state = self.stream.lock().await;
+            state.wanted.clear();
+            state.colors.clear();
+            state.active.take()
+        };
+        if let Some(stream) = taken {
+            self.finish_stream(Some(connection), stream).await;
         }
         self.stop_pending(connection).await;
     }
 
-    async fn open_stream(
+    /// The bridge's areas, refused when another application streams to one: a bridge has one
+    /// stream, so anyone's stream in the way ends the start, never theirs.
+    async fn free_areas(
         &self,
         connection: &Connection,
-        target: &HueTarget,
-    ) -> Result<ActiveStream, ProviderError> {
-        let client = &connection.client;
-        let areas = client.resources("entertainment_configuration").await?;
-        let areas: Vec<EntertainmentConfiguration> = areas
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect();
-        // One stream per bridge, so anyone's stream in the way ends the start, never theirs
+    ) -> Result<Vec<EntertainmentConfiguration>, ProviderError> {
+        let areas = read_areas(&connection.client).await?;
         let me = connection.application_id.as_deref().unwrap_or_default();
         if let Some(other) = areas.iter().find(|a| a.streamed_by_other(me)) {
             return Err(ProviderError::Refused(format!(
@@ -246,10 +318,16 @@ impl HueProvider {
                 other.metadata.name
             )));
         }
-        let area = areas
-            .iter()
-            .find(|a| a.id == target.configuration)
-            .ok_or_else(|| ProviderError::Refused("the entertainment area is gone".into()))?;
+        Ok(areas)
+    }
+
+    /// Starts `area`'s stream and shakes hands.
+    async fn begin(
+        &self,
+        connection: &Connection,
+        area: &EntertainmentConfiguration,
+    ) -> Result<ActiveStream, ProviderError> {
+        let client = &connection.client;
         if area.channel_ids().len() > MAX_CHANNELS {
             return Err(ProviderError::Refused(format!(
                 "the area has more than {MAX_CHANNELS} channels"
@@ -292,74 +370,202 @@ impl HueProvider {
         }
     }
 
+    /// The bridge's area holding all of `lights`, the one with the fewest others first.
+    fn linked_area<'a>(
+        areas: &'a [EntertainmentConfiguration],
+        lights: &BTreeSet<String>,
+    ) -> Option<&'a EntertainmentConfiguration> {
+        areas
+            .iter()
+            .filter(|a| !a.is_managed())
+            .filter(|a| {
+                let has = a.services();
+                lights.iter().all(|l| has.contains(l.as_str()))
+            })
+            .min_by_key(|a| (a.services().len(), a.id.clone()))
+    }
+
+    /// Makes the managed area hold exactly `lights` and starts its stream.
+    async fn open_managed(
+        &self,
+        connection: &Connection,
+        lights: &BTreeSet<String>,
+    ) -> Result<ActiveStream, ProviderError> {
+        let areas = self.free_areas(connection).await?;
+        let mine = areas
+            .iter()
+            .filter(|a| a.is_managed())
+            .min_by(|a, b| a.id.cmp(&b.id));
+        let id = match mine {
+            Some(area)
+                if area
+                    .services()
+                    .iter()
+                    .copied()
+                    .eq(lights.iter().map(String::as_str)) =>
+            {
+                area.id.clone()
+            }
+            Some(area) => {
+                // An area isn't edited while it streams
+                if area.is_active() {
+                    self.try_stop_area(&connection.client, &area.id).await?;
+                }
+                let path = format!("entertainment_configuration/{}", area.id);
+                let body = json!({"locations": self.locations_for(lights)});
+                connection.client.put(&path, &body).await?;
+                area.id.clone()
+            }
+            None => {
+                let body = json!({
+                    "metadata": {"name": MANAGED_AREA_NAME},
+                    "configuration_type": "other",
+                    "locations": self.locations_for(lights),
+                });
+                let created = connection
+                    .client
+                    .post("entertainment_configuration", &body)
+                    .await?;
+                created
+                    .first()
+                    .and_then(|c| c.get("rid"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ProviderError::Failed("the bridge named no new area".into()))?
+                    .to_owned()
+            }
+        };
+        // Read it again: the bridge derives the channels
+        let area = read_areas(&connection.client)
+            .await?
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| ProviderError::Failed("the managed area is gone".into()))?;
+        self.begin(connection, &area).await
+    }
+
+    /// Where the lights go in the managed area. FOLO does its own projection, so these only
+    /// have to be valid: a gradient light takes two.
+    fn locations_for(&self, lights: &BTreeSet<String>) -> Value {
+        let places: Vec<Value> = lights
+            .iter()
+            .map(|light| {
+                let ends: &[f64] = match self.target(light) {
+                    Some(t) if t.channels.len() > 1 => &[-0.5, 0.5],
+                    _ => &[0.0],
+                };
+                let positions: Vec<Value> = ends
+                    .iter()
+                    .map(|x| json!({"x": x, "y": 0.0, "z": 0.0}))
+                    .collect();
+                json!({
+                    "service": {"rid": light, "rtype": "entertainment"},
+                    "positions": positions,
+                })
+            })
+            .collect();
+        json!({"service_locations": places})
+    }
+
     async fn start_target(&self, id: &str) -> Result<(), ProviderError> {
         let target = self
             .target(id)
             .ok_or_else(|| ProviderError::Refused(format!("the bridge has no light {id}")))?;
         let connection = self.connected()?;
-        let mut guard = self.stream.lock().await;
-        if let Some(active) = guard.as_mut() {
-            if active.configuration != target.configuration {
-                return Err(ProviderError::Refused(format!(
-                    "the bridge is streaming to {:?} and allows one stream",
-                    active.name
-                )));
-            }
-            active.started.insert(id.to_owned());
+        let mut state = self.stream.lock().await;
+        if state.wanted.contains(id) {
             return Ok(());
         }
-        let mut active = self.open_stream(&connection, &target).await?;
-        active.started.insert(id.to_owned());
-        *guard = Some(active);
+        let mut wanted = state.wanted.clone();
+        wanted.insert(target.id.clone());
+        if self.streaming_mode == HueSettingsStreamingMode::Managed {
+            let needed: usize = wanted
+                .iter()
+                .filter_map(|light| self.target(light))
+                .map(|t| t.channels.len())
+                .sum();
+            if needed > MAX_CHANNELS {
+                return Err(ProviderError::Refused(format!(
+                    "these lights need {needed} channels and a Hue area takes {MAX_CHANNELS}"
+                )));
+            }
+            // The area is built at the next send, once, for everything started by then
+            if state.active.is_none() {
+                self.free_areas(&connection).await?;
+            }
+        } else if !state.active.as_ref().is_some_and(|a| a.lights.contains(id)) {
+            let areas = self.free_areas(&connection).await?;
+            let Some(area) = Self::linked_area(&areas, &wanted) else {
+                return Err(ProviderError::Refused(match &state.active {
+                    Some(active) => format!(
+                        "the bridge is streaming to {:?} and allows one stream",
+                        active.name
+                    ),
+                    None => "no entertainment area of the bridge holds this light".into(),
+                }));
+            };
+            if let Some(old) = state.active.take() {
+                self.finish_stream(Some(&connection), old).await;
+            }
+            state.active = Some(self.begin(&connection, area).await?);
+        }
+        state.wanted = wanted;
         Ok(())
     }
 
     async fn release_target(&self, id: &str) -> Result<(), ProviderError> {
-        let target = self.target(id);
-        let mut guard = self.stream.lock().await;
-        let Some(active) = guard.as_mut() else {
-            drop(guard);
+        let mut state = self.stream.lock().await;
+        state.wanted.remove(id);
+        // Dark at once while the stream runs for the others
+        state.colors.remove(id);
+        if !state.wanted.is_empty() {
+            return Ok(());
+        }
+        let last = state.active.take();
+        drop(state);
+        let connection = self.connected().ok();
+        if let Some(stream) = last {
+            self.finish_stream(connection.as_ref(), stream).await;
+        } else if let Some(connection) = connection {
             // A start that was cancelled may have left the area started
-            if let Ok(connection) = self.connected() {
-                self.stop_pending(&connection).await;
-            }
-            return Ok(());
-        };
-        active.started.remove(id);
-        if let Some(target) = target {
-            // The stream stays open for the others, and these lights go dark
-            active.silence(&target);
-        }
-        if !active.started.is_empty() {
-            return Ok(());
-        }
-        let last = guard.take();
-        drop(guard);
-        if let Some(mut stream) = last {
-            stream.close();
-            self.set_pending_stop(Some(stream.configuration.clone()));
-            if let Ok(connection) = self.connected() {
-                self.release_area(&connection, &stream.configuration).await;
-            }
+            self.stop_pending(&connection).await;
         }
         Ok(())
     }
 
     async fn send_frame(&self, frame: &ElementFrame) -> Result<(), ProviderError> {
-        let mut guard = self.stream.lock().await;
-        let Some(active) = guard.as_mut() else {
+        let mut state = self.stream.lock().await;
+        for TargetOutput { target, colors } in &frame.targets {
+            if let ElementColors::Rgb(rgb) = colors
+                && state.wanted.contains(target)
+            {
+                let rgb = rgb.iter().map(|c| c.map(byte)).collect();
+                state.colors.insert(target.clone(), rgb);
+            }
+        }
+        if state.wanted.is_empty() {
+            return Ok(());
+        }
+        if self.streaming_mode == HueSettingsStreamingMode::Managed
+            && state
+                .active
+                .as_ref()
+                .is_none_or(|a| a.lights != state.wanted)
+        {
+            let connection = self.connected()?;
+            if let Some(old) = state.active.take() {
+                self.finish_stream(Some(&connection), old).await;
+            }
+            let wanted = state.wanted.clone();
+            state.active = Some(self.open_managed(&connection, &wanted).await?);
+        }
+        let StreamState { colors, active, .. } = &mut *state;
+        let Some(stream) = active.as_mut() else {
             return Ok(());
         };
-        for TargetOutput { target, colors } in &frame.targets {
-            let (Some(info), ElementColors::Rgb(rgb)) = (self.target(target), colors) else {
-                continue;
-            };
-            active.apply(&info, rgb);
-        }
-        let sent = active.send();
+        let sent = stream.send(colors);
         if let Err(e) = &sent {
             // The stream is gone: the connection starts over, and the area is stopped then
-            if let Some(mut dead) = guard.take() {
+            if let Some(mut dead) = state.active.take() {
                 dead.close();
                 self.set_pending_stop(Some(dead.configuration.clone()));
             }
