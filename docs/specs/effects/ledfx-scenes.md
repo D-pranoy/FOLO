@@ -1,6 +1,6 @@
 # LedFx-inspired scenes: shared definitions
 
-Status: Proposed · Implementation: Not started (the clean-room rewrite, [effect specifications](README.md#the-clean-room-rewrite-gate))
+Status: Accepted · Implementation: Partial (the clean-room rewrite; the [effect specifications](README.md#the-clean-room-rewrite-gate) list which scenes are rewritten)
 
 What the 18 `ledfx-*` specifications share. A scene is data: an ordered stack of audio-visualizer layers for the role `strip.main`. Each specification gives that stack and what it looks like.
 
