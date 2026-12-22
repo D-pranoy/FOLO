@@ -13,9 +13,7 @@ The findings from the v1 merge train, with the file, severity and suggested fix 
 
 ## Medium
 
-| PR | File | Severity | Suggested fix |
-|---|---|---|---|
-| #57 | crates/folo-node/src/apply_api.rs (`apply_request`, `reset_request`, `read_base`, `write_base`) | Medium | Move blocking base-file reads, synced writes and the shared show/base transaction to the blocking pool, keeping lock coverage and ordering. An apply or reset must not occupy a Tokio worker during filesystem I/O. |
+None open.
 
 ## Low
 
@@ -46,3 +44,4 @@ The findings from the v1 merge train, with the file, severity and suggested fix 
 | #56 | crates/folo-library/src/pack.rs (`check_files`) | A files map that lists folo-pack.json is a structural error, with a test. |
 | #55 | crates/folo-node/tests/replay_e2e.rs; docs/runbooks/m6-screen.md step 9 | The replay runs on through projection to a line target's `target:` frames, in a process whose temporary folder is its own, and both that folder and the node home are scanned for the markers. |
 | #59 | scripts/conformance.py (`EXPECTED_ERRORS`, the API gate) | The phase-wide allowance is gone. The verified cause: the stateful phase records a step, then draws whether to run it, and Hypothesis can end the scenario at that draw, on any operation (seen on `POST /auth/requests`, `POST /zones` and `DELETE /providers/{id}`), so keying by operation would fail at random. The harness now expects only a stateful case that never reached the transport, noted by a `before_call` hook. Tests in `tests/test_conformance.py`. |
+| #57 | crates/folo-node/src/apply_api.rs (`apply_request`, `reset_request`, `read_base`, `write_base`) | Apply, Reset all and `PUT /show`, which shares the show and base transaction, now run it on the blocking pool; the lock is taken and released there, around the same steps as before. A single-threaded runtime test holds the lock and checks that all three wait off the runtime. |

@@ -750,22 +750,20 @@ pub async fn put_show(State(node): Shared, headers: HeaderMap, body: Body) -> Re
         Ok(body) => body,
         Err(refused) => return *refused,
     };
-    let _writing = crate::apply_api::show_writes();
-    let zones = node.store.get(Doc::Zones);
-    let stored = node.store.update(Doc::Show, |document| {
-        check_revision(&headers, document)?;
-        let mut body = body;
-        crate::apply_api::drop_stale_bindings(&mut body, &zones);
-        Ok::<_, Refused>(body)
-    });
-    match stored {
-        Ok(document) => {
-            written(&node, Doc::Show);
-            crate::apply_api::prune_bases(&node);
-            Json((*document).clone()).into_response()
-        }
-        Err(refused) => refused.response(),
-    }
+    crate::apply_api::blocking(node, move |node| {
+        let _writing = crate::apply_api::show_writes();
+        let zones = node.store.get(Doc::Zones);
+        let document = node.store.update(Doc::Show, |document| {
+            check_revision(&headers, document)?;
+            let mut body = body;
+            crate::apply_api::drop_stale_bindings(&mut body, &zones);
+            Ok::<_, Refused>(body)
+        })?;
+        written(node, Doc::Show);
+        crate::apply_api::prune_bases(node);
+        Ok(Json((*document).clone()).into_response())
+    })
+    .await
 }
 
 pub async fn providers(State(node): Shared) -> Json<Value> {

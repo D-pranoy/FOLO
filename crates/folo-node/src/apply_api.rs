@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use folo_library::bind::Surface;
 use folo_library::copy::{self, Source};
@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::api::{Body, Refused, ZONES, check_revision, find, list, read_json, written};
 use crate::node::Node;
+use crate::server::error;
 
 type Shared = State<Arc<Node>>;
 
@@ -504,10 +505,27 @@ pub async fn apply(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    match apply_request(&node, &reference, &headers, body) {
-        Ok(response) => response,
-        Err(refused) => refused.response(),
-    }
+    blocking(node, move |node| {
+        apply_request(node, &reference, &headers, body)
+    })
+    .await
+}
+
+/// Runs a show transaction on the blocking pool, so that waiting for
+/// [`show_writes`], reading bases and synced writes occupy no Tokio worker.
+/// The work finishes even when the request is dropped.
+pub(crate) async fn blocking(
+    node: Arc<Node>,
+    work: impl FnOnce(&Arc<Node>) -> Result<Response, Refused> + Send + 'static,
+) -> Response {
+    let task = tokio::task::spawn_blocking(move || work(&node).unwrap_or_else(Refused::response));
+    task.await.unwrap_or_else(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the show write failed",
+        )
+    })
 }
 
 fn apply_request(
@@ -569,10 +587,7 @@ fn finish(node: &Node, bases: &[Value]) {
 
 /// `POST /show/reset`.
 pub async fn reset(State(node): Shared, headers: HeaderMap, body: Body) -> Response {
-    match reset_request(&node, &headers, body) {
-        Ok(response) => response,
-        Err(refused) => refused.response(),
-    }
+    blocking(node, move |node| reset_request(node, &headers, body)).await
 }
 
 fn reset_request(node: &Arc<Node>, headers: &HeaderMap, body: Body) -> Result<Response, Refused> {
@@ -698,4 +713,63 @@ fn restore_surfaces(node: &Arc<Node>, ids: &[String]) -> Result<(), Refused> {
     })?;
     written(node, Doc::Zones);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use axum::body::Bytes;
+
+    use super::*;
+
+    /// On a runtime with one thread, a route that waited for the lock or did
+    /// its file work there would keep the timer below from firing.
+    #[tokio::test]
+    async fn show_writes_wait_off_the_async_threads() {
+        let dir = std::env::temp_dir().join(format!("folo-show-writes-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "");
+
+        let (locked, is_locked) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        // Gives the lock up after a while even when the runtime is stuck
+        let holder = std::thread::spawn(move || {
+            let _writing = show_writes();
+            locked.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(10)).is_ok()
+        });
+        is_locked.recv().unwrap();
+
+        let state = || State(Arc::clone(&node));
+        let body = |text: &'static str| -> Body { Ok(Bytes::from_static(text.as_bytes())) };
+        let routes = [
+            tokio::spawn(apply(
+                state(),
+                Path("genre:edm".to_owned()),
+                HeaderMap::new(),
+                body(r#"{"zone":"none"}"#),
+            )),
+            tokio::spawn(reset(state(), HeaderMap::new(), body(""))),
+            tokio::spawn(crate::api::put_show(state(), HeaderMap::new(), body("{}"))),
+        ];
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            routes.iter().all(|route| !route.is_finished()),
+            "every route writes under the lock"
+        );
+        release.send(()).unwrap();
+        assert!(holder.join().unwrap(), "a route blocked the runtime");
+        let mut statuses = Vec::new();
+        for route in routes {
+            statuses.push(route.await.unwrap().status());
+        }
+        assert_eq!(
+            statuses,
+            [StatusCode::NOT_FOUND, StatusCode::OK, StatusCode::OK]
+        );
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
