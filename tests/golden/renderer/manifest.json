@@ -1346,7 +1346,7 @@
    "frames": 1250,
    "frames_sha256": "8791019b559026484798cd794ee279199f9b50166ac11fcbe96223189f0dc05f",
    "idle": 0.0,
-   "levels_sha256": "803ad6989bc12e6f23e4e9d6c94d8bb5f8aa31ca01ff00d04d3d4d2ded6268ff",
+   "levels_sha256": "a3ea23cb17805e5d13150aed83edee36e925219e71fe43c7aed30f92838e4198",
    "paused": false,
    "png": "builtin-fx-ledfx-bands-144.png",
    "signal": "song"
@@ -1360,7 +1360,7 @@
    "frames": 1250,
    "frames_sha256": "3d03ab511ce50c7b0c576eb3a9f27eb9e7aa4641e0bfade45852a058b82109c7",
    "idle": 0.0,
-   "levels_sha256": "803ad6989bc12e6f23e4e9d6c94d8bb5f8aa31ca01ff00d04d3d4d2ded6268ff",
+   "levels_sha256": "a3ea23cb17805e5d13150aed83edee36e925219e71fe43c7aed30f92838e4198",
    "paused": false,
    "png": "builtin-fx-ledfx-bands-30.png",
    "signal": "song"
@@ -1374,7 +1374,7 @@
    "frames": 1250,
    "frames_sha256": "5bb133bec9f2880c366d9cc203304f12143e87cb5454266758e998e6c974cf94",
    "idle": 0.0,
-   "levels_sha256": "803ad6989bc12e6f23e4e9d6c94d8bb5f8aa31ca01ff00d04d3d4d2ded6268ff",
+   "levels_sha256": "a3ea23cb17805e5d13150aed83edee36e925219e71fe43c7aed30f92838e4198",
    "paused": false,
    "png": "builtin-fx-ledfx-bands-61.png",
    "signal": "song"
@@ -1556,7 +1556,7 @@
    "frames": 1250,
    "frames_sha256": "af55714155cf20d56288b61386bb005796cc969901e101c136a0ea90c3dacc37",
    "idle": 0.0,
-   "levels_sha256": "803ad6989bc12e6f23e4e9d6c94d8bb5f8aa31ca01ff00d04d3d4d2ded6268ff",
+   "levels_sha256": "a3ea23cb17805e5d13150aed83edee36e925219e71fe43c7aed30f92838e4198",
    "paused": false,
    "png": "builtin-fx-ledfx-equalizer-144.png",
    "signal": "song"
@@ -1570,7 +1570,7 @@
    "frames": 1250,
    "frames_sha256": "b38bb2f0c7a822bb96511d125f3b398065e75a8abdd089cd1734e5feae39f1ea",
    "idle": 0.0,
-   "levels_sha256": "803ad6989bc12e6f23e4e9d6c94d8bb5f8aa31ca01ff00d04d3d4d2ded6268ff",
+   "levels_sha256": "a3ea23cb17805e5d13150aed83edee36e925219e71fe43c7aed30f92838e4198",
    "paused": false,
    "png": "builtin-fx-ledfx-equalizer-30.png",
    "signal": "song"
@@ -1584,7 +1584,7 @@
    "frames": 1250,
    "frames_sha256": "6fccaf9cebadf278245e0c6d8ac08abcc08c01cfc761900ec571a00e95e2f2a2",
    "idle": 0.0,
-   "levels_sha256": "803ad6989bc12e6f23e4e9d6c94d8bb5f8aa31ca01ff00d04d3d4d2ded6268ff",
+   "levels_sha256": "a3ea23cb17805e5d13150aed83edee36e925219e71fe43c7aed30f92838e4198",
    "paused": false,
    "png": "builtin-fx-ledfx-equalizer-61.png",
    "signal": "song"

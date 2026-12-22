@@ -85,6 +85,31 @@ def layer(
     }
 
 
+def six_zones(direction: str) -> tuple[Json, ...]:
+    """The six equal zones that Bands and Equalizer share (ledfx-bands.md)."""
+    bands = (
+        ((30, 84.52), (-50, -18), (BLUE, NAVY)),
+        ((84.52, 238.11), (-54.4, -22.4), (NAVY, UV)),
+        ((238.11, 670.82), (-58.8, -26.8), (UV, PINK)),
+        ((670.82, 1889.88), (-63.2, -31.2), (PINK, MAGENTA)),
+        ((1889.88, 5324.3), (-67.6, -35.6), (MAGENTA, PURPLE)),
+        ((5324.3, 15000), (-72, -40), (PURPLE, VIOLET)),
+    )
+    return tuple(
+        layer(
+            f'Band {i + 1}',
+            band,
+            'level',
+            levels,
+            (0, 150),
+            ('fill', direction),
+            palette,
+            region=(i / 6, (i + 1) / 6),
+        )
+        for i, (band, levels, palette) in enumerate(bands)
+    )
+
+
 # By item id in `folo/effects`
 SCENES: dict[str, RewrittenScene] = {
     'ledfx-energy': RewrittenScene(
@@ -254,5 +279,15 @@ SCENES: dict[str, RewrittenScene] = {
                 width=100,
             ),
         ),
+    ),
+    'ledfx-bands': RewrittenScene(
+        name='Bands',
+        description='Six zones from lows to highs, each a bar filling from its start.',
+        layers=six_zones('forward'),
+    ),
+    'ledfx-equalizer': RewrittenScene(
+        name='Equalizer',
+        description='Six zones from lows to highs, each a bar growing from its middle.',
+        layers=six_zones('center'),
     ),
 }

@@ -1,19 +1,15 @@
 {
   "id": "ledfx-equalizer",
   "schema_version": 2,
-  "description": "LedFx-inspired. Six meters growing from their own centers, with your palette running along the whole strip.",
+  "description": "LedFx-inspired. Six zones from lows to highs, each a bar growing from its middle.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-equalizer",
     "name": "Equalizer",
     "tags": [
-      "LedFx",
-      "Jazz",
-      "Classical",
-      "Spectrum"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
@@ -26,7 +22,7 @@
           },
           "params": {
             "freq_lo": 30.0,
-            "freq_hi": 84.5,
+            "freq_hi": 84.52,
             "trigger": "level",
             "beats": 1,
             "threshold": -50.0,
@@ -66,8 +62,8 @@
             "version": "1.0.0"
           },
           "params": {
-            "freq_lo": 84.5,
-            "freq_hi": 238.0,
+            "freq_lo": 84.52,
+            "freq_hi": 238.11,
             "trigger": "level",
             "beats": 1,
             "threshold": -54.4,
@@ -107,8 +103,8 @@
             "version": "1.0.0"
           },
           "params": {
-            "freq_lo": 238.0,
-            "freq_hi": 671.0,
+            "freq_lo": 238.11,
+            "freq_hi": 670.82,
             "trigger": "level",
             "beats": 1,
             "threshold": -58.8,
@@ -148,8 +144,8 @@
             "version": "1.0.0"
           },
           "params": {
-            "freq_lo": 671.0,
-            "freq_hi": 1890.0,
+            "freq_lo": 670.82,
+            "freq_hi": 1889.88,
             "trigger": "level",
             "beats": 1,
             "threshold": -63.2,
@@ -189,8 +185,8 @@
             "version": "1.0.0"
           },
           "params": {
-            "freq_lo": 1890.0,
-            "freq_hi": 5320.0,
+            "freq_lo": 1889.88,
+            "freq_hi": 5324.3,
             "trigger": "level",
             "beats": 1,
             "threshold": -67.6,
@@ -230,7 +226,7 @@
             "version": "1.0.0"
           },
           "params": {
-            "freq_lo": 5320.0,
+            "freq_lo": 5324.3,
             "freq_hi": 15000.0,
             "trigger": "level",
             "beats": 1,
