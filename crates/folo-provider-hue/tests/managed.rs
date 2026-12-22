@@ -383,3 +383,29 @@ async fn lights_that_another_app_streams_to_are_not_put_back() {
     out.release(STRIP.0).await.unwrap();
     assert_eq!(light_writes(&bridge), 0);
 }
+
+#[tokio::test]
+async fn a_rebuild_cancelled_while_a_light_is_put_back_still_ends_and_restores() {
+    let bridge = FakeBridge::start().await;
+    let before = both(&bridge);
+    let provider = connected(&bridge).await;
+    let out = provider.element_output().unwrap();
+    let (lamp, strip) = ((LAMP.0, LAMP.1.to_vec()), (STRIP.0, STRIP.1.to_vec()));
+    out.start(LAMP.0).await.unwrap();
+    out.start(STRIP.0).await.unwrap();
+    out.send(&frame(&[lamp.clone(), strip])).await.unwrap();
+    out.release(STRIP.0).await.unwrap();
+
+    // The sender's time limit or a shutdown drops the send during the light's request
+    let only = frame(std::slice::from_ref(&lamp));
+    tokio::select! {
+        biased;
+        () = async { while light_writes(&bridge) == 0 { tokio::task::yield_now().await; } } => {}
+        sent = out.send(&only) => panic!("not cancelled: {sent:?}"),
+    }
+    out.release(LAMP.0).await.unwrap();
+    settled().await;
+    let active = |c: &Value| c["status"] == "active";
+    assert!(!bridge.state().configurations.iter().any(active));
+    assert_eq!(both(&bridge), before);
+}

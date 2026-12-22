@@ -237,7 +237,10 @@ impl HueProvider {
             return true;
         }
         match self.try_stop_area(&connection.client, configuration).await {
-            Ok(()) => true,
+            Ok(()) => {
+                self.stream_stopped();
+                true
+            }
             Err(e) => {
                 log::warn!("stopping the entertainment area failed: {e}");
                 false
@@ -364,8 +367,10 @@ impl HueProvider {
             .map_err(|e| ProviderError::Failed(format!("the handshake stopped: {e}")))?;
         match session {
             Ok(session) => {
-                self.set_pending_stop(None);
+                // Until the lights are put back too: cancelled there, the next release still
+                // stops the area
                 self.restore_left(connection, area).await;
+                self.set_pending_stop(None);
                 Ok(ActiveStream::new(area, encoder, session))
             }
             Err(e) => {

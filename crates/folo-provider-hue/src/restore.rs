@@ -39,6 +39,12 @@ pub(crate) struct Restores {
 }
 
 impl Restores {
+    /// The bridge stopped the stream only now: its restore, and the time in which a start may
+    /// cancel it, count from here and not from when the stream was closed or lost.
+    fn stopped(&mut self) {
+        self.ended = Some(Instant::now());
+    }
+
     /// Forgets the lights when the last stream ended long enough ago.
     fn expire(&mut self) {
         if self.ended.is_some_and(|at| at.elapsed() >= SETTLED) {
@@ -158,6 +164,11 @@ impl HueProvider {
         self.restores().ended.get_or_insert_with(Instant::now);
     }
 
+    /// The bridge confirmed the stop of a stream of ours.
+    pub(crate) fn stream_stopped(&self) {
+        self.restores().stopped();
+    }
+
     /// The stream was stopped: puts the lights back when a restart kept the bridge from doing it.
     /// Cut short, it is done again by the next release.
     pub(crate) async fn restore_ended(&self, connection: &Connection) {
@@ -212,6 +223,25 @@ impl HueProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_stop_keeps_the_lights_remembered() {
+        let long_ago = Instant::now().checked_sub(SETTLED * 2);
+        let lost = || Restores {
+            interrupted: true,
+            ended: long_ago,
+            ..Restores::default()
+        };
+        assert!(long_ago.is_some());
+        let mut forgotten = lost();
+        forgotten.expire();
+        assert!(!forgotten.interrupted);
+
+        let mut stopped = lost();
+        stopped.stopped();
+        stopped.expire();
+        assert!(stopped.interrupted);
+    }
 
     #[test]
     fn a_light_goes_back_to_its_white_colour_gradient_or_off() {
