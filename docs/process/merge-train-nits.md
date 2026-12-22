@@ -15,7 +15,6 @@ The findings from the v1 merge train, with the file, severity and suggested fix 
 
 | PR | File | Severity | Suggested fix |
 |---|---|---|---|
-| #59 | scripts/conformance.py (`EXPECTED_ERRORS`, the API gate) | Medium | `EXPECTED_ERRORS` is keyed by phase, so any future errored stateful case passes. Key it by phase and operation (today `POST /auth/requests`), and verify the stated reason, because schemathesis deletes its NDJSON report on exit. |
 | #57 | crates/folo-node/src/apply_api.rs (`apply_request`, `reset_request`, `read_base`, `write_base`) | Medium | Move blocking base-file reads, synced writes and the shared show/base transaction to the blocking pool, keeping lock coverage and ordering. An apply or reset must not occupy a Tokio worker during filesystem I/O. |
 
 ## Low
@@ -46,3 +45,4 @@ The findings from the v1 merge train, with the file, severity and suggested fix 
 | v1 | tests/test_mpris.py (`test_no_session_bus`) | A fixture points `DBUS_SESSION_BUS_ADDRESS` at a missing socket before `NowPlaying` starts, so the runner's own bus is never used. Resolved in #64. |
 | #56 | crates/folo-library/src/pack.rs (`check_files`) | A files map that lists folo-pack.json is a structural error, with a test. |
 | #55 | crates/folo-node/tests/replay_e2e.rs; docs/runbooks/m6-screen.md step 9 | The replay runs on through projection to a line target's `target:` frames, in a process whose temporary folder is its own, and both that folder and the node home are scanned for the markers. |
+| #59 | scripts/conformance.py (`EXPECTED_ERRORS`, the API gate) | The phase-wide allowance is gone. The verified cause: the stateful phase records a step, then draws whether to run it, and Hypothesis can end the scenario at that draw, on any operation (seen on `POST /auth/requests`, `POST /zones` and `DELETE /providers/{id}`), so keying by operation would fail at random. The harness now expects only a stateful case that never reached the transport, noted by a `before_call` hook. Tests in `tests/test_conformance.py`. |

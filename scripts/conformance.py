@@ -18,7 +18,12 @@ port and no effect engine, and stops it afterwards; CI runs it so.
 
 schemathesis exits 0 with errored cases (a check that errored, or a case that
 got no response), so the harness reads its NDJSON report, prints each one and
-fails unless EXPECTED_ERRORS lists its phase with a reason.
+fails, but for one kind it can prove harmless: a stateful case that was never
+sent. The stateful phase records each step before drawing whether to run it,
+and Hypothesis can end the scenario at that draw (StopTest), leaving a case
+with no response. It can be any operation, so none is listed. Instead the
+hooks note every case that reaches the transport (their `before_call`), and
+only a stateful case that never did is expected.
 
 `messages` checks captured WebSocket messages against specs/asyncapi.yaml.
 DIR holds one message per file, named after its AsyncAPI message
@@ -71,49 +76,54 @@ PIXEL_BYTES = {1: 3, 2: 6, 3: 12}  # rgb8, rgb16, rgbf32: bytes per cell
 SCREEN_MAX = (480, 270)  # the widest and highest screen frame the capture agent sends
 NODE_START_S = 30.0  # how long a node of its own has to answer /health
 NODE_STOP_S = 10.0
-# Errored cases schemathesis reports that are expected, by phase, with the
-# reason. Anything else fails the run: an errored case checked nothing.
-EXPECTED_ERRORS = {
-    'stateful': (
-        'schemathesis generates the last step of a stateful scenario and does not '
-        'send it; the node answers the same requests normally'
-    ),
-}
+# Where the hooks note the id of each case that is about to be sent
+SENT_LOG_ENV = 'FOLO_CONFORMANCE_SENT'
+NEVER_SENT = 'never sent: schemathesis recorded the step and ended the scenario before running it'
 
 
 # ---------------------------------------------------------------- API
 
 
-def errored_cases(report: Path) -> list[tuple[str, str]]:
+def errored_cases(report: Path, attempted: set[str]) -> list[tuple[str, str, bool]]:
     """
     The cases schemathesis counts as errored in its NDJSON report: a check
-    that errored, or a case that got no response. Returns (phase, detail).
+    that errored, or a case that got no response. `attempted` holds the ids of
+    the cases that reached the transport. Returns (phase, detail, expected);
+    only a stateful case that was never attempted is expected.
     """
-    errored: list[tuple[str, str]] = []
+    recorded: list[tuple[str, dict[str, Json]]] = []
     for line in report.read_text(encoding='utf-8').splitlines():
         event: dict[str, Json] = json.loads(line).get('ScenarioFinished') or {}
         recorder: dict[str, Json] = event.get('recorder') or {}
-        if 'cases' not in recorder:
-            continue
+        if 'cases' in recorder:
+            recorded.append((event['phase'], recorder))
+    # With no answered case among them, the ids prove nothing about the others
+    trusted = any(
+        case_id in attempted
+        for _, recorder in recorded
+        for case_id in recorder.get('interactions', {})
+    )
+    errored: list[tuple[str, str, bool]] = []
+    for phase, recorder in recorded:
         for case_id, case in recorder['cases'].items():
             checks: list[Json] = recorder.get('checks', {}).get(case_id, [])
-            sent = case_id in recorder.get('interactions', {})
+            answered = case_id in recorder.get('interactions', {})
             failed: list[Json] = [check for check in checks if check['status'] == 'error']
-            if sent and not failed:
+            if answered and not failed:
                 continue
             value: Json = case['value']
-            why = 'no response' if not sent else f'check {failed[0]["name"]} errored'
-            errored.append((event['phase'], f'{value["method"]} {value["path"]}: {why}'))
+            why = f'check {failed[0]["name"]} errored' if failed else 'no response'
+            expected = trusted and phase == 'stateful' and not failed and case_id not in attempted
+            errored.append((phase, f'{value["method"]} {value["path"]}: {why}', expected))
     return errored
 
 
-def unexpected_errors(errored: list[tuple[str, str]]) -> list[str]:
-    """Prints every errored case; returns those not listed in EXPECTED_ERRORS."""
+def unexpected_errors(errored: list[tuple[str, str, bool]]) -> list[str]:
+    """Prints every errored case; returns those that aren't expected."""
     unexpected: list[str] = []
-    for phase, detail in errored:
-        reason = EXPECTED_ERRORS.get(phase)
-        print(f'errored ({phase}): {detail}' + (f' [expected: {reason}]' if reason else ''))
-        if reason is None:
+    for phase, detail, expected in errored:
+        print(f'errored ({phase}): {detail}' + (f' [expected, {NEVER_SENT}]' if expected else ''))
+        if not expected:
             unexpected.append(f'{phase}: {detail}')
     return unexpected
 
@@ -124,6 +134,7 @@ def run_api(url: str, key: str | None, extra: list[str]) -> int:
         raise SystemExit('schemathesis is needed: uv sync')
     with tempfile.TemporaryDirectory(prefix='folo-conformance-report-') as folder:
         report = Path(folder) / 'events.ndjson'
+        sent_log = Path(folder) / 'sent.txt'
         cmd = [
             st,
             '--config-file',
@@ -148,15 +159,17 @@ def run_api(url: str, key: str | None, extra: list[str]) -> int:
             'PYTHONUTF8': '1',
             'PYTHONIOENCODING': 'utf-8',
             'SCHEMATHESIS_HOOKS': str(SCHEMATHESIS_HOOKS),
+            SENT_LOG_ENV: str(sent_log),
         }
         status = subprocess.run(cmd + extra, check=False, env=env).returncode
         # schemathesis exits 0 with errored cases, which would pass silently
         if not report.exists():
             print('schemathesis wrote no NDJSON report (--report* arguments?)', file=sys.stderr)
             return status or 1
-        unexpected = unexpected_errors(errored_cases(report))
+        attempted = set(sent_log.read_text().split()) if sent_log.exists() else set[str]()
+        unexpected = unexpected_errors(errored_cases(report, attempted))
     if unexpected:
-        print(f'{len(unexpected)} errored case(s) not listed in EXPECTED_ERRORS', file=sys.stderr)
+        print(f'{len(unexpected)} unexpected errored case(s)', file=sys.stderr)
         return status or 1
     return status
 

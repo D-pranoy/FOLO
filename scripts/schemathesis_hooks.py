@@ -8,10 +8,15 @@ as generated: `/zones/./deactivate` goes out as `/zones/deactivate`, a path
 that names another resource. Such a case tests the client, not the API, and is
 left out. Whether ids may be `.` or `..` at all is a question for the contract
 (docs/process/merge-train-nits.md).
+
+They also note each case that is about to be sent in the file the harness
+names, so that it can tell a case that got no response from one that was never
+sent.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -29,3 +34,13 @@ def reaches_the_node(path_parameters: Mapping[str, object] | None) -> bool:
 def filter_case(context: schemathesis.HookContext, case: schemathesis.Case[Any]) -> bool:
     del context
     return reaches_the_node(case.path_parameters)
+
+
+@schemathesis.hook  # type: ignore[reportUnknownMemberType]
+def before_call(
+    context: schemathesis.HookContext, case: schemathesis.Case[Any], kwargs: dict[str, Any]
+) -> None:
+    del context, kwargs
+    if path := os.environ.get('FOLO_CONFORMANCE_SENT'):
+        with open(path, 'a', encoding='ascii') as sent:
+            sent.write(f'{case.id}\n')
