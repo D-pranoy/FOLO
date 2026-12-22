@@ -40,24 +40,31 @@ pub fn backup(node: &Node) -> Result<(String, Vec<u8>), LibraryError> {
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    // No apply writes a base while the bases are read, and the LED counts stay in step
-    // with the zones
+    // No apply writes a base while the bases are read
     let _writes = apply_api::show_writes();
-    let _counts = output::led_counts_writes();
-    let documents: Entries = BACKUP_DOCS
-        .iter()
-        .map(|doc| {
-            (
-                doc.file().to_owned(),
-                folo_store::encode(&node.store.get(*doc)),
-            )
-        })
-        .collect();
+    let (documents, led_counts) = {
+        // The LED counts in step with the zones. Held no longer: the output waits for it
+        // to follow a describe.
+        let _counts = output::led_counts_writes();
+        let documents: Entries = BACKUP_DOCS
+            .iter()
+            .map(|doc| {
+                (
+                    doc.file().to_owned(),
+                    folo_store::encode(&node.store.get(*doc)),
+                )
+            })
+            .collect();
+        (
+            documents,
+            read_led_counts(&node.store.dir().join(LED_COUNTS))?,
+        )
+    };
     let contents = Contents {
         documents,
         packs: node.library.backup_packs()?,
         bases: read_bases(&node.store.dir().join(APPLIED))?,
-        led_counts: read_led_counts(&node.store.dir().join(LED_COUNTS))?,
+        led_counts,
     };
     let bytes = backup::write(contents, env!("CARGO_PKG_VERSION"), created)?;
     Ok((file_name(created), bytes))
@@ -237,8 +244,10 @@ fn sync_tree(dir: &Path) {
 /// It can run again after an interruption: what has moved is no longer there.
 fn move_into_place(data: &Path) -> io::Result<()> {
     let staging = data.join(RESTORE_DIR);
-    // The counts first: they are about the zones that come with them
-    for name in std::iter::once(LED_COUNTS).chain(DOCUMENTS) {
+    // The counts right after the zones they are about: a zones move that fails leaves both
+    // staged, so a describe before the next start can't part them
+    let [zones, others @ ..] = DOCUMENTS;
+    for name in [zones, LED_COUNTS].into_iter().chain(others) {
         let from = staging.join(name);
         if from.is_file() {
             fs::rename(&from, data.join(name))?;
@@ -286,6 +295,35 @@ pub fn recover(data: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_zones_move_leaves_the_counts_staged_with_them() {
+        let data = std::env::temp_dir().join(format!("folo-moves-{}", folo_store::new_id()));
+        let staging = data.join(RESTORE_DIR);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("zones.json"), "restored zones").unwrap();
+        fs::write(staging.join(LED_COUNTS), "restored counts").unwrap();
+        fs::write(data.join(MARKER), "").unwrap();
+        fs::write(data.join(LED_COUNTS), "old counts").unwrap();
+        // A folder that isn't empty, where the file goes: the move fails, on every platform
+        fs::create_dir_all(data.join("zones.json/in-the-way")).unwrap();
+
+        assert!(move_into_place(&data).is_err());
+        assert!(staging.join("zones.json").is_file() && staging.join(LED_COUNTS).is_file());
+        assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"old counts");
+
+        // The next start, with the way free: whatever was saved meanwhile is replaced
+        fs::remove_dir_all(data.join("zones.json")).unwrap();
+        fs::write(data.join(LED_COUNTS), "newer counts").unwrap();
+        recover(&data).unwrap();
+        assert_eq!(
+            fs::read(data.join("zones.json")).unwrap(),
+            b"restored zones"
+        );
+        assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"restored counts");
+        assert!(!data.join(MARKER).exists() && !staging.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn names_use_the_utc_date_and_time() {
