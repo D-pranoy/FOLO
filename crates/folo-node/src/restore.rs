@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::apply_api;
 use crate::node::Node;
+use crate::output;
 
 /// Where a restore is written before anything is replaced.
 pub const RESTORE_DIR: &str = "restore";
@@ -124,6 +125,7 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     let data = node.store.dir().to_path_buf();
     // Held until the moves are done, so no apply writes a base meanwhile
     let _writes = apply_api::show_writes();
+    let _counts = output::led_counts_writes();
     let staging = data.join(RESTORE_DIR);
     let result = stage(&staging, &restored).and_then(|()| {
         node.store.restore(documents, |files| {
@@ -217,6 +219,11 @@ fn sync_tree(dir: &Path) {
 /// It can run again after an interruption: what has moved is no longer there.
 fn move_into_place(data: &Path) -> io::Result<()> {
     let staging = data.join(RESTORE_DIR);
+    // The counts last seen are about the replaced zones: the next describe follows afresh
+    match fs::remove_file(data.join(output::LED_COUNTS)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
     for name in DOCUMENTS {
         let from = staging.join(name);
         if from.is_file() {

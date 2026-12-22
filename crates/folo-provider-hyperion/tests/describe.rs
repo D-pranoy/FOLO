@@ -11,9 +11,9 @@ use folo_protocol::generated::{
     Address, CapabilityDescriptorAddressing, CapabilityDescriptorColorModel,
     CapabilityDescriptorDelivery, Geometry, ManualRange, Plane, Span, TargetKind, Vec3,
 };
-use folo_provider::{Provider, ProviderState, spawn_sender};
+use folo_provider::{DescribedTarget, Provider, ProviderState, spawn_sender};
 use folo_provider_hyperion::layout::{
-    LayoutChange, default_tv_plane, follow_led_counts, layout_changes, place_on_plane,
+    LayoutChange, Seen, default_tv_plane, follow_led_counts, layout_changes, place_on_plane,
     scale_address, scale_ranges, scale_span,
 };
 use folo_provider_hyperion::serverinfo::LedRect;
@@ -25,7 +25,7 @@ fn near(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-9, "{a} is not {b}");
 }
 
-fn positions(target: &folo_provider::DescribedTarget) -> Vec<Vec3> {
+fn positions(target: &DescribedTarget) -> Vec<Vec3> {
     let Geometry::LineGeometry(line) = &target.layouts[0].geometry else {
         panic!("a line layout");
     };
@@ -294,7 +294,7 @@ async fn zones_follow_the_instance_their_targets_drive() {
         })
     };
     let mapping = |target: &str, start: u64, count: u64| {
-        serde_json::json!({"target": target, "ranges": [{
+        serde_json::json!({"target": target, "method": "manual", "ranges": [{
             "cells": {"start": start, "count": count},
             "elements": {"start": start, "count": count},
         }]})
@@ -310,17 +310,23 @@ async fn zones_follow_the_instance_their_targets_drive() {
         ],
         vec![mapping("strip", 10, 10), mapping("2", 10, 10)],
     );
-    let after = follow_led_counts(&before, "hyperion", &described).unwrap();
+    let follow = |zones: &serde_json::Value| {
+        follow_led_counts(zones, "hyperion", &described, &Seen::new()).0
+    };
+    let after = follow(&before).unwrap();
     let zone = &after["zones"][0];
     assert_eq!(zone["targets"][0]["geometry"]["count"], 10);
     assert_eq!(zone["targets"][0]["provider"]["address"]["count"], 10);
     assert_eq!(zone["targets"][1], before["zones"][0]["targets"][1]);
     assert_eq!(zone["targets"][2], before["zones"][0]["targets"][2]);
-    assert_eq!(zone["mappings"][0]["ranges"][0]["elements"]["start"], 5);
-    assert_eq!(zone["mappings"][0]["ranges"][0]["elements"]["count"], 5);
-    assert_eq!(zone["mappings"][0]["ranges"][0]["cells"]["count"], 10);
+    // The ranges stay as written; the mapping records what they were written for
+    assert_eq!(
+        zone["mappings"][0]["ranges"],
+        before["zones"][0]["mappings"][0]["ranges"]
+    );
+    assert_eq!(zone["mappings"][0]["elements_count"], 20);
     assert_eq!(zone["mappings"][1], before["zones"][0]["mappings"][1]);
-    assert_eq!(follow_led_counts(&after, "hyperion", &described), None);
+    assert_eq!(follow(&after), None);
 
     // An instance split by hand is left as it is
     let split = zones(
@@ -330,5 +336,113 @@ async fn zones_follow_the_instance_their_targets_drive() {
         ],
         Vec::new(),
     );
-    assert_eq!(follow_led_counts(&split, "hyperion", &described), None);
+    assert_eq!(follow(&split), None);
+}
+
+fn strip_of(elements: u32) -> Vec<DescribedTarget> {
+    vec![DescribedTarget {
+        id: "0".to_owned(),
+        name: "Strip".to_owned(),
+        kind: TargetKind::Line,
+        address: Address {
+            channels: Vec::new(),
+            count: NonZeroU64::new(u64::from(elements)).unwrap(),
+            start: 0,
+        },
+        elements,
+        capabilities: serde_json::from_value(serde_json::json!({})).unwrap(),
+        layouts: Vec::new(),
+    }]
+}
+
+/// A migrated strip of 150 LEDs with a split made by hand, and `extra` targets.
+fn hand_set(extra: &[serde_json::Value]) -> serde_json::Value {
+    let mut targets = vec![serde_json::json!({
+        "id": "strip", "kind": "line",
+        "provider": {"instance": "hyperion", "address": {"start": 0, "count": 150}},
+        "geometry": {"kind": "line", "count": 150},
+    })];
+    targets.extend_from_slice(extra);
+    serde_json::json!({"zones": [{
+        "id": "z",
+        "targets": targets,
+        "surfaces": [{"id": "main", "kind": "strip", "resolution": {"width": 150, "height": 1}}],
+        "mappings": [{"surface": "main", "target": "strip", "method": "manual", "ranges": [
+            {"cells": {"start": 0, "count": 47}, "elements": {"start": 0, "count": 47}},
+            {"cells": {"start": 47, "count": 103}, "elements": {"start": 47, "count": 103}},
+        ]}],
+    }]})
+}
+
+#[test]
+fn a_passing_drop_of_the_count_loses_nothing() {
+    let before = hand_set(&[]);
+    let (first, seen) = follow_led_counts(&before, "hyperion", &strip_of(150), &Seen::new());
+    assert_eq!(first, None);
+    let (dropped, seen) = follow_led_counts(&before, "hyperion", &strip_of(7), &seen);
+    let dropped = dropped.unwrap();
+    let zone = &dropped["zones"][0];
+    assert_eq!(zone["surfaces"][0]["resolution"]["width"], 7);
+    assert_eq!(zone["surfaces"][0]["cells_width"], 150);
+    assert_eq!(zone["mappings"][0]["elements_count"], 150);
+    let (longer, seen) = follow_led_counts(&dropped, "hyperion", &strip_of(300), &seen);
+    let longer = longer.unwrap();
+    assert_eq!(
+        longer["zones"][0]["surfaces"][0]["resolution"]["width"],
+        300
+    );
+    assert_eq!(longer["zones"][0]["surfaces"][0]["cells_width"], 150);
+    let (back, _) = follow_led_counts(&longer, "hyperion", &strip_of(150), &seen);
+    assert_eq!(back.unwrap(), before);
+}
+
+#[test]
+fn zones_saved_ahead_of_the_count_are_still_followed() {
+    let (_, old) = follow_led_counts(&hand_set(&[]), "hyperion", &strip_of(150), &Seen::new());
+    let longer = follow_led_counts(&hand_set(&[]), "hyperion", &strip_of(300), &old)
+        .0
+        .unwrap();
+    // A crash kept the new zones and the old count
+    let (unchanged, seen) = follow_led_counts(&longer, "hyperion", &strip_of(300), &old);
+    assert_eq!(unchanged, None);
+    assert!(seen["hyperion/0"].partial.is_empty());
+    let back = follow_led_counts(&longer, "hyperion", &strip_of(150), &seen).0;
+    assert_eq!(back.unwrap(), hand_set(&[]));
+}
+
+#[test]
+fn a_target_shorter_than_the_strip_on_purpose_is_left_alone() {
+    let partial = serde_json::json!({
+        "id": "0", "kind": "line",
+        "provider": {"instance": "hyperion", "address": {"start": 0, "count": 100}},
+        "geometry": {"kind": "line", "count": 100},
+    });
+    let (_, seen) = follow_led_counts(&hand_set(&[]), "hyperion", &strip_of(150), &Seen::new());
+    let mut zones = hand_set(std::slice::from_ref(&partial));
+    // Added while the strip has 150 LEDs; a later drop to its own 100 doesn't make it whole
+    let (unchanged, mut seen) = follow_led_counts(&zones, "hyperion", &strip_of(150), &seen);
+    assert_eq!(unchanged, None);
+    for count in [100, 100, 300] {
+        let (changed, next) = follow_led_counts(&zones, "hyperion", &strip_of(count), &seen);
+        seen = next;
+        if let Some(changed) = changed {
+            zones = changed;
+        }
+        assert_eq!(zones["zones"][0]["targets"][1], partial, "at {count} LEDs");
+    }
+    assert_eq!(zones["zones"][0]["targets"][0]["geometry"]["count"], 300);
+}
+
+#[test]
+fn a_surface_also_read_by_something_else_keeps_its_width() {
+    let mut zones = hand_set(&[]);
+    zones["zones"][0]["mappings"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"surface": "main", "target": "lamp", "method": "manual"}));
+    let after = follow_led_counts(&zones, "hyperion", &strip_of(300), &Seen::new())
+        .0
+        .unwrap();
+    assert_eq!(after["zones"][0]["surfaces"], zones["zones"][0]["surfaces"]);
+    assert_eq!(after["zones"][0]["mappings"][0]["elements_count"], 150);
 }

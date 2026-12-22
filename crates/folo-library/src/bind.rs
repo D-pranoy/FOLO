@@ -11,7 +11,8 @@ pub struct Surface {
     pub id: String,
     pub canvas: bool,
     pub role: String,
-    /// Cells across, which scaling takes (D14).
+    /// Cells across that `cells` regions are written for, which scaling takes (D14): the
+    /// surface's `cells_width` (ADR-0039), else its width.
     pub width: u64,
     /// All the cells, which capability and the nearest size compare.
     pub cells: u64,
@@ -33,7 +34,7 @@ impl Surface {
                     id: surface["id"].as_str().unwrap_or_default().to_owned(),
                     canvas: surface["kind"] == "canvas",
                     role: surface["role"].as_str().unwrap_or_default().to_owned(),
-                    width,
+                    width: surface["cells_width"].as_u64().unwrap_or(width),
                     cells: width * height,
                 }
             })

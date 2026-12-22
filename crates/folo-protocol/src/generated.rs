@@ -8983,6 +8983,9 @@ pub struct Mapping {
     pub blend: MappingBlend,
     #[serde(default = "defaults::mapping_edge")]
     pub edge: MappingEdge,
+    ///The target's element count that the `elements` of `ranges` are written for. Absent: its count. The node sets it when it follows a changed LED count.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub elements_count: ::std::option::Option<::std::num::NonZeroU64>,
     #[serde(default = "defaults::mapping_id")]
     pub id: Id,
     #[serde(default = "defaults::mapping_kernel")]
@@ -9003,6 +9006,7 @@ impl ::std::default::Default for Mapping {
         Self {
             blend: defaults::mapping_blend(),
             edge: defaults::mapping_edge(),
+            elements_count: Default::default(),
             id: defaults::mapping_id(),
             kernel: defaults::mapping_kernel(),
             method: defaults::mapping_method(),
@@ -17957,6 +17961,9 @@ pub struct Surface {
     pub background: Color,
     #[serde(default)]
     pub blend_sources: bool,
+    ///The strip length that the `cells` of this surface's layers and manual mappings are written for. Absent: its width. The node sets it when it follows a changed LED count.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cells_width: ::std::option::Option<::std::num::NonZeroU64>,
     #[serde(default = "defaults::surface_id")]
     pub id: Id,
     #[serde(default = "defaults::surface_kind")]
@@ -17978,6 +17985,7 @@ impl ::std::default::Default for Surface {
         Self {
             background: defaults::surface_background(),
             blend_sources: Default::default(),
+            cells_width: Default::default(),
             id: defaults::surface_id(),
             kind: defaults::surface_kind(),
             master: defaults::surface_master(),

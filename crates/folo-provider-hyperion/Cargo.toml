@@ -19,6 +19,7 @@ workspace = true
 [dependencies]
 folo-protocol = { path = "../folo-protocol" }
 folo-provider = { path = "../folo-provider" }
+serde = { version = "1", features = ["derive"] }
 log = "0.4"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

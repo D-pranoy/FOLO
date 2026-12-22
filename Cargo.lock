@@ -795,6 +795,7 @@ dependencies = [
  "folo-provider",
  "folo-provider-hyperion",
  "log",
+ "serde",
  "serde_json",
  "tokio",
 ]

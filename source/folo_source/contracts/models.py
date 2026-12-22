@@ -2550,6 +2550,14 @@ class Mapping(BaseModel):
     ranges: Annotated[
         list[ManualRange], Field(max_length=64, validate_default=True)
     ] = []
+    elements_count: Annotated[
+        int | None,
+        Field(
+            description="The target's element count that the `elements` of `ranges` are written for. Absent: its count. The node sets it when it follows a changed LED count.",
+            ge=1,
+            le=2000,
+        ),
+    ] = None
 
 
 class NodeSettings(BaseModel):
@@ -3378,6 +3386,14 @@ class Surface(BaseModel):
         'width': 150,
         'height': 1,
     }
+    cells_width: Annotated[
+        int | None,
+        Field(
+            description="The strip length that the `cells` of this surface's layers and manual mappings are written for. Absent: its width. The node sets it when it follows a changed LED count.",
+            ge=1,
+            le=2000,
+        ),
+    ] = None
     placement: Annotated[NoPlacement | PathPlacement | PlanePlacement, Field(validate_default=True)] = {
         'kind': 'none'
     }
