@@ -13,8 +13,8 @@ use folo_protocol::generated::{
 };
 use folo_provider::{Provider, ProviderState, spawn_sender};
 use folo_provider_hyperion::layout::{
-    LayoutChange, default_tv_plane, layout_changes, place_on_plane, scale_address, scale_ranges,
-    scale_span,
+    LayoutChange, default_tv_plane, follow_led_counts, layout_changes, place_on_plane,
+    scale_address, scale_ranges, scale_span,
 };
 use folo_provider_hyperion::serverinfo::LedRect;
 use folo_provider_hyperion::testing::{FakeHyperion, edge_leds};
@@ -277,4 +277,58 @@ fn addresses_and_manual_ranges_are_stretched_with_the_count() {
         (10, 20)
     );
     assert_eq!(ranges[0].elements.count.get(), 100);
+}
+
+#[tokio::test]
+async fn zones_follow_the_instance_their_targets_drive() {
+    let fake = FakeHyperion::start().await;
+    fake.set_instance(1, "Desk", true, edge_leds(4));
+    let provider = provider(&fake);
+    provider.connect().await.unwrap();
+    let described = provider.describe().await.unwrap();
+    let target = |id: &str, instance: &str, start: u64, count: u64| {
+        serde_json::json!({
+            "id": id, "kind": "line",
+            "provider": {"instance": instance, "address": {"start": start, "count": count}},
+            "geometry": {"kind": "line", "count": count},
+        })
+    };
+    let mapping = |target: &str, start: u64, count: u64| {
+        serde_json::json!({"target": target, "ranges": [{
+            "cells": {"start": start, "count": count},
+            "elements": {"start": start, "count": count},
+        }]})
+    };
+    let zones = |targets: Vec<serde_json::Value>, mappings: Vec<serde_json::Value>| serde_json::json!({"zones": [{"targets": targets, "mappings": mappings}]});
+
+    // `strip` drives instance 0 (10 LEDs) and `1` instance 1; another provider's is left alone
+    let before = zones(
+        vec![
+            target("strip", "hyperion", 0, 20),
+            target("1", "hyperion", 0, 4),
+            target("2", "wled", 0, 20),
+        ],
+        vec![mapping("strip", 10, 10), mapping("2", 10, 10)],
+    );
+    let after = follow_led_counts(&before, "hyperion", &described).unwrap();
+    let zone = &after["zones"][0];
+    assert_eq!(zone["targets"][0]["geometry"]["count"], 10);
+    assert_eq!(zone["targets"][0]["provider"]["address"]["count"], 10);
+    assert_eq!(zone["targets"][1], before["zones"][0]["targets"][1]);
+    assert_eq!(zone["targets"][2], before["zones"][0]["targets"][2]);
+    assert_eq!(zone["mappings"][0]["ranges"][0]["elements"]["start"], 5);
+    assert_eq!(zone["mappings"][0]["ranges"][0]["elements"]["count"], 5);
+    assert_eq!(zone["mappings"][0]["ranges"][0]["cells"]["count"], 10);
+    assert_eq!(zone["mappings"][1], before["zones"][0]["mappings"][1]);
+    assert_eq!(follow_led_counts(&after, "hyperion", &described), None);
+
+    // An instance split by hand is left as it is
+    let split = zones(
+        vec![
+            target("strip", "hyperion", 0, 5),
+            target("tail", "hyperion", 5, 5),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(follow_led_counts(&split, "hyperion", &described), None);
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use folo_node::cli::{LocationArgs, RunArgs};
-use folo_provider_hyperion::testing::FakeHyperion;
+use folo_provider_hyperion::testing::{FakeHyperion, edge_leds};
 use folo_supervisor::EngineCommand;
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
@@ -25,6 +25,8 @@ const PLAN: &str = "hyperion-parity-plan.json";
 const GO: &str = "hyperion-parity-go";
 /// Longer than a sender tick (25 ms at 40 Hz) and a node step, so every frame is sent.
 const INTERVAL_MS: u64 = 150;
+/// The parity run counts frames, so no other node of this binary runs beside it.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -217,6 +219,8 @@ fn free_port() -> u16 {
 /// returns the `color` lines the fake Hyperion received, without their newline.
 async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
     let hyperion = FakeHyperion::start().await;
+    // As many LEDs as the configuration has, or the node would follow the fake's count
+    hyperion.set_leds(0, edge_leds(levels_of(&lines[0]).len() / 3));
     let home = Home::migrated(config, &hyperion, origin);
     let rows: Vec<Vec<u8>> = lines.iter().map(|l| levels_of(l)).collect();
     std::fs::write(
@@ -303,7 +307,69 @@ fn without_repeats(lines: Vec<String>) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_changed_led_count_rescales_the_stored_zones() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let hyperion = FakeHyperion::start().await;
+    let home = Home::migrated("builtin", &hyperion, "FOLO");
+    let zones = |home: &Home| read_json(&home.0.join("zones.json"))["zones"][0].clone();
+    let count = |home: &Home| {
+        zones(home)["targets"][0]["geometry"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let configured = usize::try_from(count(&home)).unwrap();
+    let surface = zones(&home)["surfaces"][0]["resolution"].clone();
+    hyperion.set_leds(0, edge_leds(configured));
+    let args = RunArgs {
+        port: Some(free_port().to_string()),
+        ..RunArgs::default()
+    };
+    let location = LocationArgs {
+        home: Some(home.0.clone()),
+        service: false,
+    };
+    // No engine: watching the layout needs none
+    let command = EngineCommand {
+        program: home.0.join("no-engine"),
+        args: Vec::new(),
+    };
+    let (stop, stopped) = oneshot::channel::<()>();
+    let node = tokio::spawn(async move {
+        folo_node::node::run_with(&location, &args, Some(command), async {
+            let _ = stopped.await;
+        })
+        .await
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while hyperion.commands("serverinfo").len() < 2 {
+        assert!(Instant::now() < deadline, "the node never described");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    hyperion.set_leds(0, edge_leds(configured * 2));
+    while count(&home) != (configured * 2) as u64 {
+        assert!(Instant::now() < deadline, "the zones never followed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let zone = zones(&home);
+    let doubled = json!({"start": 0, "count": configured * 2});
+    assert_eq!(
+        zone["targets"][0]["provider"]["address"]["count"],
+        configured * 2
+    );
+    assert_eq!(zone["mappings"][0]["ranges"][0]["elements"], doubled);
+    assert_eq!(
+        zone["mappings"][0]["ranges"][0]["cells"]["count"],
+        configured
+    );
+    assert_eq!(zone["surfaces"][0]["resolution"], surface);
+    let _ = stop.send(());
+    assert_eq!(node.await.unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_migrated_configuration_sends_the_legacy_bytes_to_hyperion() {
+    let _serial = ONE_AT_A_TIME.lock().await;
     let golden = read_json(&root().join("tests/golden/hyperion/parity.json"));
     let origin = golden["origin"].as_str().unwrap();
     for case in golden["cases"].as_array().unwrap() {
