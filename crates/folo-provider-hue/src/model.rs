@@ -28,6 +28,13 @@ pub const MAX_RATE_HZ: f64 = 50.0;
 /// entertainment configurations).
 pub const MANAGED_AREA_NAME: &str = "FOLO";
 
+/// Whether an area given this name would be taken for the one FOLO manages, whose lights it
+/// replaces. A person's area never gets it.
+#[must_use]
+pub fn is_managed_name(name: &str) -> bool {
+    name.trim() == MANAGED_AREA_NAME
+}
+
 /// A position as Hue has it: x right, y front, z up, each in [-1, 1].
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Position {

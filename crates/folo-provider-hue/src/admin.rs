@@ -22,7 +22,9 @@ use folo_provider::{AdminError, AdminMethod};
 use serde_json::{Value, json};
 
 use crate::encoder::MAX_CHANNELS;
-use crate::model::{EntertainmentConfiguration, Inventory, Light};
+use crate::model::{
+    EntertainmentConfiguration, Inventory, Light, MANAGED_AREA_NAME, is_managed_name,
+};
 use crate::provider::{Connection, HueProvider};
 use crate::rest::RestError;
 
@@ -58,6 +60,17 @@ fn checked_name(body: &Value) -> Result<Option<String>, AdminError> {
         return Err(invalid(format!("name must be 1–{NAME_LIMIT} characters")));
     }
     Ok(Some(name.to_owned()))
+}
+
+/// An area's name: any but the one FOLO's managed area goes by.
+fn checked_area_name(body: &Value) -> Result<Option<String>, AdminError> {
+    let name = checked_name(body)?;
+    if name.as_deref().is_some_and(is_managed_name) {
+        return Err(invalid(format!(
+            "{MANAGED_AREA_NAME} is the name of the area FOLO manages: choose another"
+        )));
+    }
+    Ok(name)
 }
 
 fn checked_type(body: &Value) -> Result<Option<String>, AdminError> {
@@ -337,7 +350,7 @@ impl HueProvider {
         method: AdminMethod,
         body: &Value,
     ) -> AdminResult {
-        let name = checked_name(body)?.ok_or_else(|| invalid("name is required"))?;
+        let name = checked_area_name(body)?.ok_or_else(|| invalid("name is required"))?;
         let kind = checked_type(body)?.unwrap_or_else(|| "other".to_owned());
         let inventory = self.inventory(&connection.client).await?;
         let locations =
@@ -411,7 +424,7 @@ impl HueProvider {
         let (area, inventory) = self.editable_area(connection, body).await?;
         let mut request = json!({});
         let mut changes = Vec::new();
-        if let Some(name) = checked_name(body)? {
+        if let Some(name) = checked_area_name(body)? {
             changes.push(format!("renames it to {name:?}"));
             request["metadata"] = json!({"name": name});
         }

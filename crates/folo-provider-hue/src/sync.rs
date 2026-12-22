@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::encoder::MAX_CHANNELS;
-use crate::model::{EntertainmentConfiguration, HueTarget, Inventory, MANAGED_AREA_NAME, Position};
+use crate::model::{
+    EntertainmentConfiguration, HueTarget, Inventory, MANAGED_AREA_NAME, Position, is_managed_name,
+};
 use crate::provider::{Connection, HueProvider};
 use crate::rest::RestError;
 
@@ -651,6 +653,12 @@ impl HueProvider {
         area: Option<&EntertainmentConfiguration>,
         lights: &[HueTarget],
     ) -> Result<(), AdminError> {
+        // Managed streaming would take an area of this name for its own and replace its lights
+        if is_managed_name(&merged.name) {
+            return Err(invalid(format!(
+                "{MANAGED_AREA_NAME} is the name of the area FOLO manages: rename the zone"
+            )));
+        }
         if merged.lights.is_empty() {
             return Err(invalid("the zone has no Hue light of this bridge"));
         }

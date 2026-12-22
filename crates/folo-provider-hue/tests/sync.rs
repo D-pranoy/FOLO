@@ -315,6 +315,32 @@ async fn sync_refuses_the_managed_area_an_off_zone_and_lights_that_do_not_fit() 
 }
 
 #[tokio::test]
+async fn a_zone_named_folo_is_not_written_to_the_bridge() {
+    let bridge = FakeBridge::start().await;
+    let provider = connected(&bridge).await;
+    let first = imported(&provider).await;
+    let (mut zone, base) = (first["zone"].clone(), first["base"].clone());
+    let before = bridge.area(AREA);
+    for name in ["FOLO", " FOLO "] {
+        zone["name"] = json!(name);
+        for request in [
+            json!({"mode": "export", "zone": zone}),
+            json!({"mode": "export", "zone": zone, "configuration_id": AREA}),
+            json!({"mode": "two_way", "zone": zone, "configuration_id": AREA, "base": base}),
+        ] {
+            for dry_run in [true, false] {
+                let mut request = request.clone();
+                request["dry_run"] = json!(dry_run);
+                let error = sync(&provider, request).await.unwrap_err();
+                assert!(error.to_string().contains("manages"), "{error}");
+            }
+        }
+    }
+    assert_eq!(writes(&bridge), 0);
+    assert_eq!(bridge.area(AREA), before);
+}
+
+#[tokio::test]
 async fn changes_to_areas_are_heard_on_the_event_stream() {
     let bridge = FakeBridge::start().await;
     let instance = support::instance(&bridge, "hue1");
