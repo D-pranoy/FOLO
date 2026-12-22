@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "FOLO contributors" }]
 requires-python = ">=3.13"
-# The only one: Home Assistant pins its own versions of shared packages (ADR-0041 D2)
+# The only one: Home Assistant pins its own versions of shared packages (ADR-0042 D2)
 dependencies = ["aiohttp>=3.12"]
 classifiers = [
   "Framework :: AsyncIO",

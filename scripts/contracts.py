@@ -360,7 +360,7 @@ def _write_formatted(source: str, out: Path) -> None:
 
 
 def generate_client_models(bundle_path: Path, out: Path) -> None:
-    """TypedDicts for the Python client library (ADR-0041)."""
+    """TypedDicts for the Python client library (ADR-0042)."""
     _write_formatted(client_library.models_source(_client_contract(bundle_path)), out)
 
 

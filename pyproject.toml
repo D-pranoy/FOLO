@@ -55,7 +55,7 @@ dev = [
 ]
 packaging = ["pyinstaller>=6.22"]
 
-# The Python client library is a package of its own beside the engine (ADR-0041)
+# The Python client library is a package of its own beside the engine (ADR-0042)
 [tool.uv.workspace]
 members = ["clients/python"]
 

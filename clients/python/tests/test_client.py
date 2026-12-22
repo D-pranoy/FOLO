@@ -71,7 +71,7 @@ def test_reads_with_the_key() -> None:
     zones = run(controller, lambda client: client.get_zones())
     assert (controller.method, controller.path) == ('GET', '/api/v1/zones')
     assert controller.headers['Authorization'] == f'Bearer {KEY}'
-    # A field this version doesn't know survives (ADR-0041 D3)
+    # A field this version doesn't know survives (ADR-0042 D3)
     assert zones == {'zones': [], 'later': 1}
 
 

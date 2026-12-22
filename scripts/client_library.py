@@ -1,5 +1,5 @@
 """
-The generated part of the Python client library (RB-18 step 2, ADR-0041):
+The generated part of the Python client library (RB-18 step 2, ADR-0042):
 the types of clients/python/src/folo/models.py and the methods of
 clients/python/src/folo/_operations.py, from the bundled schemas and
 specs/openapi.yaml. scripts/contracts.py runs it, and checks the drift.
@@ -362,7 +362,7 @@ def _definition(name: str, schema: Object, only_sent: bool) -> str:
         if not key.isidentifier() or keyword.iskeyword(key):
             raise SystemExit(f'{name}.{key}: not a name a class can hold')
         field = cast(Object, value)
-        # The node answers with complete documents (ADR-0041 D4)
+        # The node answers with complete documents (ADR-0042 D4)
         present = key in required or ('default' in field and not only_sent)
         kind = annotation(field)
         lines += _comment(str(field.get('description', '')), '    ')
@@ -377,7 +377,7 @@ def models_source(contract: Contract) -> str:
     only_sent = defs.keys() - _closure(defs, contract.received)
     body = '\n\n\n'.join(_definition(name, defs[name], name in only_sent) for name in sorted(defs))
     return (
-        f'{HEADER}"""The client API\'s types: plain dicts, as the JSON has them (ADR-0041)."""\n\n'
+        f'{HEADER}"""The client API\'s types: plain dicts, as the JSON has them (ADR-0042)."""\n\n'
         'from __future__ import annotations\n\n'
         'from typing import Any, Literal, NotRequired, TypedDict\n\n\n'
         f'{body}\n'
