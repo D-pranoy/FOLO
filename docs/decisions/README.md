@@ -52,3 +52,4 @@ Architecture decision records (ADRs) are the highest authority in the [documenta
 | [0036](ADR-0036-controller-output.md) | The controller's output: zones, projection and adapters | Accepted |
 | [0037](ADR-0037-display-capture-agent.md) | The display capture agent: its link, frames and Screen effect | Accepted |
 | [0038](ADR-0038-content-library.md) | The content library and the built-in packs | Accepted |
+| [0039](ADR-0039-following-a-changed-led-count.md) | Following a changed LED count | Accepted |

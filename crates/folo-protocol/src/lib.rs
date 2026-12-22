@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod clamp;
 pub mod frames;
 pub mod number;
+pub mod strip;
 pub mod v1;
 
 /// Types generated from the JSON Schemas by typify (`scripts/contracts.py generate`).

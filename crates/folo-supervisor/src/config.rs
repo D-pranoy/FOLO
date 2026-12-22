@@ -2,6 +2,7 @@
 //! from its documents (docs/architecture/control-plane.md#supervision).
 
 use folo_protocol::clamp::clamp;
+use folo_protocol::strip::scale_span;
 use serde_json::{Map, Value, json};
 
 /// The local source's id in `sources.json`, as the migration names it.
@@ -45,17 +46,26 @@ pub fn local_config(zones: &Value, show: &Value, sources: &Value, wanted: Wanted
 
     let mut assigned = Vec::new();
     let mut publish = Vec::new();
-    let mut scene_ids: Vec<&str> = Vec::new();
+    let mut scene_ids: Vec<String> = Vec::new();
+    let mut stretched = Vec::new();
     for id in surface_ids {
         let Some((zone, surface)) = find_surface(zones, id) else {
             continue;
         };
         let index = assigned.len();
-        let scene = show["active"][zone["id"].as_str().unwrap_or_default()]
+        let mut scene = show["active"][zone["id"].as_str().unwrap_or_default()]
             .as_str()
-            .unwrap_or_default();
-        if !scene.is_empty() && !scene_ids.contains(&scene) {
-            scene_ids.push(scene);
+            .unwrap_or_default()
+            .to_owned();
+        // A surface whose `cells` were written for another length gets a copy of its own
+        if let Some(copy) = stretched_scene(show, &scene, surface, index) {
+            copy["id"]
+                .as_str()
+                .unwrap_or_default()
+                .clone_into(&mut scene);
+            stretched.push(copy);
+        } else if !scene.is_empty() && !scene_ids.contains(&scene) {
+            scene_ids.push(scene.clone());
         }
         assigned.push(json!({
             "index": index,
@@ -93,9 +103,10 @@ pub fn local_config(zones: &Value, show: &Value, sources: &Value, wanted: Wanted
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|s| s["id"] == *id)
+                .find(|s| s["id"] == id.as_str())
                 .cloned()
         })
+        .chain(stretched)
         .collect();
     json!({
         "inputs": inputs,
@@ -103,6 +114,41 @@ pub fn local_config(zones: &Value, show: &Value, sources: &Value, wanted: Wanted
         "scenes": scenes,
         "publish": {"surfaces": publish, "signals": signals, "levels": levels},
     })
+}
+
+/// The scene `id` for `surface`, with its `cells` regions stretched from the surface's
+/// `cells_width` to its width (ADR-0039), under an id of its own. `None` when nothing changes.
+fn stretched_scene(show: &Value, id: &str, surface: &Value, index: usize) -> Option<Value> {
+    let from = surface["cells_width"].as_u64()?;
+    let to = surface["resolution"]["width"].as_u64()?;
+    if from == to {
+        return None;
+    }
+    let mut scene = show["scenes"]
+        .as_array()?
+        .iter()
+        .find(|s| s["id"] == id)?
+        .clone();
+    let mut changed = false;
+    for layers in scene["layers_by_role"].as_object_mut()?.values_mut() {
+        for layer in layers.as_array_mut().into_iter().flatten() {
+            let region = &mut layer["region"];
+            if region["kind"] != "cells" {
+                continue;
+            }
+            let start = region["start"].as_u64().unwrap_or(0);
+            let end = region["end"].as_u64().unwrap_or(0).max(start);
+            let (start, count) = scale_span(start, end - start + 1, from, to);
+            region["start"] = json!(start);
+            region["end"] = json!(start + count - 1);
+            changed = true;
+        }
+    }
+    // A scene id is at most 64 characters, so the surface's number has to fit
+    let suffix = format!("@{index}");
+    let kept: String = id.chars().take(64 - suffix.len()).collect();
+    scene["id"] = json!(format!("{kept}{suffix}"));
+    changed.then_some(scene)
 }
 
 /// The smallest and largest box of screen frames (ADR-0037 D5).
@@ -260,6 +306,32 @@ mod tests {
             ]}),
         );
         (zones, show, sources)
+    }
+
+    #[test]
+    fn a_resized_strip_gets_its_own_copy_of_the_scene_with_stretched_cells() {
+        let (mut zones, mut show, sources) = documents();
+        zones["zones"][1]["surfaces"][0]["cells_width"] = json!(150);
+        zones["zones"][1]["surfaces"][0]["resolution"]["width"] = json!(300);
+        show["scenes"][1]["layers_by_role"]["strip.main"][0]["region"] =
+            json!({"kind": "cells", "start": 50, "end": 99});
+        let config = local_config(&zones, &show, &sources, Wanted::default());
+        let scenes = config["scenes"].as_array().unwrap();
+        assert_eq!(config["surfaces"][0]["scene"], "current@0");
+        // The other surface still reads the scene as stored
+        assert_eq!(config["surfaces"][1]["scene"], "current");
+        let region = |id: &str| {
+            let scene = scenes.iter().find(|s| s["id"] == id).unwrap();
+            scene["layers_by_role"]["strip.main"][0]["region"].clone()
+        };
+        assert_eq!(
+            region("current@0"),
+            json!({"kind": "cells", "start": 100, "end": 199})
+        );
+        assert_eq!(
+            region("current"),
+            json!({"kind": "cells", "start": 50, "end": 99})
+        );
     }
 
     #[test]

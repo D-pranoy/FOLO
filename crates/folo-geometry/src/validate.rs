@@ -229,7 +229,8 @@ pub(crate) fn mapping_issues(mapping: &Mapping, surface: &Surface, layout: &Layo
                 ));
             }
             let mut taken = vec![false; layout.len()];
-            for (i, r) in mapping.ranges.iter().enumerate() {
+            let ranges = crate::build::manual_ranges(mapping, surface, layout.len());
+            for (i, r) in ranges.iter().enumerate() {
                 let at = format!("{path}.ranges[{i}]");
                 let (cs, cc) = (u64::from(r.cells.start), r.cells.count.get());
                 let (es, ec) = (u64::from(r.elements.start), r.elements.count.get());
@@ -328,6 +329,33 @@ mod tests {
             ranges,
             ..Mapping::default()
         }
+    }
+
+    #[test]
+    fn ranges_written_for_another_length_are_stretched() {
+        let mut surface = strip("s", 300);
+        surface.cells_width = std::num::NonZeroU64::new(150);
+        let mut mapping = manual(
+            "m",
+            "s",
+            "t",
+            vec![range((0, 50), (0, 50)), range((50, 100), (50, 100))],
+        );
+        mapping.elements_count = std::num::NonZeroU64::new(150);
+        let ranges = crate::build::manual_ranges(&mapping, &surface, 300);
+        let spans: Vec<_> = ranges
+            .iter()
+            .map(|r| {
+                let (cells, elements) = (&r.cells, &r.elements);
+                (
+                    cells.start,
+                    cells.count.get(),
+                    elements.start,
+                    elements.count.get(),
+                )
+            })
+            .collect();
+        assert_eq!(spans, [(0, 100, 0, 100), (100, 200, 100, 200)]);
     }
 
     fn range(cells: (u16, u64), elements: (u16, u64)) -> ManualRange {

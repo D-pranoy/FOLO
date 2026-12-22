@@ -1,8 +1,12 @@
 //! Hyperion's LED rectangles as element positions, and the proportional scaling that follows a
 //! change of the LED count (`docs/integrations/hyperion.md`, FOLO provider design).
 
+use std::collections::BTreeMap;
+
 use folo_protocol::generated::{Address, ManualRange, Plane, Span, Vec3};
+pub use folo_protocol::strip::scale_span;
 use folo_provider::DescribedTarget;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::provider::instance_number;
@@ -53,32 +57,6 @@ pub fn place_on_plane(leds: &[LedRect], plane: &Plane) -> Vec<Vec3> {
             }
         })
         .collect()
-}
-
-/// A span stretched to a new LED count so it keeps its share of the strip, with the current
-/// studio's arithmetic (`scale_segments`): start and end are scaled and rounded half to even, and
-/// the end is never before the start. Returns `(start, count)`.
-#[must_use]
-pub fn scale_span(start: u64, count: u64, old_count: u64, new_count: u64) -> (u64, u64) {
-    if old_count == new_count || old_count == 0 || new_count == 0 {
-        return (start, count);
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let ratio = new_count as f64 / old_count as f64;
-    let scaled = |value: u64| {
-        #[allow(clippy::cast_precision_loss)]
-        let value = value as f64;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let rounded = (value * ratio).round_ties_even() as u64;
-        rounded
-    };
-    let new_start = scaled(start).min(new_count - 1);
-    let end = start + count.max(1) - 1;
-    let new_end = scaled(end + 1)
-        .saturating_sub(1)
-        .max(new_start)
-        .min(new_count - 1);
-    (new_start, new_end - new_start + 1)
 }
 
 fn scale_in_place(span: &mut Span, old_count: u64, new_count: u64) {
@@ -144,33 +122,67 @@ pub fn layout_changes(before: &[DescribedTarget], after: &[DescribedTarget]) -> 
 /// The most elements a line geometry counts (`docs/specs/config-model.md`).
 const MAX_LINE_COUNT: u64 = 2000;
 
+/// What the node remembers between describes, so that only a change of Hyperion's LED count is
+/// followed. Keyed by `<provider instance>/<Hyperion instance>`.
+pub type Seen = BTreeMap<String, SeenStrip>;
+
+/// One Hyperion instance as last described.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+pub struct SeenStrip {
+    /// Its LED count.
+    pub count: u64,
+    /// Targets (`<zone>/<target>`) that cover another number of LEDs on purpose, with that number.
+    #[serde(default)]
+    pub partial: BTreeMap<String, u64>,
+}
+
 /// The zones document following the LED counts that `describe` found for the Hyperion instance
-/// `provider`, or `None` when it already does. A line target of that instance whose count differs
-/// gets the new count as its address and geometry, and the element side of its manual mappings
-/// is scaled with [`scale_span`]; surfaces and their cells stay, so a look keeps its share of the
-/// strip. An instance that any target's address starts past LED 0 is split by hand, and is left
-/// as it is.
+/// `provider` (`None` when it already does), and what to remember (ADR-0039).
+///
+/// A line target of that instance that covered the whole strip gets the new count as its address
+/// and geometry. Its strip surface gets the new width, when only such targets read it. No range or
+/// region is rewritten: `cells_width` on the surface and `elements_count` on the mapping keep the
+/// length they were written for, so they are scaled where they are read, and a passing change of
+/// the count loses nothing.
+///
+/// A target whose count differs from the strip's last seen one is deliberately partial and is left
+/// alone; the first describe of an instance follows every target. An instance that any target's
+/// address starts past LED 0 is split by hand, and is left as it is.
 #[must_use]
 pub fn follow_led_counts(
     zones: &Value,
     provider: &str,
     described: &[DescribedTarget],
-) -> Option<Value> {
+    seen: &Seen,
+) -> (Option<Value>, Seen) {
     let number = |target: &Value| instance_number(target["id"].as_str().unwrap_or_default());
     let ours = |target: &&Value| target["provider"]["instance"] == provider;
-    let split: Vec<u32> = zones["zones"]
-        .as_array()?
+    let key = |number: u32| format!("{provider}/{number}");
+    let mut next = seen.clone();
+    let all = zones["zones"].as_array().map_or(&[][..], Vec::as_slice);
+    let split: Vec<u32> = all
         .iter()
         .flat_map(|zone| zone["targets"].as_array().into_iter().flatten())
         .filter(ours)
         .filter(|target| target["provider"]["address"]["start"] != 0)
         .map(number)
         .collect();
+    for found in described {
+        let Ok(number) = found.id.parse::<u32>() else {
+            continue;
+        };
+        let strip = next.entry(key(number)).or_default();
+        strip.count = u64::from(found.elements);
+        if !split.contains(&number) {
+            strip.partial.clear();
+        }
+    }
     let mut changed = false;
     let mut document = zones.clone();
-    for zone in document["zones"].as_array_mut()? {
-        // (target id, old count, new count)
-        let mut scaled: Vec<(Value, u64, u64)> = Vec::new();
+    for zone in document["zones"].as_array_mut().into_iter().flatten() {
+        let zone_id = zone["id"].as_str().unwrap_or_default().to_owned();
+        // target id: (old count, new count)
+        let mut resized: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         for target in zone["targets"].as_array_mut().into_iter().flatten() {
             if !ours(&&*target) || target["kind"] != "line" || split.contains(&number(target)) {
                 continue;
@@ -179,37 +191,81 @@ pub fn follow_led_counts(
             let Some(found) = described.iter().find(|t| t.id == wanted) else {
                 continue;
             };
+            let id = target["id"].as_str().unwrap_or_default().to_owned();
+            let slot = format!("{zone_id}/{id}");
+            let covered = target["provider"]["address"]["count"].as_u64().unwrap_or(1);
+            if let Some(last) = seen.get(&key(number(target)))
+                && (last.partial.get(&slot) == Some(&covered) || covered != last.count)
+            {
+                if let Some(strip) = next.get_mut(&key(number(target))) {
+                    strip.partial.insert(slot, covered);
+                }
+                continue;
+            }
             let elements = u64::from(found.elements);
             let count = elements.min(MAX_LINE_COUNT);
             let old = target["geometry"]["count"].as_u64().unwrap_or(0);
             if old == 0 || old == count {
                 continue;
             }
-            log::info!(
-                "target {}: Hyperion's LED count changed from {old} to {count}",
-                target["id"].as_str().unwrap_or_default()
-            );
+            log::info!("target {id}: Hyperion's LED count changed from {old} to {count}");
             target["geometry"]["count"] = json!(count);
             target["provider"]["address"]["count"] = json!(elements);
-            scaled.push((target["id"].clone(), old, count));
+            resized.insert(id, (old, count));
             changed = true;
         }
-        for mapping in zone["mappings"].as_array_mut().into_iter().flatten() {
-            let Some((_, old, new)) = scaled.iter().find(|(id, ..)| mapping["target"] == *id)
-            else {
-                continue;
-            };
-            for range in mapping["ranges"].as_array_mut().into_iter().flatten() {
-                let span = &mut range["elements"];
-                let (start, count) = scale_span(
-                    span["start"].as_u64().unwrap_or(0),
-                    span["count"].as_u64().unwrap_or(1),
-                    *old,
-                    *new,
-                );
-                *span = json!({"start": start, "count": count});
-            }
+        resize_strips(zone, &resized);
+    }
+    (changed.then_some(document), next)
+}
+
+/// Follows the resized targets (id: old and new count) with their manual mappings and with the
+/// strip surfaces that only they read.
+fn resize_strips(zone: &mut Value, resized: &BTreeMap<String, (u64, u64)>) {
+    let change = |mapping: &Value| {
+        let target = mapping["target"].as_str()?;
+        resized.get(target).copied()
+    };
+    let mappings = zone["mappings"].as_array().cloned().unwrap_or_default();
+    for surface in zone["surfaces"].as_array_mut().into_iter().flatten() {
+        if surface["kind"] != "strip" {
+            continue;
+        }
+        let readers: Vec<&Value> = mappings
+            .iter()
+            .filter(|mapping| mapping["surface"] == surface["id"])
+            .collect();
+        let Some((old, new)) = readers.first().and_then(|mapping| change(mapping)) else {
+            continue;
+        };
+        let follows = readers
+            .iter()
+            .all(|m| m["method"] == "manual" && change(m) == Some((old, new)));
+        // A surface of another width was given it by hand
+        if follows && surface["resolution"]["width"] == old {
+            surface["resolution"]["width"] = json!(new);
+            remember_length(surface, "cells_width", old, new);
         }
     }
-    changed.then_some(document)
+    for mapping in zone["mappings"].as_array_mut().into_iter().flatten() {
+        if mapping["method"] == "manual"
+            && let Some((old, new)) = change(mapping)
+        {
+            remember_length(mapping, "elements_count", old, new);
+        }
+    }
+}
+
+/// Keeps under `key` the length that `value`'s positions were written for, and forgets it once the
+/// strip has that length again.
+fn remember_length(value: &mut Value, key: &str, old: u64, new: u64) {
+    let written = value[key].as_u64().unwrap_or(old);
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if written == new {
+        object.remove(key);
+    } else {
+        object.insert(key.to_owned(), json!(written));
+    }
 }

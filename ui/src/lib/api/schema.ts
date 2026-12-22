@@ -1381,6 +1381,8 @@ export interface components {
             kind: "strip" | "canvas";
             /** @default {} */
             resolution: components["schemas"]["SurfaceResolution"];
+            /** @description The strip length that the `cells` of this surface's layers and manual mappings are written for. Absent: its width. The node sets it when it follows a changed LED count. */
+            cells_width?: number;
             /**
              * @default {
              *       "kind": "none"
@@ -1454,6 +1456,8 @@ export interface components {
             blend: "max" | "alpha";
             /** @default [] */
             ranges: components["schemas"]["ManualRange"][];
+            /** @description The target's element count that the `elements` of `ranges` are written for. Absent: its count. The node sets it when it follows a changed LED count. */
+            elements_count?: number;
         };
         FlashLimiter: {
             /** @default false */
@@ -1915,6 +1919,8 @@ export interface components {
                     kind: "strip" | "canvas";
                     /** @default {} */
                     resolution: components["schemas"]["SurfaceResolution"];
+                    /** @description The strip length that the `cells` of this surface's layers and manual mappings are written for. Absent: its width. The node sets it when it follows a changed LED count. */
+                    cells_width?: number;
                     /**
                      * @default {
                      *       "kind": "none"
@@ -1993,6 +1999,8 @@ export interface components {
                     blend: "max" | "alpha";
                     /** @default [] */
                     ranges: components["schemas"]["ManualRange"][];
+                    /** @description The target's element count that the `elements` of `ranges` are written for. Absent: its count. The node sets it when it follows a changed LED count. */
+                    elements_count?: number;
                 };
                 Kernel: {
                     /**

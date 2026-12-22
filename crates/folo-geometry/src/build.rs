@@ -1,6 +1,10 @@
 //! Building a gather plan from a mapping: the sample position of each element, then the kernel.
 
-use folo_protocol::generated::{Mapping, MappingMethod, Placement, Surface};
+use std::borrow::Cow;
+use std::num::NonZeroU64;
+
+use folo_protocol::generated::{ManualRange, Mapping, MappingMethod, Placement, Span, Surface};
+use folo_protocol::strip::scale_span;
 
 use crate::kernel::{self, ElementTaps};
 use crate::layout::Layout;
@@ -25,7 +29,12 @@ use crate::validate::usable_path;
 pub(crate) fn build(mapping: &Mapping, surface: &Surface, layout: &Layout) -> Option<GatherPlan> {
     let (width, height) = published_size(surface);
     let elements = match mapping.method {
-        MappingMethod::Manual => manual(mapping, width * height, layout.len()),
+        MappingMethod::Manual => manual(
+            mapping,
+            &manual_ranges(mapping, surface, layout.len()),
+            width * height,
+            layout.len(),
+        ),
         MappingMethod::Path => path(mapping, surface, layout, (width, height))?,
         MappingMethod::Plane => plane(mapping, surface, layout, (width, height))?,
     };
@@ -40,9 +49,48 @@ fn radius(mapping: &Mapping) -> f64 {
     }
 }
 
-fn manual(mapping: &Mapping, cells: usize, elements: usize) -> Vec<Option<ElementTaps>> {
+/// A manual mapping's ranges for this surface and target: what was written for another strip
+/// length (`cells_width`, `elements_count`) is stretched to the present one (ADR-0039).
+pub(crate) fn manual_ranges<'a>(
+    mapping: &'a Mapping,
+    surface: &Surface,
+    elements: usize,
+) -> Cow<'a, [ManualRange]> {
+    let cells = published_size(surface).0 as u64;
+    let elements = elements as u64;
+    let written_cells = surface.cells_width.map_or(cells, NonZeroU64::get);
+    let written_elements = mapping.elements_count.map_or(elements, NonZeroU64::get);
+    if written_cells == cells && written_elements == elements {
+        return Cow::Borrowed(&mapping.ranges);
+    }
+    let stretch = |span: &Span, from: u64, to: u64| {
+        let (start, count) = scale_span(u64::from(span.start), span.count.get(), from, to);
+        Span {
+            start: u16::try_from(start).unwrap_or(u16::MAX),
+            count: NonZeroU64::new(count).unwrap_or(NonZeroU64::MIN),
+        }
+    };
+    Cow::Owned(
+        mapping
+            .ranges
+            .iter()
+            .map(|r| ManualRange {
+                cells: stretch(&r.cells, written_cells, cells),
+                elements: stretch(&r.elements, written_elements, elements),
+                reversed: r.reversed,
+            })
+            .collect(),
+    )
+}
+
+fn manual(
+    mapping: &Mapping,
+    ranges: &[ManualRange],
+    cells: usize,
+    elements: usize,
+) -> Vec<Option<ElementTaps>> {
     let mut out = vec![None; elements];
-    for r in &mapping.ranges {
+    for r in ranges {
         let cell_start = usize::from(r.cells.start);
         let cell_count = usize::try_from(r.cells.count.get()).unwrap_or(usize::MAX);
         let start = usize::from(r.elements.start);

@@ -2949,6 +2949,12 @@
      },
      "maxItems": 64,
      "default": []
+    },
+    "elements_count": {
+     "description": "The target's element count that the `elements` of `ranges` are written for. Absent: its count. The node sets it when it follows a changed LED count.",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 2000
     }
    },
    "additionalProperties": false
@@ -5816,6 +5822,12 @@
       "width": 150,
       "height": 1
      }
+    },
+    "cells_width": {
+     "description": "The strip length that the `cells` of this surface's layers and manual mappings are written for. Absent: its width. The node sets it when it follows a changed LED count.",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 2000
     },
     "placement": {
      "$ref": "#/$defs/Placement",

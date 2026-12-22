@@ -19,7 +19,7 @@ use folo_provider::{
     SenderHandle, SenderTarget, spawn_sender,
 };
 use folo_provider_hyperion::DESCRIBE_EVERY;
-use folo_provider_hyperion::layout::follow_led_counts;
+use folo_provider_hyperion::layout::{Seen, follow_led_counts};
 use folo_store::Doc;
 use folo_supervisor::Stamped;
 use folo_supervisor::config::LOCAL_SOURCE;
@@ -608,18 +608,35 @@ impl Output {
     }
 }
 
-/// Writes a Hyperion instance's changed LED counts into the zones.
+/// Where the node remembers the LED counts it last saw, in the data folder.
+const LED_COUNTS: &str = "led-counts.json";
+
+/// Writes a Hyperion instance's changed LED counts into the zones (ADR-0039).
 fn follow_layout(node: &Node, provider: &str, described: &[DescribedTarget]) {
-    if follow_led_counts(&node.store.get(Doc::Zones), provider, described).is_none() {
-        return;
+    let path = node.store.dir().join(LED_COUNTS);
+    let seen: Seen = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let (mut changed, mut next) =
+        follow_led_counts(&node.store.get(Doc::Zones), provider, described, &seen);
+    if changed.is_some() {
+        let written = node.store.update(Doc::Zones, |zones| {
+            (changed, next) = follow_led_counts(zones, provider, described, &seen);
+            Ok::<_, folo_store::StoreError>(changed.take().unwrap_or_else(|| zones.clone()))
+        });
+        if let Err(error) = written {
+            log::warn!("provider {provider}: following the LED count: {error}");
+            return;
+        }
     }
-    let written = node.store.update(Doc::Zones, |zones| {
-        Ok::<_, folo_store::StoreError>(
-            follow_led_counts(zones, provider, described).unwrap_or_else(|| zones.clone()),
-        )
-    });
-    if let Err(error) = written {
-        log::warn!("provider {provider}: following the LED count: {error}");
+    if next != seen {
+        let saved = serde_json::to_vec_pretty(&next)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| folo_store::files::write_atomic(&path, &bytes, false));
+        if let Err(error) = saved {
+            log::warn!("provider {provider}: keeping the LED counts: {error}");
+        }
     }
 }
 

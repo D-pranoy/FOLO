@@ -318,7 +318,6 @@ async fn a_changed_led_count_rescales_the_stored_zones() {
             .unwrap()
     };
     let configured = usize::try_from(count(&home)).unwrap();
-    let surface = zones(&home)["surfaces"][0]["resolution"].clone();
     hyperion.set_leds(0, edge_leds(configured));
     let args = RunArgs {
         port: Some(free_port().to_string()),
@@ -357,12 +356,14 @@ async fn a_changed_led_count_rescales_the_stored_zones() {
         zone["targets"][0]["provider"]["address"]["count"],
         configured * 2
     );
-    assert_eq!(zone["mappings"][0]["ranges"][0]["elements"], doubled);
+    // The hand-set numbers stay; what they were written for is kept beside them
     assert_eq!(
-        zone["mappings"][0]["ranges"][0]["cells"]["count"],
+        zone["mappings"][0]["ranges"][0]["elements"]["count"],
         configured
     );
-    assert_eq!(zone["surfaces"][0]["resolution"], surface);
+    assert_eq!(zone["mappings"][0]["elements_count"], configured);
+    assert_eq!(zone["surfaces"][0]["cells_width"], configured);
+    assert_eq!(zone["surfaces"][0]["resolution"]["width"], doubled["count"]);
     let _ = stop.send(());
     assert_eq!(node.await.unwrap(), 0);
 }

@@ -326,6 +326,12 @@
         "id": {"$ref": "common.json#/$defs/Id", "default": ""},
         "kind": {"enum": ["strip", "canvas"], "default": "strip"},
         "resolution": {"$ref": "#/$defs/SurfaceResolution", "default": {}},
+        "cells_width": {
+          "description": "The strip length that the `cells` of this surface's layers and manual mappings are written for. Absent: its width. The node sets it when it follows a changed LED count.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        },
         "placement": {"$ref": "#/$defs/Placement", "default": {"kind": "none"}},
         "role": {"type": "string", "maxLength": 64, "default": "strip.main"},
         "background": {"$ref": "common.json#/$defs/Color", "default": "#000000"},
@@ -394,7 +400,13 @@
         "edge": {"enum": ["clamp", "none"], "default": "clamp"},
         "priority": {"type": "integer", "minimum": 0, "maximum": 100, "default": 0},
         "blend": {"enum": ["max", "alpha"], "default": "max"},
-        "ranges": {"type": "array", "items": {"$ref": "#/$defs/ManualRange"}, "maxItems": 64, "default": []}
+        "ranges": {"type": "array", "items": {"$ref": "#/$defs/ManualRange"}, "maxItems": 64, "default": []},
+        "elements_count": {
+          "description": "The target's element count that the `elements` of `ranges` are written for. Absent: its count. The node sets it when it follows a changed LED count.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        }
       },
       "additionalProperties": false
     },
