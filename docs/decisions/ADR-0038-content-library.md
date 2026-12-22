@@ -272,3 +272,11 @@ Putting a rewritten scene (D23) in a pack that is generated from the builders (D
 - **The studio keeps its own builders** until the switch-over removes `web/` ([RB-11](../runbooks/m4-interface.md)), so `tests/golden/builtins.json` still exports them. The studio's looks and the packs' rewritten scenes may differ from then on.
 - **The rewritten scenes have no `tempo` hint:** their specifications give none, and hints are optional (D17).
 - **`folo/effects` rises by a patch version** with each rewrite pull request (D17).
+
+## Settled in the mode rewrites (RB-09 code change 8)
+
+These are decisions of the implementation, to be confirmed in review of the pull request that landed it.
+
+- **The rewritten moving modes are a package of their own,** `source/folo_source/effects/moving/`, one file per mode, written from the mode specifications alone. It takes a layer's target, smoothed level, time step and settings, and gives its cells; it reads no audio and no configuration.
+- **Writing a mode and connecting it are separate changes.** Connecting it replaces the ported code in `source/folo_source/effects/visualizers.py`, which the implementer may not open (D23). Until then the engine draws the ported mode and its row in the list stays `specified`.
+- **Each mode is tested against the reference values and rules of its specification** (`tests/test_moving_*.py`). The renderer goldens change only when a mode is connected.
