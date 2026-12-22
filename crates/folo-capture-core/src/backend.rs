@@ -100,4 +100,11 @@ pub trait CaptureBackend: Send {
     fn report(&mut self) -> Option<BackendReport> {
         None
     }
+
+    /// Whether the pictures already carry the black bars to report, so the
+    /// agent doesn't run its detector on them: a replay plays frames an agent
+    /// made. The default is a backend that leaves the bars to the agent.
+    fn has_own_bars(&self) -> bool {
+        false
+    }
 }

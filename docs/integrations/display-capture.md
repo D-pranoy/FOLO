@@ -146,6 +146,7 @@ The agent detects the bars on the downscaled frame and reports them; the Screen 
 - **Presets** (`black_bars.preset`): `auto`, `off`, and `21:9` and `4:3`, which force the bars of a picture of that shape in the frame, with no detection, no hysteresis and no blur margin: a wider frame gets columns, a taller one rows, each side `(frame − picture) / 2` cells rounded down, the picture's size rounded to the nearest cell (64 × 36 at `21:9`: 4 rows at the top and bottom; at `4:3`: 8 columns at the left and right).
 - **Profiles** (`profile`): `video`, and `game`, which doesn't look at the outer 5% of the frame on each side (HUDs) and uses the shorter periods above. A scan that finds the picture within that margin reports no bar on that side; a bar thinner than the margin isn't seen.
 - **Reported as:** cells in each frame's header and fractions of the frame in the agent's status. The UI's black-bar preview is drawn from the bars over the zone's surface, never from screen frames.
+- **When it looks:** at each frame as it is sent, repeats included: a still screen gives no new pictures, and a changed border is adopted only after it has lasted. The replay backend's frames aren't looked at: they keep their recorded bars.
 - Protected content is reported, not shown as black. The detector doesn't look at `held` or `protected` frames: they carry the bars in force.
 
 ## The Screen effect

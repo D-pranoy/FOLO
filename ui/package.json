@@ -3,19 +3,43 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "FOLO's user interface, scaffolded in RB-11. Until then: the client API types generated from specs/openapi.yaml, and the AsyncAPI check (RB-02).",
+  "description": "FOLO's user interface (RB-11): Svelte 5 and Vite. Also the contract tools: the client API types generated from specs/openapi.yaml, and the AsyncAPI check (RB-02).",
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && npm run check:types",
+    "test": "vitest run",
+    "tokens": "vitest run src/lib/design -u",
+    "e2e": "playwright test",
     "generate:api": "openapi-typescript ../specs/openapi.yaml --output src/lib/api/schema.ts",
     "check:types": "tsc --noEmit --project tsconfig.json",
     "check:asyncapi": "node scripts/check-asyncapi.mjs ../specs/asyncapi.yaml"
   },
   "devDependencies": {
     "@asyncapi/parser": "3.6.4",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.1",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
+    "@types/node": "22.20.8",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "eslint-plugin-svelte": "3.24.1",
+    "globals": "17.15.1",
     "openapi-typescript": "7.13.0",
-    "typescript": "5.9.3"
+    "prettier": "3.10.3",
+    "prettier-plugin-svelte": "4.2.0",
+    "svelte": "5.63.0",
+    "svelte-check": "4.8.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.77.0",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
   }
 }

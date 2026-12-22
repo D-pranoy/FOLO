@@ -1,0 +1,7 @@
+dist
+test-results
+screenshots
+package-lock.json
+src/lib/api/schema.ts
+src/styles/tokens.json
+scripts/check-asyncapi.mjs
