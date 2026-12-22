@@ -4,7 +4,14 @@
 import { derived, writable, type Readable } from "svelte/store";
 
 import { ApiError, createClient, type Client } from "../api/client";
-import { createLiveClient, type FrameHandler, type LiveClient, type LiveHandlers, type LiveState } from "../api/live";
+import {
+  createLiveClient,
+  liveUrl,
+  type FrameHandler,
+  type LiveClient,
+  type LiveHandlers,
+  type LiveState,
+} from "../api/live";
 import type {
   ConfigChanged,
   Levels,
@@ -56,6 +63,7 @@ export interface SessionOptions {
 
 export function createSession(options: SessionOptions = {}) {
   const client = options.client ?? createClient();
+  const { key, origin } = client;
   let drags = 0;
   let stopped = true;
   /** Each start, so a request from before a stop changes nothing. */
@@ -136,7 +144,9 @@ export function createSession(options: SessionOptions = {}) {
     },
     event: (event) => options.onEvent?.(event),
   };
-  const live = options.live?.(handlers) ?? createLiveClient({ handlers });
+  const live =
+    options.live?.(handlers) ??
+    createLiveClient({ handlers, ...(key ? { key } : {}), ...(origin ? { url: liveUrl(origin) } : {}) });
 
   function checkStale(): void {
     if (all.some((d) => d.stale && d.free)) void check();
@@ -247,30 +257,40 @@ export function createSession(options: SessionOptions = {}) {
 
     /**
      * A request that changes documents other than by editing them (add,
-     * delete, activate, apply, reset). Pending edits are saved first, except
-     * in the documents `drop` names, whose edits it replaces; then every
-     * document is read back.
+     * delete, activate, apply, reset). With every document's writes held back,
+     * pending edits are saved first, except in the documents `drop` names,
+     * whose edits it replaces; after the action every document is read back.
      */
     async run<T>(action: (client: Client) => Promise<T>, drop: DocumentName[] = []): Promise<T> {
-      for (const name of NAMES) {
-        const document = documents[name];
-        if (drop.includes(name)) document.drop();
-        else if (document.saveState !== "saved" && !(await document.flush())) {
-          throw new ApiError(0, "unsaved", "there are changes that couldn't be saved");
-        }
-      }
+      const dropped = drop.map((name) => documents[name]);
+      const kept = all.filter((_, i) => !drop.includes(NAMES[i] as DocumentName));
+      // Before waiting, so that no queued save sends what is being replaced
+      for (const document of dropped) document.drop();
       const releases: (() => void)[] = [];
-      for (const document of all) releases.push(await document.lock());
-      const sent = all.map((d) => d.editSequence);
       try {
-        return await action(client);
-      } finally {
-        try {
-          const state = await client.get("/state");
-          NAMES.forEach((name, i) => all[i]?.respond(state[name], sent[i] ?? 0));
-        } catch {
-          // The live channel tells what moved, and the next check takes it
+        for (const document of all) releases.push(await document.lock());
+        // An edit can reach a document while another one is being saved
+        while (kept.some((d) => d.pending)) {
+          for (const document of kept) {
+            if (!(await document.save())) {
+              throw new ApiError(0, "unsaved", "there are changes that couldn't be saved");
+            }
+          }
         }
+        for (const document of dropped) document.drop();
+        const sent = all.map((d) => d.editSequence);
+        try {
+          return await action(client);
+        } finally {
+          try {
+            const state = await client.get("/state");
+            NAMES.forEach((name, i) => all[i]?.respond(state[name], sent[i] ?? 0));
+          } catch {
+            // Dropped documents stay stale, so releasing them starts a check
+            // that repeats until it reads them; the live channel tells of others
+          }
+        }
+      } finally {
         for (const release of releases) release();
       }
     },

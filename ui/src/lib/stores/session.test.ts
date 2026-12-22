@@ -19,11 +19,14 @@ function fakeNode() {
     system: {},
   } as unknown as State;
   const log: string[] = [];
+  /** Refuses reading the whole state, and nothing else. */
+  const broken = { state: false };
   /** Requests whose answers wait to be let through. */
   const waiting: (() => void)[] = [];
   const node = {
     state,
     log,
+    broken,
     waiting,
     hold: false,
     fail: false,
@@ -32,11 +35,12 @@ function fakeNode() {
       await settle();
     },
     fetch: async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const path = String(input).replace("/api/v1", "");
+      const path = String(input).replace(/^.*\/api\/v1/, "");
       const method = init?.method ?? "GET";
       log.push(`${method} ${path}`);
       if (node.hold && method !== "GET") await new Promise<void>((resolve) => waiting.push(resolve));
-      if (node.fail) return json({ error: { code: "internal", message: "no" } }, 500);
+      if (node.fail || (broken.state && path === "/state"))
+        return json({ error: { code: "internal", message: "no" } }, 500);
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       let answer: unknown;
       if (path === "/state") answer = state;
@@ -312,6 +316,77 @@ describe("the server's revision and id", () => {
   });
 });
 
+describe("a held response", () => {
+  const restart = (node: ReturnType<typeof fakeNode>): void => {
+    for (const name of ["zones", "show", "providers", "sources"] as const) {
+      Object.assign(node.state[name], { server_id: "b", revision: 0 });
+    }
+    node.state.show.default_scene = "theirs";
+  };
+
+  it("from before a restart is discarded, and the new server's document read", async () => {
+    const t = await setup();
+    const release = t.session.drag();
+    t.name("mine");
+    await debounce();
+    restart(t.node);
+    let reads = 0;
+    t.session.app.subscribe(() => reads++);
+    t.handlers.state?.("online");
+    // The restart must be known before the drag ends
+    await vi.waitFor(() => expect(reads).toBe(2));
+    release();
+    // The old server's answer (revision 2) is not applied, even before the reload
+    expect(t.session.show.value?.revision).toBe(1);
+    await settle();
+    expect(t.session.show.value?.server_id).toBe("b");
+    expect(t.scene()).toBe("theirs");
+  });
+
+  it("from before a restart is discarded when it arrives after the restart is known", async () => {
+    const t = await setup();
+    const before = structuredClone(t.node.state.show);
+    restart(t.node);
+    t.handlers.state?.("online");
+    await settle();
+    t.session.show.respond(before, t.session.show.editSequence);
+    expect(t.session.show.value?.server_id).toBe("b");
+  });
+});
+
+describe("the live channel of a session", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("goes to the client's node, with its key", async () => {
+    const opened: string[] = [];
+    const sent: string[] = [];
+    let socket: { onopen?: () => void } = {};
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        readyState = 1;
+        constructor(url: string) {
+          opened.push(url);
+          socket = this as { onopen?: () => void };
+        }
+        send(text: string): void {
+          sent.push(text);
+        }
+        close(): void {}
+      },
+    );
+    vi.stubGlobal("document", { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const client = createClient({ origin: "https://node.test:8777", key: "folo_c_test", fetch: fakeNode().fetch });
+    const session = createSession({ client });
+    session.start();
+    await settle();
+    socket.onopen?.();
+    expect(opened).toEqual(["wss://node.test:8777/api/v1/live"]);
+    expect(sent[0]).toBe('{"auth":{"key":"folo_c_test"}}');
+    session.stop();
+  });
+});
+
 describe("live data", () => {
   it("is kept while online and dropped when the stream goes", async () => {
     const t = await setup();
@@ -354,7 +429,55 @@ describe("actions", () => {
     t.node.fail = true;
     await t.node.release();
     await action;
+    // Not failed: nothing to send again, only the document to read
+    expect(get(t.session.saveState)).toBe("unsaved");
+    t.node.fail = false;
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
     expect(get(t.session.saveState)).toBe("saved");
+    expect(t.scene()).toBe(t.node.state.show.default_scene);
+  });
+
+  it("save an edit made while another document was being saved", async () => {
+    const t = await setup();
+    const rename = (name: string): void =>
+      t.session.zones.edit("z", (zones) => {
+        (zones.zones[0] as { name: string }).name = name;
+      });
+    t.node.hold = true;
+    t.name("mine");
+    const action = t.session.run((client) => client.post("/show/reset", { body: { zones: [] } }));
+    await settle();
+    expect(t.node.log).toEqual(["PUT /show"]);
+    // The zones have nothing pending at this point of the action
+    rename("Room");
+    t.node.hold = false;
+    await t.node.release();
+    await action;
+    await debounce();
+    expect(t.node.log.indexOf("PUT /zones/z")).toBeGreaterThan(-1);
+    expect(t.node.log.indexOf("PUT /zones/z")).toBeLessThan(t.node.log.indexOf("POST /show/reset"));
+    expect(t.session.zones.value?.zones[0]?.name).toBe("Room");
+    expect(get(t.session.saveState)).toBe("saved");
+  });
+
+  it("reload what they dropped until a read succeeds, when they and the read-back fail", async () => {
+    const t = await setup();
+    t.name("mine");
+    t.node.broken.state = true;
+    const action = t.session.run(async () => {
+      throw new Error("refused");
+    }, ["show"]);
+    await expect(action).rejects.toThrow("refused");
+    await settle();
+    expect(t.scene()).toBe("mine");
+    expect(get(t.session.saveState)).toBe("unsaved");
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(get(t.session.saveState)).toBe("unsaved");
+    t.node.broken.state = false;
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(t.scene()).toBe("");
+    expect(get(t.session.saveState)).toBe("saved");
+    expect(t.notices).toEqual([]);
   });
 
   it("aren't run over edits that can't be saved", async () => {

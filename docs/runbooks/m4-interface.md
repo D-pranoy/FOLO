@@ -1,6 +1,6 @@
 # M4 Interface
 
-Status: Accepted · Implementation: Partial (RB-11 steps 1 to 3)
+Status: Accepted · Implementation: Partial (RB-11 steps 1 to 4)
 
 ## RB-11: User interface
 

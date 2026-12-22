@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createLiveClient, type LiveHandlers, type LiveState } from "./live";
+import { createLiveClient, STABLE_MS, type LiveHandlers, type LiveState } from "./live";
 import { signalFrame, surfaceFrame } from "./test-frames";
 
 class FakeSocket {
@@ -165,10 +165,25 @@ describe("the live client", () => {
     vi.advanceTimersByTime(8000);
     t.last().open();
     expect(t.last().sent).toEqual([{ subscribe: ["status"] }]);
+    vi.advanceTimersByTime(STABLE_MS);
     t.last().close();
     const before = t.sockets.length;
     vi.advanceTimersByTime(500);
     expect(t.sockets).toHaveLength(before + 1);
+  });
+
+  it("keeps backing off from a node that closes as soon as it has opened", () => {
+    const t = setup();
+    t.live.start();
+    for (const delay of [500, 1000, 2000]) {
+      t.last().open();
+      t.last().close();
+      const before = t.sockets.length;
+      vi.advanceTimersByTime(delay - 1);
+      expect(t.sockets).toHaveLength(before);
+      vi.advanceTimersByTime(1);
+      expect(t.sockets).toHaveLength(before + 1);
+    }
   });
 
   it("closes while the page is hidden and reopens when shown", () => {

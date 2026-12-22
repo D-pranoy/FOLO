@@ -46,6 +46,8 @@ export interface LiveClient {
 
 const FIRST_DELAY_MS = 500;
 const MAX_DELAY_MS = 8000;
+/** A connection open this long was a good one: the next retry starts over. */
+export const STABLE_MS = 5000;
 /** The most topics one message may name, and a connection may hold. */
 const MAX_TOPICS = 64;
 
@@ -57,8 +59,9 @@ const pageVisibility: Visibility = {
   },
 };
 
-function pageUrl(): string {
-  return `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${API_BASE}/live`;
+/** The live channel of the node at `origin`. */
+export function liveUrl(origin: string): string {
+  return `${origin.replace(/^http/, "ws")}${API_BASE}/live`;
 }
 
 export function createLiveClient(options: LiveOptions = {}): LiveClient {
@@ -73,6 +76,7 @@ export function createLiveClient(options: LiveOptions = {}): LiveClient {
   let socket: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let delay = FIRST_DELAY_MS;
+  let openedAt: number | null = null;
   let unwatch: (() => void) | null = null;
   let state: LiveState = "stopped";
 
@@ -144,14 +148,15 @@ export function createLiveClient(options: LiveOptions = {}): LiveClient {
   function connect(): void {
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    const next = open(options.url ?? pageUrl());
+    const next = open(options.url ?? liveUrl(location.origin));
     next.binaryType = "arraybuffer";
     socket = next;
+    openedAt = null;
     // A retry stays "offline" until it gets through, so the pills don't flicker
     if (state !== "offline") setState("connecting");
     next.onopen = () => {
       if (socket !== next) return;
-      delay = FIRST_DELAY_MS;
+      openedAt = Date.now();
       if (options.key) send({ auth: { key: options.key } });
       sendTopics("subscribe", [...uses.keys()]);
       setState("online");
@@ -164,6 +169,7 @@ export function createLiveClient(options: LiveOptions = {}): LiveClient {
       socket = null;
       indices.clear();
       setState("offline");
+      if (openedAt !== null && Date.now() - openedAt >= STABLE_MS) delay = FIRST_DELAY_MS;
       timer = setTimeout(connect, delay);
       delay = Math.min(delay * 2, MAX_DELAY_MS);
     };

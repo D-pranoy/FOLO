@@ -50,6 +50,10 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
   private chain: Promise<unknown> = Promise.resolve();
   /** A current response that arrived during a drag. */
   private held: D | null = null;
+  /** Edits were dropped: the local document isn't the server's until it is read again. */
+  private outdated = false;
+  /** Server ids a newer one replaced: nothing from them is taken. */
+  private readonly retired = new Set<string>();
   /** The newest the server is known to have. */
   private seen: Stamped = { revision: 0, server_id: "" };
   private readonly store = writable<DocumentSnapshot<D>>({ doc: null, save: "saved", error: null });
@@ -68,17 +72,27 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
 
   get saveState(): SaveState {
     if (this.error) return "failed";
-    return this.timer !== null || this.writes > 0 || this.changed.size > 0 ? "unsaved" : "saved";
+    return this.busy || this.outdated ? "unsaved" : "saved";
+  }
+
+  /** There are edits still to be sent. */
+  get pending(): boolean {
+    return this.changed.size > 0;
+  }
+
+  private get busy(): boolean {
+    return this.timer !== null || this.writes > 0 || this.changed.size > 0;
   }
 
   get stale(): boolean {
     if (!this.doc) return false;
+    if (this.outdated) return true;
     return this.seen.revision > this.doc.revision || this.seen.server_id !== this.doc.server_id;
   }
 
   /** Nothing pending, being saved or left unsaved, and no drag. */
   get free(): boolean {
-    return this.saveState === "saved" && !this.hooks.dragging();
+    return !this.error && !this.busy && !this.hooks.dragging();
   }
 
   /** Changes the local document and schedules the save of the part `key` names. */
@@ -100,25 +114,31 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
     this.cancelTimer();
     const release = await this.lock();
     try {
-      if (!this.doc || !this.changed.size) return !this.error;
-      const keys = this.changed;
-      this.changed = new Set();
-      const sent = this.sequence;
-      const drops = this.drops;
-      try {
-        const answer = await this.hooks.write(this.doc, keys);
-        this.error = null;
-        this.respond(answer, sent);
-        return true;
-      } catch (cause) {
-        // Dropped on the way: its failure brings nothing back
-        if (drops !== this.drops) return true;
-        for (const key of keys) this.changed.add(key);
-        this.error = cause instanceof ApiError ? cause : new ApiError(0, "client", String(cause));
-        return false;
-      }
+      return await this.save();
     } finally {
       release();
+    }
+  }
+
+  /** `flush()` for a caller that holds the lock. */
+  async save(): Promise<boolean> {
+    this.cancelTimer();
+    if (!this.doc || !this.changed.size) return !this.error;
+    const keys = this.changed;
+    this.changed = new Set();
+    const sent = this.sequence;
+    const drops = this.drops;
+    try {
+      const answer = await this.hooks.write(this.doc, keys);
+      this.error = null;
+      this.respond(answer, sent);
+      return true;
+    } catch (cause) {
+      // Dropped on the way: its failure brings nothing back
+      if (drops !== this.drops) return true;
+      for (const key of keys) this.changed.add(key);
+      this.error = cause instanceof ApiError ? cause : new ApiError(0, "client", String(cause));
+      return false;
     }
   }
 
@@ -144,6 +164,7 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
     this.changed.clear();
     this.error = null;
     this.held = null;
+    this.outdated = true;
     this.sequence++;
     this.drops++;
     this.emit();
@@ -177,7 +198,9 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
 
   /** The drag ended. */
   released(): void {
-    if (this.held) this.adopt(this.held);
+    const held = this.held;
+    this.held = null;
+    if (held) this.adopt(held);
   }
 
   /** A `config_changed` message. */
@@ -194,16 +217,16 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
       this.adopt(server);
       return null;
     }
+    if (this.retired.has(server.server_id)) return null;
     const restarted = server.server_id !== this.doc.server_id;
-    if (!restarted && server.revision <= this.doc.revision) return null;
+    const moved = restarted || server.revision > this.doc.revision;
+    if (!moved && !this.outdated) return null;
     if (!this.free) {
-      this.seen =
-        server.server_id === this.seen.server_id
-          ? { server_id: server.server_id, revision: Math.max(this.seen.revision, server.revision) }
-          : { server_id: server.server_id, revision: server.revision };
+      this.see(server);
       return null;
     }
     this.adopt(server);
+    if (!moved) return null;
     return restarted ? "restarted" : "changed";
   }
 
@@ -211,11 +234,21 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
     this.cancelTimer();
   }
 
-  private adopt(server: D): void {
+  private see({ server_id, revision }: Stamped): void {
+    if (server_id === this.seen.server_id) {
+      this.seen.revision = Math.max(this.seen.revision, revision);
+      return;
+    }
     // A restarted node's revisions start from what it has, not from what the old one said
-    const revision =
-      server.server_id === this.seen.server_id ? Math.max(this.seen.revision, server.revision) : server.revision;
-    this.seen = { server_id: server.server_id, revision };
+    if (this.seen.server_id) this.retired.add(this.seen.server_id);
+    this.seen = { server_id, revision };
+  }
+
+  private adopt(server: D): void {
+    // An answer from before a restart; the newer server's document is still to be read
+    if (this.retired.has(server.server_id)) return;
+    this.see(server);
+    this.outdated = false;
     this.doc = server;
     this.held = null;
     this.emit();

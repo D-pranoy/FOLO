@@ -69,6 +69,9 @@ export interface ClientOptions {
 }
 
 export interface Client {
+  /** What it was made with, for the live channel to use too. */
+  readonly origin: string;
+  readonly key: string | undefined;
   get<P extends PathsWith<"get">>(
     path: P,
     ...args: Args<P, RequestBody<Operation<P, "get">>>
@@ -153,6 +156,8 @@ export function createClient(options: ClientOptions = {}): Client {
       request(name, path, args[0] as Parameters<typeof request>[2]);
 
   return {
+    origin,
+    key: options.key,
     get: method("get"),
     put: method("put"),
     post: method("post"),
