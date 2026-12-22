@@ -1,6 +1,6 @@
 # Philips Hue
 
-Status: Accepted · Implementation: Partial (RB-13 steps 1–6, 9 and 10: discovery, trust, pairing, streaming, ownership and administration; managed configurations and zone sync are still to come)
+Status: Accepted · Implementation: Partial (RB-13 steps 1–10 in the provider; the node doesn't run zone sync by itself, and live verification is still to come)
 
 Decided in [ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md). Administration scope is in [ADR-0014](../decisions/ADR-0014-device-administration-scope.md).
 
@@ -96,7 +96,7 @@ Scenes, automations and accessories stay in the Hue app.
 
 What `crates/folo-provider-hue` does, where this page leaves a choice.
 
-- **Pieces.** `HueKind` is the kind a node registers; `HueProvider` is an instance. Outside the provider traits the crate offers `bridge::probe` (ask an address who it is, and whether its certificate is believed) and `pairing::pair` (the link-button flow). Their results belong to the node: the credentials go to the secrets store (`app_key` and `client_key`; the application id is read from `/auth/v1` at every connection and isn't stored), and a confirmed certificate goes back in through `HueOptions::pins`. The node keeps the confirmed certificates in `secrets.json` (`pinned_certificates`, by lowercase bridge id; `SecretsPins` in `folo-node`) and reads the credentials from `providers.<id>`; nothing in the node writes the credentials yet, because the routes for pairing arrive with RB-13 steps 7 and 8.
+- **Pieces.** `HueKind` is the kind a node registers; `HueProvider` is an instance. Outside the provider traits the crate offers `bridge::probe` (ask an address who it is, and whether its certificate is believed) and `pairing::pair` (the link-button flow). Their results belong to the node: the credentials go to the secrets store (`app_key` and `client_key`; the application id is read from `/auth/v1` at every connection and isn't stored), and a confirmed certificate goes back in through `HueOptions::pins`. The node keeps the confirmed certificates in `secrets.json` (`pinned_certificates`, by lowercase bridge id; `SecretsPins` in `folo-node`) and reads the credentials from `providers.<id>`; nothing in the node writes the credentials yet, because the pairing route isn't built.
 - **Trust.**
   - The REST client is `reqwest` over rustls (ring) with a verifier of our own ([ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md) D3): the chain is checked with OpenSSL against the bundled Signify roots and the common name against the bridge id, the handshake signatures by rustls.
   - The roots are `root-bridge` (fingerprint `F0:BD:8E:65:…:8A:CF`) and `Hue Root CA 01` (`D8:B8:94:48:…:28:B8`), in `src/signify_roots.pem`, and a test pins their SHA-256 fingerprints.
@@ -104,12 +104,16 @@ What `crates/folo-provider-hue` does, where this page leaves a choice.
 - **Failed trust.** A certificate that isn't believed is `Refused` (not `Unreachable`), so the instance shows a stable error instead of retrying as if the bridge were down. The chain check uses the intermediates the bridge sends. A pinned bridge that later presents a Signify chain is believed by the chain.
 - **Checks.** A bridge is used when its `modelid` is `BSB002` or `BSB003` and its `apiversion` is 1.22 or later.
 - **Discovery.** mDNS first; Signify's service only when mDNS finds nothing; the manual address goes through `probe`. Tests inject the discovery URL and its root, so none reaches the internet.
-- **Targets.** A target's id is `<configuration id>/<entertainment service id>`: the same light is a different target in each configuration it is part of, because each has its own channel for it. Targets declare RGB, streaming and `max_rate_hz` 50. `latency_ms` is left at 0 until live verification measures it. Layouts are not offered: converting the bridge's positions needs the zone's bounds, which belong to zone sync.
+- **Targets.** One target per light that can stream (an entertainment service that renders). Its id is the service id, so it is the same in every area and fits a zone target's id (up to 64 characters). Its elements are the service's `segments`, else the most channels any area gives it, else one. Its address is a channel number per element, counted over the bridge's lights in id order, so two lights never share one; it isn't the channel number in any area. Targets declare RGB, streaming and `max_rate_hz` 50. `latency_ms` is left at 0 until live verification measures it. Layouts are not offered: positions arrive with zone sync.
 - **Streaming.**
-  - Until managed configurations arrive, `managed` and `linked` behave the same: the stream goes to the configuration the started targets belong to, and a target of another configuration is refused (`Refused`, "one stream") while one runs.
   - The stream begins with the first target started and ends with the last released: `close_notify`, then the configuration's `stop`.
-  - A packet holds every channel of the configuration. A channel no started target drives is black. More than 20 channels are refused.
+  - A packet holds every channel of the configuration, mapped by `channel_id`. A channel of a light no started target drives is black. Where a configuration gives a light other than as many channels as it has elements, each channel shows the element at the same place along the light. More than 20 channels are refused.
   - A stream that fails (`Unreachable`) is closed, and the configuration is stopped when the connection is back.
+- **Managed mode** (the default).
+  - The managed configuration is the one named `FOLO` (the first by id if there are several), of type `other`. It is created when missing and updated (`PUT` of its service locations) when the started lights differ from its own, with the stream closed and stopped first. It isn't deleted.
+  - It is rebuilt at the next send, so activating a zone rebuilds once, not once per light. A release shows within the keepalive.
+  - Ownership and the channel limit are checked at `start`: a light that would take the set past 20 channels is refused (`Refused`, naming the number), and the others run. The `lights` read gives each light's `channels` and the `channel_limit`, so a client can warn before activating a zone.
+- **Linked mode.** The stream goes to the bridge's own configuration (never `FOLO`) that holds every started light, the one with the fewest others first; starting a light that the running configuration lacks switches to one that holds all of them. When none does, the light is refused. FOLO changes nothing in a linked configuration.
 - **DTLS retransmits.** The `openssl` crate has no datagram socket BIO, so OpenSSL's own retransmit timers don't run. A handshake that gets no answer within a random 600–1000 ms starts over on the same socket, up to five times.
 - **Ownership.** `start` reads the configurations first. A stream of another application anywhere on the bridge (`active_streamer` is not our application id) is reported as "in use by another app" and nothing is touched. A stream of ours left behind is stopped and started again. Taking over is the administration action `entertainment_take_over`, and only when asked. Every other stop FOLO sends (a release, a failed handshake, the cleanup after a lost stream) first reads the configuration and stops it only if our application id is the streamer, so another app's stream is never ended by accident.
 - **Administration.** The actions of the provider's `admin` entry point. A read says what a change would change ([ADR-0014](../decisions/ADR-0014-device-administration-scope.md) D3); the names are flat, without slashes.
@@ -126,7 +130,28 @@ What `crates/folo-provider-hue` does, where this page leaves a choice.
   | `entertainment_update` `{id, name?, configuration_type?, lights?}` | the change | applies it |
   | `entertainment_delete` `{id}` | what goes | deletes it |
   | `entertainment_take_over` | whose stream would stop | stops it |
+  | `zone_sync` (below) | | syncs a zone with a configuration |
   | `update_status` | the bridge's software update state | |
+
+- **Zone sync** is the `zone_sync` action (`src/sync.rs`). The node passes the body of a `POST` only, so the preview is `"dry_run": true` in it. The provider stores nothing: the caller sends the zone and keeps what comes back.
+
+  | Field | |
+  |---|---|
+  | `mode` | `import`, `export` or `two_way`; `off` is refused |
+  | `zone` | the zone as `zones.json` has it; `import` without it makes a new one |
+  | `configuration_id` | the area; `export` without it (or when it is gone) creates one |
+  | `base` | for `two_way`, the `base` of the last answer |
+  | `resolutions` | `{"<conflict key>": "folo" \| "hue"}` |
+  | `dry_run` | answer only; the bridge isn't written to |
+
+  The answer holds `zone`, `base`, `configuration_id`, `conflicts`, `changes_bridge` and `applied`.
+  - The parts that sync are the name (the first 32 characters), the type and, for each Hue light of this instance, its one or two positions. A zone target is a Hue light when its `provider.instance` is this instance and its id is a light of the bridge. Other targets, calibration, capabilities and target names are left alone.
+  - A part only one side changed since `base` follows that side. A part both changed differently is a conflict (`name`, `type` or `light:<id>`): while one is unresolved, nothing is written, `zone` is as it was sent and `base` is null. Without a `base`, a light that only one side has is kept, and any other difference is a conflict.
+  - Removing a light removes its target and the target's mappings. A new target's line elements are spread evenly between the light's two positions.
+  - `desk` and `custom` both read as `other`, and `monitor` as `screen`: neither counts as a change, and a `monitor` configuration stays one.
+  - `FOLO` can't be synced. No sync (dry run included), `entertainment_create` or `entertainment_update` names an area `FOLO`, because managed mode would take it over and replace its lights. Also, an export that would take more than 20 channels, hold no light, or edit the configuration being streamed to is refused.
+- **Changes on the bridge** are told by `HueProvider::area_changes`: the event stream's `add`, `delete` and content `update` events of entertainment configurations (not stream starts and stops).
+- **Not wired yet.** The node doesn't watch `area_changes`, run a sync by itself or keep `base`, and there is no UI: two-way sync happens when `zone_sync` is called. `zones.json` has `hue_sync.configuration_id` for the area, but its `mode` lists `off`, `managed` and `linked` ([configuration model](../specs/config-model.md#entities-summary)), not the four modes of [ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md) D7; storing the sync mode needs that contract changed first.
 
   A configuration FOLO streams to isn't edited or deleted. A request that is wrong answers `provider_error` with "invalid request", because the admin errors have no bad-request kind.
 - **Tests.** The fake bridge (`tests/support/`) serves the old `/api`, `/auth/v1`, the CLIP v2 resources, configuration CRUD and the event stream over HTTPS with a test authority, and a DTLS-PSK endpoint that decrypts what it is sent. `tests/openssl_server.rs` also runs the run book's `openssl s_server`; it is skipped on Windows and without the command unless `FOLO_OPENSSL_TESTS=1`, which CI's Ubuntu job sets.

@@ -83,10 +83,21 @@ fn seed() -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>) {
             {"channel_id": 2, "members": member("svc-strip", 1)},
             {"channel_id": 3, "members": member("svc-strip", 2)},
         ],
+        "locations": {"service_locations": [
+            {"service": rid("svc-lamp", "entertainment"),
+             "positions": [{"x": -0.5, "y": 1.0, "z": 0.0}]},
+            {"service": rid("svc-strip", "entertainment"),
+             "positions": [{"x": -1.0, "y": 1.0, "z": -0.5}, {"x": 1.0, "y": 1.0, "z": -0.5}],
+             "equalization_factor": 0.8},
+        ]},
     });
     let services = vec![
-        json!({"id": "svc-lamp", "type": "entertainment", "owner": rid("dev-lamp", "device"), "renderer": true}),
-        json!({"id": "svc-strip", "type": "entertainment", "owner": rid("dev-strip", "device"), "renderer": true}),
+        json!({"id": "svc-lamp", "type": "entertainment", "owner": rid("dev-lamp", "device"), "renderer": true,
+            "segments": {"configurable": false, "segments": [{"start": 0, "length": 1}]}}),
+        json!({"id": "svc-strip", "type": "entertainment", "owner": rid("dev-strip", "device"), "renderer": true,
+        "segments": {"configurable": false, "segments": [
+            {"start": 0, "length": 1}, {"start": 1, "length": 1}, {"start": 2, "length": 1},
+        ]}}),
     ];
     let lights = vec![
         json!({"id": "light-lamp", "type": "light", "owner": rid("dev-lamp", "device"), "metadata": {"name": "Desk lamp"}}),
@@ -365,35 +376,20 @@ async fn events(State(state): State<Shared>, headers: HeaderMap) -> Response {
     if !authorized(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let mut receiver = state.lock().unwrap().events.subscribe();
-    let stream = async_stream(async move {
-        let first = Ok::<_, Infallible>(axum::body::Bytes::from_static(b": hi\n\n"));
-        let mut frames = vec![first];
-        // The reader asks for a frame at a time; one event stream message per broadcast
-        if let Ok(message) = receiver.recv().await {
-            frames.push(Ok(axum::body::Bytes::from(format!(
-                "id: 1:0\ndata: {message}\n\n"
-            ))));
-        }
-        frames
+    let receiver = state.lock().unwrap().events.subscribe();
+    let hello = Ok::<_, Infallible>(axum::body::Bytes::from_static(b": hi\n\n"));
+    let messages = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        let message = receiver.recv().await.ok()?;
+        let frame = axum::body::Bytes::from(format!("id: 1:0\ndata: {message}\n\n"));
+        Some((Ok(frame), receiver))
     });
+    let stream = futures_util::StreamExt::chain(futures_util::stream::iter([hello]), messages);
     let mut response = Response::new(Body::from_stream(stream));
     response.headers_mut().insert(
         "content-type",
         HeaderValue::from_static("text/event-stream"),
     );
     response
-}
-
-/// A body stream from a future that produces its frames: the hello comment goes out at once,
-/// then the events as they come.
-fn async_stream(
-    future: impl std::future::Future<Output = Vec<Result<axum::body::Bytes, Infallible>>>
-    + Send
-    + 'static,
-) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, Infallible>> + Send + 'static {
-    use futures_util::StreamExt;
-    futures_util::stream::once(future).flat_map(futures_util::stream::iter)
 }
 
 fn resources(s: &State_, rtype: &str) -> Option<Vec<Value>> {
@@ -430,13 +426,29 @@ async fn list(
     }
 }
 
-/// How many entertainment channels a service has: one per segment of a gradient light.
-fn channels_of(s: &State_, service: &str) -> u32 {
-    if service == "svc-strip" {
-        3
-    } else {
-        u32::from(s.services.iter().any(|x| x["id"] == service))
+/// The channels the bridge derives for these locations: one per segment of each light.
+fn derived_channels(s: &State_, locations: &Value) -> Vec<Value> {
+    let mut channels = Vec::new();
+    for location in locations["service_locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let service = location["service"]["rid"].as_str().unwrap_or_default();
+        let segments = s
+            .services
+            .iter()
+            .find(|x| x["id"] == service)
+            .map_or(0, |x| {
+                x["segments"]["segments"]
+                    .as_array()
+                    .map_or(1, std::vec::Vec::len)
+            });
+        for index in 0..segments {
+            channels.push(json!({"channel_id": channels.len(), "members": [{"service": rid(service, "entertainment"), "index": index}]}));
+        }
     }
+    channels
 }
 
 async fn create(
@@ -457,25 +469,11 @@ async fn create(
     let mut s = state.lock().unwrap();
     s.next_area += 1;
     let id = format!("aaaaaaaa-0000-0000-0000-{:012}", s.next_area);
-    let mut channels = Vec::new();
-    let mut next = 0u32;
-    for location in body["locations"]["service_locations"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-    {
-        let service = location["service"]["rid"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        for index in 0..channels_of(&s, &service) {
-            channels.push(json!({"channel_id": next, "members": [{"service": rid(&service, "entertainment"), "index": index}]}));
-            next += 1;
-        }
-    }
+    let channels = derived_channels(&s, &body["locations"]);
     s.configurations.push(json!({
         "id": id, "type": "entertainment_configuration", "metadata": body["metadata"],
         "configuration_type": body["configuration_type"], "status": "inactive", "channels": channels,
+        "locations": body["locations"],
     }));
     data(&[rid(&id, "entertainment_configuration")])
 }
@@ -555,6 +553,15 @@ fn update_area(s: &mut State_, id: &str, body: &Value) -> Response {
             }
             if let Some(kind) = body.get("configuration_type") {
                 s.configurations[index]["configuration_type"] = kind.clone();
+            }
+            if let Some(locations) = body.get("locations") {
+                // A bridge doesn't move the lights of an area that streams
+                if s.configurations[index]["status"] == "active" {
+                    return error(StatusCode::FORBIDDEN, "the area is streaming");
+                }
+                let channels = derived_channels(s, locations);
+                s.configurations[index]["channels"] = json!(channels);
+                s.configurations[index]["locations"] = locations.clone();
             }
         }
     }

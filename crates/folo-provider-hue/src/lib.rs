@@ -3,8 +3,8 @@
 //! - [`HueKind`] is the [`folo_provider::ProviderKind`] a node registers: discovery (mDNS, then
 //!   Signify's discovery service) and making [`HueProvider`] instances.
 //! - [`HueProvider`] keeps a bridge's control connection (HTTPS, application key), describes its
-//!   lights and entertainment areas as point and line targets, streams to an area over DTLS, and
-//!   offers the basic administration of ADR-0014.
+//!   lights as point and line targets, streams over DTLS to the area it manages (or a linked one),
+//!   syncs zones with areas ([`sync`]) and offers the basic administration of ADR-0014.
 //! - [`bridge::probe`] asks an address who it is and whether to believe its certificate, and
 //!   [`pairing::pair`] runs the link-button pairing. Their results are for the node to keep:
 //!   the credentials in the secrets store, a confirmed certificate through [`trust::PinStore`].
@@ -22,6 +22,7 @@ pub mod pairing;
 mod provider;
 pub mod rest;
 mod stream;
+pub mod sync;
 pub mod trust;
 
 pub use provider::{HueKind, HueOptions, HueProvider};
