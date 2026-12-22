@@ -16,4 +16,4 @@ workspace = true
 base64 = "0.22"
 blake2 = "0.10"
 getrandom = { version = "0.3", features = ["std"] }
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
