@@ -130,10 +130,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pipewire wireplumber dbus-daemon libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config
+            pipewire wireplumber dbus-daemon libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config \
+            libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri
           pipewire --version
           dbus-daemon --version
           echo "FOLO_PIPEWIRE_TESTS=1" >> "$GITHUB_ENV"
+          echo "FOLO_EGL_TESTS=1" >> "$GITHUB_ENV"
+          # For the DMA-BUF import test, which skips on a runner without it.
+          sudo modprobe udmabuf || true
+          sudo chmod a+rw /dev/udmabuf || true
       - run: cargo clippy -p folo-capture-core -p folo-capture-linux -p folo-capture --all-targets --all-features --locked -- -D warnings
       - name: Tests (the portal backend against a fake portal and a real PipeWire daemon)
         run: cargo test -p folo-capture-core -p folo-capture-linux -p folo-capture --all-features --locked
