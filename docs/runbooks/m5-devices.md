@@ -30,7 +30,7 @@ Status: Accepted · Implementation: Partial (RB-13 steps 1–10)
 
 **Goal:** Hue entertainment streaming, managed configurations, zone sync and basic administration.
 **Depends on:** RB-08 step 6 (the [provider interface](../architecture/providers.md)).
-**Status:** steps 1–10 are done in `crates/folo-provider-hue` (see the [implementation notes](../integrations/hue.md#implementation-notes)). Zone sync runs when the `zone_sync` action is called; the node's automatic two-way sync and the stored sync mode remain, as does step 11.
+**Status:** steps 1–10 are done in `crates/folo-provider-hue` (see the [implementation notes](../integrations/hue.md#implementation-notes)). Zone sync runs when the `zone_sync` action is called; the node's automatic two-way sync and its use of the zone's stored `hue_sync` remain, as does step 11.
 
 1. **Fake bridge first:**
    - a REST double: `/api/config`, `/api` pairing (link-button states), `/auth/v1`, CLIP v2 resources and entertainment configuration CRUD, the event stream

@@ -1464,7 +1464,7 @@ export interface components {
              * @default off
              * @enum {unknown}
              */
-            mode: "off" | "managed" | "linked";
+            mode: "off" | "import" | "export" | "two_way";
             /** @default  */
             configuration_id: string;
         };
@@ -1630,7 +1630,7 @@ export interface components {
                      * @default off
                      * @enum {unknown}
                      */
-                    mode: "off" | "managed" | "linked";
+                    mode: "off" | "import" | "export" | "two_way";
                     /** @default  */
                     configuration_id: string;
                 };

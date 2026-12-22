@@ -71,7 +71,7 @@
     "HueSync": {
       "type": "object",
       "properties": {
-        "mode": {"enum": ["off", "managed", "linked"], "default": "off"},
+        "mode": {"enum": ["off", "import", "export", "two_way"], "default": "off"},
         "configuration_id": {"type": "string", "maxLength": 64, "default": ""}
       },
       "additionalProperties": false

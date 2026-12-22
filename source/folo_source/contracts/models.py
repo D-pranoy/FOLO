@@ -595,7 +595,7 @@ class HueSync(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    mode: Literal['off', 'managed', 'linked'] = 'off'
+    mode: Literal['off', 'import', 'export', 'two_way'] = 'off'
     configuration_id: Annotated[str, Field(max_length=64)] = ''
 
 
