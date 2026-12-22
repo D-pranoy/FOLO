@@ -8,15 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use folo_protocol::generated::{ProviderSettings, ZoneType};
-use folo_provider::{AdminError, AdminMethod, Provider};
-use folo_provider_hue::HueProvider;
+use folo_provider::{AdminError, AdminMethod, Provider, ProviderKind};
+use folo_provider_hue::areas::{AreaStore, MemoryAreas};
 use folo_provider_hue::model::Position;
 use folo_provider_hue::sync::{
     AreaModel, Side, changed_areas, configuration_type, from_hue, merge, to_hue, zone_type,
 };
+use folo_provider_hue::{HueKind, HueProvider};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use support::fake_bridge::{AREA, FakeBridge};
+use support::fake_bridge::{AREA, BRIDGE_ID, FakeBridge};
 
 /// A 4 × 4 × 2.5 m zone, so Hue's x = 1 is 2 m and z = -0.5 is 0.625 m.
 const BOUNDS: (f64, f64, f64) = (4.0, 4.0, 2.5);
@@ -284,7 +285,18 @@ async fn two_way_sync_applies_each_sides_changes_and_asks_about_conflicts() {
 #[tokio::test]
 async fn sync_refuses_the_managed_area_an_off_zone_and_lights_that_do_not_fit() {
     let bridge = FakeBridge::start().await;
-    let provider = connected(&bridge).await;
+    let areas = Arc::new(MemoryAreas::default());
+    let provider = {
+        let mut options = support::options(&bridge);
+        options.areas = areas.clone();
+        HueKind::new(options)
+            .create(
+                &support::instance(&bridge, "hue1"),
+                Some(&support::secrets()),
+            )
+            .unwrap()
+    };
+    provider.connect().await.unwrap();
     let off = sync(&provider, json!({"mode": "off"})).await.unwrap_err();
     assert!(off.to_string().contains("off"));
     let empty = sync(&provider, json!({"mode": "export", "zone": {}}))
@@ -303,7 +315,9 @@ async fn sync_refuses_the_managed_area_an_off_zone_and_lights_that_do_not_fit() 
         .unwrap_err();
     assert!(full.to_string().contains("21 channels"), "{full}");
 
+    // The area FOLO made
     bridge.state().configurations[0]["metadata"]["name"] = json!("FOLO");
+    areas.remember(BRIDGE_ID, AREA);
     let mine = sync(
         &provider,
         json!({"mode": "import", "configuration_id": AREA}),

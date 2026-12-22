@@ -28,8 +28,7 @@ pub const MAX_RATE_HZ: f64 = 50.0;
 /// entertainment configurations).
 pub const MANAGED_AREA_NAME: &str = "FOLO";
 
-/// Whether an area given this name would be taken for the one FOLO manages, whose lights it
-/// replaces. A person's area never gets it.
+/// Whether this is the managed area's name, which no other area is given.
 #[must_use]
 pub fn is_managed_name(name: &str) -> bool {
     name.trim() == MANAGED_AREA_NAME
@@ -143,10 +142,11 @@ impl EntertainmentConfiguration {
         ids
     }
 
-    /// Whether it is the area FOLO manages.
+    /// Whether it is the area FOLO manages: the one it created (`remembered`), still under
+    /// FOLO's name. A person who renames it has taken it over.
     #[must_use]
-    pub fn is_managed(&self) -> bool {
-        self.metadata.name == MANAGED_AREA_NAME
+    pub fn is_managed_by(&self, remembered: Option<&str>) -> bool {
+        remembered == Some(self.id.as_str()) && self.metadata.name == MANAGED_AREA_NAME
     }
 
     /// The entertainment services of its lights.

@@ -12,6 +12,7 @@
 //! Nothing here talks to anything but the bridge it is given.
 
 mod admin;
+pub mod areas;
 pub mod bridge;
 pub mod discovery;
 pub mod dtls;

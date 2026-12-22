@@ -10,13 +10,21 @@ use folo_provider::{
     ElementColors, ElementFrame, Provider, ProviderError, ProviderKind, TargetOutput,
 };
 use folo_provider_hue::HueKind;
+use folo_provider_hue::areas::{AreaStore, MemoryAreas};
 use serde_json::{Value, json};
-use support::fake_bridge::{AREA, FakeBridge};
+use support::fake_bridge::{AREA, BRIDGE_ID, FakeBridge};
 
 async fn connected(bridge: &FakeBridge) -> Arc<dyn Provider> {
+    keeping(bridge, &Arc::new(MemoryAreas::default()), "managed").await
+}
+
+/// A connected provider that remembers its areas in `areas`.
+async fn keeping(bridge: &FakeBridge, areas: &Arc<MemoryAreas>, mode: &str) -> Arc<dyn Provider> {
     let mut instance = serde_json::to_value(support::instance(bridge, "hue1")).unwrap();
-    instance["settings"]["streaming_mode"] = json!("managed");
-    let provider = HueKind::new(support::options(bridge))
+    instance["settings"]["streaming_mode"] = json!(mode);
+    let mut options = support::options(bridge);
+    options.areas = areas.clone();
+    let provider = HueKind::new(options)
         .create(
             &serde_json::from_value(instance).unwrap(),
             Some(&support::secrets()),
@@ -25,6 +33,27 @@ async fn connected(bridge: &FakeBridge) -> Arc<dyn Provider> {
     provider.connect().await.unwrap();
     provider.describe().await.unwrap();
     provider
+}
+
+/// Starts the lamp, sends a frame and releases it, as a zone that comes on and goes off.
+async fn play_lamp(provider: &Arc<dyn Provider>) {
+    let out = provider.element_output().unwrap();
+    out.start("svc-lamp").await.unwrap();
+    out.send(&frame(&[("svc-lamp", vec![[1.0, 1.0, 1.0]])]))
+        .await
+        .unwrap();
+    out.release("svc-lamp").await.unwrap();
+}
+
+/// The areas named `FOLO`, as the bridge has them.
+fn named_folo(bridge: &FakeBridge) -> Vec<Value> {
+    bridge
+        .state()
+        .configurations
+        .iter()
+        .filter(|c| c["metadata"]["name"] == "FOLO")
+        .cloned()
+        .collect()
 }
 
 fn frame(targets: &[(&str, Vec<[f32; 3]>)]) -> ElementFrame {
@@ -168,4 +197,84 @@ async fn another_apps_stream_stops_a_managed_start_before_anything_is_written() 
         .unwrap_err();
     assert!(matches!(error, ProviderError::Refused(m) if m.contains("another app")));
     assert_eq!(writes(&bridge), 0);
+}
+
+#[tokio::test]
+async fn a_persons_area_named_folo_is_left_alone() {
+    let bridge = FakeBridge::start().await;
+    bridge.state().configurations[0]["metadata"]["name"] = json!("FOLO");
+    let theirs = bridge.area(AREA);
+    let areas = Arc::new(MemoryAreas::default());
+    play_lamp(&keeping(&bridge, &areas, "managed").await).await;
+
+    assert_eq!(bridge.area(AREA), theirs);
+    let ours = areas.managed(BRIDGE_ID).unwrap();
+    assert_ne!(ours, AREA);
+    assert_eq!(lights(&bridge.area(&ours)), ["svc-lamp"]);
+}
+
+#[tokio::test]
+async fn the_remembered_area_is_reused_and_a_lost_id_overwrites_nothing() {
+    let bridge = FakeBridge::start().await;
+    let areas = Arc::new(MemoryAreas::default());
+    play_lamp(&keeping(&bridge, &areas, "managed").await).await;
+    let first = areas.managed(BRIDGE_ID).unwrap();
+
+    // A restart that remembers: the same area
+    play_lamp(&keeping(&bridge, &areas, "managed").await).await;
+    assert_eq!(named_folo(&bridge).len(), 1);
+
+    // One that doesn't: a new area, and the old one stays as it was
+    let old = bridge.area(&first);
+    let lost = Arc::new(MemoryAreas::default());
+    let provider = keeping(&bridge, &lost, "managed").await;
+    let out = provider.element_output().unwrap();
+    out.start("svc-strip").await.unwrap();
+    out.send(&frame(&[("svc-strip", vec![[1.0, 1.0, 1.0]; 3])]))
+        .await
+        .unwrap();
+    assert_eq!(bridge.area(&first), old);
+    assert_eq!(named_folo(&bridge).len(), 2);
+    assert_ne!(lost.managed(BRIDGE_ID).unwrap(), first);
+}
+
+#[tokio::test]
+async fn a_deleted_or_renamed_managed_area_is_made_again() {
+    let bridge = FakeBridge::start().await;
+    let areas = Arc::new(MemoryAreas::default());
+    areas.remember(BRIDGE_ID, "no-longer-there");
+    play_lamp(&keeping(&bridge, &areas, "managed").await).await;
+    let first = areas.managed(BRIDGE_ID).unwrap();
+    assert_eq!(named_folo(&bridge).len(), 1);
+
+    // Renamed by a person: it is theirs now
+    for area in &mut bridge.state().configurations {
+        if area["id"] == first.as_str() {
+            area["metadata"]["name"] = json!("Mine");
+        }
+    }
+    let theirs = bridge.area(&first);
+    let provider = keeping(&bridge, &areas, "managed").await;
+    let out = provider.element_output().unwrap();
+    out.start("svc-strip").await.unwrap();
+    out.send(&frame(&[("svc-strip", vec![[1.0, 1.0, 1.0]; 3])]))
+        .await
+        .unwrap();
+    assert_eq!(bridge.area(&first), theirs);
+    assert_ne!(areas.managed(BRIDGE_ID).unwrap(), first);
+}
+
+#[tokio::test]
+async fn linked_mode_may_use_a_persons_area_named_folo() {
+    let bridge = FakeBridge::start().await;
+    bridge.state().configurations[0]["metadata"]["name"] = json!("FOLO");
+    let areas = Arc::new(MemoryAreas::default());
+    let provider = keeping(&bridge, &areas, "linked").await;
+    provider
+        .element_output()
+        .unwrap()
+        .start("svc-lamp")
+        .await
+        .unwrap();
+    assert_eq!(bridge.area(AREA)["status"], "active");
 }
