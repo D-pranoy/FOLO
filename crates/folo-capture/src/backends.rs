@@ -121,7 +121,15 @@ impl BackendChoice {
     #[cfg(all(target_os = "linux", feature = "portal"))]
     #[allow(clippy::unnecessary_wraps)] // the other versions can fail
     fn open_portal() -> Result<Box<dyn CaptureBackend>, CaptureError> {
-        Ok(Box::new(folo_capture_linux::PortalBackend::new()))
+        use crate::logs::{Level, log};
+        use folo_capture_linux::{PortalBackend, PortalSettings};
+
+        Ok(Box::new(PortalBackend::with_settings(PortalSettings {
+            log: |warning, message| {
+                log(if warning { Level::Warning } else { Level::Info }, message);
+            },
+            ..PortalSettings::default()
+        })))
     }
 
     #[cfg(all(target_os = "linux", not(feature = "portal")))]

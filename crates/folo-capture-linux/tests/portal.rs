@@ -65,6 +65,7 @@ impl Rig {
             bus_address: Some(desktop.bus_address.clone()),
             dialog_delay,
             cgroup_file: None,
+            ..PortalSettings::default()
         });
         Some(Self {
             backend,
@@ -429,6 +430,7 @@ fn an_agent_started_in_its_scope_does_not_register_again() {
         bus_address: Some(rig.desktop_address()),
         dialog_delay: Duration::from_secs(5),
         cgroup_file: Some(cgroup),
+        ..PortalSettings::default()
     });
     rig.backend.start(&request_for(None)).unwrap();
     rig.picture_where(is_quadrants);
