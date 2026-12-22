@@ -27,3 +27,5 @@ CLAUDE.local.md
 # Test outputs (and the crashes schemathesis keeps)
 *.folopack
 .schemathesis/
+test-results/
+/ui/screenshots/

@@ -1,0 +1,99 @@
+@import "./tokens.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  color: var(--text);
+  font: var(--font);
+}
+
+body {
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+/*
+ * The Deep Night glows, a fixed layer of their own, so scrolling moves the
+ * panels over them without repainting them. Never background-attachment: fixed.
+ */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(42vmax 34vmax at 6% 8%, var(--glow-uv), transparent 70%),
+    radial-gradient(36vmax 30vmax at 96% 4%, var(--glow-pink), transparent 70%),
+    radial-gradient(46vmax 36vmax at 84% 92%, var(--glow-blue), transparent 70%),
+    radial-gradient(34vmax 30vmax at 14% 96%, var(--glow-violet), transparent 70%),
+    radial-gradient(30vmax 24vmax at 52% 46%, var(--glow-magenta), transparent 70%), var(--bg);
+  transform: translateZ(0);
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--text);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.section-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/*
+ * Reduced transparency: nearly opaque panels without backdrop filters. The same
+ * declarations serve the setting, the system preference and browsers without
+ * backdrop-filter (visual-design.test.ts keeps the three alike).
+ */
+:root[data-reduce-transparency] {
+  --glass: var(--glass-solid);
+  --glass-blur: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass: var(--glass-solid);
+    --glass-blur: none;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass: var(--glass-solid);
+    --glass-blur: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
