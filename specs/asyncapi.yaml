@@ -54,7 +54,7 @@ channels:
   sourceLink:
     address: /source-link
     servers: [{$ref: '#/servers/controller'}]
-    description: 'Source nodes dial in (subprotocol folo.source-link.v1). Noise_IK_25519_ChaChaPoly_BLAKE2s; the source is the initiator.'
+    description: 'Source nodes dial in (subprotocol folo.source-link.v1). Noise_IK_25519_ChaChaPoly_BLAKE2s; the source is the initiator. Both Noise messages have empty payloads; hello and welcome are the first message each way in the finished channel (ADR-0040 D1).'
     messages:
       hello: {$ref: '#/components/messages/hello'}
       welcome: {$ref: '#/components/messages/welcome'}
@@ -136,7 +136,7 @@ operations:
   sourceHandshake:
     action: receive
     channel: {$ref: '#/channels/sourceLink'}
-    summary: The source's Noise IK handshake payload, answered by the controller's.
+    summary: The source's handshake payload, answered by the controller's.
     messages:
       - {$ref: '#/channels/sourceLink/messages/hello'}
     reply:

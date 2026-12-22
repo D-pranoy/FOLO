@@ -654,7 +654,11 @@ async fn the_rest(node: &Running) {
     assert_eq!(node.get("/api/v1/sources/local/media").await.status, 404);
 
     let later = node
-        .send_json("POST", "/api/v1/sources/invites", &json!({}))
+        .send_json(
+            "POST",
+            "/api/v1/sources/join-requests/x/approve",
+            &json!({}),
+        )
         .await;
     assert_eq!(later.status, 501);
     assert_eq!(later.json()["error"]["details"]["runbook"], "RB-16");

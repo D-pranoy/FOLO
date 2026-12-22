@@ -164,10 +164,13 @@ pub enum Command {
         #[command(subcommand)]
         command: PairCommand,
     },
-    /// Join a controller with an invite (arrives with RB-16).
+    /// Join a controller with an invite: this node must run as a source.
     Join {
         /// The invite link.
         code: String,
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
     },
 }
 
@@ -297,7 +300,7 @@ pub fn main() -> ExitCode {
         }) => crate::import::command(&cli.location, path),
         Some(Command::Token { .. }) => not_yet("folo token", "RB-15"),
         Some(Command::Pair { .. }) => not_yet("folo pair reset", "RB-16"),
-        Some(Command::Join { .. }) => not_yet("folo join", "RB-16"),
+        Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, &code),
     };
     ExitCode::from(status)
 }
@@ -397,6 +400,7 @@ mod tests {
             "folo status",
             "folo reload",
             "folo config import",
+            "folo join",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
         }

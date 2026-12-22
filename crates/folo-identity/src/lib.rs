@@ -91,6 +91,18 @@ impl Identity {
         URL_SAFE_NO_PAD.encode(self.secret.as_bytes())
     }
 
+    /// The private key's bytes, for the Noise handshake only.
+    #[must_use]
+    pub fn secret_key(&self) -> &[u8; 32] {
+        self.secret.as_bytes()
+    }
+
+    /// The public key's bytes.
+    #[must_use]
+    pub fn public_key_bytes(&self) -> &[u8; 32] {
+        self.public.as_bytes()
+    }
+
     /// The node id.
     #[must_use]
     pub fn node_id(&self) -> String {

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.4.0
+  version: 1.5.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -729,6 +729,25 @@ paths:
           content:
             application/json:
               schema: {$ref: 'schema/api.json#/$defs/ReloadResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /system/join:
+    post:
+      tags: [system]
+      operationId: joinController
+      summary: Give this source a controller's invite, as `folo join` does; loopback only
+      description: Answers loopback requests only, which need no key (ADR-0040 D6).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/JoinController'}
+      responses:
+        '200':
+          description: How it went, after at most 10 s.
+          content:
+            application/json:
+              schema: {$ref: 'schema/api.json#/$defs/JoinResult'}
         default: {$ref: '#/components/responses/Error'}
   /system/logs:
     get:

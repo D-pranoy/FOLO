@@ -1791,7 +1791,7 @@
    "additionalProperties": false
   },
   "Hello": {
-   "description": "The source's handshake payload.",
+   "description": "The source's handshake payload: its first message in the finished Noise channel (ADR-0040 D1).",
    "type": "object",
    "properties": {
     "version": {
@@ -2194,6 +2194,20 @@
     "zone-templates"
    ]
   },
+  "JoinController": {
+   "type": "object",
+   "properties": {
+    "code": {
+     "description": "folo://join?... (docs/specs/pairing-and-connect.md#source-invite).",
+     "type": "string",
+     "maxLength": 2048
+    }
+   },
+   "required": [
+    "code"
+   ],
+   "additionalProperties": false
+  },
   "JoinRequest": {
    "type": "object",
    "properties": {
@@ -2219,6 +2233,42 @@
     "node",
     "verification_code",
     "expires"
+   ],
+   "additionalProperties": false
+  },
+  "JoinResult": {
+   "type": "object",
+   "properties": {
+    "controller": {
+     "type": "object",
+     "properties": {
+      "id": {
+       "type": "string",
+       "maxLength": 64
+      },
+      "name": {
+       "type": "string",
+       "maxLength": 64
+      }
+     },
+     "required": [
+      "id",
+      "name"
+     ],
+     "additionalProperties": false
+    },
+    "state": {
+     "description": "connecting: the source keeps trying.",
+     "enum": [
+      "connected",
+      "connecting",
+      "rejected"
+     ]
+    }
+   },
+   "required": [
+    "controller",
+    "state"
    ],
    "additionalProperties": false
   },
@@ -3768,6 +3818,54 @@
    ],
    "additionalProperties": false
   },
+  "PairedController": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "description": "Its node id.",
+     "type": "string",
+     "maxLength": 64,
+     "default": ""
+    },
+    "name": {
+     "type": "string",
+     "maxLength": 64,
+     "default": ""
+    },
+    "public_key": {
+     "description": "Its pinned static X25519 key, base64url.",
+     "type": "string",
+     "maxLength": 64,
+     "default": ""
+    },
+    "addresses": {
+     "description": "host:port, in the order to try them.",
+     "type": "array",
+     "items": {
+      "type": "string",
+      "maxLength": 264
+     },
+     "maxItems": 32,
+     "default": []
+    }
+   },
+   "additionalProperties": false
+  },
+  "PairingSecrets": {
+   "description": "In the source role: the invite still being tried and the controller this node is paired with (docs/decisions/ADR-0040-pairing-by-invite.md D5). Absent (not defaulted) so existing documents clamp to the same bytes.",
+   "type": "object",
+   "properties": {
+    "invite": {
+     "description": "folo://join?..., until the controller took or refused it.",
+     "type": "string",
+     "maxLength": 2048
+    },
+    "owner": {
+     "$ref": "#/$defs/PairedController"
+    }
+   },
+   "additionalProperties": false
+  },
   "PairingStatus": {
    "type": "object",
    "properties": {
@@ -4305,7 +4403,7 @@
        "const": "invite"
       },
       "proof": {
-       "description": "HMAC-SHA256(invite secret, handshake hash), base64url.",
+       "description": "HMAC-SHA256(invite secret, final handshake hash), base64url.",
        "type": "string",
        "maxLength": 64
       }
@@ -5251,6 +5349,9 @@
     },
     "capture": {
      "$ref": "#/$defs/CaptureSecrets"
+    },
+    "pairing": {
+     "$ref": "#/$defs/PairingSecrets"
     },
     "providers": {
      "description": "Provider instance id: its credentials.",
@@ -6642,7 +6743,7 @@
    "additionalProperties": false
   },
   "Welcome": {
-   "description": "The controller's handshake payload.",
+   "description": "The controller's handshake payload, answering the source's.",
    "type": "object",
    "properties": {
     "version": {

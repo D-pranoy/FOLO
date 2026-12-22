@@ -13,14 +13,15 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{MethodRouter, get, post};
+use folo_pairing::noise::MAX_MESSAGE;
 use folo_supervisor::capture::{self, MAX_MESSAGE_BYTES};
-use folo_supervisor::link::SUBPROTOCOL;
+use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL};
 use folo_supervisor::{LinkSocket, Message};
 use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::node::Node;
-use crate::{api, apply_api, backup_api, library_api, live, ui};
+use crate::{api, apply_api, backup_api, join, library_api, live, source_links, ui};
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -161,7 +162,7 @@ pub fn router(node: Arc<Node>) -> Router {
             &v1("/sources/{id}/media/control"),
             post(api::source_media_control),
         )
-        .route(&v1("/sources/invites"), later_post("RB-16"))
+        .route(&v1("/sources/invites"), post(source_links::create_invite))
         .route(&v1("/sources/join-requests"), later_get("RB-16"))
         .route(
             &v1("/sources/join-requests/{id}/approve"),
@@ -187,6 +188,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .route(&v1("/system"), get(api::system).put(later("RB-15")))
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
+        .route(&v1("/system/join"), post(join::join))
         .route(&v1("/system/logs"), get(api::system_logs))
         .route(&v1("/system/backup"), get(backup_api::backup))
         .route(
@@ -413,30 +415,52 @@ async fn method_not_allowed() -> Response {
     )
 }
 
-/// The source link's endpoint: the local link, from loopback clients only
-/// (docs/specs/source-link.md#the-local-link, ADR-0035 D1).
+/// The source link's endpoint. The first message tells the two kinds apart:
+/// the local link's is text and comes from loopback clients only
+/// (docs/specs/source-link.md#the-local-link, ADR-0035 D1); a source's is
+/// binary, its Noise handshake (docs/specs/source-link.md#handshake).
 async fn source_link(
     State(node): State<Arc<Node>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     upgrade: Result<WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
     let loopback = peer.ip().to_canonical().is_loopback();
-    if !loopback {
-        // Only the local engine links before RB-16, so other machines are
-        // refused before the upgrade, without buffering anything they send
-        return error(
-            StatusCode::FORBIDDEN,
-            "loopback_only",
-            "sources on other machines link with RB-16",
-        );
+    if !loopback && node.role != "controller" {
+        return source_links::not_a_controller(StatusCode::FORBIDDEN);
     }
-    let Ok(upgrade) = upgrade else {
+    let Ok(mut upgrade) = upgrade else {
         return not_a_websocket();
     };
-    let endpoint = node.supervisor.endpoint();
+    let mut turn = None;
+    if !loopback {
+        // Strangers may send little, and few of them at once (ADR-0040 D8)
+        turn = node.sources.handshake_turn();
+        if turn.is_none() {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "too many sources are connecting at once",
+            );
+        }
+        upgrade = upgrade
+            .max_message_size(MAX_MESSAGE)
+            .max_frame_size(MAX_MESSAGE);
+    }
     upgrade
         .protocols([SUBPROTOCOL])
-        .on_upgrade(move |socket| async move { endpoint.serve(Socket(socket), loopback).await })
+        .on_upgrade(move |socket| async move {
+            let mut socket = Socket::new(socket);
+            match tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()).await {
+                Ok(Some(Message::Binary(first))) => {
+                    source_links::serve(node, socket.socket, &first, turn).await;
+                }
+                Ok(Some(first)) => {
+                    socket.first = Some(first);
+                    node.supervisor.endpoint().serve(socket, loopback).await;
+                }
+                _ => log::warn!("a connection to the source link sent no handshake"),
+            }
+        })
 }
 
 /// The capture link's endpoint: the node's own capture agent, from loopback
@@ -465,7 +489,9 @@ async fn capture_link(
         .protocols([capture::SUBPROTOCOL])
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| async move { endpoint.serve(Socket(socket), loopback).await })
+        .on_upgrade(
+            move |socket| async move { endpoint.serve(Socket::new(socket), loopback).await },
+        )
 }
 
 /// A plain request to a WebSocket endpoint.
@@ -479,12 +505,28 @@ pub fn not_a_websocket() -> Response {
 }
 
 /// axum's WebSocket as the link's socket.
-struct Socket(WebSocket);
+struct Socket {
+    socket: WebSocket,
+    /// A message read already, which `recv` gives first.
+    first: Option<Message>,
+}
+
+impl Socket {
+    fn new(socket: WebSocket) -> Self {
+        Self {
+            socket,
+            first: None,
+        }
+    }
+}
 
 impl LinkSocket for Socket {
     async fn recv(&mut self) -> Option<Message> {
+        if let Some(first) = self.first.take() {
+            return Some(first);
+        }
         loop {
-            match self.0.recv().await? {
+            match self.socket.recv().await? {
                 Ok(ws::Message::Text(text)) => {
                     return Some(Message::Text(text.as_str().to_owned()));
                 }
@@ -500,7 +542,7 @@ impl LinkSocket for Socket {
             Message::Text(text) => ws::Message::Text(text.into()),
             Message::Binary(bytes) => ws::Message::Binary(bytes.into()),
         };
-        self.0.send(message).await.is_ok()
+        self.socket.send(message).await.is_ok()
     }
 }
 
@@ -638,9 +680,15 @@ mod tests {
             headers[header::CONTENT_SECURITY_POLICY],
             CONTENT_SECURITY_POLICY
         );
-        let (status, _, body) = ask(REMOTE, LAN_PEER, get("/api/v1/source-link", "tv.local")).await;
+        // The source link has its own proof: the Noise handshake after the upgrade
+        let link = || get("/api/v1/source-link", "tv.local");
+        let (status, _, body) = ask(REMOTE, LAN_PEER, link()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "websocket_required");
+        let source = format!("role = \"source\"\n{REMOTE}");
+        let (status, _, body) = ask(&source, LAN_PEER, link()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body["error"]["code"], "loopback_only");
+        assert_eq!(body["error"]["code"], "not_a_controller");
         for path in ["/api/v1/state", "/api/v1/system/status", "/api/v1/live"] {
             let (status, headers, body) = ask(REMOTE, LAN_PEER, get(path, "tv.local")).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");

@@ -1,6 +1,6 @@
 # M7 Network
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the parts of step 2 noted there)
 
 ## RB-15: Client access
 
@@ -24,6 +24,8 @@ Status: Accepted · Implementation: Not started
 
 **Goal:** remote sources joining by invite or join request, over Noise-encrypted links, managed centrally.
 **Depends on:** RB-06, RB-07, RB-08.
+**Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
+**Status:** steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
 
 1. **Invites:** `POST /sources/invites` issues one-time codes ([format](../specs/pairing-and-connect.md#source-invite)); multi-use handover invites; expiry.
 2. **Source side:**
@@ -31,7 +33,7 @@ Status: Accepted · Implementation: Not started
    - `role=source` binds the local API to loopback only
    - reconnect with backoff; addresses refreshed from mDNS
 3. **Handshake:** `Noise_IK_25519_ChaChaPoly_BLAKE2s` through `snow` over the WebSocket. The invite proof is `HMAC(secret, handshake_hash)`. Payloads carry versions and node information ([source link](../specs/source-link.md#handshake)).
-4. **Join requests:** source-side mDNS browsing (can be turned off); a pending list on the controller; a 6-digit verification code on both screens; approve or reject; expiry.
+4. **Join requests:** first settle how the verification code resists forcing (ADR-0040, consequences); source-side mDNS browsing (can be turned off); a pending list on the controller; a 6-digit verification code on both screens; approve or reject; expiry.
 5. **Messages:**
    - JSON-RPC methods and notifications per the spec
    - surface frames: newest wins, staleness timeout

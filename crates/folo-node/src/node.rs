@@ -23,7 +23,9 @@ use crate::cli::{
     EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, LocationArgs, Place, RunArgs,
     env_var, locate,
 };
-use crate::{import, live, lock, logs, output, providers, restore, server, zones};
+use crate::{
+    import, join, live, lock, logs, output, providers, restore, server, source_links, zones,
+};
 
 /// How long the server has to finish its connections when the node stops.
 const SERVER_STOP: Duration = Duration::from_secs(3);
@@ -54,6 +56,12 @@ pub struct Node {
     pub output: output::Output,
     /// What the node keeps of the providers' credentials (`secrets.json`).
     pub secrets: Arc<providers::SecretsFile>,
+    /// The node's static key, for the source link's Noise handshake.
+    pub identity: Arc<Identity>,
+    /// In the controller role: the invites, and the links of paired sources (RB-16).
+    pub sources: source_links::SourceLinks,
+    /// In the source role: the link to its controller (RB-16).
+    pub joiner: join::Joiner,
 }
 
 impl Node {
@@ -200,6 +208,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
     };
     let supervisor = Supervisor::start(engine, String::new(), Arc::new(EngineLog), false);
     let secrets = providers::SecretsFile::in_dir(dir, "abcd1234");
+    let identity = Arc::new(Identity::generate().expect("the test's identity"));
     let capture = CaptureSupervisor::start(
         CaptureCommand::find(dir),
         String::new(),
@@ -213,7 +222,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         place,
         id: "0123456789abcdef".into(),
         name: "test".into(),
-        role: "controller".into(),
+        role: layered.json["role"].as_str().unwrap_or("controller").into(),
         listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8777),
         flags: Vec::new(),
         settings: Mutex::new(layered),
@@ -223,6 +232,9 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         library: Arc::new(Library::open(dir.join("library"), library_version())),
         live: live::Hub::default(),
         output: output::Output::new(Registry::new()),
+        joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
+        sources: source_links::SourceLinks::default(),
+        identity,
         secrets,
     })
 }
@@ -476,7 +488,7 @@ async fn start(
         import::first_run(&engine, &folders.home, &place.cwd, &folders.data);
     }
     let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
-    let identity = ensure_identity(&store)?;
+    let identity = Arc::new(ensure_identity(&store)?);
     let secrets = providers::SecretsFile::of(&store);
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
     let role = place.layered.json["role"]
@@ -507,7 +519,10 @@ async fn start(
     let node = Arc::new(Node {
         started: SystemTime::now(),
         id: identity.node_id(),
-        name: gethostname::gethostname().to_string_lossy().into_owned(),
+        joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
+        sources: source_links::SourceLinks::default(),
+        identity,
+        name: host_name(),
         role,
         listen,
         flags,
@@ -526,12 +541,37 @@ async fn start(
     });
     node.check_zones();
     node.refresh_engine();
+    use_folo_join(&node, launch);
     log::info!(
         "node {} ({}) listening on {listen}",
         fingerprint(&node.id),
         node.role
     );
     Ok((node, listeners, home_lock))
+}
+
+/// The computer's host name, which is the node's name (ADR-0035 D9).
+fn host_name() -> String {
+    gethostname::gethostname().to_string_lossy().into_owned()
+}
+
+/// Uses the invite in `FOLO_JOIN` (ADR-0040 D6). Its value never goes to the log.
+fn use_folo_join(node: &Node, launch: Launch) {
+    let code = env_var("FOLO_JOIN").filter(|code| !code.trim().is_empty());
+    let Some(code) = code.filter(|_| launch == Launch::Foreground) else {
+        return;
+    };
+    if node.role != "source" {
+        log::warn!(
+            "FOLO_JOIN is ignored: this node is a controller (FOLO_ROLE=source makes it a source)"
+        );
+        return;
+    }
+    match node.joiner.join_from_environment(&code) {
+        Ok(true) => log::info!("joining the controller FOLO_JOIN names"),
+        Ok(false) => log::info!("FOLO_JOIN is ignored: this source is paired already"),
+        Err(error) => log::error!("FOLO_JOIN can't be used: {error}"),
+    }
 }
 
 /// The node's identity from `secrets.json`, made on the first run. Keys
@@ -582,7 +622,12 @@ fn ensure_secrets(store: &Store) -> Result<Value, Failure> {
 /// local link and the command line when that address doesn't take it.
 async fn bind(layered: &Layered) -> Result<(Vec<TcpListener>, SocketAddr), Failure> {
     let port = u16::try_from(layered.settings.listen.port.get()).unwrap_or(u16::MAX);
-    let remote = layered.settings.remote_access.enabled;
+    // A source listens on loopback only, whatever remote access says (ADR-0040 D9)
+    let source = layered.json["role"] == "source";
+    let remote = layered.settings.remote_access.enabled && !source;
+    if layered.settings.remote_access.enabled && source {
+        log::warn!("remote access is ignored: a source listens on 127.0.0.1 only");
+    }
     let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let mut addresses = Vec::new();
     if remote {
@@ -625,6 +670,8 @@ async fn serve_until(
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
     let output_task = tokio::spawn(output::Output::run(Arc::clone(&node), output_halted));
+    let (join_halt, join_halted) = tokio::sync::watch::channel(false);
+    let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
     let mut servers = tokio::task::JoinSet::new();
     for listener in listeners {
         let mut halted = halted.clone();
@@ -641,6 +688,9 @@ async fn serve_until(
         }
     }
     node.live.stop();
+    node.sources.stop();
+    let _ = join_halt.send(true);
+    let _ = join_task.await;
     // The output stops stepping, then its senders release their targets while the engine stops
     let _ = output_halt.send(true);
     let _ = output_task.await;

@@ -732,6 +732,38 @@ class IssuedClient(BaseModel):
     ]
 
 
+class JoinController(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    code: Annotated[
+        str,
+        Field(
+            description='folo://join?... (docs/specs/pairing-and-connect.md#source-invite).',
+            max_length=2048,
+        ),
+    ]
+
+
+class Controller(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    name: Annotated[str, Field(max_length=64)]
+
+
+class JoinResult(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    controller: Controller
+    state: Annotated[
+        Literal['connected', 'connecting', 'rejected'],
+        Field(description='connecting: the source keeps trying.'),
+    ]
+
+
 class Kernel(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -1195,6 +1227,48 @@ class PairWithParams(BaseModel):
     invite: Annotated[str, Field(description='folo://join?...', max_length=2048)]
 
 
+class Address1(RootModel[str]):
+    root: Annotated[str, Field(max_length=264)]
+
+
+class PairedController(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(description='Its node id.', max_length=64)] = ''
+    name: Annotated[str, Field(max_length=64)] = ''
+    public_key: Annotated[
+        str,
+        Field(description='Its pinned static X25519 key, base64url.', max_length=64),
+    ] = ''
+    addresses: Annotated[
+        list[Address1],
+        Field(
+            description='host:port, in the order to try them.',
+            max_length=32,
+            validate_default=True,
+        ),
+    ] = []
+
+
+class PairingSecrets(BaseModel):
+    """
+    In the source role: the invite still being tried and the controller this node is paired with (docs/decisions/ADR-0040-pairing-by-invite.md D5). Absent (not defaulted) so existing documents clamp to the same bytes.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    invite: Annotated[
+        str | None,
+        Field(
+            description='folo://join?..., until the controller took or refused it.',
+            max_length=2048,
+        ),
+    ] = None
+    owner: PairedController | None = None
+
+
 class PairingStatus(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -1328,7 +1402,7 @@ class Purpose2(BaseModel):
     proof: Annotated[
         str,
         Field(
-            description='HMAC-SHA256(invite secret, handshake hash), base64url.',
+            description='HMAC-SHA256(invite secret, final handshake hash), base64url.',
             max_length=64,
         ),
     ]
@@ -2071,7 +2145,7 @@ class Warp(BaseModel):
 
 class Welcome(BaseModel):
     """
-    The controller's handshake payload.
+    The controller's handshake payload, answering the source's.
     """
 
     model_config = ConfigDict(
@@ -2368,7 +2442,7 @@ class Gamut(BaseModel):
 
 class Hello(BaseModel):
     """
-    The source's handshake payload.
+    The source's handshake payload: its first message in the finished Noise channel (ADR-0040 D1).
     """
 
     model_config = ConfigDict(
@@ -2893,6 +2967,7 @@ class SecretsDocument(BaseModel):
     }
     master_key_hash: Annotated[str, Field(max_length=128)] = ''
     capture: CaptureSecrets | None = None
+    pairing: PairingSecrets | None = None
     providers: Annotated[dict[str, ProviderSecrets], Field(description='Provider instance id: its credentials.', validate_default=True)] = {
 
     }

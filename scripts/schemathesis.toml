@@ -28,7 +28,7 @@ include-operation-id = [
   "getBackup",
   "getClients", "issueClient", "getClient", "revokeClient",
   "login", "logout", "requestClientKey", "approveClientKeyRequest", "putSystem",
-  "deleteSource", "createInvite", "getJoinRequests", "approveJoinRequest", "rejectJoinRequest",
+  "deleteSource", "getJoinRequests", "approveJoinRequest", "rejectJoinRequest",
   "ingestSurfaces",
   "getUpdates", "approveUpdate", "skipUpdate", "getUpdatePolicy", "putUpdatePolicy",
 ]

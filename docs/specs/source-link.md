@@ -1,6 +1,6 @@
 # Source link
 
-Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, and the engine's screen frame decoder) · Contract version: 1.4
+Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, and the Noise handshake with the `invite` and `connect` purposes) · Contract version: 1.4
 
 The connection between a source node and a controller. Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
 
@@ -58,12 +58,16 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
 - **Pattern:** `Noise_IK_25519_ChaChaPoly_BLAKE2s`.
   - The source is the initiator. It already knows the controller's static key from the invite or mDNS.
   - The controller is the responder.
-- **Handshake payload from the source:** CBOR or JSON with:
+- **Order** ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D1): each message is one WebSocket binary message.
+  1. The source's Noise message, then the controller's, both with an empty payload and an empty prologue.
+  2. The source's handshake payload, then the controller's, as the first message each way in the encrypted channel.
+- **`handshake_hash`** is Noise's final handshake hash, after both Noise messages. It is the same on both sides and different in every handshake.
+- **Handshake payload from the source:** JSON with:
   - `version`: the source-link versions it supports
-  - `node`: id, name, software version, platform
+  - `node`: id, name, software version, platform. The controller refuses an id that isn't the node id of the source's static key.
   - `purpose`: one of
     - `connect` (already paired)
-    - `invite` with `proof = HMAC-SHA256(invite_secret, handshake_hash)`
+    - `invite` with `proof = HMAC-SHA256(invite_secret, handshake_hash)`, base64url
     - `join_request`
     - `local` with the launch `token`, on [the local link](#the-local-link) only
 - **Controller response payload:**
@@ -72,6 +76,9 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
   - for join requests: `verification_code`
 - **Verification code:** both sides compute the first 6 decimal digits of `BLAKE2s(handshake_hash ‖ "folo-verify")` and show them for comparison.
 - **After pairing,** a `connect` from a source whose static key isn't paired is rejected.
+- **Pinning:** the source accepts only the controller whose key it has from the invite. Another machine at the same address can't finish the handshake, and the source keeps trying.
+- **Refusals** carry no reason. The controller closes the link after `rejected`.
+- **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. The source sends a WebSocket ping every 5 s, and either end closes a link on which nothing arrived for 15 s. A paired source's new link replaces its old one.
 
 ## Messages (inside the Noise channel)
 

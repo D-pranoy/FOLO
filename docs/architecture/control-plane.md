@@ -1,6 +1,6 @@
 # Control plane
 
-Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API; no pairing or discovery yet)
+Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API, and pairing by invite; no join requests or discovery yet)
 
 Covers roles, ports, pairing, links, settings, supervision and status. Decided in [ADR-0003](../decisions/ADR-0003-system-roles.md), [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md), [ADR-0009](../decisions/ADR-0009-client-access.md) and [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md).
 
@@ -32,7 +32,7 @@ Going back: the owner controller releases the source, or someone at the machine 
 ## Ports
 
 - **Only the controller listens on the network**: one TCP port, default `8777`, carrying the HTTP API, the UI, WebSockets (live data, source links, ingest) and the unauthenticated health endpoint.
-- While remote access is off, a node binds `127.0.0.1` only ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D6).
+- While remote access is off, a node binds `127.0.0.1` only ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D6). A source always does.
 - Sources make outbound connections only. Optional mDNS browsing uses multicast and needs no inbound TCP port.
 - Third-party ingest goes to the controller, or to a source over loopback only.
 
@@ -79,6 +79,7 @@ Recovery: `folo pair reset` or the local UI. You must be at the machine; it can'
 | **Managed** (started by the desktop app with `--managed`) | defaults → `node.toml`. The node takes no other flags, ignores inherited `FOLO_*` variables and removes them from its environment. |
 | **Foreground** (CLI, service, Docker) | defaults → `node.toml` → `FOLO_*` environment → CLI flags |
 
+- `FOLO_JOIN` isn't a setting: a foreground source without an owner uses the invite in it once at its start ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D6).
 - Values from the environment or flags are **deployment overrides**. The UI shows them locked, with their source, and `folo status --json` lists them.
 - **Variables and flags** ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D3):
 
@@ -126,9 +127,10 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |
 | `folo token show\|rotate` | The master admin key ([RB-15](../runbooks/m7-network.md#rb-15-client-access)) | |
-| `folo pair reset`, `folo join <code>` | Pairing recovery and joining a controller ([RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link)) | |
+| `folo join <code>` | Gives the running source an invite, and says how it went (ADR-0040 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
+| `folo pair reset` | Pairing recovery ([RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) step 9) | |
 
-A usage error exits with status 2. Until their run books land, `token`, `pair` and `join` say so and exit with status 1.
+A usage error exits with status 2. Until their run books land, `token` and `pair` say so and exit with status 1.
 
 **First run:** a node whose data folder has no `zones.json` imports the first `studio.json` it finds, in its home and then in its working directory, with `folo-source migrate-v1` (ADR-0034 D10, [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md) D5).
 

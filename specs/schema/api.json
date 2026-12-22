@@ -265,6 +265,29 @@
       "required": ["id", "name", "version", "platform"],
       "additionalProperties": false
     },
+    "JoinController": {
+      "type": "object",
+      "properties": {"code": {"description": "folo://join?... (docs/specs/pairing-and-connect.md#source-invite).", "type": "string", "maxLength": 2048}},
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "JoinResult": {
+      "type": "object",
+      "properties": {
+        "controller": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "maxLength": 64},
+            "name": {"type": "string", "maxLength": 64}
+          },
+          "required": ["id", "name"],
+          "additionalProperties": false
+        },
+        "state": {"description": "connecting: the source keeps trying.", "enum": ["connected", "connecting", "rejected"]}
+      },
+      "required": ["controller", "state"],
+      "additionalProperties": false
+    },
     "JoinRequest": {
       "type": "object",
       "properties": {
