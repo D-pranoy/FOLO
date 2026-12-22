@@ -55,6 +55,8 @@ pub fn options(bridge: &FakeBridge) -> HueOptions {
         dtls_retransmit_min: std::time::Duration::from_millis(150),
         dtls_retransmit_max: std::time::Duration::from_millis(250),
         action_pause: std::time::Duration::from_millis(20),
+        // Past the fake's own restore
+        restore_pause: fake_bridge::RESTORES_AFTER * 3,
         ..HueOptions::default()
     };
     options.rest.backoff = std::time::Duration::from_millis(10);

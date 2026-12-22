@@ -3,6 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -30,6 +31,9 @@ pub const CLIENT_KEY: &str = "00112233445566778899aabbccddeeff";
 pub const APPLICATION_ID: &str = "b8e6c5d0-0f6a-4f8e-9a52-7c1d3a4e5f60";
 pub const AREA: &str = "11111111-2222-3333-4444-555555555555";
 pub const OTHER_APP: &str = "99999999-8888-7777-6666-555555555555";
+
+/// How long after a stop the bridge puts the lights back.
+pub const RESTORES_AFTER: Duration = Duration::from_millis(50);
 
 /// Whose certificate the bridge presents.
 #[derive(Clone, Copy, Debug)]
@@ -61,12 +65,64 @@ pub struct State_ {
     pub start_failures: u32,
     /// The next requests answer 429 this many times.
     pub rate_limited: u32,
+    /// What the streamed lights go back to: their state when the stream started.
+    before_stream: Vec<Value>,
+    /// The restore a stop left to do, and when.
+    restoring: Option<(Instant, Vec<Value>)>,
     next_area: u32,
     events: broadcast::Sender<String>,
     pub update_state: String,
 }
 
 pub type Shared = Arc<Mutex<State_>>;
+
+impl State_ {
+    /// Does the restore that is due.
+    fn settle(&mut self) {
+        if let Some((_, lights)) = self.restoring.take_if(|(due, _)| *due <= Instant::now()) {
+            for old in lights {
+                if let Some(light) = self.lights.iter_mut().find(|l| l["id"] == old["id"]) {
+                    *light = old;
+                }
+            }
+        }
+    }
+
+    /// What a real bridge was seen to do (RB-13 step 11): it puts the lights back a while after
+    /// the stop, and a start before that cancels it for all of them, whether or not they are in
+    /// the area that starts. What the lights show then is what the next stop goes back to.
+    fn stream_lights(&mut self, area: usize) {
+        self.restoring = None;
+        let owners: Vec<Value> = self.configurations[area]["locations"]["service_locations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| {
+                let services = &self.services;
+                services.iter().find(|s| s["id"] == l["service"]["rid"])
+            })
+            .map(|s| s["owner"]["rid"].clone())
+            .collect();
+        self.before_stream.clear();
+        for light in &mut self.lights {
+            if owners.contains(&light["owner"]["rid"]) {
+                self.before_stream.push(light.clone());
+                light["mode"] = json!("streaming");
+                light["dimming"]["brightness"] = json!(11.46);
+                light["color_temperature"]["mirek"] = Value::Null;
+                light["color"]["xy"] = json!({"x": 0.3127, "y": 0.3325});
+            }
+        }
+    }
+
+    fn release_lights(&mut self) {
+        for light in &mut self.lights {
+            light["mode"] = json!("normal");
+        }
+        let before = std::mem::take(&mut self.before_stream);
+        self.restoring = Some((Instant::now() + RESTORES_AFTER, before));
+    }
+}
 
 fn rid(id: &str, rtype: &str) -> Value {
     json!({"rid": id, "rtype": rtype})
@@ -100,8 +156,12 @@ fn seed() -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>) {
         ]}}),
     ];
     let lights = vec![
-        json!({"id": "light-lamp", "type": "light", "owner": rid("dev-lamp", "device"), "metadata": {"name": "Desk lamp"}}),
-        json!({"id": "light-strip", "type": "light", "owner": rid("dev-strip", "device"), "metadata": {"name": "Gradient strip"}, "gradient": {"points_capable": 5}}),
+        json!({"id": "light-lamp", "type": "light", "owner": rid("dev-lamp", "device"), "metadata": {"name": "Desk lamp"},
+            "on": {"on": true}, "dimming": {"brightness": 60.08}, "mode": "normal",
+            "color_temperature": {"mirek": 363}, "color": {"xy": {"x": 0.4553, "y": 0.4094}}}),
+        json!({"id": "light-strip", "type": "light", "owner": rid("dev-strip", "device"), "metadata": {"name": "Gradient strip"}, "gradient": {"points_capable": 5},
+            "on": {"on": true}, "dimming": {"brightness": 100.0}, "mode": "normal",
+            "color_temperature": {"mirek": null}, "color": {"xy": {"x": 0.2, "y": 0.1}}}),
     ];
     let devices = vec![
         json!({"id": "dev-lamp", "type": "device", "metadata": {"name": "Desk lamp"}}),
@@ -160,6 +220,8 @@ impl FakeBridge {
             identified: Vec::new(),
             start_failures: 0,
             rate_limited: 0,
+            before_stream: Vec::new(),
+            restoring: None,
             next_area: 0,
             events,
             update_state: "noupdates".into(),
@@ -206,6 +268,14 @@ impl FakeBridge {
             .find(|c| c["id"] == id)
             .cloned()
             .unwrap()
+    }
+
+    /// The light as it is now, with the bridge's restore done when it is due.
+    pub fn light(&self, id: &str) -> Value {
+        let mut state = self.state();
+        state.settle();
+        let found = state.lights.iter().find(|l| l["id"] == id);
+        found.cloned().unwrap()
     }
 
     /// Another app starts streaming to the area.
@@ -274,6 +344,7 @@ fn router(state: Shared) -> Router {
 
 fn record(state: &Shared, method: &str, path: &str, body: &Value) -> Option<Response> {
     let mut s = state.lock().unwrap();
+    s.settle();
     s.requests
         .push((method.to_owned(), path.to_owned(), body.clone()));
     if s.rate_limited > 0 {
@@ -502,6 +573,17 @@ async fn update(
             if body.pointer("/identify/action") == Some(&json!("identify")) {
                 s.identified.push(id.clone());
             }
+            let light = s.lights.iter_mut().find(|l| l["id"] == id.as_str());
+            if let Some(light) = light.filter(|l| l["mode"] != "streaming") {
+                for part in ["on", "dimming", "color", "color_temperature"] {
+                    if let Some(value) = body.get(part) {
+                        light[part] = value.clone();
+                    }
+                }
+                if body.get("color").is_some() {
+                    light["color_temperature"]["mirek"] = Value::Null;
+                }
+            }
             data(&[rid(&id, "light")])
         }
         "device" => {
@@ -538,9 +620,13 @@ fn update_area(s: &mut State_, id: &str, body: &Value) -> Response {
             if s.configurations[index]["status"] != "active" {
                 s.configurations[index]["status"] = json!("active");
                 s.configurations[index]["active_streamer"] = me;
+                s.stream_lights(index);
             }
         }
         Some("stop") => {
+            if s.configurations[index]["status"] == "active" {
+                s.release_lights();
+            }
             s.configurations[index]["status"] = json!("inactive");
             s.configurations[index]
                 .as_object_mut()

@@ -12,7 +12,7 @@ use folo_provider::{
 use folo_provider_hue::HueKind;
 use folo_provider_hue::areas::{AreaStore, MemoryAreas};
 use serde_json::{Value, json};
-use support::fake_bridge::{AREA, BRIDGE_ID, FakeBridge};
+use support::fake_bridge::{AREA, BRIDGE_ID, FakeBridge, RESTORES_AFTER};
 
 async fn connected(bridge: &FakeBridge) -> Arc<dyn Provider> {
     keeping(bridge, &Arc::new(MemoryAreas::default()), "managed").await
@@ -277,4 +277,135 @@ async fn linked_mode_may_use_a_persons_area_named_folo() {
         .await
         .unwrap();
     assert_eq!(bridge.area(AREA)["status"], "active");
+}
+
+/// What a light shows, without the colour point of a white: a request sets one or the other.
+fn shown(bridge: &FakeBridge, id: &str) -> Value {
+    let light = bridge.light(id);
+    let mirek = &light["color_temperature"]["mirek"];
+    let colour = if mirek.is_null() {
+        &light["color"]["xy"]
+    } else {
+        mirek
+    };
+    json!([light["on"], light["dimming"], colour, light["mode"]])
+}
+
+fn both(bridge: &FakeBridge) -> [Value; 2] {
+    ["light-lamp", "light-strip"].map(|id| shown(bridge, id))
+}
+
+fn light_writes(bridge: &FakeBridge) -> usize {
+    let requests = bridge.requests();
+    let light = |r: &&String| r.starts_with("PUT /clip/v2/resource/light/");
+    requests.iter().filter(light).count()
+}
+
+/// Longer than the bridge takes to put the lights back.
+async fn settled() {
+    tokio::time::sleep(RESTORES_AFTER * 3).await;
+}
+
+const LAMP: (&str, [[f32; 3]; 1]) = ("svc-lamp", [[30.0; 3]]);
+const STRIP: (&str, [[f32; 3]; 3]) = ("svc-strip", [[30.0; 3]; 3]);
+
+#[tokio::test]
+async fn a_stream_without_a_restart_leaves_the_restore_to_the_bridge() {
+    let bridge = FakeBridge::start().await;
+    let before = both(&bridge);
+    let provider = connected(&bridge).await;
+    play_lamp(&provider).await;
+    settled().await;
+    assert_eq!(both(&bridge), before);
+    assert_eq!(light_writes(&bridge), 0);
+}
+
+#[tokio::test]
+async fn lights_go_back_to_their_state_after_the_set_changed_mid_stream() {
+    let bridge = FakeBridge::start().await;
+    let before = both(&bridge);
+    let provider = connected(&bridge).await;
+    let out = provider.element_output().unwrap();
+    let (lamp, strip) = ((LAMP.0, LAMP.1.to_vec()), (STRIP.0, STRIP.1.to_vec()));
+
+    // One light, then both, then one again: two restarts
+    out.start(LAMP.0).await.unwrap();
+    out.send(&frame(std::slice::from_ref(&lamp))).await.unwrap();
+    out.start(STRIP.0).await.unwrap();
+    out.send(&frame(&[lamp.clone(), strip])).await.unwrap();
+    assert_ne!(both(&bridge)[1], before[1]);
+    out.release(STRIP.0).await.unwrap();
+    out.send(&frame(std::slice::from_ref(&lamp))).await.unwrap();
+
+    // The light that left is back while the other still streams
+    settled().await;
+    assert_eq!(both(&bridge)[1], before[1]);
+    assert_eq!(bridge.light("light-lamp")["mode"], "streaming");
+
+    out.release(LAMP.0).await.unwrap();
+    settled().await;
+    assert_eq!(both(&bridge), before);
+}
+
+#[tokio::test]
+async fn lights_go_back_after_one_zone_follows_another_at_once() {
+    let bridge = FakeBridge::start().await;
+    let before = both(&bridge);
+    let provider = connected(&bridge).await;
+    let out = provider.element_output().unwrap();
+    play_lamp(&provider).await;
+    out.start(STRIP.0).await.unwrap();
+    out.send(&frame(&[(STRIP.0, STRIP.1.to_vec())]))
+        .await
+        .unwrap();
+    settled().await;
+    assert_eq!(both(&bridge)[0], before[0]);
+    out.release(STRIP.0).await.unwrap();
+    settled().await;
+    assert_eq!(both(&bridge), before);
+}
+
+#[tokio::test]
+async fn lights_that_another_app_streams_to_are_not_put_back() {
+    let bridge = FakeBridge::start().await;
+    let provider = connected(&bridge).await;
+    let out = provider.element_output().unwrap();
+    out.start(LAMP.0).await.unwrap();
+    out.send(&frame(&[(LAMP.0, LAMP.1.to_vec())]))
+        .await
+        .unwrap();
+    out.start(STRIP.0).await.unwrap();
+    out.send(&frame(&[(STRIP.0, STRIP.1.to_vec())]))
+        .await
+        .unwrap();
+    bridge.stream_from_another_app();
+    out.release(LAMP.0).await.unwrap();
+    out.release(STRIP.0).await.unwrap();
+    assert_eq!(light_writes(&bridge), 0);
+}
+
+#[tokio::test]
+async fn a_rebuild_cancelled_while_a_light_is_put_back_still_ends_and_restores() {
+    let bridge = FakeBridge::start().await;
+    let before = both(&bridge);
+    let provider = connected(&bridge).await;
+    let out = provider.element_output().unwrap();
+    let (lamp, strip) = ((LAMP.0, LAMP.1.to_vec()), (STRIP.0, STRIP.1.to_vec()));
+    out.start(LAMP.0).await.unwrap();
+    out.start(STRIP.0).await.unwrap();
+    out.send(&frame(&[lamp.clone(), strip])).await.unwrap();
+    out.release(STRIP.0).await.unwrap();
+
+    // The sender's time limit or a shutdown drops the send during the light's request
+    let only = frame(std::slice::from_ref(&lamp));
+    tokio::select! {
+        biased;
+        () = async { while light_writes(&bridge) == 0 { tokio::task::yield_now().await; } } => {}
+        sent = out.send(&only) => panic!("not cancelled: {sent:?}"),
+    }
+    out.release(LAMP.0).await.unwrap();
+    settled().await;
+    let active = |c: &Value| c["status"] == "active";
+    assert!(!bridge.state().configurations.iter().any(active));
+    assert_eq!(both(&bridge), before);
 }
