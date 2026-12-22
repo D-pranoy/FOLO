@@ -1,6 +1,6 @@
 # LedFx-inspired scenes: shared definitions
 
-Status: Accepted · Implementation: Not started (the clean-room rewrite, [effect specifications](README.md#the-clean-room-rewrite-gate))
+Status: Proposed · Implementation: Not started (the clean-room rewrite, [effect specifications](README.md#the-clean-room-rewrite-gate))
 
 What the 18 `ledfx-*` specifications share. A scene is data: an ordered stack of audio-visualizer layers for the role `strip.main`. Each specification gives that stack and what it looks like.
 
@@ -46,7 +46,7 @@ A palette is written in order.
 
 The scenes were run through the engine's public executor (`config.apply` parameters and analysed packets) on synthetic signals: steady tones, level staircases, pink-noise bursts, a sine sweep, kicks and a synthetic song. Frames were recorded as `rgbf32`. The values were then found by building candidate stacks and comparing their frames with the recorded ones, without reading any scene definition, the mode code or `web/`. Each specification states how closely its values reproduce the recording, as the mean absolute difference per channel on the 0–255 scale over those signals.
 
-The non-moving modes (`fill`, `pulse`, `spectrum`) are the engine's own and are not rewritten. The moving modes (`scroll`, `drops`, `scan`, `wipe`, `flow`, `fire`) have their own specifications (`mode-<mode>.md`), written separately. A scene's values were found with the modes as they behave today, so a mode specification that changes that behaviour changes what the scene looks like.
+The non-moving modes (`fill`, `pulse`, `spectrum`) are the engine's own and are not rewritten. The moving modes (`scroll`, `drops`, `scan`, `wipe`, `flow`, `fire`) have their own specifications, written separately: [what they share](modes-common.md). A scene's values were found with the modes as they behave today, so a mode specification that changes that behaviour changes what the scene looks like.
 
 ## Golden tests
 

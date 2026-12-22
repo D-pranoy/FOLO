@@ -16,7 +16,10 @@ workspace = true
 # The ScreenCast portal and PipeWire backend. It needs the development files of
 # PipeWire 1.0 or newer to build: the `pipewire` crate doesn't build against
 # Ubuntu 22.04's 0.3.48, which is why the feature is off by default (ADR-0037 D22).
-portal = ["dep:ashpd", "dep:futures-util", "dep:pipewire", "dep:tokio"]
+portal = ["gpu", "dep:ashpd", "dep:futures-util", "dep:pipewire", "dep:tokio"]
+# The EGL and OpenGL ES downscaler of DMA-BUF frames. It loads the system's
+# libraries at run time, so it needs nothing to build against.
+gpu = ["dep:glow", "dep:khronos-egl"]
 # What the tests that run a real PipeWire daemon and a fake portal need on top.
 portal-tests = ["portal", "dep:zbus", "pipewire/v0_3_34", "tokio/net"]
 
@@ -25,9 +28,18 @@ folo-capture-core = { path = "../folo-capture-core" }
 rustix = { version = "1", features = ["time"] }
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "screencast", "notification"], optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
+glow = { version = "0.18", default-features = false, optional = true }
+khronos-egl = { version = "6", features = ["dynamic"], optional = true }
 pipewire = { version = "0.10", optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"], optional = true }
 zbus = { version = "5", default-features = false, features = ["tokio"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
+[[test]]
+name = "gpu"
+required-features = ["gpu"]
 
 [[test]]
 name = "portal"

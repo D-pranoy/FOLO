@@ -15,8 +15,8 @@ use folo_provider_hue::HueKind;
 use serde_json::{Value, json};
 use support::fake_bridge::{AREA, BRIDGE_ID, CLIENT_KEY, FakeBridge, USERNAME};
 
-const LAMP: &str = "11111111-2222-3333-4444-555555555555/svc-lamp";
-const STRIP: &str = "11111111-2222-3333-4444-555555555555/svc-strip";
+const LAMP: &str = "svc-lamp";
+const STRIP: &str = "svc-strip";
 /// `HueStream`, then version 2.0.
 const HEADER: &str = "48756553747265616d0200";
 const AREA_ID_HEX: &str =
@@ -271,19 +271,23 @@ async fn the_stream_ends_with_the_last_release_close_notify_first_then_stop() {
 }
 
 #[tokio::test]
-async fn a_target_of_another_area_waits_while_the_bridge_streams_to_one() {
+async fn a_linked_light_of_another_area_waits_while_the_bridge_streams_to_one() {
     let bridge = FakeBridge::start().await;
-    let mut other = bridge.area(AREA);
-    other["id"] = json!("22222222-2222-3333-4444-555555555555");
-    other["metadata"]["name"] = json!("Music");
-    bridge.state().configurations.push(other);
+    {
+        let mut state = bridge.state();
+        state
+            .services
+            .push(json!({"id": "svc-other", "owner": {"rid": "dev-other"}}));
+        state.configurations.push(json!({
+            "id": "22222222-2222-3333-4444-555555555555", "metadata": {"name": "Music"},
+            "configuration_type": "music", "status": "inactive",
+            "channels": [{"channel_id": 0, "members": [{"service": {"rid": "svc-other"}, "index": 0}]}],
+        }));
+    }
     let provider = connected(&bridge).await;
     let out = output(&provider);
     out.start(LAMP).await.unwrap();
-    let error = out
-        .start("22222222-2222-3333-4444-555555555555/svc-lamp")
-        .await
-        .unwrap_err();
+    let error = out.start("svc-other").await.unwrap_err();
     assert!(matches!(error, ProviderError::Refused(m) if m.contains("one stream")));
 }
 

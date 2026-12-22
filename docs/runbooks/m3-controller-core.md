@@ -161,7 +161,7 @@ Changes 7 and 8 block every public binary, not the rest of the rebuild.
 ## RB-10: Hyperion provider
 
 **Goal:** Hyperion on the provider interface, with parity and basic administration.
-**Status:** steps 1 to 5 are implemented: the provider in `crates/folo-provider-hyperion` ([how it is built](../integrations/hyperion.md#how-it-is-built)), registered by the node, and the parity test `crates/folo-node/tests/hyperion_parity.rs`. Layout watching in step 3 is not wired to the store yet. Step 6, live verification, is a person's.
+**Status:** steps 1 to 5 are implemented: the provider in `crates/folo-provider-hyperion` ([how it is built](../integrations/hyperion.md#how-it-is-built)), registered by the node, and the parity test `crates/folo-node/tests/hyperion_parity.rs`. Layout watching (step 3) rescales the stored zones ([how](../integrations/hyperion.md#how-it-is-built)). Step 6, live verification, is a person's.
 **Depends on:** RB-08 step 6 (the [provider interface](../architecture/providers.md)); step 5 below also needs the rest of RB-08, the controller's output.
 
 1. **Fake first:** a Hyperion JSON server in tests that records frames and answers `serverinfo`, `clear`, `sourceselect` and `componentstate`.

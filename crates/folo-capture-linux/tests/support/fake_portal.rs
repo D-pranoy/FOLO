@@ -68,6 +68,8 @@ pub struct Log {
     pub selections: Vec<Selection>,
     pub starts: u32,
     pub dialogs: u32,
+    /// How many of those dialogs the user has answered.
+    pub dialogs_answered: u32,
     pub notifications: Vec<String>,
     pub closed_by_client: u32,
     pub remotes_opened: u32,
@@ -214,12 +216,14 @@ async fn respond(
     code: u32,
     results: HashMap<String, OwnedValue>,
     delay: Duration,
+    on_answer: impl FnOnce() + Send + 'static,
 ) {
     let path = OwnedObjectPath::try_from(request_path).unwrap();
     server.at(&path, Request).await.unwrap();
     let connection = connection.clone();
     tokio::spawn(async move {
         tokio::time::sleep(delay).await;
+        on_answer();
         connection
             .emit_signal(
                 None::<&str>,
@@ -323,6 +327,7 @@ impl ScreenCast {
             0,
             results,
             RESPONSE_DELAY,
+            || {},
         )
         .await;
         OwnedObjectPath::try_from(request_path).unwrap()
@@ -355,6 +360,7 @@ impl ScreenCast {
             0,
             HashMap::new(),
             RESPONSE_DELAY,
+            || {},
         )
         .await;
         OwnedObjectPath::try_from(request_path).unwrap()
@@ -397,7 +403,22 @@ impl ScreenCast {
         self.shared.log.lock().unwrap().starts += 1;
         let handle = text_of(&options, "handle_token").unwrap();
         let request_path = format!("{SENDER_PREFIX}/request/{}", caller_path(&header, &handle));
-        respond(connection, server, &request_path, code, results, delay).await;
+        let shared = Arc::clone(&self.shared);
+        let dialog = !behavior.decline && !restored;
+        respond(
+            connection,
+            server,
+            &request_path,
+            code,
+            results,
+            delay,
+            move || {
+                if dialog {
+                    shared.log.lock().unwrap().dialogs_answered += 1;
+                }
+            },
+        )
+        .await;
         OwnedObjectPath::try_from(request_path).unwrap()
     }
 

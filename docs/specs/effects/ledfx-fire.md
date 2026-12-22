@@ -1,6 +1,6 @@
 # The Fire scene (`ledfx-fire`)
 
-Status: Accepted · Implementation: Not started (clean-room rewrite)
+Status: Proposed · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 Flames rising from the start of the strip, driven by the bass: sparks at the base heat the strip, the heat travels up, and the flames reach higher the louder the bass. A low glow remains in silence.
 
-- Uses the `fire` motion mode (`mode-fire`), which draws from the shared random generator.
+- Uses the `fire` motion mode ([`mode-fire`](mode-fire.md)), which draws from the shared random generator.
 
 ## Layers
 

@@ -1,6 +1,6 @@
 # The Strobe scene (`ledfx-strobe`)
 
-Status: Accepted · Implementation: Not started (clean-room rewrite)
+Status: Proposed · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 The whole strip flashes on each low onset, sweeping out from the middle within a frame or two, a new color of the eight each time, and dies away quickly. Small pink sparks appear at random cells on onsets.
 
-- Uses the `wipe` motion mode (`mode-wipe`) for the flash and `drops` with speed 0 for the sparks.
+- Uses the `wipe` motion mode ([`mode-wipe`](mode-wipe.md)) for the flash and `drops` with speed 0 for the sparks.
 - The sparks are the less certain layer: they account for almost all of the remaining difference below.
 
 ## Layers

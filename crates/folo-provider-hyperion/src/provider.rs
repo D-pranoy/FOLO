@@ -28,7 +28,7 @@ use crate::settings::HyperionConfig;
 use crate::wire;
 
 /// How often the sender describes again to watch the LED count: as the legacy layout watcher
-/// polls. A node builds the instance's `SenderConfig` with this as `describe_every`.
+/// polls. The node builds the instance's `SenderConfig` with this as `describe_every`.
 pub const DESCRIBE_EVERY: Duration = Duration::from_secs(5);
 
 /// The Hyperion instance of a target that no instance number names.
@@ -268,13 +268,13 @@ impl HyperionProvider {
             ))),
         }
     }
+}
 
-    /// The Hyperion instance a target drives: the number a described target is named by, and
-    /// for any other target (a migrated setup's `strip`), whose address names no Hyperion
-    /// instance, the default instance 0 that the legacy studio drove.
-    fn instance_of(target: &str) -> u32 {
-        target.parse().unwrap_or(DEFAULT_INSTANCE)
-    }
+/// The Hyperion instance a target drives: the number a described target is named by, and for
+/// any other target (a migrated setup's `strip`), whose address names no Hyperion instance, the
+/// default instance 0 that the legacy studio drove.
+pub(crate) fn instance_number(target: &str) -> u32 {
+    target.parse().unwrap_or(DEFAULT_INSTANCE)
 }
 
 async fn login(link: &Link, token: &str) -> Result<(), ProviderError> {
@@ -353,7 +353,7 @@ impl ElementOutput for HyperionProvider {
     fn start(&self, target: &str) -> BoxFuture<'_, Result<(), ProviderError>> {
         let target = target.to_owned();
         Box::pin(async move {
-            let known = self.link(Self::instance_of(&target));
+            let known = self.link(instance_number(&target));
             let Some(link) = known else {
                 if self.lock().links.is_empty() {
                     return Err(not_connected());
@@ -380,14 +380,12 @@ impl ElementOutput for HyperionProvider {
                 if rgb.is_empty() {
                     continue;
                 }
-                let link = self
-                    .link(Self::instance_of(&output.target))
-                    .ok_or_else(|| {
-                        ProviderError::Unreachable(format!(
-                            "no connection to Hyperion instance {}",
-                            output.target
-                        ))
-                    })?;
+                let link = self.link(instance_number(&output.target)).ok_or_else(|| {
+                    ProviderError::Unreachable(format!(
+                        "no connection to Hyperion instance {}",
+                        output.target
+                    ))
+                })?;
                 let command = wire::color_line(&rgb, self.config.priority, &self.config.origin);
                 link.send_line(&command).await?;
             }
@@ -405,7 +403,7 @@ impl ElementOutput for HyperionProvider {
     fn release(&self, target: &str) -> BoxFuture<'_, Result<(), ProviderError>> {
         let target = target.to_owned();
         Box::pin(async move {
-            let Some(link) = self.link(Self::instance_of(&target)) else {
+            let Some(link) = self.link(instance_number(&target)) else {
                 return Ok(());
             };
             link.send_line(&wire::clear_line(self.config.priority))

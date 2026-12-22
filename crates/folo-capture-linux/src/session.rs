@@ -31,6 +31,9 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// The oldest `ScreenCast` interface that keeps restore tokens.
 pub const MINIMUM_PORTAL_VERSION: u32 = 4;
 
+/// Takes one log line; `true` marks a warning. A line never holds pixels.
+pub type Log = fn(bool, &str);
+
 /// Where the portal is, and how soon an answer counts as a dialog.
 #[derive(Debug, Clone)]
 pub struct PortalSettings {
@@ -39,6 +42,8 @@ pub struct PortalSettings {
     /// How long `Start` may take before the agent counts the consent dialog as
     /// shown: restoring a saved choice answers at once.
     pub dialog_delay: Duration,
+    /// Where the backend's log lines go.
+    pub log: Log,
     /// The file that names the agent's systemd unit, `/proc/self/cgroup`.
     pub cgroup_file: Option<std::path::PathBuf>,
 }
@@ -48,6 +53,7 @@ impl Default for PortalSettings {
         Self {
             bus_address: None,
             dialog_delay: Duration::from_millis(1500),
+            log: |_, _| {},
             cgroup_file: Some("/proc/self/cgroup".into()),
         }
     }

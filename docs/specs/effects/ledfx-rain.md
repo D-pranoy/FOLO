@@ -1,6 +1,6 @@
 # The Rain scene (`ledfx-rain`)
 
-Status: Accepted · Implementation: Not started (clean-room rewrite)
+Status: Proposed · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 Drops appear at random cells on onsets and spread as ripples in both directions, fading as they go: blue and uv ripples for low onsets (widest and fastest), pink and magenta for mids, violet and purple for highs (thinnest and slowest).
 
-- Uses the `drops` motion mode (`mode-drops`).
+- Uses the `drops` motion mode ([`mode-drops`](mode-drops.md)).
 
 ## Layers
 

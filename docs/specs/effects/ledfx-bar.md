@@ -1,6 +1,6 @@
 # The Bar scene (`ledfx-bar`)
 
-Status: Accepted · Implementation: Not started (clean-room rewrite)
+Status: Proposed · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 The whole strip holds a dim color; on each beat the next color of the palette wipes in from the start, brighter.
 
-- Uses the `wipe` motion mode (`mode-wipe`) on the beat trigger.
+- Uses the `wipe` motion mode ([`mode-wipe`](mode-wipe.md)) on the beat trigger.
 - A beat layer's band and levels only decide how loud a beat must be and how bright it is. With this floor they barely show, so other values give nearly the same frames; the ones below are one such choice.
 
 ## Layers

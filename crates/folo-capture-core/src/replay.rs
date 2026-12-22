@@ -225,4 +225,9 @@ impl CaptureBackend for ReplayBackend {
     fn stop(&mut self) {
         self.playing = None;
     }
+
+    /// The recorded frames keep the bars they were recorded with.
+    fn has_own_bars(&self) -> bool {
+        true
+    }
 }

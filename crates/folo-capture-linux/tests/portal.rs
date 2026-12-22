@@ -18,7 +18,7 @@ use folo_capture_core::types::{
 use folo_capture_linux::appid::{APP_ID, transient_scope_name};
 use folo_capture_linux::{PortalBackend, PortalSettings, SCREEN_ID};
 use support::daemons::Desktop;
-use support::fake_portal::{Behavior, FakePortal};
+use support::fake_portal::{Behavior, FakePortal, Log};
 use support::producer::{Image, PRODUCER_VARIABLE, Producer, run_producer_process};
 
 const SCREEN: (u32, u32) = (640, 360);
@@ -65,6 +65,7 @@ impl Rig {
             bus_address: Some(desktop.bus_address.clone()),
             dialog_delay,
             cgroup_file: None,
+            ..PortalSettings::default()
         });
         Some(Self {
             backend,
@@ -96,6 +97,22 @@ impl Rig {
                 Err(error) => panic!("the capture failed: {error}"),
             }
             assert!(Instant::now() < deadline, "no picture of that kind came");
+        }
+    }
+
+    /// The first portal log satisfying `wanted`, within [`WAIT`].
+    fn log_where(&self, wanted: impl Fn(&Log) -> bool) -> Log {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let log = self.portal.log();
+            if wanted(&log) {
+                return log;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the portal never saw it: {log:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -277,9 +294,11 @@ fn a_token_that_no_longer_holds_is_announced_before_the_dialog_is_answered() {
     rig.backend.start(&request_for(Some("stale"))).unwrap();
     // The dialog is up: waiting for consent, and the user was told why (D21).
     rig.report_in(CaptureState::WaitingConsent);
-    let log = rig.portal.log();
+    // The agent doesn't wait for the notice to be sent, so it can reach the
+    // portal after the state has changed.
+    let log = rig.log_where(|log| log.dialogs == 1 && !log.notifications.is_empty());
     assert_eq!(log.notifications, ["screen-sync-reprompt"]);
-    assert_eq!(log.dialogs, 1);
+    assert_eq!(log.dialogs_answered, 0, "the notice came after the answer");
     // `start` returned at once, and the capture goes on when the user answers.
     rig.picture_where(is_quadrants);
     assert_eq!(
@@ -429,6 +448,7 @@ fn an_agent_started_in_its_scope_does_not_register_again() {
         bus_address: Some(rig.desktop_address()),
         dialog_delay: Duration::from_secs(5),
         cgroup_file: Some(cgroup),
+        ..PortalSettings::default()
     });
     rig.backend.start(&request_for(None)).unwrap();
     rig.picture_where(is_quadrants);

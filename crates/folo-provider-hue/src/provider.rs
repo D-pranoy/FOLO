@@ -1,18 +1,16 @@
 //! The Hue kind and its instances (`docs/architecture/providers.md`, ADR-0013).
 //!
 //! An instance keeps a control connection (REST, authenticated with the application key) and,
-//! while a target is driven, one DTLS stream to one entertainment configuration. A bridge has
-//! one stream, so the targets of an instance that are driven at once must belong to the same
-//! configuration. Managed configurations (RB-13 step 7) arrive later: until then the targets
-//! are the lights of the bridge's existing configurations.
+//! while a target is driven, one DTLS stream to one entertainment configuration: the managed
+//! `FOLO` one, or in linked mode one of the bridge's own (see `stream`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use folo_protocol::generated::{
-    DiscoveredDevice, HueSettings, ProviderInstance, ProviderInstanceKind, ProviderSecrets,
-    ProviderSettings,
+    DiscoveredDevice, HueSettings, HueSettingsStreamingMode, ProviderInstance,
+    ProviderInstanceKind, ProviderSecrets, ProviderSettings,
 };
 use folo_provider::{
     AdminError, AdminMethod, BoxFuture, DeliveryPolicy, DescribedTarget, ElementOutput, Provider,
@@ -20,13 +18,14 @@ use folo_provider::{
 };
 use serde_json::Value;
 
+use crate::areas::{AreaStore, MemoryAreas};
 use crate::bridge::{BridgeInfo, client_for};
 use crate::discovery::{DiscoveryConfig, discover};
 use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
-use crate::model::{HueTarget, Inventory};
+use crate::model::{EntertainmentConfiguration, HueTarget, Inventory};
 use crate::rest::{BridgeClient, RestError, RestLimits};
-use crate::stream::ActiveStream;
+use crate::stream::StreamState;
 use crate::trust::{Anchors, BridgeTrust, Fingerprint, MemoryPins, PinStore};
 
 /// What a node can choose about Hue; the defaults are a real bridge's.
@@ -45,6 +44,8 @@ pub struct HueOptions {
     pub discovery: DiscoveryConfig,
     /// Certificates people confirmed.
     pub pins: Arc<dyn PinStore>,
+    /// The entertainment areas FOLO created, by bridge.
+    pub areas: Arc<dyn AreaStore>,
 }
 
 impl Default for HueOptions {
@@ -61,6 +62,7 @@ impl Default for HueOptions {
             action_pause: Duration::from_millis(500),
             discovery: DiscoveryConfig::default(),
             pins: Arc::new(MemoryPins::default()),
+            areas: Arc::new(MemoryAreas::default()),
         }
     }
 }
@@ -114,11 +116,9 @@ impl ProviderKind for HueKind {
                 "the instance has no Hue settings".into(),
             ));
         };
-        Ok(Arc::new(HueProvider::new(
-            &self.options,
-            settings,
-            secrets,
-        )?))
+        let mut provider = HueProvider::new(&self.options, settings, secrets)?;
+        provider.instance_id.clone_from(&instance.id);
+        Ok(Arc::new(provider))
     }
 }
 
@@ -137,11 +137,14 @@ pub struct HueProvider {
     pub(crate) options: HueOptions,
     pub(crate) endpoint: Endpoint,
     pub(crate) bridge_id: String,
+    /// The instance's id, which zone targets name; empty for a provider made without one.
+    pub(crate) instance_id: String,
+    pub(crate) streaming_mode: HueSettingsStreamingMode,
     app_key: Option<String>,
     client_key: Option<String>,
     pub(crate) connection: Mutex<Option<Connection>>,
     pub(crate) targets: Mutex<HashMap<String, HueTarget>>,
-    pub(crate) stream: tokio::sync::Mutex<Option<ActiveStream>>,
+    pub(crate) stream: tokio::sync::Mutex<StreamState>,
     /// A configuration whose stream may be running on the bridge without `stream` knowing: a
     /// `start` in progress, or a stream that failed. The next release or connection stops it.
     pub(crate) pending_stop: Mutex<Option<String>>,
@@ -166,6 +169,8 @@ impl HueProvider {
             options: options.clone(),
             endpoint,
             bridge_id: (*settings.bridge_id).clone(),
+            instance_id: String::new(),
+            streaming_mode: settings.streaming_mode,
             app_key: secrets
                 .and_then(|s| s.app_key.as_ref())
                 .map(|k| (**k).clone()),
@@ -174,9 +179,14 @@ impl HueProvider {
                 .map(|k| (**k).clone()),
             connection: Mutex::new(None),
             targets: Mutex::new(HashMap::new()),
-            stream: tokio::sync::Mutex::new(None),
+            stream: tokio::sync::Mutex::new(StreamState::default()),
             pending_stop: Mutex::new(None),
         })
+    }
+
+    /// Whether `area` is the one FOLO created on this bridge and manages.
+    pub(crate) fn is_managed(&self, area: &EntertainmentConfiguration) -> bool {
+        area.is_managed_by(self.options.areas.managed(&self.bridge_id).as_deref())
     }
 
     fn trust(&self) -> BridgeTrust {

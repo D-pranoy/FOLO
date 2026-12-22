@@ -1,6 +1,6 @@
 # The Scan multi scene (`ledfx-scan-multi`)
 
-Status: Draft, not yet precise enough to implement · Implementation: Not started (clean-room rewrite)
+Status: Proposed (a draft: not yet precise enough to implement) · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 Three eyes bouncing independently, one each for lows, mids and highs, each dim and still while its band is silent.
 
-- Uses the `scan` motion mode (`mode-scan`).
+- Uses the `scan` motion mode ([`mode-scan`](mode-scan.md)).
 
 ## What is not established
 

@@ -1,6 +1,6 @@
 # User interface
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (the scaffold and visual design foundation, [RB-11](../runbooks/m4-interface.md#rb-11-user-interface) steps 1 and 2)
 
 Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and hosts are covered in [ADR-0009](../decisions/ADR-0009-client-access.md).
 

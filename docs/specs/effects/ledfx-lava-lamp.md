@@ -1,6 +1,6 @@
 # The Lava lamp scene (`ledfx-lava-lamp`)
 
-Status: Draft, not yet precise enough to implement · Implementation: Not started (clean-room rewrite)
+Status: Proposed (a draft: not yet precise enough to implement) · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 Large soft blobs of color drifting slowly along the whole strip over a glow, pushed a little faster by the music.
 
-- Uses the `flow` motion mode (`mode-flow`).
+- Uses the `flow` motion mode ([`mode-flow`](mode-flow.md)).
 
 ## What is not established
 

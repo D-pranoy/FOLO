@@ -231,7 +231,7 @@ async fn entertainment_areas_are_created_updated_and_deleted() {
     assert!(
         described
             .iter()
-            .any(|t| t.id == format!("{id}/svc-strip") && t.address.channels == vec![1, 2, 3])
+            .any(|t| t.id == "svc-strip" && t.address.channels == vec![1, 2, 3])
     );
     let areas = read(&provider, "entertainment", Value::Null).await.unwrap();
     assert_eq!(areas["areas"].as_array().unwrap().len(), 2);
@@ -276,13 +276,35 @@ async fn entertainment_areas_are_created_updated_and_deleted() {
 }
 
 #[tokio::test]
+async fn no_area_is_given_the_name_of_the_managed_one() {
+    let bridge = FakeBridge::start().await;
+    let provider = connected(&bridge).await;
+    for (action, body) in [
+        (
+            "entertainment_create",
+            json!({"name": " FOLO ", "lights": [{"light": "light-lamp"}]}),
+        ),
+        ("entertainment_update", json!({"id": AREA, "name": "FOLO"})),
+    ] {
+        for method in [AdminMethod::Read, AdminMethod::Change] {
+            let error = provider
+                .admin(action, method, body.clone())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("manages"), "{error}");
+        }
+    }
+    assert_eq!(writes(&bridge), 0);
+}
+
+#[tokio::test]
 async fn an_area_that_folo_streams_to_is_not_edited() {
     let bridge = FakeBridge::start().await;
     let provider = connected(&bridge).await;
     provider
         .element_output()
         .unwrap()
-        .start("11111111-2222-3333-4444-555555555555/svc-lamp")
+        .start("svc-lamp")
         .await
         .unwrap();
     for (action, body) in [

@@ -6011,17 +6011,20 @@ impl<'de> ::serde::Deserialize<'de> for HueSyncConfigurationId {
 pub enum HueSyncMode {
     #[serde(rename = "off")]
     Off,
-    #[serde(rename = "managed")]
-    Managed,
-    #[serde(rename = "linked")]
-    Linked,
+    #[serde(rename = "import")]
+    Import,
+    #[serde(rename = "export")]
+    Export,
+    #[serde(rename = "two_way")]
+    TwoWay,
 }
 impl ::std::fmt::Display for HueSyncMode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Off => f.write_str("off"),
-            Self::Managed => f.write_str("managed"),
-            Self::Linked => f.write_str("linked"),
+            Self::Import => f.write_str("import"),
+            Self::Export => f.write_str("export"),
+            Self::TwoWay => f.write_str("two_way"),
         }
     }
 }
@@ -6032,8 +6035,9 @@ impl ::std::str::FromStr for HueSyncMode {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
             "off" => Ok(Self::Off),
-            "managed" => Ok(Self::Managed),
-            "linked" => Ok(Self::Linked),
+            "import" => Ok(Self::Import),
+            "export" => Ok(Self::Export),
+            "two_way" => Ok(Self::TwoWay),
             _ => Err("invalid value".into()),
         }
     }

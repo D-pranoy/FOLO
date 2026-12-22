@@ -22,6 +22,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `clients.json` | Client keys (stored hashed), names, scopes, last use | `clients.json` |
 | `library/` | Installed packs and the local "My presets" pack, unpacked in `library/<author>/<name>/` ([pack format](pack-format.md), [ADR-0038](../decisions/ADR-0038-content-library.md) D1) | `pack.json` |
 | `applied/` | The base of each applied scene, `<SHA-256 of the scene id, hexadecimal>.json`, for "re-apply, keeping my changes" (ADR-0038 D11, D15) | `show.json` (`Scene`) |
+| `hue-areas.json` | The id of the entertainment configuration FOLO created on each Hue bridge, by lowercase bridge id ([Hue](../integrations/hue.md#implementation-notes)). Node state, not a configuration document: no schema, and not in backups. | none |
 | `secrets.json` | Provider credentials, identity keys. Owner-only permissions; never exported or returned. | `secrets.json` |
 
 ## Entities (summary)
@@ -44,7 +45,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 - `reference.kind`: `tv`, `listening`, `desk` or `none` (default); `position {x, y, z}` in metres (−1000…1000); `orientation {yaw, pitch, roll}` in degrees (−180…180); `size {width, height}` in metres (0.01–1000, default 1.2 × 0.68, a TV's screen).
 - `flash_limiter.enabled` defaults to false ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)). Older files' `exempt_reason` is dropped.
-- `hue_sync.mode`: `off` (default), `managed` or `linked`.
+- `hue_sync.mode`: the zone's [sync with a Hue area](../integrations/hue.md#zone-sync) ([ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md) D7): `off` (default), `import`, `export` or `two_way`. How a bridge is streamed to (`managed` or `linked`) is the Hue provider's `streaming_mode`, not this field. Earlier drafts listed `managed` and `linked` here; a stored one reads as `off`, like any value outside the list.
 
 **Target:**
 - `id`, `name`

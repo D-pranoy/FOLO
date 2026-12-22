@@ -188,6 +188,9 @@ fn check_manifest(
 /// `files` lists exactly the other entries, with their hashes.
 fn check_files(raw: &Map<String, Value>, entries: &Entries) -> Result<(), LibraryError> {
     let listed = raw["files"].as_object().expect("checked");
+    if listed.contains_key(MANIFEST) {
+        return Err(structural(MANIFEST, "can't be listed in files"));
+    }
     for path in entries.keys().filter(|p| p.as_str() != MANIFEST) {
         let Some(hash) = listed.get(path) else {
             return Err(structural(path, "isn't listed in files"));

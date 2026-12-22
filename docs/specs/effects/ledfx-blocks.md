@@ -1,6 +1,6 @@
 # The Blocks scene (`ledfx-blocks`)
 
-Status: Draft, not yet precise enough to implement · Implementation: Not started (clean-room rewrite)
+Status: Proposed (a draft: not yet precise enough to implement) · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 

@@ -11,12 +11,17 @@
 //! reports its own state ([`CaptureBackend::report`]: the portal waiting for
 //! consent) sets the status's, and the restore token it hands over stays in
 //! the status until the capture ends (D14).
+//!
+//! The black-bar detector (D7) looks at each frame as it is sent, repeats
+//! included: a still screen gives no new pictures, and a changed border is
+//! adopted only after it has lasted.
 
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use folo_capture_core::backend::CaptureBackend;
+use folo_capture_core::bars::BarDetector;
 use folo_capture_core::clock::Clock;
 use folo_capture_core::codec::{self, MESSAGE_TYPE};
 use folo_capture_core::error::CaptureError;
@@ -72,6 +77,7 @@ impl From<CaptureError> for Failure {
 struct Capture {
     request: CaptureRequest,
     pacer: FramePacer,
+    detector: BarDetector,
     window_start_us: u64,
     sent_in_window: u32,
     /// A picture of this capture has come.
@@ -159,6 +165,9 @@ impl Agent {
         match &mut self.capture {
             Some(capture) if capture.request.screen == request.screen => {
                 capture.pacer.set_rate(request.rate_hz);
+                capture
+                    .detector
+                    .reconfigure(request.black_bars, request.profile);
                 capture.request = request;
             }
             _ => {
@@ -170,6 +179,7 @@ impl Agent {
                 };
                 self.capture = Some(Capture {
                     pacer: FramePacer::new(request.rate_hz),
+                    detector: BarDetector::new(request.black_bars, request.profile),
                     request,
                     window_start_us: self.clock.now_us(),
                     sent_in_window: 0,
@@ -199,7 +209,6 @@ impl Agent {
                 capture.picture_held = picture.flags.held;
                 self.status.hdr = picture.flags.hdr;
                 self.status.protected = picture.flags.protected;
-                self.status.bars = picture.bars.fractions(picture.width, picture.height);
                 capture.pacer.push(picture);
             }
             Ok(None) => {}
@@ -251,7 +260,12 @@ impl Agent {
         self.status.message = report.and_then(|report| report.message).or(backend.message);
         self.status.settings_uri = backend.settings_uri;
         let now = self.clock.now_us();
-        let frame = capture.pacer.poll(now)?;
+        let mut frame = capture.pacer.poll(now)?;
+        if !self.backend.has_own_bars() {
+            capture.detector.annotate(&mut frame.picture, now);
+        }
+        let picture = &frame.picture;
+        self.status.bars = picture.bars.fractions(picture.width, picture.height);
         capture.sent_in_window += 1;
         let elapsed = now.saturating_sub(capture.window_start_us);
         if elapsed >= FPS_WINDOW_US {
@@ -831,6 +845,77 @@ mod tests {
             agent.status().message.as_deref(),
             Some("the desktop ended the share")
         );
+    }
+
+    /// A 16 x 9 picture, white with `rows` black rows at the top and bottom.
+    fn letterboxed(rows: usize) -> Picture {
+        let mut picture = picture();
+        picture.pixels = vec![200; 16 * 9 * 3];
+        picture.pixels[..rows * 16 * 3].fill(0);
+        picture.pixels[(9 - rows) * 16 * 3..].fill(0);
+        picture
+    }
+
+    /// The frame sent at `at_us`, with `new` as the picture that just came.
+    fn frame_at(
+        agent: &mut Agent,
+        script: &Mutex<Script>,
+        time: &AtomicU64,
+        at_us: u64,
+        new: Option<Picture>,
+    ) -> ScreenFrame {
+        script.lock().unwrap().pictures.extend(new);
+        time.store(at_us, Ordering::SeqCst);
+        decoded(&agent.step(Duration::ZERO).expect("a frame is due"))
+    }
+
+    #[test]
+    fn the_bars_of_a_still_screen_are_found_on_the_repeats() {
+        let (mut agent, script, time) = scripted();
+        let first = frame_at(&mut agent, &script, &time, 5_000_000, Some(picture()));
+        assert_eq!(first.picture.bars, Bars::default());
+
+        // The picture gets bars, and then nothing on the screen changes
+        let changed = frame_at(&mut agent, &script, &time, 5_100_000, Some(letterboxed(2)));
+        assert_eq!(changed.picture.bars, Bars::default(), "not at once");
+        let mut last = changed;
+        for repeat in 1..=12 {
+            last = frame_at(
+                &mut agent,
+                &script,
+                &time,
+                5_100_000 + repeat * 250_000,
+                None,
+            );
+        }
+        // Two rows and the blur margin
+        let expected = Bars {
+            top: 3,
+            bottom: 3,
+            left: 0,
+            right: 0,
+        };
+        assert_eq!(last.picture.bars, expected);
+        assert_eq!(agent.status().bars, expected.fractions(16, 9));
+
+        // A repeat while the backend can't capture keeps the bars in force
+        script.lock().unwrap().status.paused = true;
+        let held = frame_at(&mut agent, &script, &time, 9_000_000, None);
+        assert!(held.picture.flags.held);
+        assert_eq!(held.picture.bars, expected);
+    }
+
+    #[test]
+    fn a_changed_black_bar_setting_applies_to_the_running_capture() {
+        let (mut agent, script, time) = scripted();
+        let first = frame_at(&mut agent, &script, &time, 5_000_000, Some(letterboxed(2)));
+        assert_eq!(first.picture.bars.top, 3);
+        let mut off = start_params("fake-0");
+        off["black_bars"]["preset"] = json!("off");
+        agent.call("capture.start", off).unwrap();
+        let next = frame_at(&mut agent, &script, &time, 5_250_000, None);
+        assert_eq!(next.picture.bars, Bars::default());
+        assert_eq!(agent.status().bars, Bars::default().fractions(16, 9));
     }
 
     #[test]

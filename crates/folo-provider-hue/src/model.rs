@@ -1,20 +1,21 @@
 //! What the bridge has, read from its CLIP v2 resources, and how that becomes targets
 //! (`docs/integrations/hue.md`, FOLO provider design).
 //!
-//! An entertainment configuration (an *area*) has numbered channels, and each channel belongs to
-//! an entertainment service, which is one light. A light with one channel is a **point** target;
-//! a gradient light has several channels (one per segment) and is a **line** target with one
-//! element per channel, ordered by member index. Everything is mapped by `channel_id`, never by
-//! position in a list.
+//! Each light that can stream has an entertainment service, and that service's id is the
+//! light's target id: it stays the same in whichever area the light is streamed. A light with one
+//! segment is a **point** target; a gradient light has several and is a **line** target with one
+//! element per segment. An entertainment configuration (an *area*) has numbered channels, each
+//! belonging to one light and segment; everything is mapped by `channel_id`, never by position
+//! in a list.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use folo_protocol::generated::{
     Address, CapabilityDescriptor, CapabilityDescriptorAddressing, CapabilityDescriptorColorModel,
     CapabilityDescriptorDelivery, CapabilityLimits, TargetKind,
 };
 use folo_provider::DescribedTarget;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::encoder::MAX_CHANNELS;
@@ -22,6 +23,44 @@ use crate::encoder::MAX_CHANNELS;
 /// What a target of this provider streams at: the rate FOLO sends (`docs/integrations/hue.md`).
 /// The bridge itself drives its lights at about half of it.
 pub const MAX_RATE_HZ: f64 = 50.0;
+
+/// The name of the area FOLO manages on a bridge (`docs/integrations/hue.md`, managed
+/// entertainment configurations).
+pub const MANAGED_AREA_NAME: &str = "FOLO";
+
+/// Whether this is the managed area's name, which no other area is given.
+#[must_use]
+pub fn is_managed_name(name: &str) -> bool {
+    name.trim() == MANAGED_AREA_NAME
+}
+
+/// A position as Hue has it: x right, y front, z up, each in [-1, 1].
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Position {
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub z: f64,
+}
+
+/// Where a light is in an area: one position, or two for a gradient light.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ServiceLocation {
+    #[serde(default)]
+    pub service: Reference,
+    #[serde(default)]
+    pub positions: Vec<Position>,
+    #[serde(default)]
+    pub equalization_factor: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Locations {
+    #[serde(default)]
+    pub service_locations: Vec<ServiceLocation>,
+}
 
 /// A reference to another resource.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -51,6 +90,8 @@ pub struct Member {
 pub struct Channel {
     pub channel_id: u8,
     #[serde(default)]
+    pub position: Option<Position>,
+    #[serde(default)]
     pub members: Vec<Member>,
 }
 
@@ -70,6 +111,8 @@ pub struct EntertainmentConfiguration {
     pub active_streamer: Option<Reference>,
     #[serde(default)]
     pub channels: Vec<Channel>,
+    #[serde(default)]
+    pub locations: Locations,
 }
 
 impl EntertainmentConfiguration {
@@ -98,6 +141,29 @@ impl EntertainmentConfiguration {
         ids.dedup();
         ids
     }
+
+    /// Whether it is the area FOLO manages: the one it created (`remembered`), still under
+    /// FOLO's name. A person who renames it has taken it over.
+    #[must_use]
+    pub fn is_managed_by(&self, remembered: Option<&str>) -> bool {
+        remembered == Some(self.id.as_str()) && self.metadata.name == MANAGED_AREA_NAME
+    }
+
+    /// The entertainment services of its lights.
+    #[must_use]
+    pub fn services(&self) -> BTreeSet<&str> {
+        self.channels
+            .iter()
+            .filter_map(|c| c.members.first())
+            .map(|m| m.service.rid.as_str())
+            .chain(
+                self.locations
+                    .service_locations
+                    .iter()
+                    .map(|l| l.service.rid.as_str()),
+            )
+            .collect()
+    }
 }
 
 /// An entertainment service: the part of a device that takes streamed colours.
@@ -106,6 +172,18 @@ pub struct EntertainmentService {
     pub id: String,
     #[serde(default)]
     pub owner: Reference,
+    /// `false` for a service that only relays (the bridge's own).
+    #[serde(default)]
+    pub renderer: Option<bool>,
+    #[serde(default)]
+    pub segments: Option<Segments>,
+}
+
+/// How a light is split into segments: one per channel it takes.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Segments {
+    #[serde(default)]
+    pub segments: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -163,7 +241,7 @@ impl Inventory {
 
     /// The name of the light behind an entertainment service: the light's own name, else its
     /// device's, else the service id.
-    fn name_of(&self, service: &str) -> String {
+    pub(crate) fn name_of(&self, service: &str) -> String {
         let owner = self
             .services
             .iter()
@@ -188,59 +266,64 @@ impl Inventory {
             .map_or_else(|| service.to_owned(), str::to_owned)
     }
 
-    /// The targets of every configuration, and how each maps to channels.
-    #[must_use]
-    pub fn targets(&self) -> Vec<HueTarget> {
-        let mut out = Vec::new();
-        for configuration in &self.configurations {
-            out.extend(self.targets_of(configuration));
-        }
-        out
+    /// How many segments (channels) a light takes: what its service says, else the most it has in
+    /// any area, else one.
+    fn segments_of(&self, service: &EntertainmentService) -> usize {
+        let told = service.segments.as_ref().map_or(0, |s| s.segments.len());
+        let seen = self
+            .configurations
+            .iter()
+            .map(|a| {
+                a.channels
+                    .iter()
+                    .filter(|c| {
+                        c.members
+                            .first()
+                            .is_some_and(|m| m.service.rid == service.id)
+                    })
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        if told > 0 { told } else { seen }.clamp(1, MAX_CHANNELS)
     }
 
-    fn targets_of(&self, configuration: &EntertainmentConfiguration) -> Vec<HueTarget> {
-        // service id -> (member index, channel id), in the order channels appear
-        let mut by_service: BTreeMap<&str, Vec<(u32, u8)>> = BTreeMap::new();
-        for channel in &configuration.channels {
-            let Some(member) = channel.members.first() else {
-                continue;
-            };
-            by_service
-                .entry(member.service.rid.as_str())
-                .or_default()
-                .push((member.index, channel.channel_id));
-        }
-        by_service
+    /// The targets: one per light that can stream, by service id. Their channel addresses number
+    /// the bridge's segments in that order, so two lights never share one.
+    #[must_use]
+    pub fn targets(&self) -> Vec<HueTarget> {
+        let mut services: Vec<&EntertainmentService> = self
+            .services
+            .iter()
+            .filter(|s| s.renderer != Some(false))
+            .collect();
+        services.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut next = 0usize;
+        services
             .into_iter()
-            .map(|(service, mut members)| {
-                members.sort_unstable();
+            .map(|service| {
+                let count = self.segments_of(service);
+                let channels = (next..next + count)
+                    .map(|c| u8::try_from(c).unwrap_or(u8::MAX))
+                    .collect();
+                next += count;
                 HueTarget {
-                    id: target_id(&configuration.id, service),
-                    configuration: configuration.id.clone(),
-                    name: self.name_of(service),
-                    channels: members.into_iter().map(|(_, channel)| channel).collect(),
+                    id: service.id.clone(),
+                    name: self.name_of(&service.id),
+                    channels,
                 }
             })
             .collect()
     }
 }
 
-/// A target's id on the provider: the configuration, a slash and the light's entertainment
-/// service. The same light is a different target in each configuration it is part of, because
-/// each has its own channel for it.
-#[must_use]
-pub fn target_id(configuration: &str, service: &str) -> String {
-    format!("{configuration}/{service}")
-}
-
-/// A light (or a gradient light) of an entertainment configuration.
+/// A light (or a gradient light).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HueTarget {
+    /// The light's entertainment service.
     pub id: String,
-    /// The configuration to stream to for this target.
-    pub configuration: String,
     pub name: String,
-    /// The channel ids of its elements, in element order (member index for a gradient light).
+    /// Its channel address, one per element (see [`Inventory::targets`]).
     pub channels: Vec<u8>,
 }
 
@@ -325,17 +408,20 @@ mod tests {
     }
 
     #[test]
-    fn single_channel_lights_are_points_and_gradients_are_lines_ordered_by_member_index() {
+    fn single_segment_lights_are_points_and_gradients_are_lines_with_addresses_apart() {
         let targets = inventory().targets();
         assert_eq!(targets.len(), 2);
-        let strip = targets.iter().find(|t| t.id == "area-1/svc-strip").unwrap();
-        assert_eq!(strip.channels, vec![2, 1, 3]);
-        assert_eq!(strip.kind(), TargetKind::Line);
-        assert_eq!(strip.name, "Gradient strip");
-        let lamp = targets.iter().find(|t| t.id == "area-1/svc-lamp").unwrap();
+        let lamp = &targets[0];
+        assert_eq!(
+            (lamp.id.as_str(), lamp.name.as_str()),
+            ("svc-lamp", "Desk lamp")
+        );
         assert_eq!(lamp.channels, vec![0]);
         assert_eq!(lamp.kind(), TargetKind::Point);
-        assert_eq!(lamp.name, "Desk lamp");
+        let strip = &targets[1];
+        assert_eq!(strip.name, "Gradient strip");
+        assert_eq!(strip.channels, vec![1, 2, 3]);
+        assert_eq!(strip.kind(), TargetKind::Line);
     }
 
     #[test]

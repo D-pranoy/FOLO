@@ -1,6 +1,6 @@
 # The Spotlight scene (`ledfx-spotlight`)
 
-Status: Draft, not yet precise enough to implement · Implementation: Not started (clean-room rewrite)
+Status: Proposed (a draft: not yet precise enough to implement) · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 Short still spots, about 7 to 9% of the strip wide, appear at random places on onsets and fade out over more than a second, in the eight colors.
 
-- Uses the `drops` motion mode (`mode-drops`) with speed 0.
+- Uses the `drops` motion mode ([`mode-drops`](mode-drops.md)) with speed 0.
 
 ## What is not established
 

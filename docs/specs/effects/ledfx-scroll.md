@@ -1,6 +1,6 @@
 # The Scroll scene (`ledfx-scroll`)
 
-Status: Draft, not yet precise enough to implement · Implementation: Not started (clean-room rewrite)
+Status: Proposed (a draft: not yet precise enough to implement) · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 Three streams born at the middle of the strip that travel outwards and fade: blue tones for lows, pink for mids, violet for highs. The newest color sits at the center and older ones move toward both ends.
 
-- Uses the `scroll` motion mode (`mode-scroll`).
+- Uses the `scroll` motion mode ([`mode-scroll`](mode-scroll.md)).
 - Under a steady tone the lows and mids travel about 180 cells per second from the middle. The highs travel several times faster.
 
 ## What is not established

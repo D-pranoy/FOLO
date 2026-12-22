@@ -1,6 +1,6 @@
 # The Scan scene (`ledfx-scan`)
 
-Status: Draft, not yet precise enough to implement · Implementation: Not started (clean-room rewrite)
+Status: Proposed (a draft: not yet precise enough to implement) · Implementation: Not started (clean-room rewrite)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 
@@ -8,7 +8,7 @@ LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give 
 
 One eye, about a fifth of the strip wide, bounces from end to end, faster the louder the bass, and stops in place when the bass is silent, where it stays as a dim glow.
 
-- Uses the `scan` motion mode (`mode-scan`), driven by one bass layer: tones at 1000 and 6000 Hz don't move it.
+- Uses the `scan` motion mode ([`mode-scan`](mode-scan.md)), driven by one bass layer: tones at 1000 and 6000 Hz don't move it.
 
 ## What is not established
 

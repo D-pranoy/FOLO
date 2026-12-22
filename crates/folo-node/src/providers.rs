@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use folo_protocol::generated::{ProviderInstanceKind, ProviderSecrets};
 use folo_provider::Registry;
+use folo_provider_hue::areas::AreaStore;
 use folo_provider_hue::trust::{Fingerprint, PinStore, fingerprint_hex, parse_fingerprint};
 use folo_provider_hue::{HueKind, HueOptions};
 use folo_provider_hyperion::HyperionKind;
@@ -174,6 +175,56 @@ impl PinStore for SecretsPins {
     }
 }
 
+/// The file of [`AreaFile`], in the data folder.
+const AREAS_FILE: &str = "hue-areas.json";
+
+/// The entertainment areas FOLO created, by lowercase bridge id, kept in the data folder. A
+/// file that is missing or can't be read means none is known, so FOLO makes a new area rather
+/// than take over one it finds.
+pub struct AreaFile {
+    path: PathBuf,
+    /// What the file held, read once; kept even when a write fails, so one run makes one area.
+    areas: Mutex<Option<Map<String, Value>>>,
+}
+
+impl AreaFile {
+    #[must_use]
+    pub fn in_dir(dir: &Path) -> Self {
+        Self {
+            path: dir.join(AREAS_FILE),
+            areas: Mutex::new(None),
+        }
+    }
+
+    fn with<T>(&self, use_areas: impl FnOnce(&mut Map<String, Value>) -> T) -> T {
+        let mut areas = self.areas.lock().unwrap_or_else(PoisonError::into_inner);
+        use_areas(areas.get_or_insert_with(|| {
+            std::fs::read(&self.path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        }))
+    }
+}
+
+impl AreaStore for AreaFile {
+    fn managed(&self, bridge_id: &str) -> Option<String> {
+        let id = bridge_id.to_ascii_lowercase();
+        self.with(|areas| areas.get(&id).and_then(Value::as_str).map(str::to_owned))
+    }
+
+    fn remember(&self, bridge_id: &str, area_id: &str) {
+        let id = bridge_id.to_ascii_lowercase();
+        self.with(|areas| {
+            areas.insert(id.clone(), Value::String(area_id.to_owned()));
+            let bytes = Value::Object(areas.clone()).to_string().into_bytes();
+            if let Err(error) = folo_store::files::write_atomic(&self.path, &bytes, false) {
+                log::warn!("bridge {id}: the area made for it can't be kept: {error}");
+            }
+        });
+    }
+}
+
 /// The kinds a node runs: Hyperion, WLED and Hue.
 #[must_use]
 pub fn built_in(secrets: &Arc<SecretsFile>) -> Registry {
@@ -182,6 +233,7 @@ pub fn built_in(secrets: &Arc<SecretsFile>) -> Registry {
     registry.register(Arc::new(WledKind::new()));
     let options = HueOptions {
         pins: Arc::new(SecretsPins::new(Arc::clone(secrets))),
+        areas: Arc::new(AreaFile::in_dir(&secrets.dir)),
         ..HueOptions::default()
     };
     registry.register(Arc::new(HueKind::new(options)));
@@ -245,6 +297,18 @@ mod tests {
         let stored = folo_store::read_secrets(&dir).unwrap();
         assert_eq!(stored["providers"]["hue"]["app_key"], "new");
         assert_eq!(stored["providers"]["hue"]["client_key"], "psk");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_areas_folo_made_outlive_the_node_and_a_bad_file_means_none() {
+        let (dir, _) = secrets_in_new_dir();
+        AreaFile::in_dir(&dir).remember("001788FFFE23BFC2", "area-1");
+        let again = AreaFile::in_dir(&dir);
+        assert_eq!(again.managed("001788fffe23bfc2").as_deref(), Some("area-1"));
+
+        std::fs::write(dir.join(AREAS_FILE), b"not json").unwrap();
+        assert_eq!(AreaFile::in_dir(&dir).managed("001788fffe23bfc2"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

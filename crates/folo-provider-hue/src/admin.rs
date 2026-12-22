@@ -16,11 +16,15 @@
 //! | `entertainment_delete` | what would go | deletes an area |
 //! | `entertainment_take_over` | whose stream would stop | stops another app's stream |
 //! | `update_status` | the bridge's software update state | |
+//! | `zone_sync` | what a sync would change | syncs a zone with an area (see [`crate::sync`]) |
 
 use folo_provider::{AdminError, AdminMethod};
 use serde_json::{Value, json};
 
-use crate::model::{EntertainmentConfiguration, Inventory, Light};
+use crate::encoder::MAX_CHANNELS;
+use crate::model::{
+    EntertainmentConfiguration, Inventory, Light, MANAGED_AREA_NAME, is_managed_name,
+};
 use crate::provider::{Connection, HueProvider};
 use crate::rest::RestError;
 
@@ -56,6 +60,17 @@ fn checked_name(body: &Value) -> Result<Option<String>, AdminError> {
         return Err(invalid(format!("name must be 1–{NAME_LIMIT} characters")));
     }
     Ok(Some(name.to_owned()))
+}
+
+/// An area's name: any but the one FOLO's managed area goes by.
+fn checked_area_name(body: &Value) -> Result<Option<String>, AdminError> {
+    let name = checked_name(body)?;
+    if name.as_deref().is_some_and(is_managed_name) {
+        return Err(invalid(format!(
+            "{MANAGED_AREA_NAME} is the name of the area FOLO manages: choose another"
+        )));
+    }
+    Ok(name)
 }
 
 fn checked_type(body: &Value) -> Result<Option<String>, AdminError> {
@@ -139,6 +154,7 @@ impl HueProvider {
             ("entertainment_update", m) => self.update_area(&connection, m, &body).await,
             ("entertainment_delete", m) => self.delete_area(&connection, m, &body).await,
             ("entertainment_take_over", m) => self.take_over(&connection, m).await,
+            ("zone_sync", m) => self.zone_sync(&connection, m, &body).await,
             ("update_status", Read) => self.update_status(&connection).await,
             ("bridge" | "lights" | "rooms" | "entertainment" | "update_status", Change) => {
                 Err(AdminError::UnknownAction(format!("{action} (read only)")))
@@ -162,11 +178,17 @@ impl HueProvider {
 
     async fn lights(&self, connection: &Connection) -> AdminResult {
         let inventory = self.inventory(&connection.client).await?;
+        let targets = inventory.targets();
         let lights: Vec<Value> = inventory
             .lights
             .iter()
             .map(|light| {
+                let channels = inventory
+                    .service_of_light(&light.id)
+                    .and_then(|service| targets.iter().find(|t| t.id == service))
+                    .map_or(0, |t| t.channels.len());
                 json!({
+                    "channels": channels,
                     "id": light.id,
                     "name": Inventory::light_name(light),
                     "device": light.owner.rid,
@@ -175,7 +197,7 @@ impl HueProvider {
                 })
             })
             .collect();
-        Ok(json!({"lights": lights}))
+        Ok(json!({"lights": lights, "channel_limit": MAX_CHANNELS}))
     }
 
     async fn rename_light(
@@ -270,15 +292,14 @@ impl HueProvider {
     async fn areas(&self, connection: &Connection) -> AdminResult {
         let inventory = self.inventory(&connection.client).await?;
         let me = connection.application_id.as_deref().unwrap_or_default();
-        let targets = inventory.targets();
         let areas: Vec<Value> = inventory
             .configurations
             .iter()
             .map(|area| {
-                let lights: Vec<&str> = targets
-                    .iter()
-                    .filter(|t| t.configuration == area.id)
-                    .map(|t| t.name.as_str())
+                let lights: Vec<String> = area
+                    .services()
+                    .into_iter()
+                    .map(|service| inventory.name_of(service))
                     .collect();
                 json!({
                     "id": area.id,
@@ -329,7 +350,7 @@ impl HueProvider {
         method: AdminMethod,
         body: &Value,
     ) -> AdminResult {
-        let name = checked_name(body)?.ok_or_else(|| invalid("name is required"))?;
+        let name = checked_area_name(body)?.ok_or_else(|| invalid("name is required"))?;
         let kind = checked_type(body)?.unwrap_or_else(|| "other".to_owned());
         let inventory = self.inventory(&connection.client).await?;
         let locations =
@@ -383,6 +404,7 @@ impl HueProvider {
             .stream
             .lock()
             .await
+            .active
             .as_ref()
             .is_some_and(|s| s.configuration == id)
         {
@@ -402,7 +424,7 @@ impl HueProvider {
         let (area, inventory) = self.editable_area(connection, body).await?;
         let mut request = json!({});
         let mut changes = Vec::new();
-        if let Some(name) = checked_name(body)? {
+        if let Some(name) = checked_area_name(body)? {
             changes.push(format!("renames it to {name:?}"));
             request["metadata"] = json!({"name": name});
         }
