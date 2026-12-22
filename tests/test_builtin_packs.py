@@ -2,7 +2,8 @@
 The built-in packs are the studio's built-ins as data (RB-09 code change 2,
 ADR-0038 D17 to D20): their shape, and their equivalence to the builders of
 web/studio.js: the golden frames byte for byte, the layers at every required
-length, the reactions and the palettes.
+length, the reactions and the palettes. The scenes rewritten clean-room (D23)
+are compared with their specifications instead (tests/test_rewritten_scenes.py).
 
 The tests that run Node (scripts/export_builtins.mjs) are skipped without it,
 or fail without it when FOLO_NODE_TESTS=1, which CI's contracts job sets.
@@ -26,6 +27,7 @@ from folo_source.contracts import clamp
 from folo_source.legacy import v1
 from folo_source.legacy.renderer import PARAMS, layers_from_v1
 from folo_source.surfaces.renderer import strip_cells
+from scripts.rewritten_scenes import SCENES as REWRITTEN
 from tests import golden_cases as g
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +39,7 @@ ROLE = 'strip.main'
 LENGTHS = [*range(1, 65), 100, 144, 255, 256, 300, 512, 1000, 1024, 1999, 2000]
 FRAME_LENGTHS = (30, 61, 144)
 PREFIXES = {'fx:': 'folo/effects', 'genre:': 'folo/genres'}
+VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.5'}
 NODE_TESTS = os.environ.get('FOLO_NODE_TESTS') == '1'
 
 Json = Any
@@ -105,7 +108,7 @@ def test_each_manifest_lists_its_files_and_contents(pack: str, license_id: str) 
     manifest = read(folder / 'folo-pack.json')
     assert clamp.clamp('PackManifest', manifest) == manifest
     assert manifest['id'] == pack
-    assert manifest['version'] == '1.0.0'
+    assert manifest['version'] == VERSIONS[pack]
     assert manifest['license'] == license_id
     assert manifest['authors'] == ['FOLO contributors']
     on_disk = sorted(
@@ -302,8 +305,13 @@ def builtin_ids() -> list[str]:
     return [b['id'] for b in read(g.BUILTINS)['builtins']]
 
 
+def is_rewritten(builtin_id: str) -> bool:
+    """Whether the scene was rewritten clean-room, so the builder no longer says what it is."""
+    return builtin_id.removeprefix('fx:') in REWRITTEN
+
+
 @needs_node
-@pytest.mark.parametrize('builtin_id', builtin_ids())
+@pytest.mark.parametrize('builtin_id', [i for i in builtin_ids() if not is_rewritten(i)])
 def test_layers_equal_the_builders_at_every_length(builtin_id: str) -> None:
     scene = scenes()[reference(builtin_id)]
     layers = scene_layers(scene)
@@ -369,6 +377,8 @@ def test_reaction_hints_and_categories_equal_the_builders() -> None:
 @needs_node
 def test_scene_names_descriptions_and_tags_equal_the_builders() -> None:
     for look in traced()['builtins']:
+        if is_rewritten(look['id']):
+            continue
         scene = scenes()[reference(look['id'])]
         assert scene['scene']['name'] == look['name']
         assert scene['scene']['tags'] == look['tags']

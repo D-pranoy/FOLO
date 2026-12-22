@@ -381,15 +381,15 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-bands.json",
-      "sha256": "e06d87f1fd89646343e8bdeb7a44a44f1accec41919f313d771384b6d90bb9a3"
+      "sha256": "946c0b3f6528ebb377b965df12bfb019299247f591e91478a9326937570d8644"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-bar.json",
-      "sha256": "714675e8c89c343890e09a94fce4fda877957e73ca5d4086597b39fc06988bbf"
+      "sha256": "9f22693e42a4faf7e966fde51c65a33ae302f5ca425829029509c68230353304"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-blade-power.json",
-      "sha256": "c2ab95ae08d3f079df374c968de459fe1a7853e8a18cd4f1c6c47ff4f7ed9f7d"
+      "sha256": "f756190f12da905e4652546927a063aa5f0870cc0246455fd5525fdedb0b4508"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-blocks.json",
@@ -397,15 +397,15 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-energy.json",
-      "sha256": "e2389b59905c23c3541d3b114619987f6833ed2707f88d76f37aea33c7e6db78"
+      "sha256": "35ad652102df65408632b67205daf90f5f9f05f480dacbadec7971f7d028efec"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-equalizer.json",
-      "sha256": "1f0f3fc0c5d1eecd432fdff87e19bc384f8975e228934702a6966a5c89241991"
+      "sha256": "8b93e7ddf5f0e04b48db36a2a1fd397c85f8f5b578e558f5368459c06f647e55"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-fire.json",
-      "sha256": "8a28c7f7d29eb363585c404a587684ba708e0c69e9534dc1a420eb2c95d751e6"
+      "sha256": "6110251e08c4dcf9f481f6bd34024c0b97d84a169e741355d914e4ee5aa4b775"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-lava-lamp.json",
@@ -417,7 +417,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-multicolor-bar.json",
-      "sha256": "19afd111aa873ee0fc064bb36fff94a110732ca3b846a912ca4cc181af84188a"
+      "sha256": "e4bd6e1d2ffc712237cdc142b98efcc32697a0a56b0d0e9d9305231f311a0730"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-power.json",
@@ -425,7 +425,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-rain.json",
-      "sha256": "f2e9e7c08eea0d4fff6234fee827cdab2e90b7c21c6870864b0cec3d6b3a5641"
+      "sha256": "8b7d7938e6aeb83e3ed8b3d0a4187eaca26b6f23ff13eb94627c6d0bad690cbc"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-scan-multi.json",
@@ -445,11 +445,11 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-strobe.json",
-      "sha256": "c76fe20dcdf98acb76ca0de0ba122379449f545599815b04fb70cbf18d3f872e"
+      "sha256": "ad6fdc363bbde9208b6d3f966b11c30b8ce89b9e961e675f29cf436feb478ea5"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-wavelength.json",
-      "sha256": "ea4f20a24103f58b43277381169f2facf45c8754f971aed9ddfc5adb2cffc452"
+      "sha256": "da63c2e82f85475a8346297fc22b35ee6fc756e787ca5b56e24d43628a9bee5a"
     },
     {
       "path": "packs/folo/effects/scenes/mirror-spectrum.json",

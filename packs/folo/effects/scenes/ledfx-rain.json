@@ -1,25 +1,21 @@
 {
   "id": "ledfx-rain",
   "schema_version": 2,
-  "description": "LedFx-inspired. Every hit in the lows, mids or highs drops a ripple at a random spot in its color.",
+  "description": "LedFx-inspired. Ripples spread from random cells on each onset, a color pair per band.",
   "hints": {
-    "tempo": "Medium",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-rain",
     "name": "Rain",
     "tags": [
-      "LedFx",
-      "Pop",
-      "R&B",
-      "Lo-fi"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Lows",
+          "name": "Low drops",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -60,7 +56,7 @@
         },
         {
           "id": "2",
-          "name": "Mids",
+          "name": "Mid drops",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -101,7 +97,7 @@
         },
         {
           "id": "3",
-          "name": "Highs",
+          "name": "High drops",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"

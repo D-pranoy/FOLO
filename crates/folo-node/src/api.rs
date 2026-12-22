@@ -30,7 +30,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.4.0";
+pub const CLIENT_API_VERSION: &str = "1.5.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -125,7 +125,7 @@ pub fn not_implemented(runbook: &'static str) -> Response {
 
 // ---------------------------------------------------------------- the system
 
-fn loopback_only(peer: SocketAddr) -> Option<Response> {
+pub(crate) fn loopback_only(peer: SocketAddr) -> Option<Response> {
     (!peer.ip().to_canonical().is_loopback()).then(|| {
         error(
             StatusCode::FORBIDDEN,
@@ -380,7 +380,7 @@ const PROVIDERS: Items = Items {
     definition: "ProviderInstance",
     defaults: None,
 };
-const SOURCES: Items = Items {
+pub(crate) const SOURCES: Items = Items {
     doc: Doc::Sources,
     key: "sources",
     definition: "Source",
@@ -388,7 +388,7 @@ const SOURCES: Items = Items {
 };
 
 /// How many items the list may hold (its schema's `maxItems`).
-fn room(items: Items) -> usize {
+pub(crate) fn room(items: Items) -> usize {
     folo_protocol::clamp::definition(items.doc.definition())
         .and_then(|schema| schema["properties"][items.key]["maxItems"].as_u64())
         .and_then(|max| usize::try_from(max).ok())
@@ -404,7 +404,7 @@ pub(crate) fn find<'a>(document: &'a Value, items: Items, id: &str) -> Option<&'
 }
 
 /// The document with `list` as its items.
-fn with_list(document: &Value, items: Items, list: Vec<Value>) -> Value {
+pub(crate) fn with_list(document: &Value, items: Items, list: Vec<Value>) -> Value {
     let mut out = document.clone();
     out[items.key] = Value::Array(list);
     out
@@ -498,6 +498,11 @@ fn put_item(
             }
         })?;
         body["id"] = Value::String(id.to_owned());
+        if items.doc == Doc::Sources {
+            // The key pinned by pairing isn't the client's to change (ADR-0040 D2)
+            let pinned = find(document, items, id).map(|source| source["public_key"].clone());
+            body["public_key"] = pinned.unwrap_or_else(|| Value::String(String::new()));
+        }
         let mut all = list(document, items).to_vec();
         match all.iter().position(|item| item["id"] == id) {
             Some(at) => all[at] = body,
@@ -979,7 +984,7 @@ pub async fn put_source(
 }
 
 /// Whether a request can go to the source `id`: only the local engine
-/// links before RB-16.
+/// answers requests before RB-16 step 5.
 fn reachable(node: &Node, id: &str) -> Result<(), Refusal> {
     if local_runs(node, id) {
         return Ok(());

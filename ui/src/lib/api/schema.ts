@@ -792,6 +792,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give this source a controller's invite, as `folo join` does; loopback only
+         * @description Answers loopback requests only, which need no key (ADR-0040 D6).
+         */
+        post: operations["joinController"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/logs": {
         parameters: {
             query?: never;
@@ -983,6 +1003,9 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        LiveClientMessage: components["schemas"]["Subscribe"] | components["schemas"]["Unsubscribe"] | components["schemas"]["Auth"];
+        /** @description {type, data}. Binary topics (spectrum, surface, target) arrive as frames. */
+        LiveServerMessage: components["schemas"]["LiveStatusMessage"] | components["schemas"]["LiveLevelsMessage"] | components["schemas"]["LiveConfigChangedMessage"] | components["schemas"]["LiveEventMessage"] | components["schemas"]["LiveSubscribedMessage"];
         /** @description Liveness only: no configuration. */
         Health: {
             /** @constant */
@@ -3440,6 +3463,21 @@ export interface components {
             /** @description Changed settings that take effect after a restart. */
             restart_required: string[];
         };
+        JoinController: {
+            /** @description folo://join?... (docs/specs/pairing-and-connect.md#source-invite). */
+            code: string;
+        };
+        JoinResult: {
+            controller: {
+                id: string;
+                name: string;
+            };
+            /**
+             * @description connecting: the source keeps trying.
+             * @enum {unknown}
+             */
+            state: "connected" | "connecting" | "rejected";
+        };
         LogLine: {
             /** @description Unix milliseconds. */
             time_ms: number;
@@ -3466,6 +3504,159 @@ export interface components {
             state: "pending" | "approved" | "rejected" | "expired";
             /** @description Only when approved. */
             key?: string;
+        };
+        /** @description status, or a topic about one source, zone, surface or target. */
+        Topic: string;
+        Subscribe: {
+            subscribe: components["schemas"]["Topic"][];
+        };
+        Unsubscribe: {
+            unsubscribe: components["schemas"]["Topic"][];
+        };
+        /** @description For clients without the session cookie: the first message. */
+        Auth: {
+            auth: {
+                key: string;
+            };
+        };
+        /** @description The audio input: format, packets/s, delay, glitches, meters, gain. */
+        InputStatus: {
+            /** @enum {unknown} */
+            state: "ok" | "waiting" | "error" | "starting";
+            label: string;
+            message?: string;
+            rate: number;
+            channels: number;
+            event_driven?: boolean;
+            packets_per_s: number;
+            delay_ms: number;
+            glitches: number;
+            /** @description Falling peak meters of the first two channels, dBFS. */
+            peaks_db: number[];
+            clip: boolean;
+            gain_db: number;
+            auto_gain_db: number;
+        };
+        BeatStatus: {
+            /** @description 0 until a tempo is found. */
+            bpm: number;
+            confidence: number;
+            locked: boolean;
+            /** @description Share of the current beat gone by. */
+            phase: number;
+            /** @description Beat of the bar, 0 for the first. */
+            bar_beat: number;
+        };
+        /** @description The black bars found around the picture, each as a share (0-1) of the frame's height (top, bottom) or width (left, right). */
+        ScreenBars: {
+            top: number;
+            bottom: number;
+            left: number;
+            right: number;
+        };
+        /** @description The screen capture: what the capture agent last reported, without the restore token. Never carries frames or anything drawn from them (ADR-0037 D9). unavailable: capture is wanted but no agent can run (no user session, or the desktop app hasn't started it); message says why. */
+        ScreenStatus: {
+            /** @enum {unknown} */
+            state: "off" | "starting" | "waiting_consent" | "capturing" | "paused" | "error" | "unavailable";
+            /** @description dda, wgc, gdi, portal, synthetic or replay; empty while off. */
+            backend: string;
+            /** @description The screen being captured; empty while off. */
+            screen: string;
+            fps: number;
+            hdr: boolean;
+            /** @description Protected content is on screen and can't be captured. */
+            protected: boolean;
+            bars: components["schemas"]["ScreenBars"];
+            message?: string;
+            /** @description An ms-settings: link to the Windows privacy setting. */
+            settings_uri?: string;
+        };
+        SourceLive: {
+            /** @enum {unknown} */
+            state: "connected" | "connecting" | "offline" | "pending";
+            input?: components["schemas"]["InputStatus"];
+            beat?: components["schemas"]["BeatStatus"];
+            media?: components["schemas"]["MediaState"];
+            screen?: components["schemas"]["ScreenStatus"];
+        };
+        ZoneLive: {
+            active: boolean;
+            /** @description 0 reactive ... 1 ambient light. */
+            ambient: number;
+            /** @description Seconds of silence so far. */
+            quiet_s: number;
+        };
+        ProviderLive: {
+            /** @enum {unknown} */
+            state: "connected" | "disconnected" | "off" | "error";
+            message?: string;
+        };
+        LiveStatus: {
+            sources: {
+                [key: string]: components["schemas"]["SourceLive"];
+            };
+            zones: {
+                [key: string]: components["schemas"]["ZoneLive"];
+            };
+            providers: {
+                [key: string]: components["schemas"]["ProviderLive"];
+            };
+        };
+        LiveStatusMessage: {
+            /** @constant */
+            type: "status";
+            data: components["schemas"]["LiveStatus"];
+        };
+        Levels: {
+            source: string;
+            /** @description The surface the layers draw on (ADR-0035 D4). */
+            surface: string;
+            /** @description Layer id: [band level dB, value 0-1, recent average dB]. */
+            layers: {
+                [key: string]: number[];
+            };
+        };
+        LiveLevelsMessage: {
+            /** @constant */
+            type: "levels";
+            data: components["schemas"]["Levels"];
+        };
+        ConfigChanged: {
+            /** @enum {unknown} */
+            document: "zones" | "show" | "providers" | "sources" | "clients" | "library" | "system";
+            revision: number;
+        };
+        LiveConfigChangedMessage: {
+            /** @constant */
+            type: "config_changed";
+            data: components["schemas"]["ConfigChanged"];
+        };
+        /** @description Job progress and update states. */
+        Event: {
+            kind: string;
+            /** @description The job's id; for kind library, the pack's id, empty after a restore (ADR-0038). */
+            id: string;
+            state: string;
+            progress?: number;
+            message?: string;
+        };
+        LiveEventMessage: {
+            /** @constant */
+            type: "event";
+            data: components["schemas"]["Event"];
+        };
+        Subscribed: {
+            /** @description Topic: the frame index its binary frames carry (absent for JSON topics). */
+            topics: {
+                [key: string]: {
+                    index?: number;
+                };
+            };
+        };
+        LiveSubscribedMessage: {
+            /** @constant */
+            type: "subscribed";
+            data: components["schemas"]["Subscribed"];
         };
     };
     responses: {
@@ -4850,6 +5041,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReloadResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    joinController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinController"];
+            };
+        };
+        responses: {
+            /** @description How it went, after at most 10 s. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinResult"];
                 };
             };
             default: components["responses"]["Error"];

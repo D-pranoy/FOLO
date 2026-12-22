@@ -1,0 +1,467 @@
+//! Pairing by invite end to end (RB-16 steps 1 to 3, ADR-0040): `folo`
+//! processes on loopback, each with a home and port of its own, and a client
+//! made here for what a `folo` never sends.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use folo_identity::Identity;
+use folo_node::client;
+use folo_pairing::invite::Invite;
+use folo_pairing::noise::{Channel, Initiator};
+use folo_protocol::generated::{JoinResult, Welcome};
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+const FOLO: &str = env!("CARGO_BIN_EXE_folo");
+const WAIT: Duration = Duration::from_secs(60);
+
+/// A fresh home, removed afterwards.
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("folo-pairing-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.0.join("logs").join("folo.log")).unwrap_or_default()
+    }
+
+    fn secrets(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.0.join("secrets.json")).unwrap()).unwrap()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// `folo` in `home` without the caller's `FOLO_*` variables, and without a
+/// `PATH`, so that it finds no effect engine.
+fn folo(home: &Path) -> Command {
+    let mut command = Command::new(FOLO);
+    command.arg("--home").arg(home).current_dir(home);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("FOLO_") {
+            command.env_remove(name);
+        }
+    }
+    command.env("PATH", "").stdin(Stdio::null());
+    command
+}
+
+/// A running node, killed on drop.
+struct Node {
+    process: Child,
+    port: u16,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Node {
+    fn start(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
+        let process = folo(&home.0)
+            .args(["run", "--role", role, "--port", &port.to_string()])
+            .args(["--local-source", "off", "--log-level", "debug"])
+            .envs(variables.iter().copied())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let node = Self { process, port };
+        until("the node answers", || {
+            client::request(port, "GET", "/api/v1/health", None).is_ok()
+        });
+        node
+    }
+
+    fn controller(home: &Home) -> Self {
+        Self::start(home, "controller", free_port(), &[])
+    }
+
+    fn source(home: &Home) -> Self {
+        Self::start(home, "source", free_port(), &[])
+    }
+
+    fn call(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let body = (method != "GET").then(|| body.to_string());
+        let path = format!("/api/v1{path}");
+        let (status, answer) = client::request(self.port, method, &path, body.as_deref()).unwrap();
+        (status, serde_json::from_str(&answer).unwrap_or(Value::Null))
+    }
+
+    fn invite(&self, request: &Value) -> String {
+        let (status, invite) = self.call("POST", "/sources/invites", request);
+        assert_eq!(status, 201, "{invite}");
+        invite["code"].as_str().unwrap().to_owned()
+    }
+
+    fn sources(&self) -> Vec<Value> {
+        let (_, document) = self.call("GET", "/sources", &Value::Null);
+        document["sources"].as_array().unwrap().clone()
+    }
+
+    fn status(&self) -> Value {
+        self.call("GET", "/system/status", &Value::Null).1
+    }
+
+    fn join(&self, home: &Home, code: &str) -> Output {
+        let port = self.port.to_string();
+        let mut command = folo(&home.0);
+        command.args(["join", code, "--port", &port]);
+        command.output().unwrap()
+    }
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// How often a source linked, by the controller's log.
+fn links(controller: &Home) -> usize {
+    controller.log().matches(" linked\"").count()
+}
+
+/// Neither a code nor its secret is in the log.
+fn assert_no_secret(home: &Home, code: &str) {
+    let secret = code.split("&s=").nth(1).unwrap().split('&').next().unwrap();
+    let log = home.log();
+    assert_ne!(log, "");
+    // The messages don't repeat what they found
+    assert!(!log.contains(secret), "the log holds an invite's secret");
+    assert!(!log.contains("folo://join"), "the log holds a code");
+}
+
+#[test]
+fn a_source_joins_by_invite_once_and_links_again_after_a_loss() {
+    let (controller_home, source_home, late_home) = (Home::new(), Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let code = controller.invite(&json!({}));
+
+    let joined = source.join(&source_home, &code);
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    assert!(String::from_utf8_lossy(&joined.stdout).starts_with("paired with"));
+    let status = source.status();
+    let sources = controller.sources();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["id"], status["id"]);
+    assert_eq!(sources[0]["role"], "owner");
+    assert_eq!(status["pairing"]["owner"], controller.status()["id"]);
+    assert_eq!(controller.status()["pairing"]["sources"], 1);
+    let secrets = source_home.secrets();
+    assert!(
+        secrets["pairing"].get("invite").is_none(),
+        "the used invite is gone"
+    );
+    assert_eq!(sources[0]["public_key"], secrets["identity"]["public_key"]);
+
+    // The pinned key isn't a client's to change
+    let path = format!("/sources/{}", sources[0]["id"].as_str().unwrap());
+    let (status, put) = controller.call("PUT", &path, &json!({"name": "TV", "public_key": "AAAA"}));
+    assert_eq!((status, &put["name"]), (200, &json!("TV")));
+    assert_eq!(put["public_key"], sources[0]["public_key"]);
+
+    // The same invite again, from another machine
+    let late = Node::source(&late_home);
+    let refused = late.join(&late_home, &code);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("refused the invite"));
+    assert_eq!(controller.sources().len(), 1);
+    assert_eq!(late.status()["pairing"]["owner"], "");
+    until("the late source drops the invite", || {
+        late_home.secrets()["pairing"].get("invite").is_none()
+    });
+
+    // The controller goes away and comes back
+    assert_eq!(links(&controller_home), 1);
+    let port = controller.port;
+    drop(controller);
+    let controller = Node::start(&controller_home, "controller", port, &[]);
+    until("the source links again", || links(&controller_home) == 2);
+
+    // A source taken out of sources.json loses its link, and isn't let in again
+    std::fs::write(controller_home.0.join("sources.json"), "{}").unwrap();
+    assert_eq!(controller.call("POST", "/system/reload", &json!({})).0, 200);
+    until("the link ends", || {
+        controller_home.log().contains("isn't paired any more")
+    });
+    until("the source is refused", || {
+        controller_home.log().contains("it isn't paired\"")
+    });
+    assert_eq!(controller.sources().len(), 0);
+
+    // It can be paired again by its owner's new invite
+    let again = controller.invite(&json!({}));
+    let joined = source.join(&source_home, &again);
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    assert_eq!(controller.sources().len(), 1);
+    for (home, code) in [
+        (&controller_home, &code),
+        (&source_home, &code),
+        (&late_home, &code),
+        (&controller_home, &again),
+        (&source_home, &again),
+    ] {
+        assert_no_secret(home, code);
+    }
+}
+
+#[test]
+fn another_controller_at_the_same_address_is_never_trusted() {
+    let (controller_home, impostor_home, source_home) = (Home::new(), Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let code = controller.invite(&json!({}));
+    // FOLO_JOIN pairs at the start, and is ignored once there is an owner
+    let source_port = free_port();
+    let join = [("FOLO_JOIN", code.as_str())];
+    let source = Node::start(&source_home, "source", source_port, &join);
+    until("the source is paired", || controller.sources().len() == 1);
+    let owner = controller.status()["id"].clone();
+    until("the source knows its owner", || {
+        source.status()["pairing"]["owner"] == owner
+    });
+    drop(source);
+    let source = Node::start(&source_home, "source", source_port, &join);
+    until("the source links again", || links(&controller_home) == 2);
+    assert!(source_home.log().contains("FOLO_JOIN is ignored"));
+
+    let port = controller.port;
+    drop(controller);
+    let impostor = Node::start(&impostor_home, "controller", port, &[]);
+    until("the source refuses the impostor", || {
+        source_home
+            .log()
+            .contains("isn't the controller this source trusts")
+    });
+    assert_eq!(impostor.sources().len(), 0);
+    assert_eq!(links(&impostor_home), 0);
+    assert_eq!(source.status()["pairing"]["owner"], owner);
+
+    // Nor does an invite from another controller replace the owner
+    let other = impostor.invite(&json!({}));
+    let (status, refused) = source.call("POST", "/system/join", &json!({"code": other}));
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (409, &json!("already_paired"))
+    );
+    assert_eq!(source.status()["pairing"]["owner"], owner);
+    assert_no_secret(&source_home, &code);
+    assert_no_secret(&source_home, &other);
+}
+
+#[test]
+fn each_role_does_its_own_part_and_a_source_stays_on_loopback() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let remote = [
+        ("FOLO_REMOTE_ACCESS_ENABLED", "on"),
+        ("FOLO_LISTEN_ADDRESS", "0.0.0.0"),
+    ];
+    let source = Node::start(&source_home, "source", free_port(), &remote);
+    assert_eq!(source.status()["listen"]["address"], "127.0.0.1");
+
+    let refusal = |(status, body): (u16, Value)| (status, body["error"]["code"].clone());
+    let invites = |node: &Node, body: Value| refusal(node.call("POST", "/sources/invites", &body));
+    assert_eq!(
+        invites(&source, json!({})),
+        (409, json!("not_a_controller"))
+    );
+    for bad in [
+        json!({"uses": 0}),
+        json!({"ttl_s": 1}),
+        json!({"more": 1}),
+        json!([]),
+    ] {
+        assert_eq!(invites(&controller, bad), (400, json!("bad_body")));
+    }
+    let code = controller.invite(&json!({}));
+    let join = |node: &Node, body: Value| refusal(node.call("POST", "/system/join", &body));
+    assert_eq!(
+        join(&controller, json!({"code": code})),
+        (409, json!("not_a_source"))
+    );
+    assert_eq!(
+        join(&source, json!({"code": "nonsense"})),
+        (400, json!("bad_invite"))
+    );
+    assert_eq!(join(&source, json!({})), (400, json!("bad_body")));
+
+    // An unreachable controller: the source keeps the invite and keeps trying
+    drop(controller);
+    let (status, result) = source.call("POST", "/system/join", &json!({"code": code}));
+    assert_eq!(status, 200);
+    serde_json::from_value::<JoinResult>(result.clone()).expect("a JoinResult");
+    assert_eq!(result["state"], "connecting");
+    assert_eq!(source_home.secrets()["pairing"]["invite"], code.as_str());
+    assert_no_secret(&source_home, &code);
+
+    // Without a node there is nothing to join with
+    drop(source);
+    let output = folo(&source_home.0).args(["join", &code]).output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+}
+
+// ---------------------------------------------------------------- a client of our own
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn dial(port: u16) -> Socket {
+    let url = format!("ws://127.0.0.1:{port}/api/v1/source-link");
+    let mut request = url.into_client_request().unwrap();
+    let subprotocol = "folo.source-link.v1".parse().unwrap();
+    let headers = request.headers_mut();
+    headers.insert("Sec-WebSocket-Protocol", subprotocol);
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+/// The next binary message; `None` once the link is closed.
+async fn next(socket: &mut Socket) -> Option<Vec<u8>> {
+    let read = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Binary(bytes))) => return Some(bytes.to_vec()),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => return None,
+            }
+        }
+    });
+    read.await.expect("an answer or the end")
+}
+
+async fn noise(port: u16, me: &Identity, controller: &[u8; 32]) -> (Socket, Channel, Vec<u8>) {
+    let mut socket = dial(port).await;
+    let (initiator, first) = Initiator::start(me.secret_key(), controller).unwrap();
+    let message = Message::binary(first.clone());
+    socket.send(message).await.unwrap();
+    let answer = next(&mut socket)
+        .await
+        .expect("the controller's Noise message");
+    (socket, initiator.finish(&answer).unwrap(), first)
+}
+
+fn hello(id: &str, purpose: &Value) -> Vec<u8> {
+    let node = json!({"id": id, "name": "Test", "version": "0", "platform": "test"});
+    let hello = json!({"version": ["1.3"], "node": node, "purpose": purpose});
+    hello.to_string().into_bytes()
+}
+
+/// Sends a hello and returns the result; a refused link is closed after it.
+async fn result(socket: &mut Socket, channel: &mut Channel, hello: &[u8]) -> String {
+    let sealed = channel.seal(hello).unwrap();
+    socket.send(Message::binary(sealed)).await.unwrap();
+    let welcome = channel.open(&next(socket).await.unwrap()).unwrap();
+    let welcome: Value = serde_json::from_slice(&welcome).unwrap();
+    serde_json::from_value::<Welcome>(welcome.clone()).expect("a Welcome");
+    let result = welcome["result"].as_str().unwrap().to_owned();
+    if result != "ok" {
+        assert_eq!(next(socket).await, None, "closed");
+    }
+    result
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_right_proof_for_this_handshake_pairs() {
+    let home = Home::new();
+    let controller = Node::controller(&home);
+    let port = controller.port;
+    let code = controller.invite(&json!({}));
+    let invite = Invite::parse(&code).unwrap();
+    let key = invite.public_key;
+    let me = Identity::generate().unwrap();
+    let id = me.node_id();
+    let with_proof = |proof: &str| json!({"kind": "invite", "proof": proof});
+
+    // A proof of another secret, one for another handshake, and none
+    let (mut socket, mut channel, _) = noise(port, &me, &key).await;
+    let guess = with_proof(&"A".repeat(43));
+    assert_eq!(
+        result(&mut socket, &mut channel, &hello(&id, &guess)).await,
+        "rejected"
+    );
+    let (mut socket, mut channel, _) = noise(port, &me, &key).await;
+    let stale = with_proof(&invite.secret.proof(&[0; 32]));
+    assert_eq!(
+        result(&mut socket, &mut channel, &hello(&id, &stale)).await,
+        "rejected"
+    );
+    for purpose in [
+        json!({"kind": "invite"}),
+        json!({"kind": "connect"}),
+        json!({"kind": "join_request"}),
+        json!({"kind": "local", "token": ""}),
+        json!(null),
+    ] {
+        let (mut socket, mut channel, _) = noise(port, &me, &key).await;
+        let refused = result(&mut socket, &mut channel, &hello(&id, &purpose)).await;
+        assert_eq!(refused, "rejected", "{purpose}");
+    }
+    // The right proof under another node's id: refused without using the invite
+    let (mut socket, mut channel, _) = noise(port, &me, &key).await;
+    let right = with_proof(&invite.secret.proof(channel.handshake_hash()));
+    let other = Identity::generate().unwrap().node_id();
+    assert_eq!(
+        result(&mut socket, &mut channel, &hello(&other, &right)).await,
+        "rejected"
+    );
+    // A handshake for another key gets no answer
+    let mut socket = dial(port).await;
+    let (_, first) = Initiator::start(me.secret_key(), me.public_key_bytes()).unwrap();
+    socket.send(Message::binary(first)).await.unwrap();
+    assert_eq!(next(&mut socket).await, None);
+    assert!(controller.sources().is_empty(), "nothing paired so far");
+
+    // The right one pairs, and the invite is used up
+    let (mut socket, mut channel, first) = noise(port, &me, &key).await;
+    let right = with_proof(&invite.secret.proof(channel.handshake_hash()));
+    let recorded = hello(&id, &right);
+    assert_eq!(result(&mut socket, &mut channel, &recorded).await, "ok");
+    assert_eq!(controller.sources().len(), 1);
+    let thief = Identity::generate().unwrap();
+    let (mut second, mut theirs, _) = noise(port, &thief, &key).await;
+    let used = with_proof(&invite.secret.proof(theirs.handshake_hash()));
+    let theft = hello(&thief.node_id(), &used);
+    assert_eq!(result(&mut second, &mut theirs, &theft).await, "rejected");
+
+    // Replaying the recorded first message leads nowhere
+    let mut replay = dial(port).await;
+    replay.send(Message::binary(first)).await.unwrap();
+    assert!(next(&mut replay).await.is_some());
+    let garbage = channel.seal(&recorded).unwrap();
+    replay.send(Message::binary(garbage)).await.unwrap();
+    assert_eq!(next(&mut replay).await, None);
+
+    // Paired: `connect` is enough now, and the new link replaces the old one
+    let (mut newer, mut newer_channel, _) = noise(port, &me, &key).await;
+    let connect = hello(&id, &json!({"kind": "connect"}));
+    assert_eq!(result(&mut newer, &mut newer_channel, &connect).await, "ok");
+    assert_eq!(next(&mut socket).await, None, "the old link is closed");
+    // A message that doesn't decrypt ends the link
+    newer.send(Message::binary(vec![0; 40])).await.unwrap();
+    assert_eq!(next(&mut newer).await, None);
+    assert_eq!(controller.sources().len(), 1);
+    assert_no_secret(&home, &code);
+}

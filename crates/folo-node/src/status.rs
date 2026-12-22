@@ -31,6 +31,8 @@ struct Parts<'a> {
     sources: &'a Value,
     worker: Option<WorkerStatus>,
     capture: Option<WorkerStatus>,
+    /// The owner controller's id, in the source role.
+    owner: String,
 }
 
 fn build(parts: &Parts<'_>) -> Value {
@@ -78,10 +80,17 @@ fn build(parts: &Parts<'_>) -> Value {
         "log": folders.log_file().display().to_string(),
         "listen": {"address": parts.listen.0, "port": parts.listen.1},
         "overrides": overrides,
-        "pairing": {"owner": "", "sources": paired},
+        "pairing": {"owner": parts.owner, "sources": paired},
         "workers": workers,
         "providers": providers,
     })
+}
+
+/// The id of the controller a source is paired with; empty for a controller.
+fn owner_of(role: &str, secrets: &Value) -> String {
+    let owner = &secrets["pairing"]["owner"]["id"];
+    let id = owner.as_str().filter(|_| role == "source");
+    id.unwrap_or_default().to_owned()
 }
 
 /// The running node's status.
@@ -103,6 +112,7 @@ pub fn of_running(node: &Node) -> Value {
         sources: &sources,
         worker: Some(node.supervisor.status()),
         capture: Some(node.capture.status()),
+        owner: owner_of(&node.role, &node.secrets.read()),
     })
 }
 
@@ -116,8 +126,10 @@ fn of_files(place: &Place) -> Value {
             json!({})
         })
     };
+    let secrets = stored_secrets(data);
     let settings = &place.layered.settings;
-    let address = if settings.remote_access.enabled {
+    let role = place.layered.json["role"].as_str().unwrap_or("controller");
+    let address = if settings.remote_access.enabled && role != "source" {
         settings.listen.address.to_string()
     } else {
         "127.0.0.1".to_owned()
@@ -125,8 +137,8 @@ fn of_files(place: &Place) -> Value {
     let port = u16::try_from(settings.listen.port.get()).unwrap_or(u16::MAX);
     build(&Parts {
         running: false,
-        id: &stored_id(data),
-        role: place.layered.json["role"].as_str().unwrap_or("controller"),
+        id: &stored_id(&secrets),
+        role,
         place,
         listen: (address, port),
         overrides: &place.layered.overrides,
@@ -135,18 +147,20 @@ fn of_files(place: &Place) -> Value {
         sources: &read(Doc::Sources),
         worker: None,
         capture: None,
+        owner: owner_of(role, &secrets),
     })
 }
 
-/// The node id from `secrets.json`, without changing the file; empty
-/// before the node first ran.
-fn stored_id(data: &Path) -> String {
-    let Ok(bytes) = std::fs::read(data.join("secrets.json")) else {
-        return String::new();
-    };
-    let Ok(secrets) = serde_json::from_slice::<Value>(&bytes) else {
-        return String::new();
-    };
+/// `secrets.json`, without changing the file; null before the node first ran.
+fn stored_secrets(data: &Path) -> Value {
+    std::fs::read(data.join("secrets.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The node id of the stored identity; empty before the node first ran.
+fn stored_id(secrets: &Value) -> String {
     let identity = &secrets["identity"];
     Identity::from_stored(
         identity["private_key"].as_str().unwrap_or_default(),
@@ -158,7 +172,7 @@ fn stored_id(data: &Path) -> String {
 
 /// Settings for a command that talks to the node: `--port` overrides
 /// the port as for a foreground launch.
-fn place_for(location: &LocationArgs, port: Option<String>) -> Result<Place, Failure> {
+pub(crate) fn place_for(location: &LocationArgs, port: Option<String>) -> Result<Place, Failure> {
     let flags: Vec<(&'static str, String)> = port.map(|p| ("listen.port", p)).into_iter().collect();
     let place = locate(location, &flags, Launch::Foreground)?;
     for warning in &place.layered.warnings {
@@ -167,7 +181,7 @@ fn place_for(location: &LocationArgs, port: Option<String>) -> Result<Place, Fai
     Ok(place)
 }
 
-fn port_of(place: &Place) -> u16 {
+pub(crate) fn port_of(place: &Place) -> u16 {
     u16::try_from(place.layered.settings.listen.port.get()).unwrap_or(u16::MAX)
 }
 
@@ -261,6 +275,10 @@ fn human(status: &Value) -> String {
         "launch",
         format!("{}, {} folders", text("launch"), text("mode")),
     );
+    let owner = status["pairing"]["owner"].as_str().unwrap_or_default();
+    if !owner.is_empty() {
+        line(&mut out, "owner", fingerprint(owner));
+    }
     for (name, label) in [(WORKER, "engine"), (CAPTURE_WORKER, "capture")] {
         if let Some(worker) = status["workers"].get(name) {
             line(

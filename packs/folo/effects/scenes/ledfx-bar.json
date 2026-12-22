@@ -1,37 +1,33 @@
 {
   "id": "ledfx-bar",
   "schema_version": 2,
-  "description": "LedFx-inspired. A bar travels to the other end on every beat, turning around and changing color each time.",
+  "description": "LedFx-inspired. On each beat a bar in the next color crosses the strip and rests at its end.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-bar",
     "name": "Bar",
     "tags": [
-      "LedFx",
-      "House",
-      "Pop",
-      "Beat"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Bar",
+          "name": "Beat wipe",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
           },
           "params": {
-            "freq_lo": 30.0,
-            "freq_hi": 250.0,
+            "freq_lo": 80.0,
+            "freq_hi": 120.0,
             "trigger": "beat",
             "beats": 1,
             "threshold": -70.0,
-            "ceiling": -35.0,
-            "gain": 1.0,
+            "ceiling": -25.0,
+            "gain": 1.5,
             "curve": 1.0,
             "attack": 0.0,
             "release": 400.0,

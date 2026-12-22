@@ -40,6 +40,8 @@ from folo_source.legacy import v1 as studio_config
 from folo_source.legacy.renderer import Renderer
 from folo_source.runtime.engine import IDLE_AFTER, IDLE_FPS, MAX_DT, StudioEngine
 from folo_source.signals.beat import ONSET_DELAY, BeatTracker
+from folo_source.surfaces.renderer import strip_cells
+from scripts.rewritten_scenes import SCENES as REWRITTEN
 from tests import synth
 
 GOLDEN_DIR = Path(__file__).parent / 'golden'
@@ -86,7 +88,7 @@ class Case:
             'idle': self.idle,
         }
         if self.builtin is not None:
-            # make_config(led_count, segments from builtins.json)
+            # make_config(led_count, segments from builtins.json, or of the rewritten scene)
             described['builtin'] = {'id': self.builtin[0], 'led_count': self.builtin[1]}
         else:
             described['config'] = self.config
@@ -261,12 +263,35 @@ def look_cases() -> list[Case]:
     return cases
 
 
+def rewritten_segments(item_id: str, count: int) -> list[Config]:
+    """A scene rewritten clean-room (scripts/rewritten_scenes.py) as segments of a strip."""
+    segments: list[Config] = []
+    for i, layer in enumerate(REWRITTEN[item_id].layers):
+        fields = {key: value for key, value in layer.items() if key not in ('from', 'to')}
+        region = {
+            'kind': 'relative',
+            'start': layer['from'],
+            'end': layer['to'],
+            'snap': 'nearest',
+        }
+        first, stop = strip_cells(region, count)
+        segments.append({**fields, 'id': f's{i}', 'start': first, 'end': stop - 1})
+    return segments
+
+
 def builtin_cases(builtins: dict[str, Any] | None = None) -> list[Case]:
-    """Every built-in look of the web UI (scripts/export_builtins.mjs) at each LED count."""
+    """
+    Every built-in look of the web UI (scripts/export_builtins.mjs) at each LED count. A look
+    whose scene was rewritten clean-room is the rewritten scene, not the web UI's (ADR-0038 D23).
+    """
     data = builtins if builtins is not None else json.loads(BUILTINS.read_text(encoding='utf-8'))
     cases: list[Case] = []
     for look in data['builtins']:
-        for count, segments in look['segments'].items():
+        rewritten = look['id'].removeprefix('fx:')
+        for count, exported in look['segments'].items():
+            segments = exported
+            if rewritten in REWRITTEN:
+                segments = rewritten_segments(rewritten, int(count))
             cfg = make_config(int(count), segments)
             # The page posts the segments with the ids it made
             for seg, original in zip(cfg['segments'], segments, strict=True):

@@ -309,6 +309,11 @@ impl Inventory {
                 next += count;
                 HueTarget {
                     id: service.id.clone(),
+                    light: self
+                        .lights
+                        .iter()
+                        .find(|l| !l.owner.rid.is_empty() && l.owner.rid == service.owner.rid)
+                        .map(|l| l.id.clone()),
                     name: self.name_of(&service.id),
                     channels,
                 }
@@ -322,6 +327,8 @@ impl Inventory {
 pub struct HueTarget {
     /// The light's entertainment service.
     pub id: String,
+    /// Its `light` resource, when the bridge has one for it.
+    pub light: Option<String>,
     pub name: String,
     /// Its channel address, one per element (see [`Inventory::targets`]).
     pub channels: Vec<u8>,

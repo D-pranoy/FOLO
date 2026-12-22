@@ -1,6 +1,6 @@
 # Pairing and connect codes
 
-Status: Draft · Implementation: Partial (the node's identity)
+Status: Draft · Implementation: Partial (the node's identity; source invites, without the UI)
 
 Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md) and [ADR-0009](../decisions/ADR-0009-client-access.md). Every code here works as a link, as a QR code, or as pasted text.
 
@@ -19,7 +19,10 @@ folo://join?v=1&c=<controller id>&pk=<controller public key, base64url>&a=<addr>
 ```
 
 - Accepted as a QR scan or paste in the source's UI, by `folo join <code>`, or through `FOLO_JOIN=<code>`.
-- **Proof:** the source proves possession of `s` inside the Noise handshake ([source link](source-link.md#handshake)). `s` itself never goes over the wire.
+- **Proof:** the source proves possession of `s` in the handshake, over the finished Noise handshake's hash ([source link](source-link.md#handshake)). `s` itself never goes over the wire.
+- **Addresses:** `a` holds `host:port` entries, IPv6 addresses in brackets, in the order to try them: the names the controller's Host check accepts ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D4).
+- **Reading a code:** every field above must be there once, `c` must be the node id of `pk`, and a code is at most 2,048 characters. Unknown fields are ignored.
+- **Expiry** is the controller's to judge, by its own clock. Restarting the controller ends its invites (ADR-0040 D3).
 - **Treat invites like passwords.** They are shown only to admins.
 
 ## Join request
