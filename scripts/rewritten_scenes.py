@@ -202,4 +202,57 @@ SCENES: dict[str, RewrittenScene] = {
             ),
         ),
     ),
+    'ledfx-blade-power': RewrittenScene(
+        name='Blade Power+',
+        description='One bar that grows with the bass, all eight colors along its length.',
+        layers=(
+            layer(
+                'Bass bar',
+                (30, 250),
+                'level',
+                (-48, -14),
+                (0, 90),
+                ('fill', 'forward'),
+                ALL_EIGHT,
+            ),
+        ),
+    ),
+    'ledfx-bar': RewrittenScene(
+        name='Bar',
+        description='On each beat a bar in the next color crosses the strip and rests at its end.',
+        layers=(
+            layer(
+                'Beat wipe',
+                (80, 120),
+                'beat',
+                (-70, -25),
+                (0, 400),
+                ('wipe', 'forward'),
+                ALL_EIGHT,
+                floor=0.5,
+                gain=1.5,
+                speed=700,
+                width=30,
+            ),
+        ),
+    ),
+    'ledfx-multicolor-bar': RewrittenScene(
+        name='Multicolor bar',
+        description='A lit strip; each beat wipes the next of eight colors across it.',
+        layers=(
+            layer(
+                'Beat wipe',
+                (30, 250),
+                'beat',
+                (-70, -28),
+                (0, 400),
+                ('wipe', 'forward'),
+                ALL_EIGHT,
+                floor=0.55,
+                gain=1.2,
+                speed=900,
+                width=100,
+            ),
+        ),
+    ),
 }
