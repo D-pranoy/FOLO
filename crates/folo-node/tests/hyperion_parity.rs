@@ -7,6 +7,7 @@
 //! `fake_engine_replay` acts as an engine when the link's variables are set. It sends the
 //! plan's frames one per interval once the test has made the `go` file.
 
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -399,6 +400,83 @@ async fn a_changed_led_count_rescales_the_stored_zones() {
     assert_eq!(zone["surfaces"][0]["resolution"]["width"], doubled["count"]);
     let _ = stop.send(());
     assert_eq!(node.await.unwrap(), 0);
+}
+
+/// One request to the node, and the body of its answer.
+fn request(port: u16, method: &str, path: &str, body: &[u8], status: u16) -> Vec<u8> {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
+         Content-Type: application/zip\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&answer[..split]);
+    assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+    answer.split_off(split + 4)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_leaves_a_deliberately_short_target_short() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let hyperion = FakeHyperion::start().await;
+    let home = Home::migrated("builtin", &hyperion, "FOLO");
+    let count = || {
+        read_json(&home.0.join("zones.json"))["zones"][0]["targets"][0]["geometry"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let short = count();
+    // The strip was already twice as long as the target when the node last saw it
+    let strip = usize::try_from(short * 2).unwrap();
+    hyperion.set_leds(0, edge_leds(strip));
+    std::fs::write(
+        home.0.join("led-counts.json"),
+        json!({"hyperion/0": {"count": strip}}).to_string(),
+    )
+    .unwrap();
+    let port = free_port();
+    let args = RunArgs {
+        port: Some(port.to_string()),
+        ..RunArgs::default()
+    };
+    let location = LocationArgs {
+        home: Some(home.0.clone()),
+        service: false,
+    };
+    let command = EngineCommand {
+        program: home.0.join("no-engine"),
+        args: Vec::new(),
+    };
+    let (stop, stopped) = oneshot::channel::<()>();
+    let node = tokio::spawn(async move {
+        folo_node::node::run_with(&location, &args, Some(command), async {
+            let _ = stopped.await;
+        })
+        .await
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let described = async |times: usize| {
+        let from = hyperion.commands("serverinfo").len();
+        while hyperion.commands("serverinfo").len() < from + times {
+            assert!(Instant::now() < deadline, "the node never described");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    described(2).await;
+    assert_eq!(count(), short);
+    tokio::task::block_in_place(|| {
+        let backup = request(port, "GET", "/api/v1/system/backup", &[], 200);
+        request(port, "POST", "/api/v1/system/restore", &backup, 204);
+    });
+    described(2).await;
+    let _ = stop.send(());
+    assert_eq!(node.await.unwrap(), 0);
+    assert_eq!(count(), short);
 }
 
 #[tokio::test(flavor = "multi_thread")]

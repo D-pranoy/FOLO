@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use folo_library::archive::Entries;
-use folo_library::backup::{self, APPLIED, Contents, DOCUMENTS, LIBRARY, Restored};
+use folo_library::backup::{self, APPLIED, Contents, DOCUMENTS, LED_COUNTS, LIBRARY, Restored};
 use folo_library::{LibraryError, limits};
 use folo_protocol::clamp::SCHEMA_VERSION;
 use folo_store::{Doc, files};
@@ -40,8 +40,10 @@ pub fn backup(node: &Node) -> Result<(String, Vec<u8>), LibraryError> {
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    // No apply writes a base while the bases are read
+    // No apply writes a base while the bases are read, and the LED counts stay in step
+    // with the zones
     let _writes = apply_api::show_writes();
+    let _counts = output::led_counts_writes();
     let documents: Entries = BACKUP_DOCS
         .iter()
         .map(|doc| {
@@ -55,9 +57,20 @@ pub fn backup(node: &Node) -> Result<(String, Vec<u8>), LibraryError> {
         documents,
         packs: node.library.backup_packs()?,
         bases: read_bases(&node.store.dir().join(APPLIED))?,
+        led_counts: read_led_counts(&node.store.dir().join(LED_COUNTS))?,
     };
     let bytes = backup::write(contents, env!("CARGO_PKG_VERSION"), created)?;
     Ok((file_name(created), bytes))
+}
+
+/// The LED counts file, if there is one; a larger file isn't one.
+fn read_led_counts(path: &Path) -> Result<Option<Vec<u8>>, LibraryError> {
+    match fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() <= limits::JSON_FILE => Ok(Some(fs::read(path)?)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The files of `dir` named as bases; a larger file isn't one.
@@ -188,7 +201,12 @@ fn documents_of(restored: &Restored) -> Result<Vec<(Doc, Value)>, LibraryError> 
 fn stage(staging: &Path, restored: &Restored) -> Result<(), LibraryError> {
     let _ = fs::remove_dir_all(staging);
     fs::create_dir_all(staging)?;
-    backup::stage(&staging.join(LIBRARY), &staging.join(APPLIED), restored)
+    backup::stage(&staging.join(LIBRARY), &staging.join(APPLIED), restored)?;
+    // Always staged, so that moving it can be repeated: a backup without the counts empties
+    // them, and the next describe follows every target
+    let counts = restored.led_counts.as_deref().unwrap_or(b"{}\n");
+    files::write_atomic(&staging.join(LED_COUNTS), counts, false)?;
+    Ok(())
 }
 
 /// Writes the documents into `restore/`, then the marker that makes the
@@ -219,12 +237,8 @@ fn sync_tree(dir: &Path) {
 /// It can run again after an interruption: what has moved is no longer there.
 fn move_into_place(data: &Path) -> io::Result<()> {
     let staging = data.join(RESTORE_DIR);
-    // The counts last seen are about the replaced zones: the next describe follows afresh
-    match fs::remove_file(data.join(output::LED_COUNTS)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    for name in DOCUMENTS {
+    // The counts first: they are about the zones that come with them
+    for name in std::iter::once(LED_COUNTS).chain(DOCUMENTS) {
         let from = staging.join(name);
         if from.is_file() {
             fs::rename(&from, data.join(name))?;

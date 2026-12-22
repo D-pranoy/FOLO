@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use folo_controller::{Media, OutputCore, Pattern, PatternError, ZoneLive};
+use folo_library::backup::LED_COUNTS;
 use folo_protocol::frames::{
     FrameError, Pixels, SURFACE_HEADER_LEN, SurfaceFrame, decode_surface, encode_surface,
 };
@@ -608,11 +609,8 @@ impl Output {
     }
 }
 
-/// Where the node remembers the LED counts it last saw, in the data folder.
-pub(crate) const LED_COUNTS: &str = "led-counts.json";
-
-/// Held while the counts are read, followed and saved, and while a restore replaces the zones
-/// and removes them, so counts of the replaced zones are never saved afterwards.
+/// Held while the counts are read, followed and saved, while a backup reads them, and while a
+/// restore replaces them with the zones, so counts of replaced zones are never saved afterwards.
 static LED_COUNTS_WRITES: Mutex<()> = Mutex::new(());
 
 pub(crate) fn led_counts_writes() -> MutexGuard<'static, ()> {

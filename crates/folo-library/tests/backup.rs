@@ -27,6 +27,7 @@ fn contents(packs: &[(&str, Entries)]) -> Contents {
             .map(|(id, files)| ((*id).to_owned(), files.clone()))
             .collect(),
         bases: BTreeMap::new(),
+        led_counts: None,
     }
 }
 
@@ -62,6 +63,20 @@ fn a_backup_reads_back_as_it_was_written() {
 }
 
 #[test]
+fn the_led_counts_are_optional() {
+    // A backup without them, as every one made before they were in it, still reads
+    let bytes = backup::write(contents(&[]), "1", 0).unwrap();
+    assert_eq!(backup::read(&bytes).unwrap().led_counts, None);
+    let mut parts = contents(&[]);
+    parts.led_counts = Some(b"{}".to_vec());
+    let bytes = backup::write(parts, "1", 0).unwrap();
+    assert_eq!(
+        backup::read(&bytes).unwrap().led_counts,
+        Some(b"{}".to_vec())
+    );
+}
+
+#[test]
 fn the_same_content_is_the_same_archive() {
     let one = backup::write(
         contents(&[("acme/one", entries("acme/one", "1.0.0"))]),
@@ -88,6 +103,7 @@ fn more_than_ten_thousand_entries_are_refused() {
             documents: files.clone(),
             packs: BTreeMap::new(),
             bases: BTreeMap::new(),
+            led_counts: None,
         },
         "1",
         0,
@@ -134,6 +150,7 @@ fn sizes_are_counted_on_the_bytes_decompressed() {
             documents: files,
             packs: BTreeMap::new(),
             bases: BTreeMap::new(),
+            led_counts: None,
         },
         "1",
         0,
