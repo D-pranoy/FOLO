@@ -22,6 +22,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `clients.json` | Client keys (stored hashed), names, scopes, last use | `clients.json` |
 | `library/` | Installed packs and the local "My presets" pack, unpacked in `library/<author>/<name>/` ([pack format](pack-format.md), [ADR-0038](../decisions/ADR-0038-content-library.md) D1) | `pack.json` |
 | `applied/` | The base of each applied scene, `<SHA-256 of the scene id, hexadecimal>.json`, for "re-apply, keeping my changes" (ADR-0038 D11, D15) | `show.json` (`Scene`) |
+| `hue-areas.json` | The id of the entertainment configuration FOLO created on each Hue bridge, by lowercase bridge id ([Hue](../integrations/hue.md#implementation-notes)). Node state, not a configuration document: no schema, and not in backups. | none |
 | `secrets.json` | Provider credentials, identity keys. Owner-only permissions; never exported or returned. | `secrets.json` |
 
 ## Entities (summary)

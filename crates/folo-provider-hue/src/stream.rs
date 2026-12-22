@@ -372,12 +372,13 @@ impl HueProvider {
 
     /// The bridge's area holding all of `lights`, the one with the fewest others first.
     fn linked_area<'a>(
+        &self,
         areas: &'a [EntertainmentConfiguration],
         lights: &BTreeSet<String>,
     ) -> Option<&'a EntertainmentConfiguration> {
         areas
             .iter()
-            .filter(|a| !a.is_managed())
+            .filter(|a| !self.is_managed(a))
             .filter(|a| {
                 let has = a.services();
                 lights.iter().all(|l| has.contains(l.as_str()))
@@ -392,10 +393,8 @@ impl HueProvider {
         lights: &BTreeSet<String>,
     ) -> Result<ActiveStream, ProviderError> {
         let areas = self.free_areas(connection).await?;
-        let mine = areas
-            .iter()
-            .filter(|a| a.is_managed())
-            .min_by(|a, b| a.id.cmp(&b.id));
+        // Never by name alone: an area called FOLO that we don't know we made is a person's
+        let mine = areas.iter().find(|a| self.is_managed(a));
         let id = match mine {
             Some(area)
                 if area
@@ -426,12 +425,14 @@ impl HueProvider {
                     .client
                     .post("entertainment_configuration", &body)
                     .await?;
-                created
+                let id = created
                     .first()
                     .and_then(|c| c.get("rid"))
                     .and_then(Value::as_str)
                     .ok_or_else(|| ProviderError::Failed("the bridge named no new area".into()))?
-                    .to_owned()
+                    .to_owned();
+                self.options.areas.remember(&self.bridge_id, &id);
+                id
             }
         };
         // Read it again: the bridge derives the channels
@@ -494,7 +495,7 @@ impl HueProvider {
             }
         } else if !state.active.as_ref().is_some_and(|a| a.lights.contains(id)) {
             let areas = self.free_areas(&connection).await?;
-            let Some(area) = Self::linked_area(&areas, &wanted) else {
+            let Some(area) = self.linked_area(&areas, &wanted) else {
                 return Err(ProviderError::Refused(match &state.active {
                     Some(active) => format!(
                         "the bridge is streaming to {:?} and allows one stream",

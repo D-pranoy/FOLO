@@ -18,11 +18,12 @@ use folo_provider::{
 };
 use serde_json::Value;
 
+use crate::areas::{AreaStore, MemoryAreas};
 use crate::bridge::{BridgeInfo, client_for};
 use crate::discovery::{DiscoveryConfig, discover};
 use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
-use crate::model::{HueTarget, Inventory};
+use crate::model::{EntertainmentConfiguration, HueTarget, Inventory};
 use crate::rest::{BridgeClient, RestError, RestLimits};
 use crate::stream::StreamState;
 use crate::trust::{Anchors, BridgeTrust, Fingerprint, MemoryPins, PinStore};
@@ -43,6 +44,8 @@ pub struct HueOptions {
     pub discovery: DiscoveryConfig,
     /// Certificates people confirmed.
     pub pins: Arc<dyn PinStore>,
+    /// The entertainment areas FOLO created, by bridge.
+    pub areas: Arc<dyn AreaStore>,
 }
 
 impl Default for HueOptions {
@@ -59,6 +62,7 @@ impl Default for HueOptions {
             action_pause: Duration::from_millis(500),
             discovery: DiscoveryConfig::default(),
             pins: Arc::new(MemoryPins::default()),
+            areas: Arc::new(MemoryAreas::default()),
         }
     }
 }
@@ -178,6 +182,11 @@ impl HueProvider {
             stream: tokio::sync::Mutex::new(StreamState::default()),
             pending_stop: Mutex::new(None),
         })
+    }
+
+    /// Whether `area` is the one FOLO created on this bridge and manages.
+    pub(crate) fn is_managed(&self, area: &EntertainmentConfiguration) -> bool {
+        area.is_managed_by(self.options.areas.managed(&self.bridge_id).as_deref())
     }
 
     fn trust(&self) -> BridgeTrust {

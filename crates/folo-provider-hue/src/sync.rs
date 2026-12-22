@@ -580,7 +580,7 @@ impl HueProvider {
             None if request.mode == SyncMode::Export => None,
             None => return Err(invalid("configuration_id is required")),
         };
-        if area.is_some_and(EntertainmentConfiguration::is_managed) {
+        if area.is_some_and(|a| self.is_managed(a)) {
             return Err(invalid(format!(
                 "{MANAGED_AREA_NAME} is the area FOLO manages: choose another"
             )));
