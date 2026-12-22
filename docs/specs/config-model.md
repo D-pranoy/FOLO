@@ -44,7 +44,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 - `reference.kind`: `tv`, `listening`, `desk` or `none` (default); `position {x, y, z}` in metres (−1000…1000); `orientation {yaw, pitch, roll}` in degrees (−180…180); `size {width, height}` in metres (0.01–1000, default 1.2 × 0.68, a TV's screen).
 - `flash_limiter.enabled` defaults to false ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)). Older files' `exempt_reason` is dropped.
-- `hue_sync.mode`: `off` (default), `managed` or `linked`.
+- `hue_sync.mode`: the zone's [sync with a Hue area](../integrations/hue.md#zone-sync) ([ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md) D7): `off` (default), `import`, `export` or `two_way`. How a bridge is streamed to (`managed` or `linked`) is the Hue provider's `streaming_mode`, not this field. Earlier drafts listed `managed` and `linked` here; a stored one reads as `off`, like any value outside the list.
 
 **Target:**
 - `id`, `name`

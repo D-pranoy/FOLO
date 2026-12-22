@@ -27,6 +27,8 @@ In this order:
 
    `c = 7 + 2.45 · (cos(2π · 4.744 · u + 4π · T) − cos(2π · 13.44 · u − 1.2π · T))`
 
+   `4.744` was fitted from measured output frames, not taken from any source code, and is kept. A clean writer should be able to reproduce it by measuring the output through the renderer's public entry point, as this specification was [written](modes-common.md).
+
 4. **Spark:** with probability `0.3 + 0.5 · k` (one draw per frame), draw `B` uniform in `[0.6, 1]` once, and for each of the first `z` cells its own `F` uniform in `[0.85, 1]`. Such a cell becomes the larger of its heat and `(0.55 + 0.45 · k) · B · F`.
 5. **Draw:** cell `i` with heat `g` is `palette(g) · min(1, 1.8 · g)`.
 

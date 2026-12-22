@@ -1875,8 +1875,9 @@
     "mode": {
      "enum": [
       "off",
-      "managed",
-      "linked"
+      "import",
+      "export",
+      "two_way"
      ],
      "default": "off"
     },

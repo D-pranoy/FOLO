@@ -210,6 +210,16 @@ EXTRA_CASES: list[tuple[str, Json]] = [
         },
     ),
     ('PackManifest', {'categories': {}}),
+    # ADR-0013 D7: a zone's Hue sync modes, and the two values earlier drafts listed
+    (
+        'ZonesDocument',
+        {
+            'zones': [
+                {'id': mode, 'hue_sync': {'mode': mode, 'configuration_id': 'area-1'}}
+                for mode in ('off', 'import', 'export', 'two_way', 'managed', 'linked')
+            ]
+        },
+    ),
 ]
 
 

@@ -27,6 +27,8 @@ A distance `D`, 0 at first.
    | `w2` | `sin(2π · (0.53284 · i + 0.29927 · D) / W + 1.7)` |
    | `w3` | `sin(2π · (i + 0.3 · D) / (2.3 · W) + 4.1)` |
 
+   `0.53284` was fitted from measured output frames, not taken from any source code, and is kept. A clean writer should be able to reproduce it by measuring the output through the renderer's public entry point, as this specification was [written](modes-common.md).
+
 3. **Brightness:** `s = 0.5 + 0.5 · (w1 + 0.8 · w2 + 0.5 · w3) / 2.3`, and `b = s^1.6`.
 4. **Colour position:** `P = i / L + D / (3 · L) + 0.25 · b`, folded back and forth into 0–1: `t = 1 − abs(1 − (P mod 2))`.
 5. **Draw:** cell `i` is `palette(t) · b · k`, with `k` the [lifted level](modes-common.md#glow).
