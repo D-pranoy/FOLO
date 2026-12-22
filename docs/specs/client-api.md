@@ -142,8 +142,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/system/logs` | GET | Log viewer |
 | `/system/backup`, `/restore` | GET, POST | Backup and restore |
 | `/auth/login`, `/auth/logout` | POST | Browser sessions |
-| `/auth/requests` | GET, POST | [Approval-based client pairing](#approval-requests) (used by Home Assistant) |
-| `/auth/requests/{id}/approve`, `/reject` | POST | Decide on a waiting request |
+| `/auth/requests`, `/auth/requests/{id}/approve` | POST | Approval-based client pairing (used by Home Assistant) |
 
 - **`/info`:** `name` is the computer's host name. `contracts` holds the client API's version, the newest source-link version the node speaks and the configuration's `schema_version`. `capabilities` lists the optional features the node has.
 - **`/effects`:** the built-in effects as the contract lists them (`x-folo-effects` in the show schema), each `params_schema` with its references resolved so it stands alone ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D3).
