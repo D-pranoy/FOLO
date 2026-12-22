@@ -1,18 +1,15 @@
 {
   "id": "ledfx-wavelength",
   "schema_version": 2,
-  "description": "LedFx-inspired. The whole spectrum laid along the strip in your palette, bass at the bottom, each LED following its own slice.",
+  "description": "LedFx-inspired. A spectrum along the strip, lows at the start and highs at the end.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-wavelength",
     "name": "Wavelength",
     "tags": [
-      "LedFx",
-      "All genres",
-      "Spectrum"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [

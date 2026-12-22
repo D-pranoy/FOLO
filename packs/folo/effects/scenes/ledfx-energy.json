@@ -1,19 +1,15 @@
 {
   "id": "ledfx-energy",
   "schema_version": 2,
-  "description": "LedFx-inspired. Lows, mids and highs each fill out from the middle in their own color, layered on top of each other.",
+  "description": "LedFx-inspired. Lows, mids and highs as three bars growing from the middle of the strip.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-energy",
     "name": "Energy",
     "tags": [
-      "LedFx",
-      "EDM",
-      "Pop",
-      "Meter"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
