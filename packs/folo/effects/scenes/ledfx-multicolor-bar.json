@@ -1,26 +1,21 @@
 {
   "id": "ledfx-multicolor-bar",
   "schema_version": 2,
-  "description": "LedFx-inspired. Every beat sweeps the next color across the strip, back and forth.",
+  "description": "LedFx-inspired. A lit strip; each beat wipes the next of eight colors across it.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-multicolor-bar",
     "name": "Multicolor bar",
     "tags": [
-      "LedFx",
-      "House",
-      "EDM",
-      "Pop",
-      "Beat"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Color wipe",
+          "name": "Beat wipe",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -31,8 +26,8 @@
             "trigger": "beat",
             "beats": 1,
             "threshold": -70.0,
-            "ceiling": -35.0,
-            "gain": 1.0,
+            "ceiling": -28.0,
+            "gain": 1.2,
             "curve": 1.0,
             "attack": 0.0,
             "release": 400.0,
