@@ -60,6 +60,7 @@ py -3.13 -m venv .venv
 | The clean-room rewrite gate (fails while a LedFx-inspired item isn't rewritten) | `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py` |
 | Frozen studio (PyInstaller one-dir) | `uv sync --group packaging`, then `uv run pyinstaller --noconfirm packaging/folo-studio.spec`; `dist\folo-studio\folo-studio.exe --help` |
 | Syntax check the UI | `node --check web\studio.js` |
+| The new UI (RB-11): lint, types, unit tests, build and end-to-end tests (needs Node.js 22; [ui/README.md](ui/README.md)) | `npm ci` in `ui\`, then `npm run lint`, `npm run check`, `npm test`, `npm run build`, `npm run e2e` |
 | Ask Hyperion for its LED layout | JSON API: send `{"command":"serverinfo","tan":1}\n` to `localhost:19444` (see `folo_source.legacy.json_client.fetch_server_info`) |
 
 **Restart rules:** Python changes need the studio process restarted (Ctrl+C in its console, or kill the `python.exe` running `studio.py`, then start `studio.bat` again; LEDs blink briefly). `web/*` files are served with `no-store`, so UI changes only need a page refresh.
@@ -298,6 +299,9 @@ A single-file vanilla JS app with no framework or bundler, and no CDN, so it wor
 - **Tags:** tags are kept, editable on saved presets and searchable. `All genres` is a tag on Default.
 
 `config.default_preset` can be a saved id or a built-in id (`genre:*`, `fx:*`). Built-ins only exist in JS, so **Reset all with a default preset happens client-side**, and the server's `/api/reset` is only the fallback.
+
+### New UI (`ui/`, RB-11)
+The rebuild's interface, Svelte 5 with TypeScript (strict) and Vite. So far the scaffold and the [visual design](docs/specs/visual-design.md) foundation: `src/styles/tokens.css` (exported to `tokens.json`) and `base.css` (the glow background, focus ring, motion and reduced transparency), the surface components in `src/lib/components/` (only `Panel` blurs), a placeholder app page and the component gallery (`gallery.html`, fixed sample data, no API calls). Unit tests hold the tokens to the specification and to 4.5:1 contrast; Playwright (`e2e/`) runs the build with the node's Content Security Policy in Chromium and WebKit. The node embeds `ui/dist` when it is built. `web/` stays the working UI until parity.
 
 ### Contracts (`specs/`, RB-02)
 The machine-readable forms of the prose specifications in `docs/specs/`. Nothing in the running studio uses them yet; the rebuild's engine and node will.
