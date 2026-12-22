@@ -146,6 +146,35 @@ jobs:
       - name: GPU downscale tests, showing whether the DMA-BUF import ran or was skipped
         run: cargo test -p folo-capture-linux --all-features --locked --test gpu -- --nocapture
 
+  # The capture agent as a Linux release needs it: optimised, with the portal
+  # backend that `package-node`'s Ubuntu 22.04 builds leave off. Which host
+  # builds the released one is open (RB-21 step 6).
+  package-capture-linux:
+    name: folo-capture with the portal (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: The headers to build against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config
+      - run: cargo build --release --locked -p folo-capture --features portal
+      - name: Smoke test (listing the portal's one entry asks for no consent)
+        run: |
+          ./target/release/folo-capture --version
+          ./target/release/folo-capture --backend portal screens --json | tee screens.json
+          grep -q '"portal"' screens.json
+
   cargo-deny:
     name: cargo-deny
     runs-on: ubuntu-22.04
