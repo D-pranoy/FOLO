@@ -537,7 +537,6 @@ async fn a_long_reason_is_cut_to_what_the_contract_takes_and_the_agent_gets_no_a
 #[cfg(target_os = "linux")]
 mod scope {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     /// A folder of its own, removed afterwards.
     struct Folder(PathBuf);
@@ -556,6 +555,20 @@ mod scope {
         }
     }
 
+    /// Writes an executable script from a child process. If the test process
+    /// wrote it, another test's fork could inherit the write handle and hold
+    /// it until its own exec, and running the script would fail meanwhile
+    /// with "Text file busy".
+    fn write_script(path: &Path, body: &str) {
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(path)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(status.success(), "writing {}: {status}", path.display());
+    }
+
     /// A `systemd-run` that writes its arguments and the link's variables
     /// to files instead of running anything.
     fn stand_in(folder: &Folder) -> PathBuf {
@@ -565,8 +578,7 @@ mod scope {
              printf '%s\\n%s\\n' \"$FOLO_CAPTURE_LINK\" \"$FOLO_CAPTURE_TOKEN\" > '{dir}/env'\n",
             dir = folder.0.display()
         );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, &body);
         script
     }
 
@@ -624,8 +636,7 @@ mod scope {
              printf '%s\\n%s\\n' \"$FOLO_CAPTURE_LINK\" \"$FOLO_CAPTURE_TOKEN\" > '{dir}/env'\n",
             dir = folder.0.display()
         );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, &body);
         let sink: Arc<dyn CaptureSink> = Arc::new(Sink::default());
         let mut command = command(None, vec!["--backend".into(), "portal".into()]);
         command.program = script;
