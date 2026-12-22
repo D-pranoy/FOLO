@@ -1,31 +1,27 @@
 {
   "id": "ledfx-strobe",
   "schema_version": 2,
-  "description": "LedFx-inspired. Kicks blast the whole strip in the next color from the middle out, with quick pink flashes on snares and hats.",
+  "description": "LedFx-inspired. The strip flashes a new color on each low onset; high ones spark pink.",
   "hints": {
-    "tempo": "Very fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-strobe",
     "name": "Strobe",
     "tags": [
-      "LedFx",
-      "Techno",
-      "EDM",
-      "Strobe"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Bass strobe",
+          "name": "Flash",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
           },
           "params": {
-            "freq_lo": 35.0,
+            "freq_lo": 25.0,
             "freq_hi": 150.0,
             "trigger": "hits",
             "beats": 1,
@@ -66,7 +62,7 @@
         },
         {
           "id": "2",
-          "name": "Flashes",
+          "name": "Sparks",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -86,7 +82,7 @@
             "mode": "drops",
             "direction": "forward",
             "speed": 0.0,
-            "width": 3.5,
+            "width": 3.0,
             "peak": false,
             "palette": [
               "#FF3399",
