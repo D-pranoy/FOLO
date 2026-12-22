@@ -150,9 +150,9 @@ fn assert_no_secret(home: &Home, code: &str) {
     let secret = code.split("&s=").nth(1).unwrap().split('&').next().unwrap();
     let log = home.log();
     assert_ne!(log, "");
-    for hidden in [secret, "folo://join"] {
-        assert!(!log.contains(hidden), "the log holds {hidden}");
-    }
+    // The messages don't repeat what they found
+    assert!(!log.contains(secret), "the log holds an invite's secret");
+    assert!(!log.contains("folo://join"), "the log holds a code");
 }
 
 #[test]

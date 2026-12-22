@@ -474,8 +474,14 @@ mod tests {
             None,
             "another handshake"
         );
-        for wrong in ["", "AAAA", "not base64!", &proof[..42]] {
-            assert_eq!(invites.redeem(wrong, &hash, now, UNIX), None, "{wrong}");
+        for (what, wrong) in [
+            ("empty", ""),
+            ("short", "AAAA"),
+            ("not base64", "not base64!"),
+            ("cut", &proof[..42]),
+        ] {
+            let redeemed = invites.redeem(wrong, &hash, now, UNIX);
+            assert_eq!(redeemed, None, "{what}");
         }
         assert!(invites.redeem(&proof, &hash, now, UNIX).is_some());
         assert_eq!(invites.redeem(&proof, &hash, now, UNIX), None, "used");
