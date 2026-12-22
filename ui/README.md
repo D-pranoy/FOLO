@@ -1,6 +1,6 @@
 # ui/
 
-FOLO's user interface: Svelte 5, TypeScript (strict) and Vite ([ADR-0016](../docs/decisions/ADR-0016-user-interface.md)). It is being built in [RB-11](../docs/runbooks/m4-interface.md): so far the scaffold and the [visual design](../docs/specs/visual-design.md) foundation. Until it reaches parity, the studio's UI in `web/` is the one that works.
+FOLO's user interface: Svelte 5, TypeScript (strict) and Vite ([ADR-0016](../docs/decisions/ADR-0016-user-interface.md)). It is being built in [RB-11](../docs/runbooks/m4-interface.md): so far the scaffold, the [visual design](../docs/specs/visual-design.md) foundation and the API layer. Until it reaches parity, the studio's UI in `web/` is the one that works.
 
 Needs Node.js 22. Run everything in this folder after `npm ci`.
 
@@ -15,3 +15,5 @@ Needs Node.js 22. Run everything in this folder after `npm ci`.
 | End-to-end tests of the build in Chromium and WebKit; screenshots land in `screenshots/`      | `npx playwright install chromium webkit` once, then `npm run e2e` |
 
 `src/lib/api/schema.ts` is generated from `specs/openapi.yaml` ([contracts](../AGENTS.md#contracts-specs-rb-02)). `gallery.html` is the [component gallery](../docs/specs/visual-design.md#component-gallery).
+
+`src/lib/api/` is the fetch client and the live channel. `src/lib/stores/` keeps the documents and live data, with the [edit flow](../docs/specs/ui-parity-checklist.md#3-edit-flow-and-live-data) of the studio: `createSession()` is what the sections build on.
