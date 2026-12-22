@@ -381,7 +381,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-bands.json",
-      "sha256": "e06d87f1fd89646343e8bdeb7a44a44f1accec41919f313d771384b6d90bb9a3"
+      "sha256": "946c0b3f6528ebb377b965df12bfb019299247f591e91478a9326937570d8644"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-bar.json",
@@ -401,7 +401,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-equalizer.json",
-      "sha256": "1f0f3fc0c5d1eecd432fdff87e19bc384f8975e228934702a6966a5c89241991"
+      "sha256": "8b93e7ddf5f0e04b48db36a2a1fd397c85f8f5b578e558f5368459c06f647e55"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-fire.json",
