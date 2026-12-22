@@ -22,6 +22,8 @@ pub const MANIFEST: &str = "folo-backup.json";
 pub const FORMAT: i64 = 1;
 /// The documents a backup holds, in the order of the API.
 pub const DOCUMENTS: [&str; 4] = ["zones.json", "show.json", "providers.json", "sources.json"];
+/// The LED counts the node last saw (ADR-0039), which a backup may hold.
+pub const LED_COUNTS: &str = "led-counts.json";
 /// Where the packs are, in the archive and beside the documents.
 pub const LIBRARY: &str = "library";
 /// Where the bases of applied scenes are.
@@ -40,6 +42,8 @@ pub struct Contents {
     pub packs: BTreeMap<String, Entries>,
     /// The bases, by file name.
     pub bases: Entries,
+    /// The LED counts file, when the node has one.
+    pub led_counts: Option<Vec<u8>>,
 }
 
 /// A backup that passed every check but the documents' own: nothing has
@@ -50,6 +54,8 @@ pub struct Restored {
     pub packs: Vec<Assembled>,
     /// The bases, by file name.
     pub bases: Entries,
+    /// The LED counts file; `None` in a backup made without one.
+    pub led_counts: Option<Vec<u8>>,
 }
 
 /// The archive of `contents`, with its manifest first.
@@ -63,6 +69,9 @@ pub fn write(
     created: u64,
 ) -> Result<Vec<u8>, LibraryError> {
     let mut entries = contents.documents;
+    if let Some(bytes) = contents.led_counts {
+        entries.insert(LED_COUNTS.to_owned(), bytes);
+    }
     for (id, files) in contents.packs {
         entries.extend(
             files
@@ -112,7 +121,7 @@ pub fn is_base_name(name: &str) -> bool {
 
 /// How big the entry may be, or why a backup holds no such path (ADR-0038 D27).
 fn entry_limit(path: &str) -> Result<u64, String> {
-    if path == MANIFEST {
+    if path == MANIFEST || path == LED_COUNTS {
         return Ok(limits::JSON_FILE);
     }
     if DOCUMENTS.contains(&path) {
@@ -127,7 +136,9 @@ fn entry_limit(path: &str) -> Result<u64, String> {
     }
     let Some(rest) = path.strip_prefix("library/") else {
         return Err(
-            "a backup holds folo-backup.json, the four documents, library/ and applied/".to_owned(),
+            "a backup holds folo-backup.json, the four documents, led-counts.json, library/ and \
+             applied/"
+                .to_owned(),
         );
     };
     let (id, entry) = split_pack(rest).ok_or("packs are library/<author>/<name>/<entry>")?;
@@ -166,6 +177,7 @@ pub fn read(bytes: &[u8]) -> Result<Restored, LibraryError> {
             .ok_or_else(|| LibraryError::structural(name, "is missing"))?;
         documents.insert(name.to_owned(), bytes);
     }
+    let led_counts = entries.remove(LED_COUNTS);
     let mut bases = Entries::new();
     let mut packs: BTreeMap<String, Entries> = BTreeMap::new();
     for (path, bytes) in entries {
@@ -179,6 +191,7 @@ pub fn read(bytes: &[u8]) -> Result<Restored, LibraryError> {
         documents,
         packs: assemble_all(packs)?,
         bases,
+        led_counts,
     })
 }
 

@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use folo_library::archive::Entries;
-use folo_library::backup::{self, APPLIED, Contents, DOCUMENTS, LIBRARY, Restored};
+use folo_library::backup::{self, APPLIED, Contents, DOCUMENTS, LED_COUNTS, LIBRARY, Restored};
 use folo_library::{LibraryError, limits};
 use folo_protocol::clamp::SCHEMA_VERSION;
 use folo_store::{Doc, files};
@@ -42,22 +42,42 @@ pub fn backup(node: &Node) -> Result<(String, Vec<u8>), LibraryError> {
         .map_or(0, |d| d.as_secs());
     // No apply writes a base while the bases are read
     let _writes = apply_api::show_writes();
-    let documents: Entries = BACKUP_DOCS
-        .iter()
-        .map(|doc| {
-            (
-                doc.file().to_owned(),
-                folo_store::encode(&node.store.get(*doc)),
-            )
-        })
-        .collect();
+    let (documents, led_counts) = {
+        // The LED counts in step with the zones. Held no longer: the output waits for it
+        // to follow a describe.
+        let _counts = output::led_counts_writes();
+        let documents: Entries = BACKUP_DOCS
+            .iter()
+            .map(|doc| {
+                (
+                    doc.file().to_owned(),
+                    folo_store::encode(&node.store.get(*doc)),
+                )
+            })
+            .collect();
+        (
+            documents,
+            read_led_counts(&node.store.dir().join(LED_COUNTS))?,
+        )
+    };
     let contents = Contents {
         documents,
         packs: node.library.backup_packs()?,
         bases: read_bases(&node.store.dir().join(APPLIED))?,
+        led_counts,
     };
     let bytes = backup::write(contents, env!("CARGO_PKG_VERSION"), created)?;
     Ok((file_name(created), bytes))
+}
+
+/// The LED counts file, if there is one; a larger file isn't one.
+fn read_led_counts(path: &Path) -> Result<Option<Vec<u8>>, LibraryError> {
+    match fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() <= limits::JSON_FILE => Ok(Some(fs::read(path)?)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The files of `dir` named as bases; a larger file isn't one.
@@ -188,7 +208,12 @@ fn documents_of(restored: &Restored) -> Result<Vec<(Doc, Value)>, LibraryError> 
 fn stage(staging: &Path, restored: &Restored) -> Result<(), LibraryError> {
     let _ = fs::remove_dir_all(staging);
     fs::create_dir_all(staging)?;
-    backup::stage(&staging.join(LIBRARY), &staging.join(APPLIED), restored)
+    backup::stage(&staging.join(LIBRARY), &staging.join(APPLIED), restored)?;
+    // Always staged, so that moving it can be repeated: a backup without the counts empties
+    // them, and the next describe follows every target
+    let counts = restored.led_counts.as_deref().unwrap_or(b"{}\n");
+    files::write_atomic(&staging.join(LED_COUNTS), counts, false)?;
+    Ok(())
 }
 
 /// Writes the documents into `restore/`, then the marker that makes the
@@ -219,12 +244,10 @@ fn sync_tree(dir: &Path) {
 /// It can run again after an interruption: what has moved is no longer there.
 fn move_into_place(data: &Path) -> io::Result<()> {
     let staging = data.join(RESTORE_DIR);
-    // The counts last seen are about the replaced zones: the next describe follows afresh
-    match fs::remove_file(data.join(output::LED_COUNTS)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    for name in DOCUMENTS {
+    // The counts right after the zones they are about: a zones move that fails leaves both
+    // staged, so a describe before the next start can't part them
+    let [zones, others @ ..] = DOCUMENTS;
+    for name in [zones, LED_COUNTS].into_iter().chain(others) {
         let from = staging.join(name);
         if from.is_file() {
             fs::rename(&from, data.join(name))?;
@@ -272,6 +295,35 @@ pub fn recover(data: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_zones_move_leaves_the_counts_staged_with_them() {
+        let data = std::env::temp_dir().join(format!("folo-moves-{}", folo_store::new_id()));
+        let staging = data.join(RESTORE_DIR);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("zones.json"), "restored zones").unwrap();
+        fs::write(staging.join(LED_COUNTS), "restored counts").unwrap();
+        fs::write(data.join(MARKER), "").unwrap();
+        fs::write(data.join(LED_COUNTS), "old counts").unwrap();
+        // A folder that isn't empty, where the file goes: the move fails, on every platform
+        fs::create_dir_all(data.join("zones.json/in-the-way")).unwrap();
+
+        assert!(move_into_place(&data).is_err());
+        assert!(staging.join("zones.json").is_file() && staging.join(LED_COUNTS).is_file());
+        assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"old counts");
+
+        // The next start, with the way free: whatever was saved meanwhile is replaced
+        fs::remove_dir_all(data.join("zones.json")).unwrap();
+        fs::write(data.join(LED_COUNTS), "newer counts").unwrap();
+        recover(&data).unwrap();
+        assert_eq!(
+            fs::read(data.join("zones.json")).unwrap(),
+            b"restored zones"
+        );
+        assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"restored counts");
+        assert!(!data.join(MARKER).exists() && !staging.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn names_use_the_utc_date_and_time() {

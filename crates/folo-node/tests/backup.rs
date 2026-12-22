@@ -897,14 +897,25 @@ fn stage_from(good: &[u8], data: &Path, skip: &[&str]) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restore_forgets_the_led_counts() {
+async fn the_led_counts_travel_with_the_zones() {
     let home = Home::new();
     let node = furnished(&home).await;
-    let good = node.get("/api/v1/system/backup").await.body;
     let counts = data_dir(&home).join("led-counts.json");
-    std::fs::write(&counts, br#"{"hyperion/0": {"count": 300}}"#).unwrap();
-    assert_eq!(node.restore(good).await.status, 204);
-    assert!(!counts.exists());
+    let read = || std::fs::read_to_string(&counts).unwrap();
+    // A node that never saw a strip, and a backup made before backups held the counts
+    let old = node.get("/api/v1/system/backup").await.body;
+    assert!(!entries_of(&old).contains_key("led-counts.json"));
+
+    let seen = r#"{"hyperion/0": {"count": 150, "partial": {"z1/short": 100}}}"#;
+    std::fs::write(&counts, seen).unwrap();
+    let new = node.get("/api/v1/system/backup").await.body;
+    assert_eq!(entries_of(&new)["led-counts.json"], seen.as_bytes());
+
+    std::fs::write(&counts, r#"{"hyperion/0": {"count": 300}}"#).unwrap();
+    assert_eq!(node.restore(new).await.status, 204);
+    assert_eq!(read(), seen);
+    assert_eq!(node.restore(old).await.status, 204);
+    assert_eq!(read().trim(), "{}");
     assert_eq!(node.stop().await, 0);
 }
 
@@ -947,10 +958,12 @@ async fn an_interrupted_restore_is_finished_at_start() {
     )
     .unwrap();
     std::fs::write(data.join("restore.pending"), b"restore/ is complete\n").unwrap();
-    std::fs::write(data.join("led-counts.json"), b"{}").unwrap();
+    let counts = data.join("led-counts.json");
+    std::fs::write(&counts, b"stale").unwrap();
+    std::fs::write(data.join("restore/led-counts.json"), b"{}").unwrap();
     let node = Node::start(&home_b).await;
     assert!(!data.join("restore").exists() && !data.join("restore.pending").exists());
-    assert!(!data.join("led-counts.json").exists());
+    assert_eq!(std::fs::read(&counts).unwrap(), b"{}");
     let packs = node.get("/api/v1/library/packs").await.json().to_string();
     assert!(
         packs.contains("acme/lights") && !packs.contains("acme/old"),
