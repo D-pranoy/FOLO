@@ -4,9 +4,8 @@
 //! owns the GPU context, downscales it, so the compositor can't write into a
 //! buffer that is being read.
 //!
-//! libpipewire may run a stream's `process` callback on its own data thread
-//! as well as on the loop's thread, so the callback does the least it can: it
-//! copies the buffer into a slot and returns the buffer to the compositor at
+//! The `process` callback runs on the PipeWire main loop (the stream has no
+//! `RT_PROCESS`), so it does the least it can with shared memory: it copies the buffer into a slot and returns the buffer to the compositor at
 //! once, instead of holding it through the downscale. The scaling thread takes
 //! the newest copy. A copy that nobody took is replaced by a newer one, but
 //! the newest is never dropped, so the last picture before a still screen is
@@ -54,7 +53,7 @@ pub struct Handoff {
     slot: Mutex<Slot>,
     arrived: Condvar,
     answered: Condvar,
-    /// One DMA-BUF at a time, whichever thread the callback runs on.
+    /// One DMA-BUF at a time, so answers can't cross.
     importing: Mutex<()>,
 }
 

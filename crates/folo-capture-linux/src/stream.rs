@@ -8,9 +8,10 @@
 //! where it can and shared memory otherwise. A buffer the GPU then refuses
 //! renegotiates the stream to shared memory.
 //!
-//! libpipewire runs `process` on its data thread as well as the loop's, and
-//! `param_changed` and `state_changed` on the loop's, so everything the
-//! callbacks share is behind a lock and none of them keeps state of its own.
+//! The stream connects without `RT_PROCESS`, so `process` runs on the main
+//! loop, as `param_changed` and `state_changed` do, and may wait for the
+//! scaling thread. What the callbacks share is still behind locks, as the
+//! crate's listener asks.
 
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,11 +103,27 @@ pub fn spawn(
         .spawn({
             let (handoff, events) = (Arc::clone(&handoff), events.clone());
             let sink = FrameSink::new(Arc::clone(shared));
+            let log = shared.log;
             move || {
                 // The GPU context belongs to this thread. Without one the
                 // stream is offered shared memory only.
-                let gpu = GpuDownscaler::new().ok();
-                let _ = offer_sender.send(gpu.as_ref().map(dma_offer).unwrap_or_default());
+                let _close = sink::CloseOnDrop::new(&handoff, &events);
+                let gpu = GpuDownscaler::new()
+                    .map_err(|why| {
+                        log(
+                            true,
+                            &format!("frames come in shared memory: no GPU: {why}"),
+                        );
+                    })
+                    .ok();
+                let offer = gpu.as_ref().map(dma_offer).unwrap_or_default();
+                if gpu.is_some() && offer.is_empty() {
+                    log(
+                        false,
+                        "frames come in shared memory: the GPU imports no DMA-BUF",
+                    );
+                }
+                let _ = offer_sender.send(offer);
                 sink::run(&handoff, sink, gpu, &events);
             }
         })
@@ -343,6 +360,11 @@ fn on_format(
         height: size.height,
     };
     shared.set_screen_size((size.width, size.height));
+    let path = if dma { "DMA-BUF" } else { "shared memory" };
+    (shared.log)(
+        false,
+        &format!("frames come in {path}, {} × {}", size.width, size.height),
+    );
     if let Some(layout) = layout
         && let Ok(offer) = if dma {
             dma_buffer_offer()
@@ -396,9 +418,10 @@ fn on_buffer(
             chunk.offset() as usize,
         )
     };
-    // The compositor sends empty buffers when only the cursor moved, which
-    // isn't part of the stream.
-    if used == 0
+    // An empty shared-memory buffer says only the cursor moved, which isn't
+    // part of the stream. A DMA-BUF chunk may give no size at all, so there
+    // only the corrupted flag counts.
+    if (!dma && used == 0)
         || plane
             .chunk()
             .flags()

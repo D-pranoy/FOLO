@@ -138,9 +138,15 @@ def test_switched_off(player: Any, playing: Any) -> None:
     assert not now.control('next')
 
 
-def test_no_session_bus(monkeypatch: pytest.MonkeyPatch, playing: Any) -> None:
-    now, _ = playing
+@pytest.fixture
+def no_bus(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Not unset: dbus-fast would then look for the desktop's bus through DISPLAY
     monkeypatch.setenv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/nonexistent/folo-test')
+
+
+# `no_bus` comes first: NowPlaying must not connect to the runner's own bus
+def test_no_session_bus(no_bus: None, playing: Any) -> None:
+    now, _ = playing
     wait(lambda: now.state == 'unavailable')
     assert 'D-Bus' in now.message
 

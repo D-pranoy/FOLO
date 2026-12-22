@@ -43,4 +43,4 @@ pub use clock::MonotonicClock;
 #[cfg(feature = "portal")]
 pub use backend::{BACKEND_NAME, PortalBackend, SCREEN_ID};
 #[cfg(feature = "portal")]
-pub use session::PortalSettings;
+pub use session::{Log, PortalSettings};

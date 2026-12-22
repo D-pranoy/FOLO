@@ -89,6 +89,8 @@ pub fn run(
     events: &UnboundedSender<StreamEvent>,
 ) {
     let mut not_before = Instant::now();
+    // One line for a GPU that refuses, not one a frame.
+    let mut reported = false;
     // The size of a picture drawn on the GPU and not read yet.
     let mut drawn = None;
     while let Some(job) = handoff.next(not_before, drawn.is_some()) {
@@ -111,7 +113,18 @@ pub fn run(
                 true
             }
             Job::Import(image) => {
-                let size = draw(&sink, gpu.as_mut(), &image);
+                let size = draw(&sink, gpu.as_mut(), &image)
+                    .map_err(|why| {
+                        if !std::mem::replace(&mut reported, true) {
+                            (sink.shared.log)(
+                                true,
+                                &format!(
+                                    "the GPU refused a DMA-BUF, asking for shared memory: {why}"
+                                ),
+                            );
+                        }
+                    })
+                    .ok();
                 handoff.answer(size.is_some());
                 drawn = size;
                 false
@@ -134,15 +147,69 @@ pub fn run(
             not_before = started + sink.interval();
         }
     }
-    // A callback must not wait for a thread that has gone.
-    handoff.close();
 }
 
-/// Draws a DMA-BUF, giving the picture's size, or `None` when the GPU doesn't
-/// take the buffer (the stream then goes back to shared memory).
-fn draw(sink: &FrameSink, gpu: Option<&mut GpuDownscaler>, image: &DmaImage) -> Option<(u16, u16)> {
+/// Closes the hand-over when the scaling thread ends, by a panic too, so no
+/// callback waits for a thread that has gone.
+pub struct CloseOnDrop<'a> {
+    handoff: &'a Handoff,
+    events: &'a UnboundedSender<StreamEvent>,
+}
+
+impl<'a> CloseOnDrop<'a> {
+    pub fn new(handoff: &'a Handoff, events: &'a UnboundedSender<StreamEvent>) -> Self {
+        Self { handoff, events }
+    }
+}
+
+impl Drop for CloseOnDrop<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self
+                .events
+                .send(StreamEvent::Ended("the scaling thread failed".to_owned()));
+        }
+        self.handoff.close();
+    }
+}
+
+/// Draws a DMA-BUF, giving the picture's size. An error sends the stream back
+/// to shared memory.
+fn draw(
+    sink: &FrameSink,
+    gpu: Option<&mut GpuDownscaler>,
+    image: &DmaImage,
+) -> Result<(u16, u16), String> {
     let size = sink.output_size(image.width, image.height);
-    gpu?.draw_dmabuf(image, (size.0.into(), size.1.into()))
-        .ok()
-        .map(|()| size)
+    let gpu = gpu.ok_or("there is no GPU context")?;
+    gpu.draw_dmabuf(image, (size.0.into(), size.1.into()))?;
+    Ok(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_in_the_scaling_thread_releases_the_callback_and_ends_the_stream() {
+        let handoff = Handoff::default();
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        std::thread::scope(|scope| {
+            let scaling = scope.spawn(|| {
+                let _close = CloseOnDrop::new(&handoff, &events);
+                let _job = handoff.next(Instant::now(), false);
+                panic!("a test panic");
+            });
+            let drawn = handoff.import(DmaImage {
+                fourcc: 1,
+                modifier: 0,
+                width: 1,
+                height: 1,
+                planes: Vec::new(),
+            });
+            assert!(!drawn);
+            assert!(scaling.join().is_err());
+        });
+        assert!(matches!(received.try_recv(), Ok(StreamEvent::Ended(_))));
+    }
 }

@@ -16,7 +16,6 @@ The findings from the v1 merge train, with the file, severity and suggested fix 
 | PR | File | Severity | Suggested fix |
 |---|---|---|---|
 | #59 | scripts/conformance.py (`EXPECTED_ERRORS`, the API gate) | Medium | `EXPECTED_ERRORS` is keyed by phase, so any future errored stateful case passes. Key it by phase and operation (today `POST /auth/requests`), and verify the stated reason, because schemathesis deletes its NDJSON report on exit. |
-| #56 | crates/folo-library/src/pack.rs (`check_files`) | Medium | Reject a files-map entry for folo-pack.json itself, and add a structural-validation test. Every other file is hash-checked, but the extra-key check accepts the manifest key because the archive contains it, and canonicalization then drops it. ADR-0038 D4 requires exactly the other entries. |
 | #57 | crates/folo-node/src/apply_api.rs (`apply_request`, `reset_request`, `read_base`, `write_base`) | Medium | Move blocking base-file reads, synced writes and the shared show/base transaction to the blocking pool, keeping lock coverage and ordering. An apply or reset must not occupy a Tokio worker during filesystem I/O. |
 | #55 | crates/folo-node/tests/replay_e2e.rs; docs/runbooks/m6-screen.md step 9 | Medium | Extend replay coverage through projection to target frames, and scan the test temporary area as well as the node home, as the run book lists. Keep the fixture synthetic. |
 
@@ -24,11 +23,7 @@ The findings from the v1 merge train, with the file, severity and suggested fix 
 
 | PR | File | Severity | Suggested fix |
 |---|---|---|---|
-| #45 | docs/specs/source-link.md:3 | Low | Keep the Screen decoder progress and its exact validation and log-throttle summary from #40 when adding the capture-link status. |
-| #51 | crates/folo-node/src/defaults.rs (tidy comment) | Low | Correct "Millimetre precision" to micrometre precision: rounding metres to 1e-6 is one micrometre. |
-| #55 | AGENTS.md (Tests bullet) | Low | Remove the stray comma in `(also FOLO_E2E=1,; the test builds ...)`. |
 | #57 | crates/folo-node/src/server.rs (`later_subsystems_answer_501_with_their_run_book`) | Low | The test pins `GET /api/v1/updates` (RB-17), since applying and backup are now served. Repoint it when RB-17 lands. |
-| v1 | tests/test_mpris.py (`test_no_session_bus`) | Low | The test fails on a machine with a session bus, because it expects none (`DBUS_SESSION_BUS_ADDRESS` set). Clear the variable inside the test rather than relying on the runner's environment. Found in the #57 checks. |
 | v1 | docs/specs/config-model.md (ids); docs/specs/client-api.md (ids in paths); specs/schema/common.json `Id`; specs/openapi.yaml `Id` | Low | Ids may be `.` or `..` (1–64 characters, anything else allowed), but HTTP clients remove those dot segments from a path, so a zone created with `"id": "."` is stored and can't be named in `/zones/{id}`. Decide whether ids exclude `.` and `..` (the clampers would then give such an id a new one, as they do an empty one). Until then the conformance harness leaves such path parameters out (`scripts/schemathesis_hooks.py`). |
 
 ## Resolved during the train
@@ -46,3 +41,8 @@ The findings from the v1 merge train, with the file, severity and suggested fix 
 | #45 | crates/folo-capture/tests/link.rs (`a_node_that_stops_reading_gets_the_newest_frame_not_all_of_them`) | Flaky on Ubuntu (`25 frames over 35 numbers` on v1 after #60): the sockets hold about 25 frames, and a debug build on a busy runner makes well under 60 a second, so a 0.9 s pause replaced too few. The node now pauses 2 s and reads 40 frames. Resolved in #61. |
 | #53 | scripts/schemathesis.toml (provider administration) | The node registers the provider kinds, so administration of an instance whose device doesn't answer gets the documented `502 provider_error`, which the harness counted as a failure. Resolved in #61. |
 | v1 | scripts/conformance.py (stateful phase) | A path parameter of `.` was generated, and the HTTP client sent `/zones/./deactivate` as `/zones/deactivate`, which the node answered 405. `scripts/schemathesis_hooks.py` leaves such cases out. Resolved in #61; the contract question is the Low row above. |
+| #45 | docs/specs/source-link.md | The status line counts the engine's screen frame decoder again, and the Limits bullet has #40's flag check and log throttle. Resolved in #64. |
+| #51 | crates/folo-node/src/defaults.rs (tidy comment) | The comment says micrometre precision. Resolved in #64. |
+| #55 | AGENTS.md (Tests bullet) | The stray comma is gone. Resolved in #64. |
+| v1 | tests/test_mpris.py (`test_no_session_bus`) | A fixture points `DBUS_SESSION_BUS_ADDRESS` at a missing socket before `NowPlaying` starts, so the runner's own bus is never used. Resolved in #64. |
+| #56 | crates/folo-library/src/pack.rs (`check_files`) | A files map that lists folo-pack.json is a structural error, with a test. |
