@@ -283,6 +283,25 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI, so the node below embeds it (ADR-0035 D7)
+        run: |
+          npm ci
+          npm run build
+        working-directory: ui
       - run: cargo build --release --locked
       - name: Smoke test
         run: ./target/release/folo --version
+      - name: The node serves the UI it was built with, not the page of a build without one
+        run: |
+          ./target/release/folo --home "$RUNNER_TEMP/ui-node" --port 8790 &
+          trap 'kill $!' EXIT
+          base=http://127.0.0.1:8790
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused "$base/" > "$RUNNER_TEMP/index.html"
+          script=$(grep -o 'assets/[^"]*\.js' "$RUNNER_TEMP/index.html" | head -1)
+          test -n "$script"
+          curl -fsS "$base/$script" > /dev/null
