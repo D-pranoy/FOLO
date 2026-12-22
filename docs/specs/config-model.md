@@ -27,7 +27,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 ## Entities (summary)
 
-**Ids** are strings of 1–64 characters. A missing, empty or duplicate id gets a new one: 8 lowercase hexadecimal characters, as today. **Names** are up to 64 characters (scene and layer names up to 40, as today).
+**Ids** are strings of 1–64 characters, other than `.` and `..`: HTTP clients remove those from a path ([RFC 3986](https://www.rfc-editor.org/rfc/rfc3986#section-5.2.4), section 5.2.4), so an item with such an id couldn't be named there. A missing, empty, `.`, `..` or duplicate id gets a new one: 8 lowercase hexadecimal characters, as today. **Names** are up to 64 characters (scene and layer names up to 40, as today).
 
 **Zone:** `id`, `name`, `type` (`music | screen | desk | room | custom`, default `custom`), `bounds {x, y, z}` in metres (0.1–1000, default 4 × 4 × 2.5), `reference {kind, position, orientation}`, `targets[]`, `surfaces[]`, `mappings[]`, `flash_limiter {enabled}`, `hue_sync {mode, configuration_id?}`, plus:
 
@@ -199,7 +199,7 @@ Python (the effect engine) and Rust (the node) clamp documents with the same alg
 - **Arrays:** items are clamped one by one. Items of the wrong type are dropped. Items past `maxItems` are dropped. An array that ends up shorter than its `minItems` takes its default.
 - **Maps** (`layers_by_role`, `providers` in secrets): each value is clamped.
 - **Tagged unions** (`kind`): an unknown kind takes the default of the union; geometry and provider settings follow their owner's `kind`.
-- **Ids:** missing, empty or duplicate ids within a list get a new id.
+- **Ids:** missing, empty, `.`, `..` or duplicate ids within a list get a new id. The version-1 rules (`sanitize_config()`) do the same.
 - **Cross-field rules** (`x-folo-rules` in the schemas), as `sanitize_segment()` does today:
   - `band`: `freq_lo` and `freq_hi` are swapped when reversed; `freq_hi` is raised to `freq_lo` × 1.01 (at most 24000, with `freq_lo` then set to `freq_hi` / 1.01); both are rounded to 2 decimals.
   - `thresholds`: `threshold` and `ceiling` take the hits limits and defaults when `trigger` is `hits`, else the level limits; `ceiling` is raised to `threshold` + 1; both are rounded to 1 decimal.

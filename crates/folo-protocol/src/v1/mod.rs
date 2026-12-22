@@ -11,6 +11,7 @@ mod pyunicode;
 
 use serde_json::{Map, Number, Value, json};
 
+use crate::clamp::unusable_id;
 use crate::number::{self, py_round};
 
 /// The Unicode version of the Python the tables came from (`scripts/pyunicode.py`).
@@ -166,12 +167,9 @@ fn segment(seg: &Map<String, Value>, led_count: i64, new_id: NewId<'_>) -> Value
         1.0
     };
 
-    let id = match get(seg, "id") {
-        Some(v) if py::truthy(v) => py::str(v),
-        _ => new_id(),
-    };
+    let id = id_of(get(seg, "id"), 32, new_id);
     let mut out = Map::new();
-    out.insert("id".into(), json!(py::cut(&id, 32)));
+    out.insert("id".into(), json!(id));
     out.insert(
         "name".into(),
         json!(py::cut(&str_or(get(seg, "name"), "Segment"), 40)),
@@ -214,6 +212,15 @@ fn segment(seg: &Map<String, Value>, led_count: i64, new_id: NewId<'_>) -> Value
         json!(int(get(seg, "lane"), -1.0, -1.0, MAX_LANES - 1.0)),
     );
     Value::Object(out)
+}
+
+/// `_id(value, limit)`: the id cut to `limit`, or a new one for none, `.` or `..`.
+fn id_of(value: Option<&Value>, limit: usize, new_id: NewId<'_>) -> String {
+    let text = match value {
+        Some(v) if py::truthy(v) => py::cut(&py::str(v), limit),
+        _ => String::new(),
+    };
+    if unusable_id(&text) { new_id() } else { text }
 }
 
 /// `_sanitize_segments(segments, led_count)`.
@@ -264,13 +271,10 @@ fn preset(preset: &Map<String, Value>, new_id: NewId<'_>) -> Value {
         Some(Value::Array(items)) => items.as_slice(),
         _ => &[],
     };
-    let id = match get(preset, "id") {
-        Some(v) if py::truthy(v) => py::str(v),
-        _ => new_id(),
-    };
+    let id = id_of(get(preset, "id"), 64, new_id);
     let name = py::rstrip(&py::cut(py::strip(&str_or(get(preset, "name"), "")), 40)).to_owned();
     let mut out = Map::new();
-    out.insert("id".into(), json!(py::cut(&id, 64)));
+    out.insert("id".into(), json!(id));
     out.insert(
         "name".into(),
         json!(if name.is_empty() {

@@ -126,7 +126,7 @@ def sanitize_segment(seg: Any, led_count: int) -> dict[str, Any]:
     beats = _float(seg.get('beats'), 1.0, 0.0, 16.0)
 
     return {
-        'id': str(seg.get('id') or new_id())[:32],
+        'id': _id(seg.get('id'), 32),
         'name': str(seg.get('name') or 'Segment')[:40],
         'enabled': bool(seg.get('enabled', True)),
         'solo': bool(seg.get('solo', False)),
@@ -237,6 +237,12 @@ def sanitize_config(cfg: Any, led_count: Any = None) -> dict[str, Any]:
     }
 
 
+def _id(value, limit):
+    """The id cut to `limit`, or a new one for none, `.` or `..` (HTTP paths drop those)."""
+    text = str(value or '')[:limit]
+    return new_id() if text in ('', '.', '..') else text
+
+
 def _sanitize_segments(segments, led_count):
     seen = set()
     clean = []
@@ -274,7 +280,7 @@ def sanitize_preset(preset):
     led_count = _int(preset.get('led_count'), 150, 1, MAX_LEDS)
     segments = preset.get('segments') if isinstance(preset.get('segments'), list) else []
     return {
-        'id': str(preset.get('id') or new_id())[:64],
+        'id': _id(preset.get('id'), 64),
         # Cut, then trimmed again: a cut before a space would change on the next save
         'name': str(preset.get('name') or '').strip()[:40].rstrip() or 'My preset',
         'desc': str(preset.get('desc') or '')[:200],

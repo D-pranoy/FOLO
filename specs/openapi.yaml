@@ -869,7 +869,7 @@ components:
       name: id
       in: path
       required: true
-      schema: {type: string, minLength: 1, maxLength: 64}
+      schema: {type: string, minLength: 1, maxLength: 64, not: {enum: ['.', '..']}}
     Pack:
       name: pack
       in: path
@@ -891,7 +891,7 @@ components:
       name: item
       in: path
       required: true
-      schema: {type: string, maxLength: 64}
+      schema: {type: string, maxLength: 64, not: {enum: ['.', '..']}}
     Node:
       name: node
       in: path

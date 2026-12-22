@@ -132,6 +132,20 @@ def test_huge_integers_fall_back_to_defaults() -> None:
     assert cfg['segments'][0]['start'] == 0
 
 
+def test_dot_segment_ids_get_new_ones() -> None:
+    # HTTP clients remove `.` and `..` from a path, so neither is an id
+    cfg = sc.sanitize_config(
+        {
+            'segments': [{'id': '.'}, {'id': '..'}, {'id': '...'}],
+            'presets': [{'id': '.'}, {'id': '..'}],
+        }
+    )
+    ids = [s['id'] for s in cfg['segments']] + [p['id'] for p in cfg['presets']]
+    assert ids[2] == '...'
+    assert not {'.', '..'} & set(ids)
+    assert len(set(ids)) == len(ids)
+
+
 def test_palette_that_isnt_a_list() -> None:
     # true or a number used to raise; a string's characters and a dict's keys are read as before
     segments = [

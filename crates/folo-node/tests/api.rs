@@ -675,6 +675,30 @@ async fn the_rest(node: &Running) {
     assert_eq!(page.header("cache-control"), Some("no-store"));
     assert_eq!(node.get("/api/v1/live").await.code(), "websocket_required");
     empty_ids_in_paths(node).await;
+    dot_segment_ids(node).await;
+}
+
+/// `.` and `..` are no ids (docs/specs/config-model.md): a document that
+/// sends one gets a new id, and a path that keeps one names no resource.
+async fn dot_segment_ids(node: &Running) {
+    for id in [".", ".."] {
+        let created = node
+            .send_json("POST", "/api/v1/zones", &json!({"id": id, "name": "Dots"}))
+            .await;
+        assert_eq!(created.status, 201, "{id}");
+        let stored = created.json()["id"].as_str().unwrap().to_owned();
+        assert_ne!(stored, id);
+        let path = format!("/api/v1/zones/{stored}");
+        assert_eq!(
+            node.send_json("DELETE", &path, &json!({})).await.status,
+            204
+        );
+        // Sent as it is, without the removal HTTP clients do
+        let raw = format!("/api/v1/zones/{id}");
+        let json = [("Content-Type", "application/json")];
+        let raw = request_text(node.port, "PUT", &raw, &json, Some("{}"));
+        assert_eq!(send(node.port, &raw).status, 404, "{id}");
+    }
 }
 
 /// An empty id segment names no resource: 404, whatever the route behind it

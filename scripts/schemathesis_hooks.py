@@ -6,8 +6,9 @@ HTTP clients remove a path's dot segments, `.` and `..` (RFC 3986, section
 5.2.4), so a case with a path parameter of `.` or `..` never reaches the node
 as generated: `/zones/./deactivate` goes out as `/zones/deactivate`, a path
 that names another resource. Such a case tests the client, not the API, and is
-left out. Whether ids may be `.` or `..` at all is a question for the contract
-(docs/process/merge-train-nits.md).
+left out. No id is `.` or `..` (docs/specs/config-model.md), and the schemas of
+`{id}` and `{item}` say so, but schemathesis still generates them as negative
+values there, and in the other path parameters.
 
 They also note each case that is about to be sent in the file the harness
 names, so that it can tell a case that got no response from one that was never

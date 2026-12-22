@@ -576,6 +576,12 @@ fn item_edits_are_refused_where_the_documents_say() {
             .unwrap_err();
         assert_eq!((bad.status(), code(&bad)), (400, "bad_body"));
     }
+    for id in [".", ".."] {
+        let bad = library
+            .put_item(mine, ItemType::Scenes, id, scene("x"))
+            .unwrap_err();
+        assert_eq!((bad.status(), code(&bad)), (400, "bad_body"), "{id}");
+    }
     let long = "x".repeat(65);
     assert_eq!(
         code(

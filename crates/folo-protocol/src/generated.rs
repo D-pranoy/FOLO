@@ -6196,7 +6196,7 @@ impl<'de> ::serde::Deserialize<'de> for HyperionSettingsOrigin {
             })
     }
 }
-///An id of 1-64 characters. Missing, empty or duplicate ids get a new one (8 lowercase hex characters).
+///An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct Id(::std::string::String);

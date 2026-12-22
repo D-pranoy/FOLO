@@ -375,7 +375,10 @@ fn clamp_items(
             let clamped = clamp(item_type.definition(), value, &mut new_id)
                 .map_err(|e| clamp_error(path, &e))?;
             if clamped["id"].as_str() != Some(id) {
-                return Err(structural(path, "the id is longer than 64 characters"));
+                return Err(structural(
+                    path,
+                    "the id is `.`, `..` or longer than 64 characters",
+                ));
             }
             let hash = item_hash(&clamped).map_err(|e| structural(path, e.to_string()))?;
             items.push(Item {
