@@ -397,7 +397,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-energy.json",
-      "sha256": "e2389b59905c23c3541d3b114619987f6833ed2707f88d76f37aea33c7e6db78"
+      "sha256": "35ad652102df65408632b67205daf90f5f9f05f480dacbadec7971f7d028efec"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-equalizer.json",
@@ -449,7 +449,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-wavelength.json",
-      "sha256": "ea4f20a24103f58b43277381169f2facf45c8754f971aed9ddfc5adb2cffc452"
+      "sha256": "da63c2e82f85475a8346297fc22b35ee6fc756e787ca5b56e24d43628a9bee5a"
     },
     {
       "path": "packs/folo/effects/scenes/mirror-spectrum.json",
