@@ -1,19 +1,15 @@
 {
   "id": "ledfx-fire",
   "schema_version": 2,
-  "description": "LedFx-inspired. Violet and pink flames rise up the strip and reach higher with the bass.",
+  "description": "LedFx-inspired. Flames rise from the start of the strip, higher the louder the bass.",
   "hints": {
-    "tempo": "Medium",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-fire",
     "name": "Fire",
     "tags": [
-      "LedFx",
-      "Rock",
-      "Metal",
-      "Ambient"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
