@@ -11,7 +11,10 @@
   import { settleLanes } from "../logic/lanes";
   import type { Segment } from "../logic/segment";
   import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
+  import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
+  import AmbientLight from "../panels/AmbientLight.svelte";
+  import ZoneBar from "../panels/ZoneBar.svelte";
   import { enforce } from "../logic/limits";
   import type { Reaction } from "../logic/reactions";
   import ColourRanges from "../panels/ColourRanges.svelte";
@@ -41,7 +44,9 @@
   // svelte-ignore state_referenced_locally
   const app = session.app;
   // svelte-ignore state_referenced_locally
-  const feed = liveFeed(session, surface.id, surface.sources[0] ?? "local");
+  const sourceId = surface.sources[0] ?? "local";
+  // svelte-ignore state_referenced_locally
+  const feed = liveFeed(session, surface.id, sourceId);
 
   const ledCount = $derived(surface.cells_width ?? surface.resolution.width);
   const sceneId = $derived($show.doc?.active[zone.id]);
@@ -104,6 +109,29 @@
       segments.map((s) => (s.id === next.id ? next : s)),
     );
   }
+
+  function writeZone(change: (now: Zone) => void): void {
+    session.zones.edit(zone.id, (doc) => {
+      const target = doc.zones.find((z) => z.id === zone.id);
+      if (target) change(target);
+    });
+  }
+
+  const setReactive = (reactive: Mode): void => writeZone((z) => (z.reactive = reactive));
+
+  // Brightness is the zone's: every surface of it
+  const setBrightness = (master: number): void => writeZone((z) => z.surfaces.forEach((s) => (s.master = master)));
+
+  async function toggleOutput(): Promise<void> {
+    const path = zone.active ? "/zones/{id}/deactivate" : "/zones/{id}/activate";
+    try {
+      await session.run((client) => client.post(path, { path: { id: zone.id } }));
+    } catch (cause) {
+      toast(`Couldn't switch the output: ${(cause as Error).message}`);
+    }
+  }
+
+  let ambientCard = $state<HTMLElement>();
 
   /** Delete and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
@@ -228,6 +256,18 @@
 
 <svelte:window onkeydown={shortcut} />
 
+<ZoneBar
+  {session}
+  {zone}
+  master={surface.master}
+  {sourceId}
+  {startDrag}
+  onbrightness={setBrightness}
+  onreactive={setReactive}
+  onoutput={() => void toggleOutput()}
+  onambient={() => ambientCard?.scrollIntoView({ block: "start" })}
+/>
+
 {#if !scene}
   <Card title="Segments" key="segments">
     <p>{zone.name} plays no scene yet.</p>
@@ -311,6 +351,19 @@
     {/if}
   </Card>
 {/if}
+
+<div bind:this={ambientCard}>
+  <Card title="Ambient light" key="ambient">
+    <AmbientLight
+      {session}
+      {zone}
+      {sourceId}
+      {startDrag}
+      onreactive={setReactive}
+      onchange={(ambient) => writeZone((z) => (z.ambient = ambient))}
+    />
+  </Card>
+</div>
 
 <style>
   .actions {
