@@ -1,6 +1,6 @@
 # The `drops` mode
 
-Status: Proposed · Implementation: Partial (today's ported mode; the rewrite hasn't started)
+Status: Proposed · Implementation: Partial (rewritten in `source/folo_source/effects/moving/drops.py`; the engine still draws today's ported mode)
 
 Id `mode-drops` in [the clean-room list](README.md#the-clean-room-rewrite-gate). The line, levels, hits, colours, glow and state are in [what the moving modes share](modes-common.md).
 
