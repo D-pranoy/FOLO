@@ -25,6 +25,8 @@ const PLAN: &str = "hyperion-parity-plan.json";
 const GO: &str = "hyperion-parity-go";
 /// Longer than a sender tick (25 ms at 40 Hz) and a node step, so every frame is sent.
 const INTERVAL_MS: u64 = 150;
+/// The parity run counts frames, so no other node of this binary runs beside it.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -306,6 +308,7 @@ fn without_repeats(lines: Vec<String>) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_led_count_rescales_the_stored_zones() {
+    let _serial = ONE_AT_A_TIME.lock().await;
     let hyperion = FakeHyperion::start().await;
     let home = Home::migrated("builtin", &hyperion, "FOLO");
     let zones = |home: &Home| read_json(&home.0.join("zones.json"))["zones"][0].clone();
@@ -366,6 +369,7 @@ async fn a_changed_led_count_rescales_the_stored_zones() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_migrated_configuration_sends_the_legacy_bytes_to_hyperion() {
+    let _serial = ONE_AT_A_TIME.lock().await;
     let golden = read_json(&root().join("tests/golden/hyperion/parity.json"));
     let origin = golden["origin"].as_str().unwrap();
     for case in golden["cases"].as_array().unwrap() {
