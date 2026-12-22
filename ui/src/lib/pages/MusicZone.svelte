@@ -12,7 +12,11 @@
   import type { Segment } from "../logic/segment";
   import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
   import type { ParamsSchema } from "../logic/params";
+  import { enforce } from "../logic/limits";
+  import type { Reaction } from "../logic/reactions";
+  import ColourRanges from "../panels/ColourRanges.svelte";
   import Inspector from "../panels/Inspector.svelte";
+  import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
@@ -23,9 +27,10 @@
     surface: Zone["surfaces"][number];
     /** The palettes of the installed packs, by name. */
     palettes: ReadonlyMap<string, readonly string[]>;
+    reactions: readonly Reaction[];
   }
 
-  let { session, zone, surface, palettes }: Props = $props();
+  let { session, zone, surface, palettes, reactions }: Props = $props();
 
   const NEW_PALETTES = ["Abyss", "Neon Pink", "Violet", "Synthwave", "Ocean", "Fire"];
   const KINDS: readonly Kind[] = ["Lows", "Mids", "Highs"];
@@ -70,6 +75,34 @@
     const next = segments.filter((s) => s.id !== current.id);
     chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
     undoable(`Deleted ${current.name}`, next);
+  }
+
+  function react(reaction: Reaction, scope: Scope, keepRange: boolean): void {
+    if (scope === "new" || (scope === "selected" && !current)) {
+      const name = uniqueName(segments, reaction.name);
+      const before = structuredClone($state.snapshot(layers)) as Layer[];
+      const id = sceneId;
+      const role = surface.role;
+      add({ name, ...reaction.range, ...reaction.response });
+      undoToast(`Added ${name}`, () => writeLayers(() => before, id, role));
+      return;
+    }
+    if (scope === "all") {
+      if (!segments.length) {
+        toast("There are no segments yet");
+        return;
+      }
+      const next = segments.map((s) => ({ ...s, ...reaction.response }));
+      undoable(`${reaction.name} applied to all ${next.length} segments`, next);
+      return;
+    }
+    if (!current) return;
+    const next = { ...current, ...reaction.response, ...(keepRange ? {} : reaction.range) };
+    enforce(next, null, ledCount);
+    undoable(
+      `${reaction.name} applied to ${current.name}`,
+      segments.map((s) => (s.id === next.id ? next : s)),
+    );
   }
 
   /** Delete and Ctrl/⌘+D, except while typing. */
@@ -251,6 +284,12 @@
       />
     </div>
     <SegmentList {segments} {selected} {feed} onselect={(id) => (chosen = id)} onchange={change} />
+  </Card>
+  <Card title="Colours by range" key="colors">
+    <ColourRanges {segments} {palettes} onchange={write} />
+  </Card>
+  <Card title="Reactive presets" key="reactive">
+    <Reactive segment={current} {reactions} onapply={react} />
   </Card>
   <Card title="Selected segment" key="inspector">
     {#if current}

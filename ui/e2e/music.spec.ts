@@ -10,11 +10,16 @@ interface State {
   show: { revision: number; scenes: { layers_by_role: Record<string, { name: string }[]> }[] };
 }
 
-const palettes = ["deep-night", "ocean", "fire"].map((id) => ({
-  item: JSON.parse(
-    readFileSync(new URL(`../../packs/folo/core/palettes/${id}.json`, import.meta.url), "utf8"),
-  ) as object,
-}));
+const items = (type: string, ids: string[]) =>
+  ids.map((id) => ({
+    item: JSON.parse(
+      readFileSync(new URL(`../../packs/folo/core/${type}/${id}.json`, import.meta.url), "utf8"),
+    ) as object,
+  }));
+const library: Record<string, unknown> = {
+  palettes: items("palettes", ["deep-night", "ocean", "fire"]),
+  reactions: items("reactions", ["kick-punch", "bass-strobe", "slow-breathe", "vu-meter"]),
+};
 
 /** A node that keeps the show document it is sent. */
 async function node(
@@ -26,7 +31,9 @@ async function node(
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (path === "/state") return route.fulfill({ json: now });
-    if (path === "/library/items") return route.fulfill({ json: palettes });
+    if (path === "/library/items") {
+      return route.fulfill({ json: library[new URL(route.request().url()).searchParams.get("type") ?? ""] ?? [] });
+    }
     if (path === "/show" && route.request().method() === "PUT") {
       const sent = route.request().postDataJSON() as State["show"];
       now.show = { ...sent, revision: now.show.revision + 1 };
@@ -66,7 +73,7 @@ test("segments are listed, edited, saved and brought back", async ({ page }, inf
 test("a folded card stays folded", async ({ page }) => {
   await node(page);
   await page.goto("/");
-  const title = page.getByRole("button", { name: "Segments" });
+  const title = page.getByRole("button", { name: "Segments", exact: true });
   await title.click();
   await expect(title).toHaveAttribute("aria-expanded", "false");
   await page.reload();
@@ -176,7 +183,7 @@ test("the inspector edits the selected segment", async ({ page }, info) => {
   await triggers.getByRole("button", { name: "Hits" }).click();
   await expect(page.getByLabel("Above avg, dB")).toHaveValue("4");
   await page.getByRole("button", { name: "Ocean" }).click();
-  await expect(page.getByLabel("Color 4 of 4")).toHaveValue("#90e0ef");
+  await expect(page.getByLabel("Color 4 of 4", { exact: true })).toHaveValue("#90e0ef");
   await page.waitForTimeout(500);
   await page.screenshot({ path: `screenshots/${info.project.name}-inspector.png`, fullPage: true });
 
@@ -204,4 +211,56 @@ test("a cleared name can be typed anew, spaces and all", async ({ page }) => {
   await name.fill("");
   await name.blur();
   await expect.poll(() => server.names()[0]).toBe("Segment");
+});
+
+test("presets and range colours change the segments", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await node(page);
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows).toHaveCount(3);
+
+  const strobe = page.getByRole("button", { name: /^.*Bass strobe/ });
+  await strobe.click();
+  await expect(strobe).toHaveAttribute("aria-pressed", "true");
+  await expect(rows.first()).toContainText("Pulse · Hits");
+
+  await page.getByLabel("All segments: use a palette").selectOption("Fire");
+  await expect(page.getByLabel("All segments: color 4 of 4")).toHaveValue("#fff1a0");
+  await expect(page.getByText("These segments have different colors")).toHaveCount(0);
+
+  await page.getByRole("group", { name: "Apply presets to" }).getByRole("button", { name: "As new segment" }).click();
+  await page.getByRole("button", { name: /Slow breathe/ }).click();
+  await expect(rows).toHaveCount(4);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-presets.png`, fullPage: true });
+  expect(problems).toEqual([]);
+});
+
+test("applying a preset offers Undo, and two of one name are both listed", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await node(page);
+  const reactions = library.reactions as object[];
+  await page.route("**/api/v1/library/items?type=reactions", (route) =>
+    route.fulfill({ json: [...reactions, reactions[1]] }),
+  );
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows.first()).toContainText("Fill");
+  await expect(page.getByRole("button", { name: /Bass strobe/ })).toHaveCount(2);
+  await page
+    .getByRole("button", { name: /Bass strobe/ })
+    .first()
+    .click();
+  await expect(rows.first()).toContainText("Pulse · Hits");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows.first()).toContainText("Fill");
+  await page.getByRole("group", { name: "Apply presets to" }).getByRole("button", { name: "As new segment" }).click();
+  await page.getByRole("button", { name: /Slow breathe/ }).click();
+  await expect(rows).toHaveCount(4);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(3);
+  expect(problems).toEqual([]);
 });

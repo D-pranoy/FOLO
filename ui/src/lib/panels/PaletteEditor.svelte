@@ -4,9 +4,21 @@
     colors: readonly string[];
     palettes: ReadonlyMap<string, readonly string[]>;
     onchange: (colors: string[]) => void;
+    /** Names the controls where several editors show. */
+    label?: string;
+    /** The palettes in a list box, not as buttons. */
+    compact?: boolean;
   }
 
-  let { colors, palettes, onchange }: Props = $props();
+  let { colors, palettes, onchange, label = "", compact = false }: Props = $props();
+
+  const named = (what: string): string => (label ? `${label}: ${what.toLowerCase()}` : what);
+
+  function pick(select: HTMLSelectElement): void {
+    const preset = palettes.get(select.value);
+    select.value = "";
+    if (preset) onchange([...preset]);
+  }
 
   const MAX = 16;
   const set = (i: number, color: string): void => onchange(colors.map((c, at) => (at === i ? color.toUpperCase() : c)));
@@ -18,7 +30,7 @@
     <span class="chip" style:background={color}>
       <input
         type="color"
-        aria-label={`Color ${i + 1} of ${colors.length}`}
+        aria-label={named(`Color ${i + 1} of ${colors.length}`)}
         value={color.toLowerCase()}
         oninput={(event) => set(i, event.currentTarget.value)}
       />
@@ -26,7 +38,7 @@
         <button
           type="button"
           class="remove"
-          aria-label={`Remove color ${i + 1}`}
+          aria-label={named(`Remove color ${i + 1}`)}
           onclick={() => onchange(colors.filter((_, at) => at !== i))}
         >
           ×
@@ -37,7 +49,7 @@
   <button
     type="button"
     class="btn"
-    aria-label="Add color"
+    aria-label={named("Add color")}
     disabled={colors.length >= MAX}
     onclick={() => onchange([...colors, colors[colors.length - 1] ?? "#FFFFFF"])}
   >
@@ -45,13 +57,30 @@
   </button>
 </div>
 <div class="presets">
-  {#each palettes as [name, preset] (name)}
-    <button type="button" class="btn" onclick={() => onchange([...preset])}>
-      <span class="swatch" style:background={`linear-gradient(90deg, ${[...preset, preset[0]].join(",")})`}></span>
-      {name}
+  {#if compact}
+    <select aria-label={named("Use a palette")} onchange={(event) => pick(event.currentTarget)}>
+      <option value="">Use a palette…</option>
+      {#each palettes.keys() as name (name)}
+        <option value={name}>{name}</option>
+      {/each}
+    </select>
+    <button
+      type="button"
+      class="btn"
+      aria-label={named("Reverse colors")}
+      onclick={() => onchange([...colors].reverse())}
+    >
+      ⇄
     </button>
-  {/each}
-  <button type="button" class="btn" onclick={() => onchange([...colors].reverse())}>⇄ Reverse</button>
+  {:else}
+    {#each palettes as [name, preset] (name)}
+      <button type="button" class="btn" onclick={() => onchange([...preset])}>
+        <span class="swatch" style:background={`linear-gradient(90deg, ${[...preset, preset[0]].join(",")})`}></span>
+        {name}
+      </button>
+    {/each}
+    <button type="button" class="btn" onclick={() => onchange([...colors].reverse())}>⇄ Reverse</button>
+  {/if}
 </div>
 
 <style>
@@ -97,6 +126,23 @@
     color: var(--text);
     line-height: 1;
     cursor: pointer;
+  }
+
+  select {
+    min-height: 32px;
+    padding: 4px 8px;
+    background: var(--glass-solid);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-control);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+  }
+
+  @media (pointer: coarse) {
+    select {
+      min-height: 48px;
+    }
   }
 
   .presets button {
