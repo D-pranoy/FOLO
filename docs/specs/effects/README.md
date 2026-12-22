@@ -36,9 +36,9 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 | `ledfx-scan` | The Scan scene | `folo/effects:ledfx-scan` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan.md` | ported |
 | `ledfx-scan-multi` | The Scan multi scene | `folo/effects:ledfx-scan-multi` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan-multi.md` | ported |
 | `ledfx-strobe` | The Strobe scene | `folo/effects:ledfx-strobe` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-strobe.md` | rewritten |
-| `ledfx-blade-power` | The Blade Power+ scene | `folo/effects:ledfx-blade-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-blade-power.md` | specified |
-| `ledfx-bar` | The Bar scene | `folo/effects:ledfx-bar` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-bar.md` | specified |
-| `ledfx-multicolor-bar` | The Multicolor bar scene | `folo/effects:ledfx-multicolor-bar` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-multicolor-bar.md` | specified |
+| `ledfx-blade-power` | The Blade Power+ scene | `folo/effects:ledfx-blade-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-blade-power.md` | rewritten |
+| `ledfx-bar` | The Bar scene | `folo/effects:ledfx-bar` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-bar.md` | rewritten |
+| `ledfx-multicolor-bar` | The Multicolor bar scene | `folo/effects:ledfx-multicolor-bar` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-multicolor-bar.md` | rewritten |
 | `ledfx-bands` | The Bands scene | `folo/effects:ledfx-bands` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-bands.md` | specified |
 | `ledfx-equalizer` | The Equalizer scene | `folo/effects:ledfx-equalizer` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-equalizer.md` | specified |
 | `ledfx-blocks` | The Blocks scene | `folo/effects:ledfx-blocks` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-blocks.md` | ported |

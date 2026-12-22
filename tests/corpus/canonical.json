@@ -385,11 +385,11 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-bar.json",
-      "sha256": "714675e8c89c343890e09a94fce4fda877957e73ca5d4086597b39fc06988bbf"
+      "sha256": "9f22693e42a4faf7e966fde51c65a33ae302f5ca425829029509c68230353304"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-blade-power.json",
-      "sha256": "c2ab95ae08d3f079df374c968de459fe1a7853e8a18cd4f1c6c47ff4f7ed9f7d"
+      "sha256": "f756190f12da905e4652546927a063aa5f0870cc0246455fd5525fdedb0b4508"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-blocks.json",
@@ -417,7 +417,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-multicolor-bar.json",
-      "sha256": "19afd111aa873ee0fc064bb36fff94a110732ca3b846a912ca4cc181af84188a"
+      "sha256": "e4bd6e1d2ffc712237cdc142b98efcc32697a0a56b0d0e9d9305231f311a0730"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-power.json",

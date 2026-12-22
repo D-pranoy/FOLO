@@ -1,25 +1,21 @@
 {
   "id": "ledfx-blade-power",
   "schema_version": 2,
-  "description": "LedFx-inspired. Your whole palette fills up from the bottom of the strip with the bass.",
+  "description": "LedFx-inspired. One bar that grows with the bass, all eight colors along its length.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-blade-power",
     "name": "Blade Power+",
     "tags": [
-      "LedFx",
-      "Hip-hop",
-      "Trap",
-      "Meter"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Blade",
+          "name": "Bass bar",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
