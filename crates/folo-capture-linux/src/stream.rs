@@ -406,7 +406,9 @@ fn on_buffer(
     {
         return false;
     }
-    let Some(layout) = format.layout else { return };
+    let Some(layout) = format.layout else {
+        return false;
+    };
     if dma {
         // The buffer stays dequeued until the GPU has read it.
         let (Some(modifier), Some(fourcc)) = (format.modifier, gpu::drm_fourcc(layout)) else {
