@@ -265,6 +265,34 @@ jobs:
       - name: Smoke test
         run: ./dist/folo-studio/folo-studio --help
 
+  # The engine installed as a package rather than run from the checkout: the
+  # node runs `folo-source` from beside itself or the PATH (ADR-0034 D9).
+  package-source:
+    name: Installed engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the version from the tags
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --no-dev --no-editable
+      - name: Smoke test (the migration runs the clamper, which needs the packaged schemas)
+        run: |
+          bin="$PWD/.venv/bin"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$PWD/.venv/Scripts"; fi
+          studio="$PWD/tests/golden/migration/default/studio.json"
+          cd "$RUNNER_TEMP"
+          "$bin/folo-source" migrate-v1 "$studio" migrated
+          test -s migrated/zones.json
+
   package-node:
     name: folo binary (${{ matrix.os }})
     strategy:
