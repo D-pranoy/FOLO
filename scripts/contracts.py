@@ -7,7 +7,8 @@ checks that everything generated is up to date.
     uv run python scripts/contracts.py generate    # bundle + all generated code
     uv run python scripts/contracts.py check       # validate, and fail on drift
 
-Generated files are committed; CI runs `check`.
+The Python client library's types and methods come from the same contracts
+(scripts/client_library.py). Generated files are committed; CI runs `check`.
 """
 
 from __future__ import annotations
@@ -26,6 +27,10 @@ from pathlib import Path
 from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from scripts import client_library  # noqa: E402
+
 SCHEMA_DIR = ROOT / 'specs' / 'schema'
 BUNDLE = ROOT / 'specs' / 'generated' / 'folo.schema.json'
 OPENAPI = ROOT / 'specs' / 'openapi.yaml'
@@ -33,6 +38,9 @@ ASYNCAPI = ROOT / 'specs' / 'asyncapi.yaml'
 PY_MODELS = ROOT / 'source' / 'folo_source' / 'contracts' / 'models.py'
 RS_MODELS = ROOT / 'crates' / 'folo-protocol' / 'src' / 'generated.rs'
 TS_MODELS = ROOT / 'ui' / 'src' / 'lib' / 'api' / 'schema.ts'
+CLIENT_DIR = ROOT / 'clients' / 'python' / 'src' / 'folo'
+CLIENT_MODELS = CLIENT_DIR / 'models.py'
+CLIENT_OPERATIONS = CLIENT_DIR / '_operations.py'
 PY_UNICODE = ROOT / 'crates' / 'folo-protocol' / 'src' / 'v1' / 'pyunicode.rs'
 UI_DIR = ROOT / 'ui'
 
@@ -340,6 +348,27 @@ def generate_pyunicode(out: Path) -> None:
     _run([sys.executable, str(ROOT / 'scripts' / 'pyunicode.py'), str(out)])
 
 
+def _client_contract(bundle_path: Path) -> client_library.Contract:
+    return client_library.Contract(OPENAPI, SCHEMA_DIR, _load(bundle_path)['$defs'])
+
+
+def _write_formatted(source: str, out: Path) -> None:
+    """Python code as `ruff format` leaves it with the repository's settings."""
+    out.write_text(source, encoding='utf-8', newline='\n')
+    config = str(ROOT / 'pyproject.toml')
+    _run([sys.executable, '-m', 'ruff', 'format', '--quiet', '--config', config, str(out)])
+
+
+def generate_client_models(bundle_path: Path, out: Path) -> None:
+    """TypedDicts for the Python client library (ADR-0041)."""
+    _write_formatted(client_library.models_source(_client_contract(bundle_path)), out)
+
+
+def generate_client_operations(bundle_path: Path, out: Path) -> None:
+    """The Python client library's methods, one per OpenAPI operation."""
+    _write_formatted(client_library.operations_source(_client_contract(bundle_path)), out)
+
+
 def generate() -> None:
     write_bundle()
     print(f'wrote {BUNDLE.relative_to(ROOT)}')
@@ -351,6 +380,10 @@ def generate() -> None:
     TS_MODELS.parent.mkdir(parents=True, exist_ok=True)
     generate_typescript(TS_MODELS)
     print(f'wrote {TS_MODELS.relative_to(ROOT)}')
+    generate_client_models(BUNDLE, CLIENT_MODELS)
+    print(f'wrote {CLIENT_MODELS.relative_to(ROOT)}')
+    generate_client_operations(BUNDLE, CLIENT_OPERATIONS)
+    print(f'wrote {CLIENT_OPERATIONS.relative_to(ROOT)}')
     generate_pyunicode(PY_UNICODE)
     print(f'wrote {PY_UNICODE.relative_to(ROOT)}')
 
@@ -445,6 +478,16 @@ def check_drift() -> list[str]:
             ('The Python models', PY_MODELS, lambda out: generate_python(fresh_bundle, out)),
             ('The Rust types', RS_MODELS, lambda out: generate_rust(fresh_bundle, out)),
             ('The TypeScript types', TS_MODELS, generate_typescript),
+            (
+                "The Python client library's types",
+                CLIENT_MODELS,
+                lambda out: generate_client_models(fresh_bundle, out),
+            ),
+            (
+                "The Python client library's methods",
+                CLIENT_OPERATIONS,
+                lambda out: generate_client_operations(fresh_bundle, out),
+            ),
             ("Python's Unicode tables", PY_UNICODE, generate_pyunicode),
         ]
         for name, committed, make in steps:

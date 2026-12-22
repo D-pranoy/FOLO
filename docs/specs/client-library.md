@@ -1,6 +1,6 @@
 # Python client library
 
-Status: Draft · Implementation: Not started
+Status: Draft · Implementation: Partial (the package, types, methods, transport and errors; not the live channel or publishing)
 
 `python-folo`: an async, typed Python library for the [client API](client-api.md), made for the [Home Assistant](../integrations/home-assistant.md) integration and for scripts. Decided in [ADR-0042](../decisions/ADR-0042-python-client-library.md).
 
