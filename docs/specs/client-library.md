@@ -2,7 +2,7 @@
 
 Status: Draft · Implementation: Not started
 
-`python-folo`: an async, typed Python library for the [client API](client-api.md), made for the [Home Assistant](../integrations/home-assistant.md) integration and for scripts. Decided in [ADR-0041](../decisions/ADR-0041-python-client-library.md).
+`python-folo`: an async, typed Python library for the [client API](client-api.md), made for the [Home Assistant](../integrations/home-assistant.md) integration and for scripts. Decided in [ADR-0042](../decisions/ADR-0042-python-client-library.md).
 
 ## Package
 
@@ -26,8 +26,8 @@ async with aiohttp.ClientSession() as session:
 
 - **The session** belongs to the caller. The library never closes it.
 - **The address** is the controller's `http://` or `https://` address, without a path. Anything else raises `ValueError`.
-- **The key** is a [client key](pairing-and-connect.md#client-connect-code). It may be left out on loopback. It goes into the `Authorization` header and the live channel's `auth` message only, and never into a `repr`, an error message or a log.
-- **Redirects** aren't followed: the API has none, and following one could send the key elsewhere.
+- **The key** is a [client key](pairing-and-connect.md#client-connect-code). It may be left out on loopback. It goes into the `Authorization` header only, and never into a `repr`, an error message or a log.
+- **Redirects** aren't followed: the API has none, and following one could send the key elsewhere. (aiohttp follows them when it opens a WebSocket, but drops the header when one leads to another origin.)
 
 ### Methods
 
@@ -46,7 +46,7 @@ One method per operation of `specs/openapi.yaml`, named after its `operationId` 
 
 ### Types
 
-`folo.models` holds a `TypedDict` for every schema the client API and the live channel use ([ADR-0041](../decisions/ADR-0041-python-client-library.md) D3, D4). Unknown fields stay in the `dict`. A caller that changes a document reads it, changes it and writes the same object back, with `if_match` set to the revision it read.
+`folo.models` holds a `TypedDict` for every schema the client API and the live channel use ([ADR-0042](../decisions/ADR-0042-python-client-library.md) D3, D4). Unknown fields stay in the `dict`. A caller that changes a document reads it, changes it and writes the same object back, with `if_match` set to the revision it read.
 
 ### Errors
 
@@ -68,7 +68,7 @@ async with client.live(['status', 'surface:strip']) as live:
         ...
 ```
 
-- **Connecting:** the library opens `/live`, sends `auth` when it has a key, and subscribes to the topics given. `subscribe` and `unsubscribe` change them later. More than 64 topics in one call raise `ValueError`.
+- **Connecting:** the library opens `/live`, with the key in the request's `Authorization` header, so it needs no `auth` message, and subscribes to the topics given. A refused connection raises `FoloApiError` (for 401 `FoloAuthenticationError`) with the status and an empty `code`: aiohttp doesn't give the body. `subscribe` and `unsubscribe` change them later. More than 64 topics in one call raise `ValueError`.
 - **JSON messages** arrive as their `TypedDict`s, told apart by `type`. `subscribed` messages are handled inside and don't arrive.
 - **Frames** arrive as objects that name their topic, so a caller never sees a frame index:
   - `SurfaceFrame`: topic, width, height, pixel format, sequence, timestamp and the payload as `bytes`

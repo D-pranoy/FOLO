@@ -90,7 +90,7 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the par
 
 **Goal:** everything a future Home Assistant integration needs, without the integration itself.
 **Depends on:** RB-15, RB-16. Step 2 needs neither: the library follows the contract, and its unbuilt endpoints answer `501`.
-**Decided in:** [ADR-0022](../decisions/ADR-0022-home-assistant-integration-strategy.md) and [ADR-0041](../decisions/ADR-0041-python-client-library.md).
+**Decided in:** [ADR-0022](../decisions/ADR-0022-home-assistant-integration-strategy.md) and [ADR-0042](../decisions/ADR-0042-python-client-library.md).
 
 1. **API checks:** stable controller and zone ids; mDNS TXT `id` and `api`; full-state WebSocket push; the effect catalog with parameter schemas; approval-based pairing; scoped keys; OTA summary and release URL. Known gaps:
    - `NodeUpdate` has no release URL (add it with RB-17)

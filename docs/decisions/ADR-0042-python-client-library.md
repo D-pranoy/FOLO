@@ -1,4 +1,4 @@
-# ADR-0041: The Python client library
+# ADR-0042: The Python client library
 
 Status: Accepted
 Date: 2026-12-23
