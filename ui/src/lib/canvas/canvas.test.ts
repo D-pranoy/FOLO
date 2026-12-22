@@ -1,3 +1,4 @@
+import { createHold } from "./pointer";
 import { describe, expect, it } from "vitest";
 
 import { newSegment } from "../logic/segments";
@@ -205,5 +206,22 @@ describe("the zone map", () => {
       { x: 1, y: 2, z: 1 },
       [],
     ]);
+  });
+});
+
+describe("a canvas's drag", () => {
+  it("is one pointer's until that pointer ends it", () => {
+    let open = 0;
+    const start = () => {
+      open++;
+      return () => void open--;
+    };
+    const hold = createHold();
+    expect(hold.take(1, start)).toBe(true);
+    expect(hold.take(2, start)).toBe(false);
+    expect([hold.owns(1), hold.owns(2), open]).toEqual([true, false, 1]);
+    hold.drop();
+    hold.drop();
+    expect(open).toBe(0);
   });
 });

@@ -2,7 +2,7 @@
 <script lang="ts">
   import { createDrawing, fitCanvas } from "../render/canvas";
   import { tolerance } from "./paint";
-  import { capture, localPos, noDrag, type StartDrag } from "./pointer";
+  import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
   import {
     drawRoom,
     drawTargets,
@@ -30,7 +30,10 @@
   let { bounds, reference, targets, selected, onselect, onchange, startDrag = noDrag }: Props = $props();
 
   let element: HTMLCanvasElement;
-  let drag: { hit: Hit; original: Target; from: { x: number; y: number }; release: () => void } | null = null;
+  let drag: { hit: Hit; original: Target; from: { x: number; y: number } } | null = null;
+  const hold = createHold();
+  // Leaving the page mid-drag ends it too
+  $effect(() => hold.drop);
 
   const current = () => view(element.clientWidth, element.clientHeight, bounds);
 
@@ -43,18 +46,20 @@
   }
 
   function down(event: PointerEvent): void {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || hold.busy) return;
     const { x, y } = localPos(event);
     const v = current();
     const hit = hitZone(v, targets, selected, x, y, tolerance(event.pointerType));
     onselect(hit?.id ?? null);
     const target = targets.find((t) => t.id === hit?.id);
     if (!hit || !target) return;
+    hold.take(event.pointerId, startDrag);
     capture(event);
-    drag = { hit, original: target, from: toRoom(v, x, y), release: startDrag() };
+    drag = { hit, original: target, from: toRoom(v, x, y) };
   }
 
   function move(event: PointerEvent): void {
+    if (hold.busy && !hold.owns(event.pointerId)) return;
     const { x, y } = localPos(event);
     const v = current();
     if (!drag) {
@@ -70,10 +75,10 @@
     );
   }
 
-  function end(): void {
-    const release = drag?.release;
+  function end(event: PointerEvent): void {
+    if (!hold.owns(event.pointerId)) return;
     drag = null;
-    release?.();
+    hold.drop();
   }
   const canvas = createDrawing(draw);
   $effect(() => {
@@ -91,6 +96,7 @@
   onpointermove={move}
   onpointerup={end}
   onpointercancel={end}
+  onlostpointercapture={end}
 ></canvas>
 
 <style>

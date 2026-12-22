@@ -20,7 +20,7 @@
   } from "./analyzer";
   import type { Feed } from "./feed";
   import { fmtHz, tolerance } from "./paint";
-  import { capture, localPos, noDrag, type StartDrag } from "./pointer";
+  import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
 
   interface Props {
     segments: readonly Segment[];
@@ -39,8 +39,11 @@
 
   const grid = createLayer();
   let readout = $state({ text: "", flip: false });
-  let drag: (Drag & { release: () => void }) | null = null;
-  let creating = $state.raw<{ sx: number; sy: number; x: number; y: number; release: () => void } | null>(null);
+  let drag: Drag | null = null;
+  let creating = $state.raw<{ sx: number; sy: number; x: number; y: number } | null>(null);
+  const hold = createHold();
+  // Leaving the page mid-drag ends it too
+  $effect(() => hold.drop);
   let element: HTMLCanvasElement;
 
   const sizes = (): Geometry => geometry(element.clientWidth, element.clientHeight);
@@ -60,7 +63,7 @@
   }
 
   function down(event: PointerEvent): void {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
     const { x, y } = localPos(event);
     const hit = hitAnalyzer(sizes(), segments, selected, feed.levels(), x, y, tolerance(event.pointerType));
     capture(event);
@@ -72,15 +75,15 @@
         base: dbBase(hit.segment, feed.levels()),
         x,
         y,
-        release: startDrag(),
       };
       if (hit.part === "move") element.style.cursor = "grabbing";
     } else {
-      creating = { sx: x, sy: y, x, y, release: startDrag() };
+      creating = { sx: x, sy: y, x, y };
     }
   }
 
   function move(event: PointerEvent): void {
+    if (hold.busy && !hold.owns(event.pointerId)) return;
     const { x, y } = localPos(event);
     const g = sizes();
     const inside = x >= g.x0 && x <= g.x0 + g.w && y >= g.y0 && y <= g.y0 + g.h;
@@ -98,20 +101,19 @@
     }
   }
 
-  function end(): void {
+  function end(event: PointerEvent): void {
+    if (!hold.owns(event.pointerId)) return;
     element.style.cursor = "crosshair";
     if (drag) {
-      const { release } = drag;
       drag = null;
       oncommit?.();
-      release();
     } else if (creating) {
-      const { sx, sy, x, y, release } = creating;
+      const { sx, sy, x, y } = creating;
       creating = null;
       const box = boxFromDrag(sizes(), sx, sy, x, y);
       if (box) oncreate(box);
-      release();
     }
+    hold.drop();
   }
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
@@ -130,6 +132,7 @@
     onpointermove={move}
     onpointerup={end}
     onpointercancel={end}
+    onlostpointercapture={end}
     onpointerleave={() => (readout = { text: "", flip: false })}
   ></canvas>
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}

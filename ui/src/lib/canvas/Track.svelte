@@ -3,7 +3,7 @@
   import { createLayer, createDrawing, fitCanvas } from "../render/canvas";
   import type { Segment } from "../logic/segment";
   import type { Feed } from "./feed";
-  import { capture, localPos, noDrag, type StartDrag } from "./pointer";
+  import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
   import {
     computeLanes,
     dragTrack,
@@ -51,9 +51,12 @@
 
   const layer = createLayer();
   let readout = $state({ text: "", flip: false });
-  let drag: (TrackDrag & { now: Dragged | null; release: () => void }) | null = null;
+  let drag: (TrackDrag & { now: Dragged | null }) | null = null;
   let dragLanes = $state.raw<Lanes | null>(null);
-  let creating = $state.raw<{ a: number; b: number; row: number; lanes: Lanes; release: () => void } | null>(null);
+  let creating = $state.raw<{ a: number; b: number; row: number; lanes: Lanes } | null>(null);
+  const hold = createHold();
+  // Leaving the page mid-drag ends it too
+  $effect(() => hold.drop);
   let element: HTMLCanvasElement;
 
   const lanes = $derived(dragLanes ?? creating?.lanes ?? computeLanes(segments));
@@ -83,7 +86,7 @@
   }
 
   function down(event: PointerEvent): void {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
     const { x, y } = localPos(event);
     const g = leds();
     const now = computeLanes(segments);
@@ -91,15 +94,16 @@
     capture(event);
     if (hit) {
       onselect(hit.segment.id);
-      drag = { part: hit.part, original: { ...hit.segment }, base: now, x, now: null, release: startDrag() };
+      drag = { part: hit.part, original: { ...hit.segment }, base: now, x, now: null };
       dragLanes = now;
     } else {
       const led = g.index(x);
-      creating = { a: led, b: led, row: laneAt(y, now.count), lanes: now, release: startDrag() };
+      creating = { a: led, b: led, row: laneAt(y, now.count), lanes: now };
     }
   }
 
   function move(event: PointerEvent): void {
+    if (hold.busy && !hold.owns(event.pointerId)) return;
     const { x, y } = localPos(event);
     const g = leds();
     const flip = x > element.clientWidth * 0.55;
@@ -121,22 +125,22 @@
     }
   }
 
-  function end(): void {
+  function end(event: PointerEvent): void {
+    if (!hold.owns(event.pointerId)) return;
     element.style.cursor = "crosshair";
     if (drag) {
-      const { base, original, now, release } = drag;
+      const { base, original, now } = drag;
       drag = null;
       dragLanes = null;
       if (now) oncommit(settle(segments, base, now.segment, now.row ?? rowOf(base, original.id)));
-      release();
     } else if (creating) {
-      const { a, b, row, lanes: base, release } = creating;
+      const { a, b, row, lanes: base } = creating;
       creating = null;
       // A press that didn't move deselects
       if (Math.abs(b - a) < 1) onselect(null);
       else oncreate({ start: Math.min(a, b), end: Math.max(a, b), lane: row }, settle(segments, base, null));
-      release();
     }
+    hold.drop();
   }
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
@@ -156,6 +160,7 @@
     onpointermove={move}
     onpointerup={end}
     onpointercancel={end}
+    onlostpointercapture={end}
     onpointerleave={() => (readout = { text: "", flip: false })}
   ></canvas>
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
