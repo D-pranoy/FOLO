@@ -38,9 +38,10 @@ impl PortalBackend {
             box_height: folo_capture_core::types::MAX_HEIGHT,
             rate_hz: 30.0,
         };
+        let log = settings.log;
         Self {
             settings,
-            shared: Arc::new(Shared::new(target)),
+            shared: Arc::new(Shared::new(target, log)),
             worker: None,
         }
     }

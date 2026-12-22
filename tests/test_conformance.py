@@ -16,6 +16,7 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -178,6 +179,54 @@ def test_api_harness_fails_a_wrong_response() -> None:
         # 1 is "the API failed a check"; anything else would be the tool failing
         assert result.returncode == 1, result.stdout[-3000:]
         assert 'schema' in result.stdout.lower()
+
+
+def recorded(phase: str, cases: dict[str, str], answered: list[str]) -> str:
+    """One NDJSON report line: a scenario of `cases` (id to path), those `answered` by name."""
+    recorder: dict[str, object] = {
+        'cases': {i: {'value': {'method': 'POST', 'path': path}} for i, path in cases.items()},
+        'interactions': {i: {} for i in answered},
+        'checks': {},
+    }
+    return json.dumps({'ScenarioFinished': {'phase': phase, 'recorder': recorder}})
+
+
+def test_only_an_unsent_stateful_case_is_an_expected_error(tmp_path: Path) -> None:
+    report = tmp_path / 'events.ndjson'
+    cases = {'ok': '/zones', 'unsent': '/auth/requests', 'hung': '/auth/requests'}
+    lines = [
+        recorded('stateful', cases, ['ok']),
+        recorded('fuzzing', {'other': '/clients'}, []),
+    ]
+    report.write_text('\n'.join(lines), encoding='utf-8')
+    errored = conformance.errored_cases(report, {'ok', 'hung'})
+    assert [(phase, expected) for phase, _, expected in errored] == [
+        ('stateful', True),  # never sent
+        ('stateful', False),  # sent, no response
+        ('fuzzing', False),  # never sent, but no other phase records before it sends
+    ]
+    assert len(conformance.unexpected_errors(errored)) == 2
+    # A hook that noted nothing answered can't show that anything was unsent
+    assert not any(expected for *_, expected in conformance.errored_cases(report, set()))
+
+
+@pytest.mark.skipif(shutil.which('st') is None, reason='needs schemathesis on PATH')
+def test_the_hooks_note_each_case_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = tmp_path / 'sent.txt'
+    monkeypatch.setenv(conformance.SENT_LOG_ENV, str(sent))
+    monkeypatch.setenv('SCHEMATHESIS_HOOKS', str(conformance.SCHEMATHESIS_HOOKS))
+    for url in serve({'status': 'ok'}):
+        # Without run_api, which names a log of its own
+        report = tmp_path / 'events.ndjson'
+        cmd = ['st', 'run', str(conformance.OPENAPI), '--url', url, '--include-path', '/health']
+        cmd += ['--max-examples', '2', '--report', 'ndjson', '--report-ndjson-path', str(report)]
+        subprocess.run(cmd, capture_output=True, check=False, env={**os.environ, 'PYTHONUTF8': '1'})
+        answered: set[str] = set()
+        for line in report.read_text(encoding='utf-8').splitlines():
+            event: dict[str, Any] = json.loads(line).get('ScenarioFinished') or {}
+            answered.update(event.get('recorder', {}).get('interactions', {}))
+        assert answered
+        assert answered & set(sent.read_text().split())
 
 
 def test_path_parameters_a_client_would_rewrite_are_left_out() -> None:

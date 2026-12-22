@@ -95,7 +95,7 @@ fn rotate(v: Vec3, [yaw, pitch, roll]: Vec3) -> Vec3 {
     [cy * v[0] - sy * v[1], sy * v[0] + cy * v[1], v[2]]
 }
 
-/// Millimetre precision keeps rounding noise (`-0`, `1e-17`) out of the file.
+/// Micrometre precision keeps rounding noise (`-0`, `1e-17`) out of the file.
 fn tidy(value: f64) -> f64 {
     let rounded = (value * 1e6).round() / 1e6;
     if rounded == 0.0 { 0.0 } else { rounded }

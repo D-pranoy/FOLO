@@ -1,6 +1,6 @@
 # Effect specifications
 
-Status: Accepted · Implementation: Partial (the gate test `tests/test_clean_room_gate.py`; no specification is written yet)
+Status: Accepted · Implementation: Partial (the gate test `tests/test_clean_room_gate.py`; the table says which items are specified)
 
 Behaviour specifications of effects and of the scenes built on them, written so that an implementation can be made from them alone. The first ones are those the clean-room rewrite needs ([ADR-0023](../../decisions/ADR-0023-legacy-code-and-licensing.md) D3, [ADR-0038](../../decisions/ADR-0038-content-library.md) D23, D24).
 
@@ -19,12 +19,12 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 
 | Id | Item | Where | Specification | Status |
 |---|---|---|---|---|
-| `mode-scroll` | The `scroll` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-scroll.md` | ported |
-| `mode-drops` | The `drops` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-drops.md` | ported |
-| `mode-scan` | The `scan` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-scan.md` | ported |
-| `mode-wipe` | The `wipe` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-wipe.md` | ported |
-| `mode-flow` | The `flow` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-flow.md` | ported |
-| `mode-fire` | The `fire` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-fire.md` | ported |
+| `mode-scroll` | The `scroll` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-scroll.md` | specified |
+| `mode-drops` | The `drops` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-drops.md` | specified |
+| `mode-scan` | The `scan` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-scan.md` | specified |
+| `mode-wipe` | The `wipe` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-wipe.md` | specified |
+| `mode-flow` | The `flow` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-flow.md` | specified |
+| `mode-fire` | The `fire` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-fire.md` | specified |
 | `ledfx-energy` | The Energy scene | `folo/effects:ledfx-energy` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-energy.md` | ported |
 | `ledfx-scroll` | The Scroll scene | `folo/effects:ledfx-scroll` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scroll.md` | ported |
 | `ledfx-wavelength` | The Wavelength scene | `folo/effects:ledfx-wavelength` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-wavelength.md` | ported |

@@ -36,7 +36,7 @@ For a bigger idea, open a feature request first, so it can be weighed against th
 
 ## Setting up
 
-You need [uv](https://docs.astral.sh/uv/) for Python 3.13 and the locked dependencies, [rustup](https://rustup.rs/) for Rust (the version is pinned in `rust-toolchain.toml`), and [Node.js](https://nodejs.org/) 22 for the contract tools in `ui/`. The current studio runs on Windows; its tests also run on Linux.
+You need [uv](https://docs.astral.sh/uv/) for Python 3.13 and the locked dependencies, [rustup](https://rustup.rs/) for Rust (the version is pinned in `rust-toolchain.toml`), and [Node.js](https://nodejs.org/) 22 for the UI and the contract tools in `ui/`. The current studio runs on Windows; its tests also run on Linux.
 
 ```
 uv sync                          # Python 3.13 and the locked dependencies, in .venv
@@ -44,7 +44,7 @@ uv run pre-commit install        # run the hooks on every commit
 uv run pytest                    # golden frames, beat fixtures, sanitize_config, contracts
 uv run ruff check . && uv run pyright
 cargo clippy --all-targets -- -D warnings && cargo test
-(cd ui && npm ci)                # openapi-typescript, the AsyncAPI parser, TypeScript
+(cd ui && npm ci)                # the UI (ui/README.md) and the contract tools
 uv run python scripts/contracts.py check
 uv run python studio.py          # the studio, on http://127.0.0.1:8777/
 ```

@@ -1,8 +1,11 @@
 //! The hand-over between the PipeWire callbacks and the scaling thread.
 //!
-//! libpipewire may run a stream's `process` callback on its own data thread
-//! as well as on the loop's thread, so the callback does the least it can: it
-//! copies the buffer into a slot and returns the buffer to the compositor at
+//! A DMA-BUF is not copied: the callback waits while the scaling thread, which
+//! owns the GPU context, downscales it, so the compositor can't write into a
+//! buffer that is being read.
+//!
+//! The `process` callback runs on the PipeWire main loop (the stream has no
+//! `RT_PROCESS`), so it does the least it can with shared memory: it copies the buffer into a slot and returns the buffer to the compositor at
 //! once, instead of holding it through the downscale. The scaling thread takes
 //! the newest copy. A copy that nobody took is replaced by a newer one, but
 //! the newest is never dropped, so the last picture before a still screen is
@@ -11,6 +14,7 @@
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::gpu::DmaImage;
 use crate::scale::PixelLayout;
 
 /// One buffer's pixels as the compositor laid them out.
@@ -23,9 +27,22 @@ pub struct RawFrame {
     pub bytes: Vec<u8>,
 }
 
+/// What the scaling thread does next.
+pub enum Job {
+    /// Scale this shared-memory copy.
+    Frame(RawFrame),
+    /// Draw this DMA-BUF and answer with [`Handoff::answer`].
+    Import(DmaImage),
+    /// The time has come to read the picture drawn from a DMA-BUF.
+    Read,
+}
+
 #[derive(Default)]
 struct Slot {
     newest: Option<RawFrame>,
+    /// The DMA-BUF a callback is waiting on, and the answer to it.
+    import: Option<DmaImage>,
+    answer: Option<bool>,
     /// A buffer to fill next, so frames of one size don't allocate.
     spare: Vec<u8>,
     closed: bool,
@@ -35,6 +52,9 @@ struct Slot {
 pub struct Handoff {
     slot: Mutex<Slot>,
     arrived: Condvar,
+    answered: Condvar,
+    /// One DMA-BUF at a time, so answers can't cross.
+    importing: Mutex<()>,
 }
 
 impl Handoff {
@@ -69,19 +89,63 @@ impl Handoff {
         self.arrived.notify_one();
     }
 
-    /// Waits for a frame, not before `not_before`. `None` once closed.
-    pub fn take_not_before(&self, not_before: Instant) -> Option<RawFrame> {
+    /// Has the scaling thread draw `image` and waits until it has finished
+    /// with the buffer. `false` when the GPU didn't take it, or nobody will.
+    pub fn import(&self, image: DmaImage) -> bool {
+        let _one = self
+            .importing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.lock();
+        if slot.closed {
+            return false;
+        }
+        slot.import = Some(image);
+        slot.answer = None;
+        self.arrived.notify_one();
+        loop {
+            if let Some(answer) = slot.answer.take() {
+                return answer;
+            }
+            if slot.closed {
+                return false;
+            }
+            slot = self
+                .answered
+                .wait(slot)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Releases the callback waiting in [`Handoff::import`].
+    pub fn answer(&self, drawn: bool) {
+        self.lock().answer = Some(drawn);
+        self.answered.notify_all();
+    }
+
+    /// Waits for the next job; frames and reads not before `not_before`.
+    /// `drawn` says a picture is waiting to be read. `None` once closed.
+    pub fn next(&self, not_before: Instant, drawn: bool) -> Option<Job> {
         let mut slot = self.lock();
         loop {
             if slot.closed {
                 return None;
             }
             let now = Instant::now();
-            if slot.newest.is_some() && now >= not_before {
-                return slot.newest.take();
+            // The read comes first, so a stream of imports can't starve it.
+            if drawn && now >= not_before {
+                return Some(Job::Read);
             }
-            let wait = if slot.newest.is_some() {
-                not_before - now
+            if let Some(image) = slot.import.take() {
+                return Some(Job::Import(image));
+            }
+            if now >= not_before
+                && let Some(frame) = slot.newest.take()
+            {
+                return Some(Job::Frame(frame));
+            }
+            let wait = if slot.newest.is_some() || drawn {
+                not_before.saturating_duration_since(now)
             } else {
                 Duration::from_secs(1)
             };
@@ -104,6 +168,7 @@ impl Handoff {
     pub fn close(&self) {
         self.lock().closed = true;
         self.arrived.notify_all();
+        self.answered.notify_all();
     }
 }
 
@@ -114,6 +179,23 @@ mod tests {
 
     use super::*;
 
+    fn take(handoff: &Handoff, not_before: Instant) -> Option<RawFrame> {
+        handoff.next(not_before, false).map(|job| match job {
+            Job::Frame(frame) => frame,
+            Job::Import(_) | Job::Read => panic!("not a frame"),
+        })
+    }
+
+    fn image() -> DmaImage {
+        DmaImage {
+            fourcc: 1,
+            modifier: 0,
+            width: 1,
+            height: 1,
+            planes: Vec::new(),
+        }
+    }
+
     fn put_marked(handoff: &Handoff, mark: u8) {
         handoff.put(PixelLayout::Bgrx, (1, 1), 4, &[mark; 4]);
     }
@@ -123,10 +205,10 @@ mod tests {
         let handoff = Handoff::default();
         put_marked(&handoff, 1);
         put_marked(&handoff, 2);
-        let frame = handoff.take_not_before(Instant::now()).unwrap();
+        let frame = take(&handoff, Instant::now()).unwrap();
         assert_eq!(frame.bytes, [2; 4]);
         handoff.close();
-        assert!(handoff.take_not_before(Instant::now()).is_none());
+        assert!(take(&handoff, Instant::now()).is_none());
     }
 
     #[test]
@@ -134,10 +216,8 @@ mod tests {
         let handoff = Handoff::default();
         put_marked(&handoff, 9);
         let started = Instant::now();
-        let frame = handoff
-            .take_not_before(started + Duration::from_millis(120))
-            .unwrap();
-        assert_eq!(frame.bytes, [9; 4]);
+        let held = take(&handoff, started + Duration::from_millis(120)).unwrap();
+        assert_eq!(held.bytes, [9; 4]);
         assert!(started.elapsed() >= Duration::from_millis(100));
     }
 
@@ -147,8 +227,8 @@ mod tests {
         let taker = {
             let handoff = Arc::clone(&handoff);
             thread::spawn(move || {
-                let first = handoff.take_not_before(Instant::now()).map(|f| f.bytes);
-                let second = handoff.take_not_before(Instant::now()).map(|f| f.bytes);
+                let first = take(&handoff, Instant::now()).map(|f| f.bytes);
+                let second = take(&handoff, Instant::now()).map(|f| f.bytes);
                 (first, second)
             })
         };
@@ -162,14 +242,41 @@ mod tests {
     }
 
     #[test]
+    fn an_import_waits_for_its_answer_and_is_not_held_back_by_the_rate() {
+        let handoff = Arc::new(Handoff::default());
+        let callback = {
+            let handoff = Arc::clone(&handoff);
+            thread::spawn(move || (handoff.import(image()), handoff.import(image())))
+        };
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(matches!(handoff.next(later, true), Some(Job::Import(_))));
+        thread::sleep(Duration::from_millis(50));
+        assert!(!callback.is_finished());
+        handoff.answer(true);
+        // The second import is released by the close.
+        assert!(matches!(handoff.next(later, true), Some(Job::Import(_))));
+        handoff.close();
+        assert_eq!(callback.join().unwrap(), (true, false));
+    }
+
+    #[test]
+    fn a_drawn_picture_is_read_when_its_time_comes() {
+        let handoff = Handoff::default();
+        let started = Instant::now();
+        let job = handoff.next(started + Duration::from_millis(120), true);
+        assert!(matches!(job, Some(Job::Read)));
+        assert!(started.elapsed() >= Duration::from_millis(100));
+    }
+
+    #[test]
     fn memory_comes_back_for_the_next_copy() {
         let handoff = Handoff::default();
         put_marked(&handoff, 1);
-        let frame = handoff.take_not_before(Instant::now()).unwrap();
+        let frame = take(&handoff, Instant::now()).unwrap();
         let capacity = frame.bytes.capacity();
         handoff.recycle(frame);
         put_marked(&handoff, 2);
-        let next = handoff.take_not_before(Instant::now()).unwrap();
+        let next = take(&handoff, Instant::now()).unwrap();
         assert_eq!(next.bytes, [2; 4]);
         assert_eq!(next.bytes.capacity(), capacity);
     }

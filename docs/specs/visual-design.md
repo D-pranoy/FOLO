@@ -14,13 +14,14 @@ The visual language of every FOLO screen. Decided in [ADR-0029](../decisions/ADR
 
 ## Tokens
 
-Defined once (`ui/src/styles/tokens.css`) and exported as JSON for the desktop app (tray status colours). The values are those of the current studio.
+Defined once (`ui/src/styles/tokens.css`) and exported as JSON (`ui/src/styles/tokens.json`) for the desktop app (tray status colours). The values are those of the current studio, except where [contrast](#focus-and-accessibility) needed a lighter text colour (`--muted` was `#9391ad`) and a text form of the error colour (`--err-text`).
 
 **Background**
 
 | Token | Value | Use |
 |---|---|---|
 | `--bg` | `#07060d` | Page background under the glows |
+| `--glow-uv`, `--glow-pink`, `--glow-blue`, `--glow-violet`, `--glow-magenta` | The [glow colours](#background) | The five background glows |
 
 **Surfaces**
 
@@ -30,6 +31,7 @@ Defined once (`ui/src/styles/tokens.css`) and exported as JSON for the desktop a
 | `--glass-line` | `rgba(255,255,255,.11)` | Panel edge |
 | `--glass-shadow` | `inset 0 1px 0 rgba(255,255,255,.1), 0 20px 50px -24px rgba(0,0,0,.75)` | Panel top highlight and drop shadow |
 | `--glass-blur` | `blur(22px) saturate(160%)` | Panel `backdrop-filter` |
+| `--glass-solid` | `rgba(14,10,28,.94)` | Panels with [reduced transparency](#performance-rules) |
 | `--panel` | `rgba(255,255,255,.05)` | Pills, small chips |
 | `--panel-2` | `rgba(255,255,255,.04)` | Rows, tiles (light glass) |
 | `--panel-3` | `rgba(255,255,255,.09)` | Raised controls (pressed segment buttons) |
@@ -49,7 +51,7 @@ Defined once (`ui/src/styles/tokens.css`) and exported as JSON for the desktop a
 | Token | Value | Use |
 |---|---|---|
 | `--text` | `#ecebf5` | Primary text |
-| `--muted` | `#9391ad` | Secondary text |
+| `--muted` | `#aaa8c2` | Secondary text |
 | `--faint` | `#5f5d78` | Decorative and non-text marks only (fails AA as body text) |
 
 **Accents and status**
@@ -60,7 +62,8 @@ Defined once (`ui/src/styles/tokens.css`) and exported as JSON for the desktop a
 | `--accent-2` | `#ff4fa8` | Secondary emphasis; the first beat of the bar |
 | `--ok` | `#3ddc97` | Healthy status |
 | `--warn` | `#ffb020` | Degraded status |
-| `--err` | `#ff5470` | Errors, destructive confirmations |
+| `--err` | `#ff5470` | Error marks: status dots, edges, fills |
+| `--err-text` | `#ff8da1` | Error and destructive text |
 | `--seg` | Per segment (from its palette) | The selected segment's accent in the inspector and lists |
 
 **Shape and type**
@@ -105,7 +108,7 @@ Each fades to transparent at 70%.
 - **The beat dot** flashes `--accent` on each beat and `--accent-2` on the first beat of the bar, by opacity only.
 - **The ambient light indicator** glows in the ambient colour while the ambient light is on.
 - **Segment and palette colours** appear only in swatches, canvases, meters and selection rings.
-- **Destructive actions** use `--err` text and a two-step confirm, or an Undo toast.
+- **Destructive actions** use `--err-text` text and a two-step confirm, or an Undo toast.
 
 ## Typography
 
@@ -126,7 +129,10 @@ Each fades to transparent at 70%.
 ## Focus and accessibility
 
 - **Focus ring:** `outline: 2px solid var(--accent)` with a 2 px offset, on `:focus-visible`.
-- **Contrast:** body text must meet WCAG 2.2 AA (4.5:1) against the **brightest glow** behind its panel. `--faint` is for non-text marks only, and secondary text uses `--muted`.
+- **Contrast:** body text must meet WCAG 2.2 AA (4.5:1) against the **brightest glow** behind its panel. `--faint` is for non-text marks only, and secondary text uses `--muted`. CI checks the tokens like this:
+  - **Backdrop:** the glow with the highest relative luminance, at its centre, over `--bg`.
+  - **Panel:** `--glass` over that backdrop, with the brightest stop of its gradient. Blur and saturation are left out.
+  - **Surfaces:** the panel alone and with `--panel`, `--panel-2`, `--hover` or `--well` on it must carry `--text`, `--muted` and `--err-text`. Raised controls (`--panel-3`) carry white or `--text` only.
 - **Reduced transparency:** honour `prefers-reduced-transparency` where supported. The setting below gives the same result everywhere.
 
 ## Performance rules
@@ -139,10 +145,12 @@ These are normative. They come from measurements of the current studio: the page
 4. **Live bars** use `transform` (scale or translate). LED colours are drawn as one row of pixels stretched over the LED shapes.
 5. **Hidden pages close the live stream** and reopen it when shown.
 6. **Blur costs GPU time** (the panel blur costs about 8–10% of a core while canvases inside blurred panels update). Provide **Settings → Appearance → Reduce transparency**, which:
-   - replaces `--glass` with an opaque `rgba(14,10,28,.94)`
+   - replaces `--glass` with `--glass-solid`, which is nearly opaque
    - removes `backdrop-filter`
    - keeps borders and shadows
-7. **Fallback:** where `backdrop-filter` isn't supported (`@supports not (backdrop-filter: blur(1px))`), use the reduce-transparency surfaces. Older WebKitGTK builds on Linux may need this.
+
+   The setting is remembered in the browser (`localStorage` key `studio.reduceTransparency`). `prefers-reduced-transparency: reduce` turns the same surfaces on.
+7. **Fallback:** where `backdrop-filter` isn't supported, with or without the `-webkit-` prefix (`@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)))`), use the reduce-transparency surfaces. Older WebKitGTK builds on Linux may need this.
 
 ## Touch and responsive adaptation
 
@@ -161,6 +169,10 @@ These replace the current studio's breakpoints (1500, 1100 and 640 px) in the ne
 - Hover styles also apply to pressed states, and nothing is reachable only by hover. Remove buttons are always visible on touch.
 - **Double-click resets** (gain, beat timing) get an explicit reset button or long-press menu entry.
 - Tooltips become long-press info sheets.
+
+## Component gallery
+
+The UI's build has a second page, `gallery.html`, that shows the surfaces and components with fixed sample data. It calls no API, so it looks the same in [demo mode](../process/testing-policy.md#demo-mode) and anywhere else. It is what visual regression screenshots are taken of.
 
 ## Components (summary)
 

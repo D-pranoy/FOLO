@@ -3,9 +3,16 @@
 //! engine. A zone with a canvas surface and an enabled Screen layer makes
 //! the node start the agent; the replayed frames travel agent to node to
 //! engine, and the canvas the engine publishes on `surface:wall` is checked
-//! against what the Screen effect should draw, cell for cell. The marker
-//! pixels in the held, protected, bar and margin areas of those frames
-//! must be in no log, status, answer, live message or file of the node.
+//! against what the Screen effect should draw, cell for cell. The controller
+//! projects it onto a line target through a reversed 1:1 mapping, checked on
+//! `target:strip` element for element. The marker pixels in the held,
+//! protected, bar and margin areas of those frames must be in no log, status,
+//! answer, live message or file of the node, nor in the temporary folder of
+//! the run.
+//!
+//! The run happens in the test binary started again, with `TEMP`, `TMP` and
+//! `TMPDIR` pointing into a folder of its own, so that the node, the agent
+//! and the engine write their temporary files where they can be scanned.
 //!
 //! The end-to-end test runs when `FOLO_E2E=1` with `folo-source` on the
 //! `PATH` (CI's Rust jobs set both up with uv) and `folo-capture` built beside
@@ -45,7 +52,11 @@ const MARGIN_SHARE: f64 = 0.125;
 /// is 14 × 7 and each of its cells is exactly the mean of a 2 × 2 block.
 const CANVAS_WIDTH: usize = 14;
 const CANVAS_HEIGHT: usize = 7;
+const CELLS: usize = CANVAS_WIDTH * CANVAS_HEIGHT;
 const GAP_US: u64 = 100_000;
+/// Set in the started-again test binary: the folder with the run's `home` and `tmp`.
+const AREA: &str = "FOLO_REPLAY_AREA";
+const RUN_TEST: &str = "the_replayed_frames_reach_the_canvas_and_the_target";
 
 const HELD_MARKER: [u8; 3] = [0xA1, 0x11, 0x91];
 const PROTECTED_MARKER: [u8; 3] = [0xB2, 0x22, 0x82];
@@ -179,7 +190,7 @@ fn the_fixture_is_what_the_replay_writer_builds() {
 
 // ------------------------------------------------------------------ the run
 
-/// Removes the node's home when the test ends, however it ends.
+/// Removes the run's home and temporary folder when the test ends, however it ends.
 struct RemoveOnDrop(PathBuf);
 
 impl Drop for RemoveOnDrop {
@@ -213,9 +224,12 @@ fn agent_program() -> PathBuf {
         "folo-capture"
     };
     let exe = std::env::current_exe().unwrap();
-    let beside = exe.parent().and_then(Path::parent).unwrap().join(name);
-    // `cargo test -p folo-node` doesn't build another package's binary, and an
-    // old one in target/ must not be used
+    exe.parent().and_then(Path::parent).unwrap().join(name)
+}
+
+/// `cargo test -p folo-node` doesn't build another package's binary, and an
+/// old one in target/ must not be used.
+fn build_agent() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let built = std::process::Command::new(cargo)
         .args(["build", "--locked", "-p", "folo-capture"])
@@ -223,11 +237,10 @@ fn agent_program() -> PathBuf {
         .expect("cargo runs");
     assert!(built.success(), "cargo build -p folo-capture failed");
     assert!(
-        beside.is_file(),
+        agent_program().is_file(),
         "{} isn't built: cargo build -p folo-capture",
-        beside.display()
+        agent_program().display()
     );
-    beside
 }
 
 fn capture_command() -> CaptureCommand {
@@ -319,8 +332,8 @@ async fn read_until(mut socket: Socket, stop: oneshot::Receiver<()>) -> Received
     }
 }
 
-/// The payload of a published canvas frame (`FOLS`, rgb8, uncompressed).
-fn canvas_payload(bytes: &[u8]) -> Option<&[u8]> {
+/// The payload of a published frame (`FOLS`, rgb8, uncompressed) of this size.
+fn payload(bytes: &[u8], size: (usize, usize)) -> Option<&[u8]> {
     if !bytes.starts_with(b"FOLS") {
         return None;
     }
@@ -328,18 +341,39 @@ fn canvas_payload(bytes: &[u8]) -> Option<&[u8]> {
     assert_eq!(bytes[6] & 1, 0, "not LZ4-compressed");
     let width = usize::from(u16::from_le_bytes([bytes[10], bytes[11]]));
     let height = usize::from(u16::from_le_bytes([bytes[12], bytes[13]]));
-    assert_eq!((width, height), (CANVAS_WIDTH, CANVAS_HEIGHT));
+    assert_eq!((width, height), size);
     assert_eq!(bytes.len(), 28 + width * height * 3);
     Some(&bytes[28..])
 }
 
+/// What the line target should show of a canvas: the mapping reads the canvas as
+/// one row of cells and is reversed, so element `i` is cell `CELLS - 1 - i`.
+fn projected(canvas: &[u8]) -> Vec<u8> {
+    canvas
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .rev()
+        .flatten()
+        .copied()
+        .collect()
+}
+
 /// Makes capture wanted: a canvas surface `wall` with a Screen layer (no
-/// smoothing, a left margin), the local source rendering it, and the replay's
-/// screen enabled.
+/// smoothing, a left margin) mapped 1:1, reversed, onto the line target
+/// `strip`, the local source rendering it, and the replay's screen enabled.
+/// The target's provider instance doesn't exist: nothing is sent anywhere.
 async fn want_capture(port: u16) {
     let zone = json!({"name": "Wall", "surfaces": [
-        {"id": "wall", "kind": "canvas", "resolution": {"width": CANVAS_WIDTH, "height": CANVAS_HEIGHT}, "role": "canvas.room"},
-    ]});
+        {"id": "wall", "kind": "canvas", "resolution": {"width": CANVAS_WIDTH, "height": CANVAS_HEIGHT}, "role": "canvas.room", "sources": ["local"]},
+    ], "targets": [{
+        "id": "strip", "kind": "line", "geometry": {"kind": "line", "count": CELLS},
+        "provider": {"instance": "none", "address": {"start": 0, "count": CELLS}},
+    }], "mappings": [{
+        "id": "m", "surface": "wall", "target": "strip", "method": "manual",
+        "ranges": [{"cells": {"start": 0, "count": CELLS},
+            "elements": {"start": 0, "count": CELLS}, "reversed": true}],
+    }]});
     let (code, text) = call(port, "POST", "/api/v1/zones", Some(zone)).await;
     assert_eq!(code, 201, "{text}");
     let zone: Value = serde_json::from_str(&text).unwrap();
@@ -360,32 +394,37 @@ async fn want_capture(port: u16) {
     assert_eq!(code, 200, "{text}");
 }
 
-/// Reads the canvas frames: black until the first picture, then the two normal
-/// frames' canvases in turn, never the held or protected ones'. Returns everything
-/// the socket was sent.
-async fn read_canvas(canvas: &mut Socket, normal: &[Vec<u8>]) -> Received {
-    let mut frames_seen: Vec<Vec<u8>> = Vec::new();
+/// Reads one topic's frames until both `normal` pictures and 40 frames since the
+/// first have come, never the held or protected ones'. Before the first of them a
+/// frame must be black, or, with `fading`, anything: the compositor fades the
+/// engine in. Returns everything the socket was sent.
+async fn read_frames(
+    socket: &mut Socket,
+    size: (usize, usize),
+    normal: &[Vec<u8>],
+    fading: bool,
+) -> Received {
+    let mut frames_seen = 0;
     let mut texts = Vec::new();
     let mut binary = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut shown = (false, false);
-    while !(shown.0 && shown.1 && frames_seen.len() >= 40) {
+    while !(shown.0 && shown.1 && frames_seen >= 40) {
         assert!(
             Instant::now() < deadline,
-            "the canvases seen: {} frames, morning {}, evening {}",
-            frames_seen.len(),
+            "the {size:?} frames seen: {frames_seen}, morning {}, evening {}",
             shown.0,
             shown.1
         );
-        let message = tokio::time::timeout(Duration::from_secs(20), canvas.next())
+        let message = tokio::time::timeout(Duration::from_secs(20), socket.next())
             .await
-            .expect("canvas frames in time")
+            .expect("frames in time")
             .unwrap()
             .unwrap();
         match message {
             Message::Binary(bytes) => {
                 binary.push(bytes.to_vec());
-                let Some(payload) = canvas_payload(&bytes) else {
+                let Some(payload) = payload(&bytes, size) else {
                     continue;
                 };
                 let started = shown.0 || shown.1;
@@ -395,25 +434,18 @@ async fn read_canvas(canvas: &mut Socket, normal: &[Vec<u8>]) -> Received {
                     shown.1 = true;
                 } else {
                     assert!(
-                        !started && payload.iter().all(|&b| b == 0),
-                        "a canvas that is neither black before the first picture nor a normal frame's: {payload:?}"
+                        !started && (fading || payload.iter().all(|&b| b == 0)),
+                        "a {size:?} frame that is neither from before the first picture nor a normal one's: {payload:?}"
                     );
                 }
                 if started {
-                    frames_seen.push(payload.to_vec());
+                    frames_seen += 1;
                 }
             }
             Message::Text(text) => texts.push(text.as_str().to_owned()),
             _ => {}
         }
     }
-    assert!(
-        frames_seen
-            .iter()
-            .all(|f| *f == normal[0] || *f == normal[1]),
-        "once drawn the canvas is always a normal frame's"
-    );
-
     Received { texts, binary }
 }
 
@@ -497,12 +529,63 @@ fn assert_screen_reported(texts: &[String]) {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_canvas_the_engine_publishes_is_what_the_replayed_frames_draw() {
+#[test]
+fn the_replayed_frames_reach_the_canvas_and_the_target() {
     if std::env::var("FOLO_E2E").as_deref() != Ok("1") {
         eprintln!("skipped: set FOLO_E2E=1 with folo-source on the PATH");
         return;
     }
+    if let Some(area) = std::env::var_os(AREA) {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(run(Path::new(&area)));
+        return;
+    }
+    build_agent();
+    let area = std::env::temp_dir().join(format!("folo-replay-e2e-{}", folo_store::new_id()));
+    let (home, tmp) = (area.join("home"), area.join("tmp"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let _cleanup = RemoveOnDrop(area.clone());
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", RUN_TEST, "--nocapture"])
+        .env(AREA, &area)
+        .env("TEMP", &tmp)
+        .env("TMP", &tmp)
+        .env("TMPDIR", &tmp)
+        .status()
+        .unwrap();
+    assert!(ran.success(), "the run failed: {ran}");
+
+    // Every process of the run has ended: scan what it left in the home and in
+    // its temporary folder
+    let mut files = Vec::new();
+    every_file(&area, &mut files);
+    assert!(
+        files.iter().any(|(p, _)| p.ends_with("folo.log")),
+        "no node log: the run didn't happen"
+    );
+    assert_no_markers(&files);
+}
+
+fn assert_no_markers<T: AsRef<Path>>(seen: &[(T, Vec<u8>)]) {
+    let forbidden = forbidden_bytes();
+    for (what, bytes) in seen {
+        for (name, needle) in &forbidden {
+            assert!(
+                !contains(bytes, needle),
+                "{name} in {}",
+                what.as_ref().display()
+            );
+        }
+    }
+}
+
+async fn run(area: &Path) {
+    assert!(
+        std::env::temp_dir().starts_with(area),
+        "the temporary folder wasn't redirected"
+    );
     let normal: Vec<Vec<u8>> = frames()
         .iter()
         .filter(|f| f.picture.flags == FrameFlags::default())
@@ -511,16 +594,14 @@ async fn the_canvas_the_engine_publishes_is_what_the_replayed_frames_draw() {
     assert_eq!(normal.len(), 2);
     assert_ne!(normal[0], normal[1]);
 
-    let home = std::env::temp_dir().join(format!("folo-replay-e2e-{}", folo_store::new_id()));
-    std::fs::create_dir_all(&home).unwrap();
-    let _cleanup = RemoveOnDrop(home.clone());
+    let home = area.join("home");
     let port = StdListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let location = LocationArgs {
-        home: Some(home.clone()),
+        home: Some(home),
         service: false,
     };
     let args = RunArgs {
@@ -539,8 +620,9 @@ async fn the_canvas_the_engine_publishes_is_what_the_replayed_frames_draw() {
     })
     .await;
 
-    // Two connections: the canvas, and everything else the node can show
+    // Three connections: the canvas, the target, and everything else the node can show
     let mut canvas = subscribe(port, &["surface:wall"]).await;
+    let mut strip = subscribe(port, &["target:strip"]).await;
     let (stop_others, others_stop) = oneshot::channel();
     let others = tokio::spawn(read_until(
         subscribe(
@@ -559,7 +641,11 @@ async fn the_canvas_the_engine_publishes_is_what_the_replayed_frames_draw() {
     ));
     want_capture(port).await;
 
-    let canvas_received = read_canvas(&mut canvas, &normal).await;
+    let shown: Vec<Vec<u8>> = normal.iter().map(|c| projected(c)).collect();
+    let (canvas_received, strip_received) = tokio::join!(
+        read_frames(&mut canvas, (CANVAS_WIDTH, CANVAS_HEIGHT), &normal, false),
+        read_frames(&mut strip, (CELLS, 1), &shown, true),
+    );
 
     // The agent is capturing, and the status says so without pixels
     let node_status = status(port).await.unwrap();
@@ -584,24 +670,14 @@ async fn the_canvas_the_engine_publishes_is_what_the_replayed_frames_draw() {
         .unwrap();
     assert_eq!(code, 0);
 
-    // The canvas connection carried only the canvas: none of the markers
-    for (index, text) in canvas_received.texts.iter().enumerate() {
-        seen.push((format!("canvas message {index}"), text.clone().into_bytes()));
-    }
-    for (index, bytes) in canvas_received.binary.iter().enumerate() {
-        seen.push((format!("canvas frame {index}"), bytes.clone()));
-    }
-    let mut files = Vec::new();
-    every_file(&home, &mut files);
-    assert!(files.iter().any(|(p, _)| p.ends_with("folo.log")));
-    for (path, bytes) in files {
-        seen.push((path.display().to_string(), bytes));
-    }
-
-    let forbidden = forbidden_bytes();
-    for (what, bytes) in &seen {
-        for (name, needle) in &forbidden {
-            assert!(!contains(bytes, needle), "{name} in {what}");
+    // The canvas and target connections carried only their frames: none of the markers
+    for (of, received) in [("canvas", canvas_received), ("target", strip_received)] {
+        for (index, text) in received.texts.into_iter().enumerate() {
+            seen.push((format!("{of} message {index}"), text.into_bytes()));
+        }
+        for (index, bytes) in received.binary.into_iter().enumerate() {
+            seen.push((format!("{of} frame {index}"), bytes));
         }
     }
+    assert_no_markers(&seen);
 }

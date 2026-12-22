@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use folo_capture_core::backend::BackendReport;
 use folo_capture_core::types::{CaptureState, Picture};
 
+use crate::session::Log;
+
 /// What the node last asked for, as the downscale needs it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
@@ -39,6 +41,8 @@ pub enum Wait {
 pub struct Shared {
     inner: Mutex<Inner>,
     arrived: Condvar,
+    /// Where the threads' log lines go.
+    pub log: Log,
 }
 
 // The state and the numbers only: never the restore token or the pixels, so
@@ -57,7 +61,7 @@ impl fmt::Debug for Shared {
 }
 
 impl Shared {
-    pub fn new(target: Target) -> Self {
+    pub fn new(target: Target, log: Log) -> Self {
         Self {
             inner: Mutex::new(Inner {
                 state: CaptureState::Off,
@@ -70,6 +74,7 @@ impl Shared {
                 window_start: Instant::now(),
             }),
             arrived: Condvar::new(),
+            log,
         }
     }
 
