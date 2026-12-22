@@ -285,6 +285,19 @@ fn files_must_list_exactly_the_entries() {
         refused_entries(&gone).1,
         "is listed in files but isn't in the pack"
     );
+    // The manifest lists the other entries only.
+    let mut own = good.clone();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&own["folo-pack.json"]).unwrap();
+    manifest["files"]["folo-pack.json"] = "0".repeat(64).into();
+    own.insert(
+        "folo-pack.json".to_owned(),
+        serde_json::to_vec(&manifest).unwrap(),
+    );
+    let (path, reason) = refused_entries(&own);
+    assert_eq!(
+        (path.as_str(), reason.as_str()),
+        ("folo-pack.json", "can't be listed in files")
+    );
 }
 
 #[test]
