@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
@@ -74,6 +75,10 @@ pub struct RunArgs {
     /// Started by the desktop app: node.toml only, no other flags.
     #[arg(long)]
     pub managed: bool,
+    /// Try FOLO without lights: a temporary home, synthetic music and screen, and fake
+    /// Hyperion, WLED and Hue devices on this computer. Takes --port and --log-level only.
+    #[arg(long)]
+    pub demo: bool,
     /// controller or source.
     #[arg(long, value_name = "ROLE")]
     pub role: Option<String>,
@@ -98,13 +103,18 @@ pub struct RunArgs {
     /// The local source: on or off.
     #[arg(long = "local-source", value_name = "ON|OFF")]
     pub local_source: Option<String>,
+    /// Not a flag: a listener already bound to `127.0.0.1` and [`port`](Self::port), served
+    /// instead of binding the port again. A test that picks a free port and lets go of it can
+    /// lose it to another process before the node binds it.
+    #[arg(skip)]
+    pub listener: Option<Arc<std::net::TcpListener>>,
 }
 
 impl RunArgs {
     /// Whether any of these flags was given.
     #[must_use]
     pub fn is_given(&self) -> bool {
-        self.managed || !self.flags().is_empty()
+        self.managed || self.demo || !self.flags().is_empty()
     }
 
     /// The overrides as setting paths and values.
@@ -368,6 +378,19 @@ mod tests {
             cli.command,
             Some(Command::Status { port: Some(_), .. })
         ));
+    }
+
+    #[test]
+    fn demo_goes_after_run_or_without_a_command() {
+        for args in [&["folo", "run", "--demo"][..], &["folo", "--demo"][..]] {
+            let cli = Cli::try_parse_args(args).unwrap();
+            let run = match cli.command {
+                Some(Command::Run(run)) => run,
+                _ => cli.run,
+            };
+            assert!(run.demo, "{args:?}");
+        }
+        assert!(Cli::try_parse_args(["folo", "--demo", "status"]).is_err());
     }
 
     #[test]

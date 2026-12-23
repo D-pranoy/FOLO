@@ -38,6 +38,11 @@ def parser() -> argparse.ArgumentParser:
     out.add_argument(
         '--seed', type=int, help='seed for the random modes (drops, fire), for repeatable output'
     )
+    out.add_argument(
+        '--demo',
+        action='store_true',
+        help="play synthetic music instead of capturing this computer's sound and players",
+    )
     commands = out.add_subparsers(dest='command')
     migrate = commands.add_parser(
         'migrate-v1', help="turn the studio's studio.json into the v2 documents"
@@ -59,7 +64,7 @@ def migrate_v1(studio: Path, out_dir: Path) -> int:
     return EXIT_OK
 
 
-def run(seed: int | None) -> int:
+def run(seed: int | None, demo: bool = False) -> int:
     """Runs the engine until it is stopped or its link ends."""
     try:
         url, token = link_settings(os.environ)
@@ -75,7 +80,9 @@ def run(seed: int | None) -> int:
         ended.append(reason)
         shutdown.request(f'the link ended: {reason}')
 
-    engine = SourceEngine(url, token, on_end, seed=seed)
+    if demo:
+        log.info('demo: synthetic music and player, no audio capture or media sessions')
+    engine = SourceEngine(url, token, on_end, seed=seed, demo=demo)
     engine.start()
     try:
         shutdown.wait()
@@ -91,4 +98,4 @@ def main(argv: Sequence[str] | None = None) -> int:
     logs.setup()
     if args.command == 'migrate-v1':
         return migrate_v1(args.studio, args.out_dir)
-    return run(args.seed)
+    return run(args.seed, args.demo)
