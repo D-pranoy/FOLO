@@ -278,23 +278,46 @@ async fn headers(request: Request, next: Next) -> Response {
     response
 }
 
-/// The Host and Origin checks, the client's address and authentication, in that order
-/// (docs/specs/client-api.md#request-checks).
+/// [`checked`], sending a session in use its cookie again once a day, so a
+/// browser keeps it as long as the node keeps the session (ADR-0044 D4).
 async fn guard(
     State(node): State<Arc<Node>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
+    let headers = request.headers().clone();
+    let mut by_session = false;
+    let mut response = checked(&node, peer, request, next, &mut by_session).await;
+    // Logging out sets the cookie itself
+    if by_session
+        && !response.headers().contains_key(header::SET_COOKIE)
+        && let Some(cookie) = node.access.renewed_cookie(&headers)
+    {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+/// The Host and Origin checks, the client's address and authentication, in that order
+/// (docs/specs/client-api.md#request-checks). `by_session` tells whether the
+/// request relied on its session.
+async fn checked(
+    node: &Arc<Node>,
+    peer: SocketAddr,
+    mut request: Request,
+    next: Next,
+    by_session: &mut bool,
+) -> Response {
     let remote_access = node.settings().settings.remote_access.enabled;
-    if !host_allowed(&node, request.headers()) {
+    if !host_allowed(node, request.headers()) {
         return error(
             StatusCode::FORBIDDEN,
             "host_not_allowed",
             "the Host header isn't allowed",
         );
     }
-    if !origin_allowed(&node, request.headers()) {
+    if !origin_allowed(node, request.headers()) {
         return other_site();
     }
     // A dual-stack listener sees 127.0.0.1 as ::ffff:127.0.0.1
@@ -318,14 +341,15 @@ async fn guard(
     } else if open {
         return next.run(request).await;
     } else if let Some(key) = access::bearer(request.headers()) {
-        match node.access.check(&node, ip, key) {
+        match node.access.check(node, ip, key) {
             Ok(caller) => caller,
             Err(denied) => return denied.response(),
         }
-    } else if let Some(caller) = node.access.session(&node, request.headers()) {
+    } else if let Some(caller) = node.access.session(node, request.headers()) {
         if !own_origin(request.headers()) {
             return other_site();
         }
+        *by_session = true;
         caller
     } else if path == LIVE {
         return next.run(request).await;
@@ -343,7 +367,7 @@ async fn guard(
         request.extensions_mut().insert(caller);
         return next.run(request).await;
     }
-    let mut line = AuditLine::new(&node, caller.name(), request.method(), path);
+    let mut line = AuditLine::new(node, caller.name(), request.method(), path);
     if !caller.admin {
         let refused = access::insufficient_scope();
         line.answered(refused.status());

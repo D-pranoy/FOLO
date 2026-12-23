@@ -44,6 +44,9 @@ const UNPROVEN: usize = 16;
 pub const SESSION_COOKIE: &str = "folo_session";
 /// A session ends after this long without use (ADR-0044 D4).
 pub const SESSION_UNUSED: Duration = Duration::from_hours(30 * 24);
+/// How often a session in use gets its cookie anew. The cookie lives this
+/// much longer than an unused session, so the node alone decides when one ends.
+const RENEW_COOKIE_EVERY: Duration = Duration::from_hours(24);
 /// Sessions kept for one key: past them its own oldest goes, so no key can
 /// end another's.
 const MAX_SESSIONS: usize = 32;
@@ -251,6 +254,8 @@ struct Session {
     /// The hash of the key it was opened with, and ends with.
     key: Hash,
     used: Instant,
+    /// When its cookie is due to be sent again.
+    renew: Instant,
 }
 
 /// The node's side of client access.
@@ -369,7 +374,14 @@ impl Access {
                 sessions.remove(&oldest);
             }
         }
-        sessions.insert(hash_of(&id), Session { key, used: now });
+        sessions.insert(
+            hash_of(&id),
+            Session {
+                key,
+                used: now,
+                renew: now + RENEW_COOKIE_EVERY,
+            },
+        );
         Ok(id)
     }
 
@@ -399,6 +411,26 @@ impl Access {
             session: Some(id),
             ..caller
         })
+    }
+
+    /// The cookie of the request's session again, when it's due: a browser
+    /// drops a cookie at the age it was given, however much it is used.
+    #[must_use]
+    pub fn renewed_cookie(&self, headers: &HeaderMap) -> Option<HeaderValue> {
+        let id = session_cookie(headers)?;
+        let now = Instant::now();
+        let mut sessions = self.sessions();
+        let session = sessions.get_mut(&hash_of(id)).filter(|s| s.renew <= now)?;
+        session.renew = now + RENEW_COOKIE_EVERY;
+        Some(cookie(id))
+    }
+
+    /// Makes every session's cookie due, as a day does.
+    #[cfg(test)]
+    pub(crate) fn a_day_passes(&self) {
+        for session in self.sessions().values_mut() {
+            session.renew = Instant::now();
+        }
     }
 
     /// Ends the session the request's cookie names, if there is one.
@@ -441,6 +473,26 @@ fn touch(node: &Node, id: &str) {
     if stored.is_err() {
         log::debug!("client {id} went away while its last use was noted");
     }
+}
+
+/// The `Set-Cookie` that gives a browser its session.
+#[must_use]
+pub fn cookie(id: &str) -> HeaderValue {
+    set_cookie(id, (SESSION_UNUSED + RENEW_COOKIE_EVERY).as_secs())
+}
+
+/// The `Set-Cookie` that takes it away.
+#[must_use]
+pub fn no_cookie() -> HeaderValue {
+    set_cookie("", 0)
+}
+
+fn set_cookie(id: &str, seconds: u64) -> HeaderValue {
+    let text =
+        format!("{SESSION_COOKIE}={id}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}");
+    let mut value = HeaderValue::from_str(&text).expect("a session id is base64url");
+    value.set_sensitive(true);
+    value
 }
 
 /// The session id in the request's cookies.
