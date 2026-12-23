@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import threading
+import tomllib
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -296,3 +297,34 @@ def test_a_linked_id_a_client_would_rewrite_is_not_sent(tmp_path: Path) -> None:
         server.server_close()
     assert '/zones/z1/test' in paths  # the link was followed
     assert not paths & {'/zones/test', '/zones//test', '/test'}
+
+
+def test_the_harness_node_reaches_simulated_devices_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[list[str]] = []
+
+    class Node:
+        def __init__(self, cmd: list[str], **_: object) -> None:
+            started.append(cmd)
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    def healthy(_: str) -> bool:
+        return True
+
+    monkeypatch.setattr(conformance.subprocess, 'Popen', Node)
+    monkeypatch.setattr(conformance, '_healthy', healthy)
+    with conformance.own_node(Path('folo')):
+        pass
+    [cmd] = started
+    assert cmd[1:3] == ['run', '--demo']
+    assert '--home' not in cmd
+
+
+def test_the_harness_leaves_discovery_out() -> None:
+    config = tomllib.loads(conformance.SCHEMATHESIS_CONFIG.read_text(encoding='utf-8'))
+    off = [o for o in config['operations'] if not o.get('enabled', True)]
+    assert any('discoverProviders' in o['include-operation-id'] for o in off)

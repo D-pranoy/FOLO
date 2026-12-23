@@ -12,9 +12,11 @@ check but those scripts/schemathesis.toml says the client API's documented
 answers rule out, and without the cases scripts/schemathesis_hooks.py leaves
 out because the HTTP client would send another URL than the one generated.
 Point it at a node of its own on loopback (docs/process/testing-policy.md),
-never at a live setup. With `--node`, the
-harness starts that `folo` itself, with a temporary home, a free loopback
-port and no effect engine, and stops it afterwards; CI runs it so.
+never at a live setup: the generated requests add providers and drive them.
+With `--node`, the harness starts that `folo` itself in demo mode
+(`folo run --demo`) on a free loopback port and stops it afterwards; CI runs it
+so. The demo has a temporary home and reaches simulated devices only, so no
+generated request reaches a real one.
 
 schemathesis exits 0 with errored cases (a check that errored, or a case that
 got no response), so the harness reads its NDJSON report, prints each one and
@@ -191,17 +193,20 @@ def _healthy(url: str) -> bool:
 @contextmanager
 def own_node(folo: Path) -> Generator[str]:
     """
-    A node of its own: `folo` with a temporary home, a free loopback port
-    and no effect engine, stopped afterwards. Yields its API base.
+    A node of its own: `folo` in demo mode on a free loopback port, stopped
+    afterwards. It has a temporary home and refuses every device but its own
+    simulated ones (docs/process/testing-policy.md#demo-mode). Yields its API
+    base.
     """
     temporary = tempfile.TemporaryDirectory(prefix='folo-conformance-', ignore_cleanup_errors=True)
     with temporary as home:
         port = _free_port()
-        cmd = [str(folo.resolve()), 'run', '--home', home, '--port', str(port)]
-        cmd += ['--local-source', 'off', '--log-level', 'warn']
-        # Run in its home: a first run looks for studio.json in the working
-        # directory too, and a live one must never be imported
-        node = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, cwd=home)
+        cmd = [str(folo.resolve()), 'run', '--demo', '--port', str(port)]
+        cmd += ['--log-level', 'warn']
+        # The demo makes its home in the temporary directory: give it this one,
+        # so that nothing stays where stopping the node doesn't let it clean up
+        env = {**os.environ, 'TMPDIR': home, 'TEMP': home, 'TMP': home}
+        node = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, cwd=home, env=env)
         url = f'http://127.0.0.1:{port}/api/v1'
         try:
             deadline = time.monotonic() + NODE_START_S

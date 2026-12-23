@@ -57,6 +57,12 @@ checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", 
 include-operation-id = ["createZone", "putZone", "putShow", "createProvider", "putProvider", "putSource"]
 checks.negative_data_rejection.enabled = false
 
+# Discovery looks for devices on the network, and a `--url` node may search a real
+# one: crates/folo-node/tests/api.rs covers it, with recording kinds
+[[operations]]
+include-operation-id = ["discoverProviders"]
+enabled = false
+
 # The call waits up to 3 minutes for an admin, whom the harness doesn't have:
 # crates/folo-node/src/auth_tests.rs covers it
 [[operations]]
