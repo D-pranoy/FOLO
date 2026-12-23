@@ -5,6 +5,7 @@
 //! logged.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,19 +23,23 @@ use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, VERSIONS};
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use crate::api::{self, Refused, SOURCES};
 use crate::node::Node;
 use crate::server::error;
 
-/// A link on which nothing arrived for this long is closed (ADR-0040 D7).
+/// A link on which no message decrypted for this long is closed, and how
+/// often each end sends its heartbeat (ADR-0041 D1).
 pub const LINK_TIMEOUT: Duration = Duration::from_secs(15);
+pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 /// How often a link checks its source is still paired.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Other machines' connections in the handshake at once (ADR-0040 D8).
 const HANDSHAKES: usize = 16;
+/// How many of them one address may have (ADR-0041 D2).
+const HANDSHAKES_PER_ADDRESS: usize = 4;
 /// `InviteRequest` in specs/schema/api.json: the default, least and most.
 const USES: (u64, u64, u64) = (1, 1, 64);
 const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
@@ -43,7 +48,8 @@ const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
 pub struct SourceLinks {
     invites: Invites,
     links: Mutex<Links>,
-    handshakes: Arc<Semaphore>,
+    /// Addresses with connections in the handshake, and how many each has.
+    handshakes: Arc<Mutex<HashMap<IpAddr, usize>>>,
     stopping: watch::Sender<bool>,
 }
 
@@ -59,7 +65,7 @@ impl Default for SourceLinks {
         Self {
             invites: Invites::default(),
             links: Mutex::default(),
-            handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
+            handshakes: Arc::default(),
             stopping: watch::Sender::new(false),
         }
     }
@@ -76,10 +82,21 @@ impl SourceLinks {
         self.lock().open.contains_key(id)
     }
 
-    /// A place among the handshakes of other machines, while there is one.
+    /// A place among the handshakes of other machines for one at `address`,
+    /// while there is one and the address doesn't have its share already.
     #[must_use]
-    pub fn handshake_turn(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.handshakes).try_acquire_owned().ok()
+    pub fn handshake_turn(&self, address: IpAddr) -> Option<Turn> {
+        let address = network(address);
+        let mut taken = lock_turns(&self.handshakes);
+        let own = taken.get(&address).copied().unwrap_or(0);
+        if own >= HANDSHAKES_PER_ADDRESS || taken.values().sum::<usize>() >= HANDSHAKES {
+            return None;
+        }
+        taken.insert(address, own + 1);
+        Some(Turn {
+            address,
+            taken: Arc::clone(&self.handshakes),
+        })
     }
 
     /// Ends every link, when the node stops.
@@ -107,6 +124,37 @@ impl SourceLinks {
         if links.open.get(id).is_some_and(|(open, _)| *open == number) {
             links.open.remove(id);
         }
+    }
+}
+
+/// A place among the handshakes, free again when dropped.
+pub struct Turn {
+    address: IpAddr,
+    taken: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut taken = lock_turns(&self.taken);
+        match taken.get_mut(&self.address) {
+            Some(own) if *own > 1 => *own -= 1,
+            _ => {
+                taken.remove(&self.address);
+            }
+        }
+    }
+}
+
+fn lock_turns(taken: &Mutex<HashMap<IpAddr, usize>>) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+    taken.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What counts as one address: IPv4 whole, of IPv6 the /64 network, since a
+/// machine can use any address in its own.
+fn network(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) >> 64 << 64).into()),
+        v4 @ IpAddr::V4(_) => v4,
     }
 }
 
@@ -281,11 +329,14 @@ fn paired(node: &Node, id: &str, key: &str) -> bool {
     api::find(&document, SOURCES, id).is_some_and(|source| source["public_key"] == key)
 }
 
-/// Pins a source's key: a new source, or the one with its id.
-fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
+/// Pins a source's key: a new source, or the one with its id. Returns the
+/// key that one had.
+fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<Option<Value>, Refused> {
+    let mut before = None;
     node.store.update(Doc::Sources, |document| {
         let mut all = api::list(document, SOURCES).to_vec();
         if let Some(known) = all.iter_mut().find(|source| source["id"] == id) {
+            before = Some(known["public_key"].clone());
             known["public_key"] = json!(key);
         } else if all.len() >= api::room(SOURCES) {
             return Err(Refused::Full);
@@ -300,12 +351,47 @@ fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
         Ok(api::with_list(document, SOURCES, all))
     })?;
     api::written(node, Doc::Sources);
-    Ok(())
+    Ok(before)
+}
+
+/// Takes a pin back that couldn't be saved: the source has the key it had, or
+/// is gone.
+fn unpin(node: &Node, id: &str, before: Option<&Value>) {
+    let undone = node.store.update(Doc::Sources, |document| {
+        let mut all = api::list(document, SOURCES).to_vec();
+        match before {
+            Some(key) => {
+                for source in all.iter_mut().filter(|source| source["id"] == id) {
+                    source["public_key"] = key.clone();
+                }
+            }
+            None => all.retain(|source| source["id"] != id),
+        }
+        Ok::<_, StoreError>(api::with_list(document, SOURCES, all))
+    });
+    if let Err(why) = undone {
+        log::error!("the unsaved pairing can't be taken back: {why}");
+    }
+    api::written(node, Doc::Sources);
+}
+
+/// Why a source isn't let in. The reasons are for the log only and hold
+/// nothing the source sent.
+enum Refusal {
+    /// It is told `rejected`, and gives an invite up.
+    Rejected(String),
+    /// It gets no answer, and tries again (ADR-0041 D3).
+    Later(String),
+}
+
+impl From<&str> for Refusal {
+    fn from(why: &str) -> Self {
+        Self::Rejected(why.to_owned())
+    }
 }
 
 /// A source's payload, checked: the link's version, or why it is refused.
-/// Refusals are for the log only and hold nothing the source sent but its id.
-async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'static str, String> {
+async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'static str, Refusal> {
     let hello: Value = serde_json::from_slice(hello).map_err(|_| "its hello isn't JSON")?;
     let offered = hello["version"].as_array().into_iter().flatten();
     let offered: Vec<&str> = offered.filter_map(Value::as_str).collect();
@@ -329,13 +415,15 @@ async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'st
                 .redeem(proof, channel.handshake_hash(), Instant::now(), unix_now())
                 .ok_or("no usable invite has its proof")?;
             let name = hello["node"]["name"].as_str().unwrap_or_default();
-            if pin(node, &id, &key, name).is_err() {
+            let Ok(before) = pin(node, &id, &key, name) else {
                 invites.give_back(&redeemed);
                 return Err("sources.json can't take another source".into());
-            }
+            };
             // On disk before the source hears of it, so neither side forgets alone
             if let Err(why) = flush(node).await {
-                log::error!("the new source isn't saved yet: {why}");
+                unpin(node, &id, before.as_ref());
+                invites.give_back(&redeemed);
+                return Err(Refusal::Later(format!("the pairing can't be saved: {why}")));
             }
             log::info!("paired source {} by invite", fingerprint(&id));
             Ok(version)
@@ -387,9 +475,13 @@ async fn handshake(
     let admitted = admit(node, &channel, &hello).await;
     let welcome = match &admitted {
         Ok(version) => json!({"version": version, "result": "ok"}),
-        Err(why) => {
+        Err(Refusal::Rejected(why)) => {
             log::warn!("refused source {}: {why}", fingerprint(&id));
             json!({"version": VERSIONS[0], "result": "rejected"})
+        }
+        Err(Refusal::Later(why)) => {
+            log::error!("source {} has to try again: {why}", fingerprint(&id));
+            return None;
         }
     };
     let welcome = channel.seal(welcome.to_string().as_bytes()).ok()?;
@@ -398,12 +490,7 @@ async fn handshake(
 }
 
 /// Serves a source's connection, whose first message was `first`.
-pub async fn serve(
-    node: Arc<Node>,
-    mut socket: WebSocket,
-    first: &[u8],
-    turn: Option<OwnedSemaphorePermit>,
-) {
+pub async fn serve(node: Arc<Node>, mut socket: WebSocket, first: &[u8], turn: Option<Turn>) {
     if node.role != "controller" {
         log::warn!("refused a source: this node is a source itself");
         return;
@@ -438,21 +525,32 @@ async fn session(
     let key = URL_SAFE_NO_PAD.encode(channel.remote_key());
     let mut last_seen = tokio::time::Instant::now();
     let mut check = tokio::time::interval(CHECK_EVERY);
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
     loop {
         tokio::select! {
             message = socket.recv() => {
                 let Some(Ok(message)) = message else {
                     return "the connection ended";
                 };
-                last_seen = tokio::time::Instant::now();
                 match message {
-                    // Its messages are used from RB-16 step 5 on
-                    Message::Binary(bytes) => if channel.open(&bytes).is_err() {
+                    // Its messages are used from RB-16 step 5 on. Only what
+                    // decrypts shows that the source is there (ADR-0041 D1)
+                    Message::Binary(bytes) => if channel.open(&bytes).is_ok() {
+                        last_seen = tokio::time::Instant::now();
+                    } else {
                         return "a message didn't decrypt";
                     },
                     Message::Ping(_) | Message::Pong(_) => {}
                     Message::Text(_) => return "it sent text",
                     Message::Close(_) => return "it closed the link",
+                }
+            }
+            _ = heartbeat.tick() => {
+                let Ok(sealed) = channel.seal(&[]) else {
+                    return "a heartbeat can't be encrypted";
+                };
+                if !send(socket, sealed).await {
+                    return "the connection ended";
                 }
             }
             _ = check.tick() => {
@@ -512,10 +610,25 @@ mod tests {
     #[test]
     fn strangers_get_a_limited_number_of_handshakes() {
         let links = SourceLinks::default();
-        let mut turns: Vec<_> = (0..HANDSHAKES).map(|_| links.handshake_turn()).collect();
-        assert!(turns.iter().all(Option::is_some));
-        assert!(links.handshake_turn().is_none());
-        turns.pop();
-        assert!(links.handshake_turn().is_some());
+        let turn = |address: &str| links.handshake_turn(address.parse().unwrap());
+        // One address gets its share only, however it is written
+        let mut own: Vec<_> = (0..HANDSHAKES_PER_ADDRESS)
+            .map(|_| turn("10.0.0.1").unwrap())
+            .collect();
+        assert!(turn("10.0.0.1").is_none() && turn("::ffff:10.0.0.1").is_none());
+        own.pop();
+        own.push(turn("10.0.0.1").unwrap());
+        // So does one IPv6 network
+        for host in 1..=HANDSHAKES_PER_ADDRESS {
+            own.push(turn(&format!("fd00::{host}")).unwrap());
+        }
+        assert!(turn("fd00::ffff").is_none());
+        // And all together no more than there are
+        for host in own.len()..HANDSHAKES {
+            own.push(turn(&format!("10.0.1.{host}")).unwrap());
+        }
+        assert!(turn("10.0.2.1").is_none());
+        own.clear();
+        assert!(lock_turns(&links.handshakes).is_empty());
     }
 }

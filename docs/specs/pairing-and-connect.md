@@ -18,7 +18,7 @@ Issued by a controller (`POST /api/v1/sources/invites`). Single use, valid for 1
 folo://join?v=1&c=<controller id>&pk=<controller public key, base64url>&a=<addr>[,<addr>…]&s=<secret, base64url, 16 bytes>&e=<expiry, unix seconds>&n=<controller name, url-encoded>
 ```
 
-- Accepted as a QR scan or paste in the source's UI, by `folo join <code>`, or through `FOLO_JOIN=<code>`.
+- Accepted as a QR scan or paste in the source's UI, by `folo join <code>`, or through `FOLO_JOIN=<code>`. `folo join` without a code reads it from standard input, which keeps it out of the process list and the shell's history.
 - **Proof:** the source proves possession of `s` in the handshake, over the finished Noise handshake's hash ([source link](source-link.md#handshake)). `s` itself never goes over the wire.
 - **Addresses:** `a` holds `host:port` entries, IPv6 addresses in brackets, in the order to try them: the names the controller's Host check accepts ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D4).
 - **Reading a code:** every field above must be there once, `c` must be the node id of `pk`, and a code is at most 2,048 characters. Unknown fields are ignored.
@@ -26,6 +26,8 @@ folo://join?v=1&c=<controller id>&pk=<controller public key, base64url>&a=<addr>
 - **Treat invites like passwords.** They are shown only to admins.
 
 ## Join request
+
+> **Warning: not safe yet, and not built.** Someone between both machines can try keys until both screens show the same 6 digits, about a million tries ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), consequences). Join requests must not be implemented as written here; an accepted ADR has to fix the code first. Invites aren't affected.
 
 - A source that found a controller through mDNS (whose TXT record includes `pk`) sends `purpose: join_request`.
 - The controller lists the request under Sources → Requests. **Both screens show the same 6-digit verification code.**
