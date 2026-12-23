@@ -26,7 +26,7 @@ include-operation-id = [
   "applyScene", "resetShow", "getPacks", "getPack", "removePack", "exportPack",
   "getPackItem", "putPackItem", "deletePackItem", "getPackPreview", "getLibraryItems",
   "getBackup",
-  "login", "logout", "requestClientKey", "approveClientKeyRequest", "putSystem",
+  "putSystem",
   "ingestSurfaces",
   "getUpdates", "approveUpdate", "skipUpdate", "getUpdatePolicy", "putUpdatePolicy",
 ]
@@ -61,6 +61,12 @@ checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401",
 [[operations]]
 include-operation-id = ["createZone", "putZone", "putShow", "createProvider", "putProvider", "putSource"]
 checks.negative_data_rejection.enabled = false
+
+# The call waits up to 3 minutes for an admin, whom the harness doesn't have:
+# crates/folo-node/src/auth_tests.rs covers it
+[[operations]]
+include-operation-id = ["requestClientKey"]
+enabled = false
 
 # schemathesis has no serializer for application/zip bodies
 [[operations]]

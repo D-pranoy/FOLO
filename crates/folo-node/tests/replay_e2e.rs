@@ -21,6 +21,7 @@
 //! that it is what the replay writer builds (`FOLO_WRITE_FIXTURES=1`
 //! rewrites it).
 
+use std::cell::Cell;
 use std::net::TcpListener as StdListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -394,22 +395,79 @@ async fn want_capture(port: u16) {
     assert_eq!(code, 200, "{text}");
 }
 
+/// The controller drops a source that sent nothing for 500 ms and shows the background, here
+/// black (ADR-0036 D9). A busy machine can hold the engine up that long. The replay's frames
+/// come about every 100 ms, so a gap this long is such a pause.
+const PAUSE: Duration = Duration::from_millis(400);
+
+/// More pauses than this in one run are a fault, not a busy machine.
+const MAX_BLACK: usize = 3;
+
+/// Whether the engine's frames, which came at `engine`, paused around `black`: it came in a gap
+/// of at least [`PAUSE`] between two of them, or just after it (another connection brought it).
+fn in_a_pause(engine: &[Instant], black: Instant) -> bool {
+    let late = Duration::from_millis(200);
+    engine.windows(2).any(|pair| {
+        pair[1] - pair[0] >= PAUSE && pair[0] + PAUSE <= black && black <= pair[1] + late
+    })
+}
+
+#[test]
+fn only_a_real_pause_explains_a_black_frame() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let steady: Vec<Instant> = (0..20).map(|i| at(i * 100)).collect();
+    assert!(!in_a_pause(&steady, at(550)));
+    let paused = [at(0), at(100), at(700), at(800), at(900)];
+    assert!(in_a_pause(&paused, at(610)));
+    assert!(in_a_pause(&paused, at(710)));
+    // before the 500 ms can have passed, and once the frames are back
+    assert!(!in_a_pause(&paused, at(150)));
+    assert!(!in_a_pause(&paused, at(950)));
+}
+
+/// Which topic [`read_frames`] reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// The engine's own frames.
+    Canvas,
+    /// The controller's: the compositor fades the engine in before the first picture, and shows
+    /// black when the engine's frames pause.
+    Target,
+}
+
+/// What [`read_frames`] read, and when.
+#[derive(Default)]
+struct Frames {
+    received: Received,
+    /// When each frame came.
+    at: Vec<Instant>,
+    /// When a target went black after it had shown a picture.
+    black: Vec<Instant>,
+}
+
 /// Reads one topic's frames until both `normal` pictures and 40 frames since the
-/// first have come, never the held or protected ones'. Before the first of them a
-/// frame must be black, or, with `fading`, anything: the compositor fades the
-/// engine in. Returns everything the socket was sent.
+/// first have come, never the held or protected ones', and the reader of the other topic
+/// has as much (`done`, this one's first). Before the first picture a canvas frame must be
+/// black. After it, a black target frame is noted for [`in_a_pause`], and both pictures and
+/// the 40 frames must come again.
 async fn read_frames(
     socket: &mut Socket,
     size: (usize, usize),
     normal: &[Vec<u8>],
-    fading: bool,
-) -> Received {
+    reading: Reading,
+    done: [&Cell<bool>; 2],
+) -> Frames {
     let mut frames_seen = 0;
-    let mut texts = Vec::new();
-    let mut binary = Vec::new();
+    let mut frames = Frames::default();
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut shown = (false, false);
-    while !(shown.0 && shown.1 && frames_seen >= 40) {
+    let mut started = false;
+    loop {
+        done[0].set(shown.0 && shown.1 && frames_seen >= 40);
+        if done.iter().all(|reader| reader.get()) {
+            return frames;
+        }
         assert!(
             Instant::now() < deadline,
             "the {size:?} frames seen: {frames_seen}, morning {}, evening {}",
@@ -423,30 +481,38 @@ async fn read_frames(
             .unwrap();
         match message {
             Message::Binary(bytes) => {
-                binary.push(bytes.to_vec());
+                frames.received.binary.push(bytes.to_vec());
                 let Some(payload) = payload(&bytes, size) else {
                     continue;
                 };
-                let started = shown.0 || shown.1;
+                let now = Instant::now();
+                frames.at.push(now);
+                let black = payload.iter().all(|&b| b == 0);
+                if started {
+                    frames_seen += 1;
+                }
                 if payload == normal[0] {
                     shown.0 = true;
                 } else if payload == normal[1] {
                     shown.1 = true;
+                } else if started && black && reading == Reading::Target {
+                    frames.black.push(now);
+                    let times = frames.black.len();
+                    assert!(times <= MAX_BLACK, "the target went black {times} times");
+                    shown = (false, false);
+                    frames_seen = 0;
                 } else {
                     assert!(
-                        !started && (fading || payload.iter().all(|&b| b == 0)),
+                        !started && (reading == Reading::Target || black),
                         "a {size:?} frame that is neither from before the first picture nor a normal one's: {payload:?}"
                     );
                 }
-                if started {
-                    frames_seen += 1;
-                }
+                started = started || shown.0 || shown.1;
             }
-            Message::Text(text) => texts.push(text.as_str().to_owned()),
+            Message::Text(text) => frames.received.texts.push(text.as_str().to_owned()),
             _ => {}
         }
     }
-    Received { texts, binary }
 }
 
 /// Raw bytes the effect can't copy to a canvas: every marker, the whole payload of the
@@ -581,6 +647,40 @@ fn assert_no_markers<T: AsRef<Path>>(seen: &[(T, Vec<u8>)]) {
     }
 }
 
+/// Reads the canvas and the target it is projected onto side by side ([`read_frames`]): the
+/// target may only have gone black while the engine's frames paused. Returns what each was sent.
+async fn read_canvas_and_target(
+    canvas: &mut Socket,
+    strip: &mut Socket,
+    normal: &[Vec<u8>],
+) -> (Received, Received) {
+    let shown: Vec<Vec<u8>> = normal.iter().map(|c| projected(c)).collect();
+    let (canvas_done, strip_done) = (Cell::new(false), Cell::new(false));
+    let (canvas_frames, strip_frames) = tokio::join!(
+        read_frames(
+            canvas,
+            (CANVAS_WIDTH, CANVAS_HEIGHT),
+            normal,
+            Reading::Canvas,
+            [&canvas_done, &strip_done],
+        ),
+        read_frames(
+            strip,
+            (CELLS, 1),
+            &shown,
+            Reading::Target,
+            [&strip_done, &canvas_done],
+        ),
+    );
+    for &black in &strip_frames.black {
+        assert!(
+            in_a_pause(&canvas_frames.at, black),
+            "the target went black while the engine's frames kept coming"
+        );
+    }
+    (canvas_frames.received, strip_frames.received)
+}
+
 async fn run(area: &Path) {
     assert!(
         std::env::temp_dir().starts_with(area),
@@ -641,11 +741,8 @@ async fn run(area: &Path) {
     ));
     want_capture(port).await;
 
-    let shown: Vec<Vec<u8>> = normal.iter().map(|c| projected(c)).collect();
-    let (canvas_received, strip_received) = tokio::join!(
-        read_frames(&mut canvas, (CANVAS_WIDTH, CANVAS_HEIGHT), &normal, false),
-        read_frames(&mut strip, (CELLS, 1), &shown, true),
-    );
+    let (canvas_received, strip_received) =
+        read_canvas_and_target(&mut canvas, &mut strip, &normal).await;
 
     // The agent is capturing, and the status says so without pixels
     let node_status = status(port).await.unwrap();

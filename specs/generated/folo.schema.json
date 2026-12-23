@@ -141,6 +141,20 @@
    ],
    "additionalProperties": false
   },
+  "ApproveRequest": {
+   "type": "object",
+   "properties": {
+    "scope": {
+     "description": "The new key's scope.",
+     "enum": [
+      "control",
+      "admin"
+     ],
+     "default": "control"
+    }
+   },
+   "additionalProperties": false
+  },
   "AskController": {
    "description": "A controller to ask, as it advertises itself.",
    "type": "object",
@@ -542,7 +556,7 @@
     "request_id": {
      "description": "Random, shown to the client's user.",
      "type": "string",
-     "maxLength": 64
+     "pattern": "^[A-Za-z0-9_-]{4,64}$"
     }
    },
    "required": [
@@ -1350,6 +1364,38 @@
     "scope",
     "created",
     "last_used"
+   ],
+   "additionalProperties": false
+  },
+  "ClientKeyRequest": {
+   "description": "A client waiting for an admin's approval.",
+   "type": "object",
+   "properties": {
+    "id": {
+     "description": "The request id its user sees.",
+     "type": "string",
+     "maxLength": 64
+    },
+    "name": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "address": {
+     "description": "Where the request came from.",
+     "type": "string",
+     "maxLength": 64
+    },
+    "expires": {
+     "description": "Unix seconds.",
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "address",
+    "expires"
    ],
    "additionalProperties": false
   },

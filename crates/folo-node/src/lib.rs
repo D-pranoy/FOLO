@@ -9,6 +9,9 @@ mod access_tests;
 pub mod api;
 pub mod apply_api;
 pub mod asking;
+pub mod auth_api;
+#[cfg(test)]
+mod auth_tests;
 pub mod backup_api;
 pub mod cli;
 pub mod client;

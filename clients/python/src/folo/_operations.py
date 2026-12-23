@@ -1226,6 +1226,21 @@ class Operations(Transport):
             timeout=timeout,
         )
 
+    async def get_client_key_requests(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> list[models.ClientKeyRequest]:
+        """The clients waiting for an admin's approval, oldest first (admin)."""
+        return await self._fetch_json(
+            'GET',
+            (
+                'auth',
+                'requests',
+            ),
+            timeout=timeout,
+        )
+
     async def request_client_key(
         self,
         body: models.AuthRequest,
@@ -1249,6 +1264,7 @@ class Operations(Transport):
     async def approve_client_key_request(
         self,
         id: str,
+        body: models.ApproveRequest | None = None,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
@@ -1260,6 +1276,25 @@ class Operations(Transport):
                 'requests',
                 id,
                 'approve',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def reject_client_key_request(
+        self,
+        id: str,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Reject client key request."""
+        await self._send(
+            'POST',
+            (
+                'auth',
+                'requests',
+                id,
+                'reject',
             ),
             timeout=timeout,
         )
