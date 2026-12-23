@@ -25,9 +25,9 @@ Once a machine-readable form exists, it and this prose must agree. A change to e
 | [Python client library](client-library.md) | Partial (everything but publishing) |
 | [Source link](source-link.md) | Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, and the Noise handshake) |
 | [Pairing and connect](pairing-and-connect.md) | Partial (the node's identity and source invites) |
-| [Pack format](pack-format.md) | Partial (JSON Schemas for the manifest and the items; nothing reads packs yet) |
+| [Pack format](pack-format.md) | Partial (JSON Schemas for the manifest and the items; the library service reads and applies packs) |
 | [Effect specifications](effects/README.md) | Partial (the gate test; the six moving modes and the 18 LedFx-inspired scenes are specified, 10 of the scenes are rewritten; the gate is tracked there) |
-| [UI parity checklist](ui-parity-checklist.md) | Not started |
+| [UI parity checklist](ui-parity-checklist.md) | Partial |
 | [Visual design](visual-design.md) | Partial (the current studio implements the visual language) |
 
 ## Versioning

@@ -19,9 +19,19 @@ Decided in [ADR-0024](../decisions/ADR-0024-testing-strategy-and-device-safety.m
 ## Demo mode
 
 `folo run --demo` starts a controller with:
-- a synthetic audio input (deterministic music-like signal) and a synthetic screen input (replayed frames, played by the capture agent's synthetic and replay backends)
-- fake providers
-- a seeded configuration
+- a synthetic audio input (deterministic music-like signal), a fake media session, and a synthetic screen input (the capture agent's synthetic backend)
+- **fake providers** on free loopback ports: a Hyperion with 120 LEDs, a WLED strip with 60, and a Hue bridge with a lamp and a gradient strip
+- a **seeded configuration** in a new temporary home, removed when the node stops: the music zones "Living room" (Hyperion) and "Shelf" (WLED), and the screen zone "TV" (Hue)
+
+**It can't reach a real setup:**
+- Discovery finds the fakes and sends nothing to the network. A provider at any other address is refused, also one on this computer.
+- It listens on `127.0.0.1` only, on port 8778 unless `--port` says otherwise. `--log-level` is the only other flag it takes; `--home` and the rest are usage errors, and the `FOLO_*` variables are ignored.
+
+**The effect engine's half** is `folo-source --demo`, which the node passes on. A synthetic player stands in for the audio capture and the media sessions, so nothing of the computer's own sound, apps or players is read, listed or controlled, and no sound plays:
+- three songs with known tempos (120, 92 and 140 BPM), one after another, with the same samples and packets on every run
+- each song has a title, an artist, an album and a cover with its own colours
+- play/pause, next and previous act on that player; while it is paused no audio comes, as from an output's loopback
+- the inputs listed are "Demo speakers", "Demo microphone" and the app "Demo Player"; another source is reported as `waiting`
 
 Demo mode is used for end-to-end tests, documentation screenshots and UI development.
 

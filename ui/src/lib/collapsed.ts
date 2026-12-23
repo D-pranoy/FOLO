@@ -10,7 +10,10 @@ function read(): Record<string, unknown> {
   }
 }
 
-export const isCollapsed = (card: string): boolean => Boolean(read()[card]);
+export function isCollapsed(card: string, otherwise = false): boolean {
+  const saved = read()[card];
+  return saved === undefined ? otherwise : Boolean(saved);
+}
 
 export function setCollapsed(card: string, collapsed: boolean): void {
   try {

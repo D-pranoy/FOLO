@@ -10,6 +10,7 @@ pub mod backup_api;
 pub mod cli;
 pub mod client;
 pub mod defaults;
+pub mod demo;
 pub mod import;
 pub mod join;
 pub mod join_requests;
