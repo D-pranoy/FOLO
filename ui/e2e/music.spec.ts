@@ -43,6 +43,14 @@ interface Saved {
   };
 }
 
+const pack = (path: string): object =>
+  JSON.parse(readFileSync(new URL(`../../packs/folo/${path}`, import.meta.url), "utf8")) as object;
+const core = pack("core/folo-pack.json");
+const scenes = ["genres:edm", "genres:jazz", "effects:vu-meter"].map((ref) => {
+  const [name, id] = ref.split(":");
+  return { ref: `folo/${ref}`, pack: `folo/${name}`, item: pack(`${name}/scenes/${id}.json`) };
+});
+
 /** A node that keeps the show document it is sent. */
 async function node(
   page: Page,
@@ -51,6 +59,7 @@ async function node(
   const now = structuredClone(state);
   tweak(now);
   const played = (now.zones.zones[0]?.surfaces[0] as { sources?: string[] } | undefined)?.sources?.[0] ?? "local";
+  const presets = new Map<string, object>();
   let saved: Saved = {
     id: played,
     inputs: {
@@ -63,7 +72,27 @@ async function node(
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (path === "/state") return route.fulfill({ json: now });
     if (path === "/library/items") {
-      return route.fulfill({ json: library[new URL(route.request().url()).searchParams.get("type") ?? ""] ?? [] });
+      const type = new URL(route.request().url()).searchParams.get("type") ?? "";
+      if (type === "scenes") return route.fulfill({ json: [...scenes, ...presets.values()] });
+      return route.fulfill({ json: library[type] ?? [] });
+    }
+    if (path === "/library/packs/folo%2Fcore") return route.fulfill({ json: core });
+    if (path.startsWith("/library/packs/local%2Fmy-presets/items/scenes/")) {
+      const id = path.split("/").pop() ?? "";
+      if (route.request().method() === "DELETE") {
+        presets.delete(id);
+        return route.fulfill({ status: 204, body: "" });
+      }
+      const item = route.request().postDataJSON() as object;
+      presets.set(id, { ref: `local/my-presets:${id}`, pack: "local/my-presets", item });
+      return route.fulfill({ json: item });
+    }
+    if (path === "/scenes/folo%2Fgenres%3Aedm/apply") {
+      const scene = now.show.scenes[0];
+      const edm = scenes[0]?.item as { scene: { layers_by_role: Record<string, { name: string }[]> } };
+      if (scene) scene.layers_by_role = structuredClone(edm.scene.layers_by_role);
+      now.show.revision++;
+      return route.fulfill({ json: {} });
     }
     if (path === "/show" && route.request().method() === "PUT") {
       const sent = route.request().postDataJSON() as State["show"];
@@ -404,4 +433,62 @@ test("the input panels are those of the source the strip plays", async ({ page }
   await expect.poll(() => server.source().inputs.audio.device).toBe("Monitor");
   expect(server.source().id).toBe("bbbbbbbb");
   expect(problems).toEqual([]);
+});
+
+test("effects apply, search, and presets are saved and deleted", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  const server = await node(page);
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows).toHaveCount(3);
+
+  const search = page.getByRole("searchbox", { name: "Search effects" });
+  await search.fill("house");
+  const edm = page.getByRole("button", { name: /^Apply EDM festival/ });
+  await expect(page.getByRole("button", { name: /^Apply / })).toHaveCount(1);
+  await edm.click();
+  await expect(edm).toHaveAttribute("aria-current", "true");
+  await expect(rows).not.toHaveCount(3);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(3);
+  await search.fill("");
+
+  await page.getByRole("button", { name: "Save current" }).click();
+  await page.getByLabel("Preset name").fill("Evening");
+  await page.getByRole("button", { name: "Save preset" }).click();
+  const mine = page.getByRole("button", { name: /^Apply Evening/ });
+  await expect(mine).toHaveAttribute("aria-current", "true");
+
+  await page.getByRole("button", { name: "Details for Evening" }).click();
+  await page.getByRole("button", { name: "☆ Make default" }).click();
+  await expect(mine).toHaveAccessibleName(/default/);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-effects.png`, fullPage: true });
+
+  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).first().click();
+  await page.getByRole("button", { name: "Confirm delete" }).first().click();
+  await expect(mine).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(mine).toHaveAccessibleName(/default/);
+  expect(server.names()).toHaveLength(3);
+  expect(problems).toEqual([]);
+});
+
+test("a flashing effect says so and links to the warning", async ({ page }) => {
+  const strobe = {
+    ref: "folo/effects:ledfx-strobe",
+    pack: "folo/effects",
+    item: pack("effects/scenes/ledfx-strobe.json"),
+  };
+  await node(page);
+  await page.route("**/api/v1/library/items?type=scenes", (route) => route.fulfill({ json: [strobe] }));
+  await page.goto("/");
+  await page.getByRole("searchbox", { name: "Search effects" }).fill("strobe");
+  await expect(page.getByRole("button", { name: /^Apply .*, flashing$/ })).toBeVisible();
+  await page.getByRole("link", { name: /^Flashing: / }).click();
+  const warning = page.locator("#photosensitivity-warning");
+  await expect(warning).toBeFocused();
+  await expect(warning).toContainText("flashing lights can trigger seizures");
 });

@@ -35,6 +35,13 @@ describe("toasts", () => {
     expect(get(toasts)).toBeNull();
   });
 
+  it("keeps a separator in the pending message whole", () => {
+    undoToast("Deleted 1 \u00b7 Sub", () => undefined);
+    toast("Saved");
+    toast("Sent");
+    expect(get(toasts)?.message).toBe("Deleted 1 \u00b7 Sub \u00b7 Sent");
+  });
+
   it("gives each message its own time", () => {
     vi.useFakeTimers();
     toast("One");
