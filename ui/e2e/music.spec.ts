@@ -492,3 +492,23 @@ test("a flashing effect says so and links to the warning", async ({ page }) => {
   await expect(warning).toBeFocused();
   await expect(warning).toContainText("flashing lights can trigger seizures");
 });
+
+test("the sections are linked, a reload stays put, and Advanced is remembered", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await node(page);
+  await page.goto("/");
+  const sections = page.getByRole("navigation", { name: "Sections" });
+  await expect(sections.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
+  for (const name of ["Zones", "Scenes", "Sources", "Devices", "System"]) {
+    await sections.getByRole("link", { name }).click();
+    await expect(page.getByRole("heading", { name })).toBeVisible();
+  }
+  await page.getByRole("switch", { name: "Advanced" }).check({ force: true });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "System" })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Advanced" })).toBeChecked();
+  await sections.getByRole("link", { name: "Home" }).click();
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  expect(problems).toEqual([]);
+});
