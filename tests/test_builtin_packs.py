@@ -39,7 +39,7 @@ ROLE = 'strip.main'
 LENGTHS = [*range(1, 65), 100, 144, 255, 256, 300, 512, 1000, 1024, 1999, 2000]
 FRAME_LENGTHS = (30, 61, 144)
 PREFIXES = {'fx:': 'folo/effects', 'genre:': 'folo/genres'}
-VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.7'}
+VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.8'}
 NODE_TESTS = os.environ.get('FOLO_NODE_TESTS') == '1'
 
 Json = Any
