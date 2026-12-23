@@ -69,6 +69,10 @@ fallback_version = "0.0.0"
 [tool.hatch.build.targets.wheel]
 packages = ["source/folo_source"]
 
+# The clamper reads the schema bundle at run time (folo_source/contracts/clamp.py)
+[tool.hatch.build.targets.wheel.force-include]
+"specs/generated/folo.schema.json" = "folo_source/contracts/folo.schema.json"
+
 [tool.ruff]
 line-length = 100
 target-version = "py313"
