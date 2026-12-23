@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { routeHref, routeOf, ROUTES } from "./routes";
+import { routeHref, routeOf, ROUTES, subrouteOf } from "./routes";
 
 describe("routes", () => {
   it("reads back every section it links to", () => {
@@ -11,5 +11,7 @@ describe("routes", () => {
     expect(routeOf("")).toBe("home");
     expect(routeOf("#/nowhere")).toBe("home");
     expect(routeOf("#/zones/abc")).toBe("zones");
+    expect(subrouteOf("#/scenes/edit")).toBe("edit");
+    expect(subrouteOf("#/scenes")).toBe("");
   });
 });
