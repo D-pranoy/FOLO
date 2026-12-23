@@ -1,0 +1,581 @@
+{
+  "info": {
+    "id": "demo",
+    "name": "demo",
+    "version": "0.0.0",
+    "role": "controller",
+    "contracts": {
+      "client_api": "1.4.0",
+      "source_link": "1.3",
+      "config": 2
+    },
+    "capabilities": []
+  },
+  "zones": {
+    "schema_version": 2,
+    "revision": 4,
+    "server_id": "51d96591",
+    "zones": [
+      {
+        "id": "93fb610b",
+        "name": "Music",
+        "type": "music",
+        "bounds": {
+          "x": 4.0,
+          "y": 4.0,
+          "z": 2.5
+        },
+        "reference": {
+          "kind": "none",
+          "position": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "orientation": {
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "roll": 0.0
+          },
+          "size": {
+            "width": 1.2,
+            "height": 0.68
+          }
+        },
+        "targets": [],
+        "surfaces": [
+          {
+            "id": "s1",
+            "kind": "strip",
+            "resolution": {
+              "width": 60,
+              "height": 1
+            },
+            "placement": {
+              "kind": "none"
+            },
+            "role": "strip.main",
+            "background": "#000000",
+            "master": 1.0,
+            "sources": ["local"],
+            "blend_sources": false
+          }
+        ],
+        "mappings": [],
+        "flash_limiter": {
+          "enabled": false
+        },
+        "hue_sync": {
+          "mode": "off",
+          "configuration_id": ""
+        },
+        "reactive": "on",
+        "ambient": {
+          "color": "#4B00FF",
+          "style": "solid",
+          "level": 0.35,
+          "idle_after": 5.0,
+          "on_pause": true
+        },
+        "beat_offset_ms": 0,
+        "album_colors": false,
+        "active": true
+      }
+    ]
+  },
+  "show": {
+    "schema_version": 2,
+    "revision": 3,
+    "server_id": "51d96591",
+    "active": {
+      "93fb610b": "c112ee73"
+    },
+    "default_scene": "",
+    "scenes": [
+      {
+        "id": "c112ee73",
+        "name": "Default",
+        "tags": [],
+        "provenance": {
+          "pack": "folo/core",
+          "version": "1.0.0",
+          "item": "default",
+          "hash": "0c04b21e190466f35f28d9e5819729d68ba3e4a775551607a8edf95fe5d40099"
+        },
+        "layers_by_role": {
+          "strip.main": [
+            {
+              "id": "1",
+              "name": "Bass",
+              "effect": {
+                "id": "audio-visualizer",
+                "version": "1.0.0"
+              },
+              "params": {
+                "freq_lo": 25.0,
+                "freq_hi": 160.0,
+                "trigger": "level",
+                "beats": 1,
+                "threshold": -50.0,
+                "ceiling": -15.0,
+                "gain": 1.0,
+                "curve": 1.0,
+                "attack": 10.0,
+                "release": 250.0,
+                "floor": 0.0,
+                "mode": "fill",
+                "direction": "center",
+                "speed": 120.0,
+                "width": 20.0,
+                "peak": true,
+                "palette": ["#0033CC", "#000080", "#4B00FF"]
+              },
+              "region": {
+                "kind": "relative",
+                "start": 0.0,
+                "end": 0.3333333333333333,
+                "snap": "nearest"
+              },
+              "blend": "max",
+              "axis": "linear_x",
+              "enabled": true,
+              "solo": false,
+              "lane": -1
+            },
+            {
+              "id": "2",
+              "name": "Mids",
+              "effect": {
+                "id": "audio-visualizer",
+                "version": "1.0.0"
+              },
+              "params": {
+                "freq_lo": 160.0,
+                "freq_hi": 2000.0,
+                "trigger": "level",
+                "beats": 1,
+                "threshold": -55.0,
+                "ceiling": -25.0,
+                "gain": 1.0,
+                "curve": 1.0,
+                "attack": 20.0,
+                "release": 300.0,
+                "floor": 0.0,
+                "mode": "pulse",
+                "direction": "forward",
+                "speed": 120.0,
+                "width": 20.0,
+                "peak": false,
+                "palette": ["#FF3399", "#FF00FF", "#800080"]
+              },
+              "region": {
+                "kind": "relative",
+                "start": 0.3333333333333333,
+                "end": 0.6666666666666666,
+                "snap": "nearest"
+              },
+              "blend": "max",
+              "axis": "linear_x",
+              "enabled": true,
+              "solo": false,
+              "lane": -1
+            },
+            {
+              "id": "3",
+              "name": "Highs",
+              "effect": {
+                "id": "audio-visualizer",
+                "version": "1.0.0"
+              },
+              "params": {
+                "freq_lo": 2000.0,
+                "freq_hi": 16000.0,
+                "trigger": "level",
+                "beats": 1,
+                "threshold": -72.0,
+                "ceiling": -40.0,
+                "gain": 1.0,
+                "curve": 1.0,
+                "attack": 5.0,
+                "release": 180.0,
+                "floor": 0.0,
+                "mode": "spectrum",
+                "direction": "forward",
+                "speed": 120.0,
+                "width": 20.0,
+                "peak": false,
+                "palette": ["#800080", "#8F00FF", "#4B0082"]
+              },
+              "region": {
+                "kind": "relative",
+                "start": 0.6666666666666666,
+                "end": 1.0,
+                "snap": "nearest"
+              },
+              "blend": "max",
+              "axis": "linear_x",
+              "enabled": true,
+              "solo": false,
+              "lane": -1
+            }
+          ]
+        },
+        "macros": []
+      }
+    ]
+  },
+  "providers": {
+    "schema_version": 2,
+    "revision": 0,
+    "server_id": "51d96591",
+    "providers": []
+  },
+  "sources": {
+    "schema_version": 2,
+    "revision": 0,
+    "server_id": "51d96591",
+    "sources": []
+  },
+  "effects": [
+    {
+      "id": "audio-visualizer",
+      "version": "1.0.0",
+      "name": "Audio visualizer",
+      "description": "A frequency band of the audio, shaped and smoothed, in one of ten modes.",
+      "inputs": ["audio", "beat", "media"],
+      "min_elements": 1,
+      "params_schema": {
+        "description": "The audio-visualizer effect's parameters: today's segment fields, unchanged. threshold and ceiling show the widest range here; the thresholds rule applies the limits of the trigger.",
+        "type": "object",
+        "properties": {
+          "freq_lo": {
+            "type": "number",
+            "minimum": 10,
+            "maximum": 24000,
+            "default": 60,
+            "x-folo-decimals": 2
+          },
+          "freq_hi": {
+            "type": "number",
+            "minimum": 10,
+            "maximum": 24000,
+            "default": 250,
+            "x-folo-decimals": 2
+          },
+          "trigger": {
+            "enum": ["level", "hits", "beat"],
+            "default": "level"
+          },
+          "beats": {
+            "enum": [0.5, 1, 2, 4],
+            "default": 1
+          },
+          "threshold": {
+            "type": "number",
+            "minimum": -120,
+            "maximum": 39,
+            "default": -60,
+            "x-folo-decimals": 1
+          },
+          "ceiling": {
+            "type": "number",
+            "minimum": -119,
+            "maximum": 40,
+            "default": -25,
+            "x-folo-decimals": 1
+          },
+          "gain": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 8,
+            "default": 1
+          },
+          "curve": {
+            "type": "number",
+            "minimum": 0.2,
+            "maximum": 5,
+            "default": 1
+          },
+          "attack": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2000,
+            "default": 15
+          },
+          "release": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 5000,
+            "default": 200
+          },
+          "floor": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0
+          },
+          "mode": {
+            "enum": ["fill", "pulse", "spectrum", "shift", "scroll", "drops", "scan", "wipe", "flow", "fire"],
+            "default": "fill"
+          },
+          "direction": {
+            "enum": ["forward", "reverse", "center", "edges"],
+            "default": "forward"
+          },
+          "speed": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2000,
+            "default": 120
+          },
+          "width": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          },
+          "peak": {
+            "type": "boolean",
+            "default": false
+          },
+          "palette": {
+            "type": "array",
+            "items": {
+              "description": "#RRGGBB, upper-cased when clamped.",
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$",
+              "x-folo-color": true
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "default": ["#FFFFFF"]
+          }
+        },
+        "additionalProperties": false,
+        "x-folo-rules": ["band", "thresholds"],
+        "x-folo-band": {
+          "low": "freq_lo",
+          "high": "freq_hi",
+          "ratio": 1.01
+        },
+        "x-folo-thresholds": {
+          "trigger": "trigger",
+          "by_trigger": {
+            "hits": {
+              "threshold": {
+                "minimum": 0,
+                "maximum": 39,
+                "default": 3
+              },
+              "ceiling": {
+                "minimum": 1,
+                "maximum": 40,
+                "default": 10
+              }
+            }
+          },
+          "otherwise": {
+            "threshold": {
+              "minimum": -120,
+              "maximum": -1,
+              "default": -60
+            },
+            "ceiling": {
+              "minimum": -119,
+              "maximum": 0,
+              "default": -25
+            }
+          },
+          "gap": 1
+        }
+      }
+    },
+    {
+      "id": "brightness",
+      "version": "1.0.0",
+      "name": "Brightness",
+      "description": "Scales the colours below it, and their saturation around their luma.",
+      "inputs": [],
+      "min_elements": 1,
+      "params_schema": {
+        "description": "The brightness post-processing effect: saturation around each cell's luma, then a multiplier.",
+        "type": "object",
+        "properties": {
+          "brightness": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "default": 1
+          },
+          "saturation": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "default": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "mirror",
+      "version": "1.0.0",
+      "name": "Mirror",
+      "description": "Copies one half of what is below it, reversed, onto the other half.",
+      "inputs": [],
+      "min_elements": 1,
+      "params_schema": {
+        "description": "The mirror post-processing effect: the half it keeps is copied, reversed, onto the other.",
+        "type": "object",
+        "properties": {
+          "keep": {
+            "enum": ["first", "second"],
+            "default": "first"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "blur",
+      "version": "1.0.0",
+      "name": "Blur",
+      "description": "Averages each cell of what is below it with its neighbours.",
+      "inputs": [],
+      "min_elements": 1,
+      "params_schema": {
+        "description": "The blur post-processing effect: a box blur, in cells on each side.",
+        "type": "object",
+        "properties": {
+          "radius": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "default": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "trail",
+      "version": "1.0.0",
+      "name": "Trail",
+      "description": "An afterglow: what is below it fades out instead of going dark at once.",
+      "inputs": [],
+      "min_elements": 1,
+      "params_schema": {
+        "description": "The trail post-processing effect: an afterglow fading with this time constant, in ms.",
+        "type": "object",
+        "properties": {
+          "fade": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 5000,
+            "default": 300
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "screen",
+      "version": "1.0.0",
+      "name": "Screen",
+      "description": "The picture of a captured screen, without its black bars, as a canvas.",
+      "inputs": ["screen"],
+      "min_elements": 1,
+      "params_schema": {
+        "description": "The screen effect: what the capture agent's frames show, cropped, sampled onto the layer's region of a canvas, coloured and smoothed. On a strip it draws nothing.",
+        "type": "object",
+        "properties": {
+          "mode": {
+            "description": "area: the whole picture. edge: the picture's border, spread inward.",
+            "enum": ["area", "edge"],
+            "default": "area"
+          },
+          "edge_depth": {
+            "description": "How deep the border reaches into the picture in edge mode, as a share of its width and height.",
+            "type": "number",
+            "minimum": 0.02,
+            "maximum": 0.5,
+            "default": 0.15
+          },
+          "margins": {
+            "type": "object",
+            "properties": {
+              "top": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 0.45,
+                "default": 0
+              },
+              "bottom": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 0.45,
+                "default": 0
+              },
+              "left": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 0.45,
+                "default": 0
+              },
+              "right": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 0.45,
+                "default": 0
+              }
+            },
+            "additionalProperties": false,
+            "description": "The shares of the picture to leave out at each side, after the black bars.",
+            "default": {
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            }
+          },
+          "brightness": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "default": 1
+          },
+          "saturation": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "default": 1
+          },
+          "smoothing": {
+            "description": "The time constant of the smoothing, ms; 0 shows each frame as it is.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2000,
+            "default": 150
+          },
+          "bars": {
+            "description": "follow: leave out the black bars the capture agent found. ignore: use the whole picture.",
+            "enum": ["follow", "ignore"],
+            "default": "follow"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "system": {
+    "remote_access": {
+      "enabled": false,
+      "allowed_hosts": []
+    },
+    "start_at_sign_in": false,
+    "service": {
+      "installed": false,
+      "running": false
+    }
+  }
+}

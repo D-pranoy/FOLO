@@ -1,6 +1,6 @@
 {
   "id": "folo/effects",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "folo": ">=1.0 <2",
   "name": "FOLO effects",
   "description": "Whole-strip effects, including the LedFx-inspired ones.",
@@ -69,7 +69,7 @@
     "scenes/ledfx-blocks.json": "f69dba57020df459e94b721e71ba5783b4abb0fddfbf3e313b8b88bd660c62d9",
     "scenes/ledfx-energy.json": "bbe5db1af1f2a3752022226feb44e9e1ac0db1e5d1e7bdaa949327c0c146c671",
     "scenes/ledfx-equalizer.json": "0a46efa0402db18e084d830992ad65de2f00d9012e53f2bbc60a2518759dde3e",
-    "scenes/ledfx-fire.json": "db4581b013c29d77d4e2012da2427f0e52b469e332c936ac1c222f0ff0fdea92",
+    "scenes/ledfx-fire.json": "dc521051d076871ee6e7d83eafa6d255824e8388fbe4afcc25f40aac921e1f74",
     "scenes/ledfx-lava-lamp.json": "d33e09209362f2780ee970bd93953a0a3c3f8a8cdadb95c308f934306c638e45",
     "scenes/ledfx-marching.json": "8c7fecb2b9b994fd412f22fd0c0c5f24a0c30e14247e30c5576e6f6ed350bc13",
     "scenes/ledfx-multicolor-bar.json": "a2e0a0a0a0f3bd19b9e61fb53a14a50321c87571c11902658f1b38393806ca48",
