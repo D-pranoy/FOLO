@@ -5,6 +5,7 @@ goldens' reference does, and every input reports in the contracts' shapes.
 
 from __future__ import annotations
 
+import enum
 import itertools
 import sys
 from typing import Any
@@ -129,9 +130,10 @@ def test_generator_noise_is_smooth_and_repeatable() -> None:
     assert max(values) - min(values) > 0.5
 
 
-@pytest.mark.skipif(sys.platform != 'win32', reason='Windows media sessions')
 def test_a_player_that_never_answers_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
-    from winrt.windows.foundation import AsyncStatus
+    class AsyncStatus(enum.Enum):  # winrt's, which only Windows has
+        STARTED = 0
+        COMPLETED = 1
 
     class Operation:
         def __init__(self, status: AsyncStatus) -> None:
@@ -153,6 +155,7 @@ def test_a_player_that_never_answers_is_given_up(monkeypatch: pytest.MonkeyPatch
             self.try_skip_next_async = lambda: operation
             self.try_skip_previous_async = lambda: operation
 
+    monkeypatch.setattr(windows, 'AsyncStatus', AsyncStatus, raising=False)
     playing = windows.NowPlaying(lambda: True, audio_settings)
     hung, quick = Operation(AsyncStatus.STARTED), Operation(AsyncStatus.COMPLETED)
     monkeypatch.setattr(playing, '_session', Session(hung))
