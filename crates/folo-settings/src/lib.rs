@@ -245,6 +245,46 @@ pub fn layer(
     })
 }
 
+/// `file` (the text of `node.toml`) with other remote access settings and
+/// everything else, comments included, as it was. `None` leaves
+/// `remote_access.enabled` alone.
+///
+/// # Errors
+///
+/// [`SettingsError::File`] when `file` isn't TOML, or its `remote_access` isn't a table.
+pub fn with_remote_access(
+    file: &str,
+    enabled: Option<bool>,
+    allowed_hosts: &[String],
+) -> Result<String, SettingsError> {
+    let mut document: toml_edit::DocumentMut = file
+        .parse()
+        .map_err(|e: toml_edit::TomlError| SettingsError::File(e.to_string()))?;
+    let table = document
+        .entry("remote_access")
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| SettingsError::File("remote_access isn't a table".into()))?;
+    if let Some(enabled) = enabled {
+        set(table, "enabled", enabled.into());
+    }
+    set(table, "allowed_hosts", allowed_hosts.iter().collect());
+    Ok(document.to_string())
+}
+
+/// Sets a value, keeping the comment beside the old one.
+fn set(table: &mut dyn toml_edit::TableLike, key: &str, mut value: toml_edit::Value) {
+    match table.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+        Some(old) => {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        }
+        None => {
+            table.insert(key, toml_edit::Item::Value(value));
+        }
+    }
+}
+
 /// Repeated list flags make one override.
 fn merge_override(overrides: &mut Vec<Override>, spec: &Setting, value: Value) {
     if let (Kind::List, Some(existing)) = (
@@ -394,6 +434,32 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    #[test]
+    fn remote_access_is_changed_and_the_rest_of_the_file_kept() {
+        let hosts = ["tv.local".to_owned()];
+        let file = "# mine\nrole = \"controller\"\n\n[remote_access] # the LAN\nenabled = false # for now\n\n[listen]\nport = 9000\n";
+        assert_eq!(
+            with_remote_access(file, Some(true), &hosts).unwrap(),
+            "# mine\nrole = \"controller\"\n\n[remote_access] # the LAN\nenabled = true # for now\nallowed_hosts = [\"tv.local\"]\n\n[listen]\nport = 9000\n"
+        );
+        // Without a file, inline, and with `enabled` left alone
+        let made = with_remote_access("", Some(true), &hosts).unwrap();
+        let layered = layer(Some(&made), &no_env, &[], Launch::Foreground).unwrap();
+        assert_eq!(
+            layered.json["remote_access"],
+            serde_json::json!({"enabled": true, "allowed_hosts": ["tv.local"]})
+        );
+        let inline = "remote_access = { enabled = true, allowed_hosts = [\"a\"] }\n";
+        let changed = with_remote_access(inline, None, &[]).unwrap();
+        let layered = layer(Some(&changed), &no_env, &[], Launch::Foreground).unwrap();
+        assert_eq!(
+            layered.json["remote_access"],
+            serde_json::json!({"enabled": true, "allowed_hosts": []})
+        );
+        assert!(with_remote_access("remote_access = 1", None, &[]).is_err());
+        assert!(with_remote_access("= broken", None, &[]).is_err());
     }
 
     #[test]

@@ -301,10 +301,12 @@ def test_a_linked_id_a_client_would_rewrite_is_not_sent(tmp_path: Path) -> None:
 
 def test_the_harness_node_reaches_simulated_devices_only(monkeypatch: pytest.MonkeyPatch) -> None:
     started: list[list[str]] = []
+    environments: list[dict[str, str]] = []
 
     class Node:
-        def __init__(self, cmd: list[str], **_: object) -> None:
+        def __init__(self, cmd: list[str], env: dict[str, str], **_: object) -> None:
             started.append(cmd)
+            environments.append(env)
 
         def terminate(self) -> None:
             pass
@@ -317,11 +319,14 @@ def test_the_harness_node_reaches_simulated_devices_only(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(conformance.subprocess, 'Popen', Node)
     monkeypatch.setattr(conformance, '_healthy', healthy)
+    monkeypatch.setenv('FOLO_DATA_DIR', 'a-real-folder')
     with conformance.own_node(Path('folo')):
         pass
     [cmd] = started
     assert cmd[1:3] == ['run', '--demo']
     assert '--home' not in cmd
+    [env] = environments
+    assert not any(name.upper().startswith('FOLO_') for name in env)
 
 
 def test_the_harness_leaves_discovery_out() -> None:

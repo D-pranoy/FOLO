@@ -205,7 +205,9 @@ def own_node(folo: Path) -> Generator[str]:
         cmd += ['--log-level', 'warn']
         # The demo makes its home in the temporary directory: give it this one,
         # so that nothing stays where stopping the node doesn't let it clean up
-        env = {**os.environ, 'TMPDIR': home, 'TEMP': home, 'TMP': home}
+        # No FOLO_* variable either: FOLO_DATA_DIR would name real documents
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('FOLO_')}
+        env |= {'TMPDIR': home, 'TEMP': home, 'TMP': home}
         node = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, cwd=home, env=env)
         url = f'http://127.0.0.1:{port}/api/v1'
         try:
