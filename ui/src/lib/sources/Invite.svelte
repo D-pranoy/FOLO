@@ -1,12 +1,12 @@
 <!--
   A source invite, made on the controller. The code works like a password, so it
-  is only held here, and goes when it is hidden or runs out. Cancelling one
-  arrives with the node's endpoint.
+  is only held here, and goes when it is hidden, cancelled or runs out.
 -->
 <script lang="ts">
   import type { components } from "../api/schema";
   import type { Session } from "../stores/session";
   import { toast } from "../stores/toasts";
+  import InviteList from "./InviteList.svelte";
 
   interface Props {
     session: Session;
@@ -78,6 +78,9 @@
     Create invite
   </button>
 </div>
+{#if uses > 1}
+  <p class="note">Several uses are meant for a handover: keep the time short.</p>
+{/if}
 
 {#if invite}
   <p class="note">
@@ -93,6 +96,13 @@
   </div>
 {/if}
 {#if failed}<p class="warning" role="alert">Couldn't create an invite: {failed}</p>{/if}
+<InviteList
+  {session}
+  made={invite?.id}
+  oncancelled={(id) => {
+    if (invite?.id === id) invite = null;
+  }}
+/>
 
 <style>
   .controls {
