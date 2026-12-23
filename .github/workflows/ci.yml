@@ -146,6 +146,35 @@ jobs:
       - name: GPU downscale tests, showing whether the DMA-BUF import ran or was skipped
         run: cargo test -p folo-capture-linux --all-features --locked --test gpu -- --nocapture
 
+  # The capture agent as a Linux release needs it: optimised, with the portal
+  # backend that `package-node`'s Ubuntu 22.04 builds leave off. Which host
+  # builds the released one is open (RB-21 step 6).
+  package-capture-linux:
+    name: folo-capture with the portal (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: The headers to build against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config
+      - run: cargo build --release --locked -p folo-capture --features portal
+      - name: Smoke test (listing the portal's one entry asks for no consent)
+        run: |
+          ./target/release/folo-capture --version
+          ./target/release/folo-capture --backend portal screens --json | tee screens.json
+          grep -q '"portal"' screens.json
+
   cargo-deny:
     name: cargo-deny
     runs-on: ubuntu-22.04
@@ -233,6 +262,12 @@ jobs:
         run: |
           cargo build --locked -p folo-node
           uv run python scripts/conformance.py api --node target/debug/folo
+      - name: The Python client library against a node of its own, and its package (RB-18 step 2)
+        run: |
+          uv run pytest tests/test_client_library.py
+          uv build --package python-folo --out-dir "$RUNNER_TEMP/python-folo"
+        env:
+          FOLO_NODE: target/debug/folo
       - name: The node serves the UI it was built with (RB-11 step 1)
         run: |
           ./target/debug/folo --home "$RUNNER_TEMP/ui-node" --port 8790 &
@@ -265,6 +300,34 @@ jobs:
       - name: Smoke test
         run: ./dist/folo-studio/folo-studio --help
 
+  # The engine installed as a package rather than run from the checkout: the
+  # node runs `folo-source` from beside itself or the PATH (ADR-0034 D9).
+  package-source:
+    name: Installed engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the version from the tags
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --no-dev --no-editable
+      - name: Smoke test (the migration runs the clamper, which needs the packaged schemas)
+        run: |
+          bin="$PWD/.venv/bin"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$PWD/.venv/Scripts"; fi
+          studio="$PWD/tests/golden/migration/default/studio.json"
+          cd "$RUNNER_TEMP"
+          "$bin/folo-source" migrate-v1 "$studio" migrated
+          test -s migrated/zones.json
+
   package-node:
     name: folo binary (${{ matrix.os }})
     strategy:
@@ -283,6 +346,25 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI, so the node below embeds it (ADR-0035 D7)
+        run: |
+          npm ci
+          npm run build
+        working-directory: ui
       - run: cargo build --release --locked
       - name: Smoke test
         run: ./target/release/folo --version
+      - name: The node serves the UI it was built with, not the page of a build without one
+        run: |
+          ./target/release/folo --home "$RUNNER_TEMP/ui-node" --port 8790 &
+          trap 'kill $!' EXIT
+          base=http://127.0.0.1:8790
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused "$base/" > "$RUNNER_TEMP/index.html"
+          script=$(grep -o 'assets/[^"]*\.js' "$RUNNER_TEMP/index.html" | head -1)
+          test -n "$script"
+          curl -fsS "$base/$script" > /dev/null

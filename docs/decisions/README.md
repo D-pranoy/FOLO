@@ -54,4 +54,5 @@ Architecture decision records (ADRs) are the highest authority in the [documenta
 | [0038](ADR-0038-content-library.md) | The content library and the built-in packs | Accepted |
 | [0039](ADR-0039-following-a-changed-led-count.md) | Following a changed LED count | Accepted |
 | [0040](ADR-0040-pairing-by-invite.md) | Pairing by invite, in detail | Accepted |
+| [0042](ADR-0042-python-client-library.md) | The Python client library | Accepted |
 | [0044](ADR-0044-client-access-in-detail.md) | Client access, in detail | Accepted |

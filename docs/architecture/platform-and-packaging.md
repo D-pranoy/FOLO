@@ -49,6 +49,16 @@ Services start the node with `--service`, which picks the service folders ([fold
 | Docker | `ghcr.io/d-pranoy/folo:<v>` (amd64, arm64) | n/a |
 | All | `SHA256SUMS`, `latest.json`, `folo-update.json`, `.sig` files, provenance attestations | |
 
+## Running a build without a package
+
+Until the packages exist (RB-19 to RB-23), `cargo build` makes the `folo` binary and the capture agent, and no more. What the node needs:
+
+- **The UI** is inside the binary only if `ui/dist` existed when it was built ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D7): run `npm ci` and `npm run build` in `ui/` before `cargo build`. Without it, `/` answers with a page that says so.
+- **The effect engine**, `folo-source`, is a Python program. The node runs it from its own folder, or else from the `PATH` ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D9). `uv sync --locked --no-dev --no-editable` in the repository installs it into `.venv`; put `.venv/bin` (`.venv\Scripts` on Windows) on the node's `PATH`. Without the engine the node still runs and serves its UI, but nothing follows audio or the screen, a `studio.json` isn't imported, and the log says that the engine can't start.
+- **The capture agent**, `folo-capture`, is looked up in the same two places. On Linux, capturing a real screen needs its `portal` feature ([display capture](../integrations/display-capture.md#linux-wayland)).
+
+Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline) step 1).
+
 ## Windows installer (NSIS)
 
 - **Install mode:** `perMachine` (Program Files), because installing a service needs administrator rights. WebView2 uses `embedBootstrapper`.

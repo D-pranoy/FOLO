@@ -290,4 +290,22 @@ SCENES: dict[str, RewrittenScene] = {
         description='Six zones from lows to highs, each a bar growing from its middle.',
         layers=six_zones('center'),
     ),
+    'ledfx-fire': RewrittenScene(
+        name='Fire',
+        description='Flames rise from the start of the strip, higher the louder the bass.',
+        layers=(
+            layer(
+                'Flames',
+                (30, 250),
+                'level',
+                (-48, -14),
+                (30, 400),
+                ('fire', 'forward'),
+                (NAVY, UV, VIOLET, MAGENTA, PINK),
+                floor=0.25,
+                speed=90,
+                width=20,
+            ),
+        ),
+    ),
 }
