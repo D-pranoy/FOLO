@@ -1,6 +1,6 @@
 # M4 Interface
 
-Status: Accepted · Implementation: Partial (RB-11 steps 1 to 7; of step 8, the navigation shell)
+Status: Accepted · Implementation: Partial (RB-11 steps 1 to 7; of step 8, the navigation shell, Home and Scenes without macros)
 
 ## RB-11: User interface
 

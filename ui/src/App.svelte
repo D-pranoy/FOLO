@@ -6,7 +6,7 @@
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import { toReaction, type Reaction } from "./lib/logic/reactions";
-  import { routeHref, routeOf, ROUTES } from "./lib/logic/routes";
+  import { routeHref, routeOf, ROUTES, subrouteOf } from "./lib/logic/routes";
   import Devices from "./lib/pages/Devices.svelte";
   import Home from "./lib/pages/Home.svelte";
   import Scenes from "./lib/pages/Scenes.svelte";
@@ -23,9 +23,10 @@
   });
   const { app, live, saveState } = session;
 
-  const SECTIONS = { zones: Zones, scenes: Scenes, sources: Sources, devices: Devices, system: System };
+  const SECTIONS = { zones: Zones, sources: Sources, devices: Devices, system: System };
   let route = $state(routeOf(location.hash));
-  // The zone Home shows, kept while another section is open
+  let subroute = $state(subrouteOf(location.hash));
+  // The zone Home and Scenes show, kept while another section is open
   let picked = $state("");
 
   let reduce = $state(reduceTransparency());
@@ -63,7 +64,12 @@
   });
 </script>
 
-<svelte:window onhashchange={() => (route = routeOf(location.hash))} />
+<svelte:window
+  onhashchange={() => {
+    route = routeOf(location.hash);
+    subroute = subrouteOf(location.hash);
+  }}
+/>
 
 <main>
   <header>
@@ -94,6 +100,8 @@
     </Panel>
   {:else if route === "home"}
     <Home {session} {palettes} {reactions} bind:picked />
+  {:else if route === "scenes"}
+    <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
   {:else}
     {const Section = $derived(SECTIONS[route])}
     <Section {session} advanced={$advanced} />
