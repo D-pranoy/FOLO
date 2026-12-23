@@ -277,3 +277,41 @@ async fn logins_leave_audit_lines_without_the_key() {
     assert!(!lines.iter().any(|line| line.contains("folo_c_")));
     setup.stop().await;
 }
+
+#[tokio::test]
+async fn a_session_in_use_gets_its_cookie_again() {
+    let setup = Setup::new(REMOTE);
+    let (_, key) = setup.issue("control").await;
+    let session = log_in(&setup, &key).await;
+    let answer = with_cookie(&setup, &session, "GET", "/state").await;
+    assert!(answer.headers.get(header::SET_COOKIE).is_none());
+
+    // Once a day, whatever the answer is
+    setup.node.access.a_day_passes();
+    let answer = with_cookie(&setup, &session, "GET", "/clients").await;
+    answer.is(403, "insufficient_scope");
+    let cookie = answer.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with(&format!("{session};")));
+    // It outlives a session of 30 unused days
+    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=2678400"] {
+        assert!(cookie.contains(part), "{part}");
+    }
+    let answer = with_cookie(&setup, &session, "GET", "/state").await;
+    assert!(answer.headers.get(header::SET_COOKIE).is_none());
+
+    // Not to another site, a client that used its key, or one logging out
+    setup.node.access.a_day_passes();
+    let headers = [("cookie", session.as_str()), ("origin", "http://tv.local")];
+    let answer = setup.ask(LAN, "GET", "/state", &headers, &NONE).await;
+    answer.is(403, "origin_not_allowed");
+    assert!(answer.headers.get(header::SET_COOKIE).is_none());
+    let bearer = format!("Bearer {key}");
+    let headers = [("cookie", session.as_str()), ("authorization", &bearer)];
+    let answer = setup.ask(LAN, "GET", "/state", &headers, &NONE).await;
+    assert!(answer.headers.get(header::SET_COOKIE).is_none());
+    let out = with_cookie(&setup, &session, "POST", "/auth/logout").await;
+    let cookies: Vec<_> = out.headers.get_all(header::SET_COOKIE).iter().collect();
+    assert_eq!(cookies.len(), 1);
+    assert!(cookies[0].to_str().unwrap().contains("Max-Age=0"));
+    setup.stop().await;
+}

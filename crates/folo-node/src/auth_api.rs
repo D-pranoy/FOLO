@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use folo_protocol::generated::{ApproveRequest, ApproveRequestScope, AuthRequest, LoginRequest};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::access::{self, AuditLine, SESSION_COOKIE, SESSION_UNUSED, unix_now};
+use crate::access::{self, AuditLine, unix_now};
 use crate::api::{self, Refusal, Refused};
 use crate::node::Node;
 use crate::server::error;
@@ -40,15 +40,6 @@ fn bad_body(what: &str) -> Response {
 
 // ---------------------------------------------------------------- sessions
 
-/// The session cookie's header, holding `id` for `seconds`.
-fn cookie(id: &str, seconds: u64) -> HeaderValue {
-    let text =
-        format!("{SESSION_COOKIE}={id}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}");
-    let mut value = HeaderValue::from_str(&text).expect("a session id is base64url");
-    value.set_sensitive(true);
-    value
-}
-
 pub async fn login(
     State(node): State<Arc<Node>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -67,7 +58,7 @@ pub async fn login(
             let name = caller.name().to_owned();
             let response = match node.access.open_session(&caller) {
                 Ok(id) => {
-                    let cookie = cookie(&id, SESSION_UNUSED.as_secs());
+                    let cookie = access::cookie(&id);
                     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
                 }
                 Err(_) => access::no_random(),
@@ -84,7 +75,7 @@ pub async fn logout(State(node): State<Arc<Node>>, headers: HeaderMap) -> Respon
     node.access.close_session(&headers);
     (
         StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, cookie("", 0))],
+        [(header::SET_COOKIE, access::no_cookie())],
     )
         .into_response()
 }
