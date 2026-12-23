@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +29,8 @@ pub struct DtlsServer {
     pub drop_first: Arc<AtomicU32>,
     /// Close the session after this many datagrams (0: never).
     pub close_after: Arc<AtomicU32>,
+    /// How many datagrams are kept, the newest: all by default.
+    pub keep: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -100,13 +102,15 @@ impl DtlsServer {
         let observed = Arc::new(Mutex::new(Observed::default()));
         let drop_first = Arc::new(AtomicU32::new(0));
         let close_after = Arc::new(AtomicU32::new(0));
+        let keep = Arc::new(AtomicUsize::new(usize::MAX));
         let stop = Arc::new(AtomicBool::new(false));
         let context = context(identity.to_owned(), key.to_vec(), Arc::clone(&observed));
         let thread = {
-            let (observed, drop_first, close_after, stop) = (
+            let (observed, drop_first, close_after, keep, stop) = (
                 Arc::clone(&observed),
                 Arc::clone(&drop_first),
                 Arc::clone(&close_after),
+                Arc::clone(&keep),
                 Arc::clone(&stop),
             );
             std::thread::spawn(move || {
@@ -116,6 +120,7 @@ impl DtlsServer {
                     &observed,
                     &drop_first,
                     &close_after,
+                    &keep,
                     &stop,
                 );
             })
@@ -125,6 +130,7 @@ impl DtlsServer {
             observed,
             drop_first,
             close_after,
+            keep,
             stop,
             thread: Some(thread),
         }
@@ -174,6 +180,7 @@ fn serve(
     observed: &Arc<Mutex<Observed>>,
     drop_first: &Arc<AtomicU32>,
     close_after: &Arc<AtomicU32>,
+    keep: &Arc<AtomicUsize>,
     stop: &Arc<AtomicBool>,
 ) {
     let mut scratch = [0u8; 2048];
@@ -199,7 +206,14 @@ fn serve(
             let mut buf = [0u8; 2048];
             match session.ssl_read(&mut buf) {
                 Ok(n) => {
-                    observed.lock().unwrap().datagrams.push(buf[..n].to_vec());
+                    let mut seen = observed.lock().unwrap();
+                    seen.datagrams.push(buf[..n].to_vec());
+                    let extra = seen
+                        .datagrams
+                        .len()
+                        .saturating_sub(keep.load(Ordering::SeqCst));
+                    seen.datagrams.drain(..extra);
+                    drop(seen);
                     received += 1;
                     let limit = close_after.load(Ordering::SeqCst);
                     if limit > 0 && received >= limit {
