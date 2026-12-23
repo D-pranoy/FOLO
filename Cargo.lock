@@ -901,6 +901,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "folo-discovery"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "folo-identity",
+ "folo-pairing",
+ "log",
+ "mdns-sd",
+ "tokio",
+]
+
+[[package]]
 name = "folo-geometry"
 version = "0.0.0"
 dependencies = [
