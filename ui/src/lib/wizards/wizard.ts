@@ -63,9 +63,10 @@ export function back(steps: readonly Step[], p: Progress): Progress {
   return before ? { ...p, at: before.id } : p;
 }
 
-/** Opens it again, at the first step that isn't done. */
+/** Opens it again, at the first step that isn't done; a finished one starts over. */
 export function resume(steps: readonly Step[], p: Progress): Progress {
-  const at = steps.find((s) => !p.done.includes(s.id)) ?? (steps[0] as Step);
+  const at = steps.find((s) => !p.done.includes(s.id));
+  if (!at) return START;
   return { ...p, at: at.id, skipped: [], leaving: false, closed: false };
 }
 

@@ -51,6 +51,13 @@ describe("a wizard", () => {
     // The warning is already acknowledged, so it isn't asked again
     expect(at(complete(STEPS, open))).toBe("role");
   });
+
+  it("starts a finished one over", () => {
+    const finished = STEPS.reduce((p) => complete(STEPS, p), START);
+    const again = resume(STEPS, finished);
+    expect(again).toEqual(START);
+    expect(at(complete(STEPS, again))).toBe("warning");
+  });
 });
 
 describe("what is remembered", () => {

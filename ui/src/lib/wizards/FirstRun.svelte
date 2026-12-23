@@ -26,9 +26,11 @@
     onhost?: (code: ConnectCode) => void;
     /** Finished, or left for later. */
     onclose?: () => void;
+    /** Whether it is showing, for the page to make room. */
+    open?: boolean;
   }
 
-  let { session, flow, pages = {}, onhost, onclose }: Props = $props();
+  let { session, flow, pages = {}, onhost, onclose, open = $bindable(false) }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const { app, zones } = session;
@@ -42,6 +44,10 @@
   const step = $derived(progress && !progress.closed ? wizard.current(steps, progress) : undefined);
   const position = $derived(step ? steps.indexOf(step) : 0);
   const page = $derived(step ? pages[step.id] : undefined);
+
+  $effect(() => {
+    open = !!step;
+  });
 
   function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress): void {
     if (!which || !progress) return;
