@@ -309,6 +309,10 @@ paths:
       tags: [providers]
       operationId: pairHueBridge
       summary: The link-button pairing flow, with progress
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/HuePairRequest'}
       responses:
         '200':
           description: Pairing progress.

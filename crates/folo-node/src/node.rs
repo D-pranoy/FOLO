@@ -24,8 +24,8 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, auth_api, import, join, live, lock, logs, output, providers, restore, server,
-    source_links, zones,
+    access, auth_api, hue_sync, import, join, live, lock, logs, output, pairing, providers,
+    restore, server, source_links, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -81,6 +81,10 @@ pub struct Node {
     pub output: output::Output,
     /// What the node keeps of the providers' credentials (`secrets.json`).
     pub secrets: Arc<providers::SecretsFile>,
+    /// Hue zone sync (RB-13).
+    pub hue_sync: hue_sync::HueSync,
+    /// The pairings under way (RB-13).
+    pub pairings: pairing::Pairings,
     /// The node's static key, for the source link's Noise handshake.
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
@@ -362,6 +366,8 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
+        hue_sync: hue_sync::HueSync::default(),
+        pairings: pairing::Pairings::default(),
     })
 }
 
@@ -580,6 +586,7 @@ pub(crate) async fn run_inner(
 
 /// Everything up to serving: the lock, the settings, the log, the first
 /// run, the documents, the identity, the listeners and the supervisor.
+#[allow(clippy::too_many_lines)] // the node is put together here, part by part
 async fn start(
     location: &LocationArgs,
     flags: Vec<(&'static str, String)>,
@@ -679,6 +686,8 @@ async fn start(
         live: live::Hub::default(),
         output: output::Output::new(registry),
         secrets,
+        hue_sync: hue_sync::HueSync::default(),
+        pairings: pairing::Pairings::default(),
     });
     node.check_zones();
     node.refresh_engine();
@@ -844,6 +853,7 @@ async fn serve_until(
 ) -> u8 {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
+    let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
     let output_task = tokio::spawn(output::Output::run(Arc::clone(&node), output_halted));
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
@@ -863,6 +873,7 @@ async fn serve_until(
         }
     }
     node.live.stop();
+    node.pairings.stop();
     node.sources.stop();
     node.requests.stop();
     let _ = join_halt.send(true);
@@ -870,6 +881,7 @@ async fn serve_until(
     // The output stops stepping, then its senders release their targets while the engine stops
     let _ = output_halt.send(true);
     let _ = output_task.await;
+    let _ = sync_task.await;
     // The agent first: no frames are left to forward to a stopping engine
     node.capture.shutdown().await;
     tokio::join!(node.supervisor.shutdown(), node.output.shutdown());

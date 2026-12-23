@@ -24,6 +24,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `applied/` | The base of each applied scene, `<SHA-256 of the scene id, hexadecimal>.json`, for "re-apply, keeping my changes" (ADR-0038 D11, D15) | `show.json` (`Scene`) |
 | `led-counts.json` | The last LED count of each Hyperion instance, and the targets that are deliberately partial (ADR-0039 D4); in a backup when the node has one | `zones.json` |
 | `hue-areas.json` | The id of the entertainment configuration FOLO created on each Hue bridge, by lowercase bridge id ([Hue](../integrations/hue.md#implementation-notes)). Node state, not a configuration document: no schema, and not in backups. | none |
+| `hue-sync.json` | What each linked zone last synced with its Hue area: the two-way merge's `base`, and the note of an area being made ([Hue](../integrations/hue.md#implementation-notes)). Node state, like `hue-areas.json`: no schema, not in backups, and removed by a restore. | none |
 | `secrets.json` | Provider credentials, identity keys. Owner-only permissions; never exported or returned. | `secrets.json` |
 
 ## Entities (summary)
