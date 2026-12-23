@@ -1,6 +1,6 @@
 # Control plane
 
-Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API, and pairing by invite; no join requests or discovery yet)
+Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API, pairing by invite, and controllers advertising themselves; no join requests or browsing yet)
 
 Covers roles, ports, pairing, links, settings, supervision and status. Decided in [ADR-0003](../decisions/ADR-0003-system-roles.md), [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md), [ADR-0009](../decisions/ADR-0009-client-access.md) and [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md).
 
@@ -49,7 +49,7 @@ Going back: the owner controller releases the source, or someone at the machine 
   - The host is the computer's own name with `.local`, which the Host check accepts. It is shared with the operating system's mDNS and other nodes on the computer, so FOLO doesn't probe for it: a conflict would rename it.
   - A node that stops withdraws its records, the computer's address among them. A search that is under way may then miss another node on that computer; the next search finds it.
   - The addresses are the computer's, and follow its changes. Loopback isn't advertised.
-- **A controller advertises only while remote access is on.** Before that, no other machine could connect.
+- **A controller advertises only while remote access is on** and it listens for other machines (`crates/folo-node/src/discovery.rs`). Before that, none could connect. When mDNS fails, the node logs it and runs on: invites hold addresses.
 - **Sources may browse** for controllers to offer join requests. It can be turned off; invites carry addresses.
 - **An answer proves nothing,** because anyone on the LAN can send one:
   - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
