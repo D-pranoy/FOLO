@@ -17,7 +17,7 @@ interface Zone {
   reactive: string;
   active: boolean;
   ambient: { color: string };
-  surfaces: { master: number }[];
+  surfaces: { master: number; background: string }[];
   beat_offset_ms: number;
   album_colors: boolean;
   flash_limiter: { enabled: boolean };
@@ -373,10 +373,18 @@ test("the zone's mode, brightness, output and ambient light are saved", async ({
 
   await page.getByRole("group", { name: "Audio reactive" }).getByRole("button", { name: "Auto" }).click();
   await expect.poll(() => server.zone()?.reactive).toBe("auto");
+  // The ambient light is the zone's, under Zones; Home's indicator leads there
+  await expect(page.getByRole("heading", { name: "Ambient light" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Ambient light settings" }).click();
+  await expect(page.getByRole("heading", { name: "Ambient light" })).toBeVisible();
   await expect(page.getByLabel("Switch to ambient light after")).toBeVisible();
-
   await page.getByRole("button", { name: "Pink" }).click();
   await expect.poll(() => server.zone()?.ambient.color).toBe("#FF3399");
+  await page.getByLabel("Background", { exact: false }).fill("#112233");
+  await expect.poll(() => server.zone()?.surfaces[0]?.background).toBe("#112233");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-zones-light.png`, fullPage: true });
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Home" }).click();
 
   const percent = page.getByLabel("Brightness, %").first();
   await expect(percent).toHaveValue("100");

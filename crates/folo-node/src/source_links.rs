@@ -275,8 +275,17 @@ fn request_of(body: &Value) -> Option<(u32, Duration)> {
     Some((uses, Duration::from_secs(limited(body, "ttl_s", TTL_S)?)))
 }
 
-/// Where sources reach this node: the names its Host check accepts (ADR-0040 D4).
-fn addresses(node: &Node) -> Vec<String> {
+/// `409`: remote access is on, and no name or address is allowed.
+pub(crate) fn no_address() -> Response {
+    error(
+        StatusCode::CONFLICT,
+        "no_address",
+        "add this machine's name or address to remote_access.allowed_hosts first",
+    )
+}
+
+/// Where sources and clients reach this node: the names its Host check accepts (ADR-0040 D4).
+pub(crate) fn addresses(node: &Node) -> Vec<String> {
     let port = node.listen.port();
     let settings = node.settings();
     let remote = &settings.settings.remote_access;
@@ -305,11 +314,7 @@ pub async fn create_invite(State(node): State<Arc<Node>>, body: api::Body) -> Re
     };
     let addresses = addresses(&node);
     if addresses.is_empty() {
-        return error(
-            StatusCode::CONFLICT,
-            "no_address",
-            "add this machine's name or address to remote_access.allowed_hosts first",
-        );
+        return no_address();
     }
     let issued = node
         .sources

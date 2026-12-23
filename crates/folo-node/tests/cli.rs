@@ -90,15 +90,28 @@ fn import_without_a_studio_json_fails() {
 #[test]
 fn later_commands_say_so_and_usage_errors_exit_with_2() {
     let home = Home::new();
-    for args in [&["token", "show"][..], &["pair", "reset"]] {
-        let output = folo(&home.0, args);
-        assert_eq!(status_code(&output), 1, "{args:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("arrives with RB-1"),
-            "{args:?}"
-        );
-    }
+    let output = folo(&home.0, &["pair", "reset"]);
+    assert_eq!(status_code(&output), 1, "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("arrives with RB-16"));
     for args in [&["--bogus"][..], &["--port", "9000", "status"]] {
         assert_eq!(status_code(&folo(&home.0, args)), 2, "{args:?}");
     }
+}
+
+#[test]
+fn the_master_key_is_shown_and_rotated_from_its_file() {
+    let home = Home::new();
+    let key_of = |output: &Output| {
+        assert_eq!(status_code(output), 0, "{output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    // No node has run here: there's no key to show, and none is made
+    assert_eq!(status_code(&folo(&home.0, &["token", "show"])), 1);
+    std::fs::create_dir_all(home.0.join("data")).unwrap();
+    let first = key_of(&folo(&home.0, &["token", "rotate"]));
+    assert!(first.starts_with("folo_c_") && first.len() == 50);
+    assert_eq!(key_of(&folo(&home.0, &["token", "show"])), first);
+    let second = key_of(&folo(&home.0, &["token", "rotate"]));
+    assert_ne!(first, second);
+    assert_eq!(key_of(&folo(&home.0, &["token", "show"])), second);
 }
