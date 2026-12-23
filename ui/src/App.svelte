@@ -7,6 +7,7 @@
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import { uniqueName } from "./lib/logic/segments";
+  import { toReaction, type Reaction } from "./lib/logic/reactions";
   import MusicZone from "./lib/pages/MusicZone.svelte";
   import { createSession } from "./lib/stores/session";
   import { toast } from "./lib/stores/toasts";
@@ -25,6 +26,8 @@
     return () => session.stop();
   });
 
+  let reactions = $state.raw<readonly Reaction[]>([]);
+
   let asked = false;
   $effect(() => {
     if (!$app.loaded || asked) return;
@@ -41,6 +44,12 @@
       })
       // Without them new segments take a plain violet
       .catch(() => undefined);
+    void session.client
+      .get("/library/items", { query: { type: "reactions" } })
+      .then((items) => {
+        reactions = items.map((entry) => toReaction(entry.item));
+      })
+      .catch(() => toast("Couldn't load the reactive presets"));
   });
 
   // Zones with a strip; the music zone first
@@ -93,7 +102,7 @@
     </Panel>
   {:else if zone && surface}
     {#key `${zone.id}/${surface.id}/${surface.sources[0] ?? ""}`}
-      <MusicZone {session} {zone} {surface} {palettes} />
+      <MusicZone {session} {zone} {surface} {palettes} {reactions} />
     {/key}
   {:else}
     <Panel title="No zone yet">
