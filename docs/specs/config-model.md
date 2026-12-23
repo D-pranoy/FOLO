@@ -185,7 +185,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `listen.port` | 1–65535 | 8777 |
 | `data_dir` | a path; empty for the platform default ([ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md)) | empty |
 | `remote_access.enabled` | boolean | false |
-| `remote_access.allowed_hosts` | host names and addresses for the Host check, up to 32 | none |
+| `remote_access.allowed_hosts` | more host names and addresses for the Host check, besides the computer's own ([security](../architecture/security.md#rules)), up to 32 | none |
 | `log_level` | `error`, `warn`, `info`, `debug`, `trace` | `info` |
 | `local_source.enabled` | boolean | true |
 | `discovery.enabled` | boolean: a source looks for controllers over mDNS ([discovery](../architecture/control-plane.md#discovery)) | true |
