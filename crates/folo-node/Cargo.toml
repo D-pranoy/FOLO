@@ -39,8 +39,10 @@ getrandom = { version = "0.3", features = ["std"] }
 semver = "1"
 log = { version = "0.4", features = ["std"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = "0.29"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Taking Ctrl+C back (node.rs), and the stop test's console helper
@@ -58,7 +60,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 serde = "1"
-sha2 = "0.10"
 tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 folo-provider-hyperion = { path = "../folo-provider-hyperion", features = ["testing"] }

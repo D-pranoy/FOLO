@@ -24,8 +24,8 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    import, join, live, lock, logs, output, pairing, providers, restore, server, source_links,
-    zones,
+    access, import, join, live, lock, logs, output, pairing, providers, restore, server,
+    source_links, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -63,6 +63,8 @@ pub struct Node {
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
     pub sources: source_links::SourceLinks,
+    /// Client keys, their scopes and the wrong ones (RB-15).
+    pub access: access::Access,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
 }
@@ -176,6 +178,8 @@ impl Node {
         };
         let fresh = folo_settings::layer(file.as_deref(), &env_var, &self.flags, self.place.launch)
             .map_err(|e| format!("{}: {e}", file_path.display()))?;
+        // Read first: when this fails, nothing has changed
+        self.secrets.load().map_err(|e| e.to_string())?;
         let documents = self.store.reload().map_err(|e| e.to_string())?;
         let found = {
             let mut settings = self.settings();
@@ -254,6 +258,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
     Arc::new(Node {
         started: SystemTime::now(),
         place,
+        access: access::Access::in_dir(dir),
         id: "0123456789abcdef".into(),
         name: "test".into(),
         role: layered.json["role"].as_str().unwrap_or("controller").into(),
@@ -540,12 +545,10 @@ async fn start(
     }
     let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     let identity = Arc::new(ensure_identity(&store)?);
-    let secrets = providers::SecretsFile::of(&store);
+    let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    let role = place.layered.json["role"]
-        .as_str()
-        .unwrap_or("controller")
-        .to_owned();
+    let role = role_of(&place.layered);
+    access::ensure_master(&role, &place.folders.data);
     let (listeners, listen) = bind(&place.layered, listener).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
@@ -569,6 +572,7 @@ async fn start(
     );
     let node = Arc::new(Node {
         started: SystemTime::now(),
+        access: access::Access::in_dir(&place.folders.data),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         sources: source_links::SourceLinks::default(),
@@ -600,6 +604,12 @@ async fn start(
         node.role
     );
     Ok((node, listeners, home_lock))
+}
+
+/// The role the settings give the node.
+fn role_of(layered: &Layered) -> String {
+    let role = layered.json["role"].as_str();
+    role.unwrap_or("controller").to_owned()
 }
 
 /// The computer's host name, which is the node's name (ADR-0035 D9).
@@ -662,6 +672,14 @@ fn ensure_identity(store: &Store) -> Result<Identity, Failure> {
         fingerprint(&identity.node_id())
     );
     Ok(identity)
+}
+
+/// The shared secrets, read once, so that the providers' credentials are known.
+fn load_secrets(store: &Store) -> Result<Arc<providers::SecretsFile>, Failure> {
+    let secrets = providers::SecretsFile::of(store);
+    let failed = |e: folo_store::StoreError| Failure::new(EXIT_FAILED, e.to_string());
+    secrets.load().map_err(failed)?;
+    Ok(secrets)
 }
 
 /// `secrets.json` as the node last wrote it.

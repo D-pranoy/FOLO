@@ -28,7 +28,8 @@ Every request goes through these checks in order. The first that fails answers:
 | The `Host` header names the node: a loopback name, or one of `remote_access.allowed_hosts` while remote access is on ([security](../architecture/security.md#rules)) | 403 `host_not_allowed` |
 | An `Origin` header, when the request has one, names the node the same way: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)) | 403 `origin_not_allowed` |
 | The client's address: loopback always; the private ranges only while remote access is on | 403 `client_not_allowed` |
-| Authentication: loopback clients and the unauthenticated endpoints need no key; every other request to `/api/` does. Until client keys and sessions arrive ([RB-15](../runbooks/m7-network.md#rb-15-client-access)), no key is valid. | 401 `unauthorized` |
+| Authentication: loopback clients and the unauthenticated endpoints need no key; every other request to `/api/` does. The live channel may send it [in its first message](#keys-and-sessions). | 401 `unauthorized`; 429 `too_many_attempts` |
+| The key's [scope](#scopes) covers the request | 403 `insufficient_scope` |
 | The resource exists | 404 `not_found` |
 | The resource takes the method | 405 `method_not_allowed` |
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
@@ -54,7 +55,7 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 
 | Endpoints | Run book |
 |---|---|
-| `/clients/...`; `/auth/...`; `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
+| `/auth/...`; `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
 | `/sources/join-requests/...`; `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
 
@@ -64,12 +65,12 @@ Until then:
 
 ## Client access
 
-Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). It arrives with [RB-15](../runbooks/m7-network.md#rb-15-client-access); until then the endpoints answer as [above](#before-their-run-books).
+Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Its endpoints arrive with [RB-15](../runbooks/m7-network.md#rb-15-client-access); those still missing are listed [above](#before-their-run-books).
 
 ### Scopes
 
 Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
-- every `GET`, except `/clients...`, `/auth/requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`
+- every `GET`, except `/clients...`, `/auth/requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
 - `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
@@ -80,11 +81,11 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 ### Keys and sessions
 
 - **`POST /clients`** with `{name, scope}` answers 201 with the client, its key and its [connect code](pairing-and-connect.md#client-connect-code), shown this once. Errors: 400 `bad_body`; 409 `list_full` with 256 clients; 409 `no_address`, as for [invites](#source-invites-and-joining); 409 `not_a_controller` on a source.
-- **`DELETE /clients/{id}`** revokes the key at once: its sessions end and its live connections close.
+- **`DELETE /clients/{id}`** revokes the key at once: its sessions end, and its live connections close within a second.
 - **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204, also when there is none. Sessions end with their key, after 30 days without use, and when the node restarts.
 - **A request that relies on a session** and has an `Origin` must come from the node's own origin, port included: 403 `origin_not_allowed`.
 - **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s.
-- **The live channel** takes a key in its first message, `{"auth": {"key": ...}}`, when the request had neither a key nor a session. Without it within 5 s, or with a wrong key, the connection closes with status 1008.
+- **The live channel** takes a key in its first message, `{"auth": {"key": ...}}`, when the request had neither a key nor a session. Without it within 5 s, or with a wrong key, the connection closes with status 1008. While 16 connections haven't sent theirs yet, another gets 503 `busy`.
 
 ### Approval requests
 
@@ -150,7 +151,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 
 `POST /providers/{id}/hue/pair` pairs the Hue instance `{id}` with the bridge in its settings. The answer is a `HuePairing`: `state` (`waiting`, `paired`, `failed` or `timeout`) and a `message` for the person.
 
-- The first request starts the pairing and the next ones follow it, so a client repeats the request (once a second is enough) while the state is `waiting`. The link button is waited for 30 s. An instance has one pairing at a time.
+- The first request starts the pairing and the next ones follow it, so a client repeats the request (once a second is enough) while the state is `waiting`. The link button is waited for 30 s. An instance has one pairing at a time. It needs the `admin` [scope](#scopes).
 - A result is kept for 10 s, so that every client following the pairing gets it. In that time a request without `certificate_sha256` is answered with it; after it, a request starts a new pairing.
 - Deleting the instance, or changing its settings, ends its pairing. A pairing is also given up after 90 s.
 - A bridge whose certificate Signify didn't sign (older firmware, diyHue) is `failed` at first, with the certificate's SHA-256 fingerprint in the message. After the person confirms it, the request is sent with `{"certificate_sha256": "..."}`; the fingerprint is pinned and pairing starts.

@@ -13,7 +13,7 @@ use folo_protocol::frames::{
     FrameError, Pixels, SURFACE_HEADER_LEN, SurfaceFrame, decode_surface, encode_surface,
 };
 use folo_protocol::generated::{
-    ProviderInstance, ProviderInstanceKind, ProviderInstanceOutput, ProviderSecrets, Target, Zone,
+    ProviderInstance, ProviderInstanceKind, ProviderInstanceOutput, Target, Zone,
 };
 use folo_provider::{
     DescribedTarget, ElementFrame, Provider, ProviderState, ProviderStatus, Registry, SenderConfig,
@@ -30,6 +30,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::live::ConfigSummary;
 use crate::node::Node;
+use crate::providers::SecretsFile;
 use crate::zones;
 
 /// The output task steps at least this often (ADR-0036 D2).
@@ -264,7 +265,6 @@ impl Output {
             .flatten()
             .map(|p| (p.clone(), folo_provider::instance_of(p).ok()))
             .collect();
-        let mut secrets: Option<Value> = None;
         let mut held = locked(&self.instances);
         let mut before = std::mem::take(&mut *held);
         for (raw, instance) in instances {
@@ -276,10 +276,7 @@ impl Output {
                 InstanceState::NotImplemented(folo_provider::not_implemented_message(instance.kind))
             } else {
                 let previous = before.remove(&id);
-                let secrets = secrets.get_or_insert_with(|| {
-                    folo_store::read_secrets(node.store.dir()).unwrap_or_default()
-                });
-                self.instance_state(&instance, raw, &targets, secrets, previous)
+                self.instance_state(&instance, raw, &targets, &node.secrets, previous)
             };
             held.insert(id, state);
         }
@@ -310,7 +307,7 @@ impl Output {
         instance: &ProviderInstance,
         raw: Value,
         targets: &[Target],
-        secrets: &Value,
+        secrets: &SecretsFile,
         previous: Option<InstanceState>,
     ) -> InstanceState {
         let id = instance.id.as_str();
@@ -333,8 +330,8 @@ impl Output {
         let provider = if let Some(provider) = old_provider.filter(|_| same_instance) {
             provider
         } else {
-            let own: Option<ProviderSecrets> =
-                serde_json::from_value(secrets["providers"][id].clone()).ok();
+            // From memory: this runs on an async thread, under the output's locks
+            let own = secrets.credentials(id);
             match self.registry.create(instance, own.as_ref()) {
                 Ok(provider) => provider,
                 Err(error) => {

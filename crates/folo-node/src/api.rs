@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
@@ -21,6 +21,7 @@ use folo_supervisor::config::LOCAL_SOURCE;
 use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
 
+use crate::access::{self, Caller};
 use crate::defaults;
 use crate::node::Node;
 use crate::output::{ProviderAbsent, TestRefused};
@@ -388,6 +389,12 @@ pub(crate) const ZONES: Items = Items {
     definition: "Zone",
     defaults: Some(defaults::apply),
 };
+pub(crate) const CLIENTS: Items = Items {
+    doc: Doc::Clients,
+    key: "clients",
+    definition: "Client",
+    defaults: None,
+};
 pub(crate) const PROVIDERS: Items = Items {
     doc: Doc::Providers,
     key: "providers",
@@ -487,8 +494,12 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
     }
 }
 
+/// What a zone's `control` writers can't change: the devices it drives, and
+/// the limiter that protects people (docs/specs/client-api.md#scopes).
+const ADMIN_FIELDS: [&str; 3] = ["targets", "hue_sync", "flash_limiter"];
+
 /// `PUT`: replaces the item with that id, which keeps the id in the path.
-/// `add` adds it when there is none.
+/// `add` adds it when there is none. Without `admin`, [`ADMIN_FIELDS`] must stay as they are.
 fn put_item(
     node: &Node,
     items: Items,
@@ -496,6 +507,7 @@ fn put_item(
     headers: &HeaderMap,
     body: Body,
     add: bool,
+    admin: bool,
 ) -> Response {
     let body = match read_json(body) {
         Ok(body) => body,
@@ -519,6 +531,9 @@ fn put_item(
         }
         let mut all = list(document, items).to_vec();
         match all.iter().position(|item| item["id"] == id) {
+            Some(at) if !admin && ADMIN_FIELDS.iter().any(|f| all[at][*f] != body[*f]) => {
+                return Err(Refused::Raw(Box::new(access::insufficient_scope())));
+            }
             Some(at) => all[at] = body,
             None if add && all.len() >= room(items) => return Err(Refused::Full),
             None if add => all.push(body),
@@ -573,10 +588,11 @@ pub async fn zone(State(node): Shared, Path(id): Path<String>) -> Response {
 pub async fn put_zone(
     State(node): Shared,
     Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    put_item(&node, ZONES, &id, &headers, body, false)
+    put_item(&node, ZONES, &id, &headers, body, false, caller.admin)
 }
 
 pub async fn delete_zone(State(node): Shared, Path(id): Path<String>) -> Response {
@@ -812,7 +828,7 @@ pub async fn put_provider(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    put_item(&node, PROVIDERS, &id, &headers, body, false)
+    put_item(&node, PROVIDERS, &id, &headers, body, false, true)
 }
 
 pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Response {
@@ -988,7 +1004,7 @@ pub async fn put_source(
     body: Body,
 ) -> Response {
     let add = local_runs(&node, &id);
-    put_item(&node, SOURCES, &id, &headers, body, add)
+    put_item(&node, SOURCES, &id, &headers, body, add, true)
 }
 
 /// The link a request to the source `id` goes through.

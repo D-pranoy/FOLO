@@ -3,11 +3,15 @@
 //! its identity, serves the client API, the live channel and the UI on its
 //! port, supervises the effect engine and reports its status.
 
+pub mod access;
+#[cfg(test)]
+mod access_tests;
 pub mod api;
 pub mod apply_api;
 pub mod backup_api;
 pub mod cli;
 pub mod client;
+pub mod clients_api;
 pub mod defaults;
 pub mod demo;
 pub mod import;
