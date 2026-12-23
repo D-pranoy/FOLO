@@ -176,8 +176,8 @@ pub enum Command {
     },
     /// Join a controller with an invite: this node must run as a source.
     Join {
-        /// The invite link.
-        code: String,
+        /// The invite link; without it, or with `-`, it is read from standard input.
+        code: Option<String>,
         /// The port the node listens on, if not node.toml's.
         #[arg(long, value_name = "PORT")]
         port: Option<String>,
@@ -310,7 +310,7 @@ pub fn main() -> ExitCode {
         }) => crate::import::command(&cli.location, path),
         Some(Command::Token { .. }) => not_yet("folo token", "RB-15"),
         Some(Command::Pair { .. }) => not_yet("folo pair reset", "RB-16"),
-        Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, &code),
+        Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
     ExitCode::from(status)
 }

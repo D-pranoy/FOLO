@@ -3,6 +3,7 @@
 //! controller's pinned key, and reconnecting with backoff. The invite's code
 //! never goes to the log or into an error.
 
+use std::io::{BufRead as _, IsTerminal as _, Read as _};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use folo_identity::{Identity, fingerprint, node_id};
-use folo_pairing::invite::{Invite, InviteError, MAX_NAME, Secret, is_address};
+use folo_pairing::invite::{Invite, InviteError, MAX_CODE, MAX_NAME, Secret, is_address};
 use folo_pairing::noise::{Channel, Initiator, MAX_MESSAGE};
 use folo_store::StoreError;
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL, VERSIONS};
@@ -30,11 +31,9 @@ use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
 use crate::node::Node;
 use crate::providers::SecretsFile;
 use crate::server::error;
-use crate::source_links::LINK_TIMEOUT;
+use crate::source_links::{HEARTBEAT_EVERY, LINK_TIMEOUT};
 use crate::{api, client, lock, status};
 
-/// How often the source pings its controller (ADR-0040 D7).
-const PING_EVERY: Duration = Duration::from_secs(5);
 /// Reconnecting (docs/specs/source-link.md#transport): the first delay, which
 /// doubles up to the longest; each is cut by up to a quarter at random.
 const BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
@@ -198,7 +197,7 @@ impl Joiner {
     ///
     /// [`JoinError`]
     pub fn join_from_environment(&self, code: &str) -> Result<bool, JoinError> {
-        let secrets = self.secrets.read();
+        let secrets = self.secrets.try_read().map_err(JoinError::Store)?;
         let owner = secrets["pairing"]["owner"]["id"].as_str();
         if owner.is_some_and(|id| !id.is_empty()) {
             return Ok(false);
@@ -245,10 +244,19 @@ impl Joiner {
         }
     }
 
-    async fn target(&self) -> Option<Target> {
+    /// The controller to dial, `None` without one.
+    ///
+    /// # Errors
+    ///
+    /// When `secrets.json` can't be read, which says nothing about the pairing.
+    async fn target(&self) -> Result<Option<Target>, String> {
         let secrets = Arc::clone(&self.secrets);
-        let read = tokio::task::spawn_blocking(move || Target::of(&secrets.read())).await;
-        read.ok().flatten()
+        let read = tokio::task::spawn_blocking(move || secrets.try_read()).await;
+        match read {
+            Ok(Ok(secrets)) => Ok(Target::of(&secrets)),
+            Ok(Err(why)) => Err(why.to_string()),
+            Err(_) => Err("the read failed".into()),
+        }
     }
 
     /// Dials the controller again and again; never returns, so that only a new
@@ -256,9 +264,18 @@ impl Joiner {
     async fn keep_link(&self, join: u64) {
         let mut attempt = 0;
         loop {
-            let Some(target) = self.target().await else {
-                self.state.send_replace((join, LinkState::Idle));
-                return std::future::pending().await;
+            let target = match self.target().await {
+                Ok(Some(target)) => target,
+                Ok(None) => {
+                    self.state.send_replace((join, LinkState::Idle));
+                    return std::future::pending().await;
+                }
+                Err(why) => {
+                    log::error!("the pairing can't be read, trying again: {why}");
+                    tokio::time::sleep(delay(attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
             };
             if self.state.borrow().1 != LinkState::Rejected || target.invite.is_some() {
                 self.state.send_replace((join, LinkState::Connecting));
@@ -471,27 +488,30 @@ async fn exchange(
 /// The link, until it ends; returns why it did.
 async fn session(socket: &mut Socket, channel: &mut Channel) -> &'static str {
     let mut last_seen = Instant::now();
-    let mut ping = tokio::time::interval(PING_EVERY);
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
     loop {
         let message = tokio::select! {
             message = socket.next() => message,
-            _ = ping.tick() => {
-                if last_seen.elapsed() > LINK_TIMEOUT {
-                    return "nothing arrived for too long";
-                }
-                let sending = socket.send(Message::Ping(Bytes::new()));
-                if !matches!(timeout(PING_EVERY, sending).await, Ok(Ok(()))) {
+            () = tokio::time::sleep_until(last_seen + LINK_TIMEOUT) => {
+                return "nothing arrived for too long";
+            }
+            _ = heartbeat.tick() => {
+                let Ok(sealed) = channel.seal(&[]) else {
+                    return "a heartbeat can't be encrypted";
+                };
+                if send(socket, sealed).await.is_err() {
                     return "the connection ended";
                 }
                 continue;
             }
         };
-        last_seen = Instant::now();
         match message {
             Some(Ok(Message::Binary(bytes))) => {
                 let Ok(plaintext) = channel.open(&bytes) else {
                     return "a message didn't decrypt";
                 };
+                // Only this shows that the controller is there (ADR-0041 D1)
+                last_seen = Instant::now();
                 let Some(answer) = answer(&plaintext) else {
                     continue;
                 };
@@ -580,10 +600,28 @@ pub async fn join(
     Json(json!({"controller": controller, "state": state})).into_response()
 }
 
-/// `folo join <code>`: 0 when paired or still trying, 1 when refused or on a
+/// The code as given, or from standard input without one or with `-`.
+fn code_of(given: Option<String>) -> std::io::Result<String> {
+    if let Some(code) = given.filter(|code| code != "-") {
+        return Ok(code);
+    }
+    let input = std::io::stdin();
+    if input.is_terminal() {
+        eprintln!("Paste the invite and press Enter:");
+    }
+    // A line longer than any code is cut, and refused as no invite
+    let mut line = String::new();
+    input
+        .lock()
+        .take(2 * MAX_CODE as u64)
+        .read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+/// `folo join [<code>]`: 0 when paired or still trying, 1 when refused or on a
 /// failure, 3 when no node runs.
 #[must_use]
-pub fn command(location: &LocationArgs, port: Option<String>, code: &str) -> u8 {
+pub fn command(location: &LocationArgs, port: Option<String>, code: Option<String>) -> u8 {
     let place = match status::place_for(location, port) {
         Ok(place) => place,
         Err(failure) => {
@@ -598,6 +636,13 @@ pub fn command(location: &LocationArgs, port: Option<String>, code: &str) -> u8 
         );
         return EXIT_NOT_HERE;
     }
+    let code = match code_of(code) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("the invite can't be read: {error}");
+            return EXIT_FAILED;
+        }
+    };
     let body = json!({"code": code}).to_string();
     let answer = client::request(
         status::port_of(&place),
@@ -668,6 +713,35 @@ mod tests {
         ] {
             assert_eq!(super::answer(other), None);
         }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_secrets_file_is_not_an_unpaired_source() {
+        let dir = std::env::temp_dir().join(format!("folo-join-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = SecretsFile::in_dir(&dir, "abcd1234");
+        let identity = Arc::new(Identity::generate().unwrap());
+        let joiner = Joiner::new(secrets, Arc::clone(&identity), "test");
+        assert!(matches!(joiner.target().await, Ok(None)), "never paired");
+        std::fs::write(dir.join("secrets.json"), "{").unwrap();
+        assert!(joiner.target().await.is_err());
+        assert!(joiner.join_from_environment("folo://join?x").is_err());
+        // It keeps trying instead of settling as unpaired
+        tokio::select! {
+            () = joiner.keep_link(0) => {}
+            () = tokio::time::sleep(Duration::from_millis(300)) => {}
+        }
+        assert_eq!(joiner.state.borrow().1, LinkState::Idle, "as it began");
+        let key = URL_SAFE_NO_PAD.encode(identity.public_key_bytes());
+        let owner =
+            json!({"id": identity.node_id(), "public_key": key, "addresses": ["127.0.0.1:1"]});
+        let whole = json!({"pairing": {"owner": owner}}).to_string();
+        std::fs::write(dir.join("secrets.json"), whole).unwrap();
+        tokio::select! {
+            () = joiner.keep_link(0) => {}
+            _ = async { joiner.state.subscribe().wait_for(|s| s.1 == LinkState::Connecting).await.map(|_| ()) } => {}
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
