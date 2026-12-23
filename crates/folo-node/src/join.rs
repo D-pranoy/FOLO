@@ -40,7 +40,7 @@ const JITTER: f64 = 0.25;
 /// How long `POST /system/join` waits for the outcome.
 const JOIN_WAIT: Duration = Duration::from_secs(10);
 
-pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// How the link to the controller is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,7 +446,7 @@ fn delay(attempt: u32) -> Duration {
     full.mul_f64(1.0 - JITTER * random)
 }
 
-pub(crate) async fn send(socket: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
+async fn send(socket: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
     match timeout(HANDSHAKE_TIMEOUT, socket.send(Message::binary(bytes))).await {
         Ok(Ok(())) => Ok(()),
         _ => Err("the connection ended".into()),

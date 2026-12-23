@@ -127,7 +127,7 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |
 | `folo token show\|rotate` | The master admin key ([RB-15](../runbooks/m7-network.md#rb-15-client-access)) | |
-| `folo join [<code>]` | Gives the running source an invite, from standard input without a code or with `-`, and says how it went (ADR-0040 D6, ADR-0041 D5) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
+| `folo join [<code>]` | Gives the running source an invite, from standard input without a code or with `-`, and says how it went (ADR-0040 D6, ADR-0041 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
 | `folo pair reset` | Makes a source forget its controller and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
 
 A usage error exits with status 2. Until its run book lands, `token` says so and exits with status 1.

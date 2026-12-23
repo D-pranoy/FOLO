@@ -19,7 +19,8 @@ Date: 2026-12-23
 - **D4.** **While its engine isn't linked,** the node sends `status` itself, once a second, with the engine's state under `workers`.
 - **D5.** **Methods:** `config.apply`, `inputs.list`, `media.control`, `media.art` and `restart {component: engine}`. The others answer `-32601` until their steps, and `restart` of another component `-32602`.
 - **D6.** **`surface:<id>` on the live channel** shows the first linked source that sends the surface: the node's own engine, then the others in the order of `sources.json`.
-- **D7.** The configuration is kept in memory. A source that restarts renders nothing until its controller sends it again.
+- **D7.** **Both ends read while they send.** A large configuration one way and frames the other would otherwise fill both connections, with each end waiting for the other to read. Each part of a message has 5 s to go out.
+- **D8.** The configuration is kept in memory. A source that restarts renders nothing until its controller sends it again.
 
 ## Alternatives considered
 
