@@ -471,6 +471,7 @@ fn captured() -> PathBuf {
 
 /// Keeps a message the node sent, named after its message in `specs/asyncapi.yaml`.
 fn capture(name: &str, bytes: &[u8]) {
+    std::fs::create_dir_all(captured()).unwrap();
     std::fs::write(captured().join(name), bytes).unwrap();
 }
 

@@ -494,13 +494,8 @@ async fn start(
     let identity = Arc::new(ensure_identity(&store)?);
     let secrets = providers::SecretsFile::of(&store);
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    let role = place.layered.json["role"]
-        .as_str()
-        .unwrap_or("controller")
-        .to_owned();
-    if role == "controller" {
-        access::ensure_master(&place.folders.data);
-    }
+    let role = role_of(&place.layered);
+    access::ensure_master(&role, &place.folders.data);
     let (listeners, listen) = bind(&place.layered).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
@@ -555,6 +550,12 @@ async fn start(
         node.role
     );
     Ok((node, listeners, home_lock))
+}
+
+/// The role the settings give the node.
+fn role_of(layered: &Layered) -> String {
+    let role = layered.json["role"].as_str();
+    role.unwrap_or("controller").to_owned()
 }
 
 /// The computer's host name, which is the node's name (ADR-0035 D9).

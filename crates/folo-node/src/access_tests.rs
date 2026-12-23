@@ -242,9 +242,11 @@ async fn control_keys_reach_everyday_use_only() {
 async fn the_master_key_is_an_admin_until_it_is_rotated() {
     let setup = Setup::new(REMOTE);
     let file = setup.dir.join("master-key");
-    ensure_master(&setup.dir);
+    ensure_master("source", &setup.dir);
+    assert!(!file.exists());
+    ensure_master("controller", &setup.dir);
     let first = std::fs::read_to_string(&file).unwrap();
-    ensure_master(&setup.dir);
+    ensure_master("controller", &setup.dir);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
     let first = first.trim();
     let list = setup.with_key(first, "GET", "/clients", &NONE).await;

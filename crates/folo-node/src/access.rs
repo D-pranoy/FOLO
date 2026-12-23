@@ -33,7 +33,7 @@ const LAST_USED_EVERY: u64 = 600;
 const FREE_GUESSES: u32 = 5;
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Wrong keys are forgotten after this long without another.
-const FORGET_AFTER: Duration = Duration::from_secs(15 * 60);
+const FORGET_AFTER: Duration = Duration::from_mins(15);
 /// Addresses whose wrong keys are remembered, and keys of each.
 const MAX_ADDRESSES: usize = 1024;
 const MAX_WRONG_KEYS: usize = 64;
@@ -365,9 +365,14 @@ pub fn needs_admin(method: &Method, path: &str) -> bool {
         ),
         // What a zone's document may change is checked with its body (api.rs)
         ("PUT", ["show"] | ["zones", _])
-        | ("POST", ["show", "reset"] | ["scenes", _, "apply"] | ["auth", "logout"])
-        | ("POST", ["zones", _, "activate" | "deactivate" | "identify" | "test"])
-        | ("POST", ["sources", _, "media", "control"])
+        | (
+            "POST",
+            ["show", "reset"]
+            | ["scenes", _, "apply"]
+            | ["auth", "logout"]
+            | ["zones", _, "activate" | "deactivate" | "identify" | "test"]
+            | ["sources", _, "media", "control"],
+        )
         // Only local packs' items can be written (library_api.rs)
         | ("PUT" | "DELETE", ["library", "packs", _, "items", _, _]) => false,
         _ => true,
@@ -445,9 +450,12 @@ fn write_master(path: &Path) -> std::io::Result<Zeroizing<String>> {
     Ok(key)
 }
 
-/// Makes the master admin key when the data folder has none. The node runs
+/// Makes a controller's master admin key when its data folder has none. The node runs
 /// without one too, so a failure is only logged.
-pub fn ensure_master(data: &Path) {
+pub fn ensure_master(role: &str, data: &Path) {
+    if role != "controller" {
+        return;
+    }
     let path = data.join(MASTER_FILE);
     let made = match read_master(&path) {
         Ok(Some(_)) => return,
