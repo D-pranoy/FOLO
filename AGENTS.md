@@ -134,7 +134,7 @@ Segment fields:
 - `beats`: the beat trigger flashes every 0.5, 1, 2 or 4 beats, lined up with the bar
 - `threshold`, `ceiling`
 - `gain`, `curve`, `attack`, `release` (ms), `floor` (idle glow, 0–1)
-- `mode`: `fill`, `pulse`, `spectrum` or `shift`, or one of the moving modes ported from LedFx: `scroll`, `drops`, `scan`, `wipe`, `flow`, `fire`
+- `mode`: `fill`, `pulse`, `spectrum` or `shift`, or one of the moving modes: `scroll`, `drops`, `scan`, `wipe`, `flow`, `fire`
 - `direction`: `forward`, `reverse`, `center` or `edges`
 - `speed` (LEDs per second, 0–2000) and `width` (% of the segment, 1–100): only used by the moving modes
 - `peak`, `palette` (hex list), `enabled`, `solo`
@@ -197,15 +197,7 @@ The effect engine, restructured from the studio's engine in RB-03 with the same 
   3. Attack/release smoothing.
   4. The mode, laid out by direction, using a step-index layout where mirrored directions get half the steps.
   5. Its line is blended into the surface (max for segments), then the whole is multiplied by `master`.
-- **Moving modes** (`MOTION_MODES`, after LedFx effects) keep per-layer state in `LayerState` and draw RGB per step themselves:
-  - `scroll`: the color of the moment (palette by level) streams away at `speed`; the trail fades out over `width`.
-  - `drops`: each hit spawns a ripple at a random step that grows at `speed` (0 = still spot), `width` wide, fading with `release`.
-  - `scan`: an eye `width` long bounces between the ends at `speed` × level.
-  - `wipe`: each hit sweeps the next palette color across at `speed`, eased out and turning around each time; under 100% `width` a bar travels instead.
-  - `flow`: sine-wave palette blobs `width` long drift at `speed`, pushed faster by the level.
-  - `fire`: base sparks heat the segment, heat rises at `speed`, and flames reach higher with the level.
-  - **Hits** for drops and wipe: the shaped target rising past `HIT_ON` (0.5) after dropping below `HIT_OFF` (0.25), at most one per `HIT_GAP`. On the beat trigger every loud enough beat is a hit.
-  - **Idle glow** (`floor`) is the minimum brightness of what the mode draws (scan eye, wipe colors, flow, flame height); scroll and drops use it as a dim palette backdrop.
+- **Moving modes** (`MOTION_MODES`) keep per-layer state in `LayerState` and draw RGB per step themselves. What each one draws is in its [effect specification](docs/specs/effects/README.md) only, and isn't described here: whoever rewrites one clean-room reads this file, and works from the specification alone ([ADR-0023](docs/decisions/ADR-0023-legacy-code-and-licensing.md) D3).
 - **Ambient light (`legacy/ambient.py`'s `Ambient`, in the v1 `Renderer.render` before `master`):**
   - **Blend:** crossfades the segments' frame with `ambient.color × level`; `breathe` pulses between 30% and 100% over `BREATHE_PERIOD` (8 s).
   - **Silence:** the audio counts as silent while its loudest bin is below `QUIET_DB` (−70 dB), and `quiet` counts the seconds.
@@ -289,7 +281,7 @@ A single-file vanilla JS app with no framework or bundler, and no CDN, so it wor
 - **Genre presets:** from `GENRE_PRESETS`, built by `layoutRanges()`. Layouts are alternate, zones, mirror or stack. Each range names a per-segment preset from `REACTIVE`; that preset's `range` supplies trigger and thresholds, and its `response` supplies motion.
 - **Effects:** custom `EFFECTS` builds from `REACT` building blocks, including the beat ones (`beatFlash`, `barWipe`, `halfTime`, `barFlash`) behind Beat sync and Half-time pulse.
 - **Reactive presets:** `REACTIVE` groups, ending with "On the beat". A preset's `range` includes `beats` (`RANGE_KEYS`).
-- **LedFx effects:** `LEDFX_EFFECTS`, 18 ports of LedFx's audio reactive effects (from its source, `ledfx/effects` on GitHub, since its docs only cover a few). They use LedFx's lows (30–250 Hz), mids (250–3000 Hz) and highs (3–10 kHz) as `LFX_LOWS` / `LFX_MIDS` / `LFX_HIGHS`, in Deep Night colors. Each has `source: 'LedFx'` (a badge in the menu), a `LedFx` tag and an id `fx:ledfx-<name>` (`effectId()`). LedFx's BPM effects (Bar, Multicolor bar) use the beat trigger (`onBeat()`).
+- **LedFx-inspired effects:** `LEDFX_EFFECTS`, 18 scenes with `source: 'LedFx'` (a badge in the menu), a `LedFx` tag and an id `fx:ledfx-<name>` (`effectId()`). What they draw is in their [specifications](docs/specs/effects/README.md) only, for the same reason as the moving modes.
 
 **Effects menu:** the library is grouped under umbrella categories in `CATEGORIES`: My presets, LedFx, Electronic, Hip-hop & R&B, Pop & Rock, Jazz & Classical, Chill & Ambient and Visualizers.
 - **Membership:** built-ins are listed in categories by id, saved presets always go to My presets, and anything left unlisted falls into a "More" group. Add a new built-in to a category's `items`.
@@ -373,7 +365,7 @@ The controller half of the pipeline ([pipeline](docs/architecture/pipeline.md#co
   - **The engine as a package:** `folo-source` (`source/folo_source/`), with JSON-line logs and a clean stop on signals and console events.
   - **A lighter engine:** each audio packet is analysed in about half the time (the same output, byte for byte), quiet windows skip the FFTs, Hyperion only gets frames that changed, and hidden pages stop streaming.
   - **Audio input:** the studio's own WASAPI capture. It listens to an output, an input, only one app or everything except one app, follows default output switches and app restarts, and has input meters, stats, gain and auto level.
-  - **LedFx effects:** six moving modes (scroll, drops, scan, wipe, flow, fire) with per-segment speed and size, and an LedFx group of 18 effects (Energy, Scroll, Wavelength, Power, Rain, Spotlight, Scan, Scan multi, Strobe, Blade Power+, Bar, Multicolor bar, Bands, Equalizer, Blocks, Fire, Lava lamp, Marching).
+  - **LedFx-inspired effects:** six moving modes with per-segment speed and size, and a group of 18 effects.
   - **Beat tracking:** the studio finds the tempo, the beats and the bar itself. A Beat trigger flashes segments every half beat, beat, two beats or bar, with a timing offset, five "On the beat" reactive presets and the Beat sync and Half-time pulse effects.
   - **Now playing:** the song, artist and album art from Windows' media sessions, player controls, album colors on the LEDs, and the ambient light as soon as the music is paused.
 
