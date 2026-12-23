@@ -2,6 +2,7 @@
 //! processes on loopback, each with a home and port of its own, and a client
 //! made here for what a `folo` never sends.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -125,10 +126,16 @@ impl Node {
     }
 
     fn join(&self, home: &Home, code: &str) -> Output {
+        // On standard input, as people should
         let port = self.port.to_string();
         let mut command = folo(&home.0);
-        command.args(["join", code, "--port", &port]);
-        command.output().unwrap()
+        command.args(["join", "--port", &port]);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        writeln!(input, "{code}").unwrap();
+        drop(input);
+        child.wait_with_output().unwrap()
     }
 }
 
@@ -284,6 +291,42 @@ fn unpaired_sources_and_cancelled_invites_are_out() {
     assert_eq!(links(&controller_home), 1);
 }
 
+/// A controller that can't save a pairing doesn't promise it: the source and
+/// the invite wait, and pair once it can (ADR-0041 D3).
+#[test]
+fn a_pairing_that_cant_be_saved_is_not_promised() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let code = controller.invite(&json!({}));
+    // A folder where the document goes makes every write of it fail
+    let document = controller_home.0.join("sources.json");
+    std::fs::create_dir(&document).unwrap();
+    std::fs::write(document.join("full"), "").unwrap();
+    let (status, result) = source.call("POST", "/system/join", &json!({"code": code}));
+    assert_eq!((status, &result["state"]), (200, &json!("connecting")));
+    assert!(controller_home.log().contains("the pairing can't be saved"));
+    assert_eq!(controller.sources().len(), 0);
+    assert_eq!(links(&controller_home), 0);
+    assert_eq!(source_home.secrets()["pairing"]["invite"], code.as_str());
+
+    // Only that document matters: another one that can't be written doesn't
+    let other = controller_home.0.join("zones.json");
+    let _ = std::fs::remove_file(&other);
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("full"), "").unwrap();
+    assert_eq!(
+        controller.call("POST", "/zones", &json!({"name": "A"})).0,
+        201
+    );
+    std::fs::remove_dir_all(&document).unwrap();
+    until("the source pairs with the same invite", || {
+        controller.sources().len() == 1 && links(&controller_home) == 1
+    });
+    assert!(document.is_file());
+    assert_no_secret(&controller_home, &code);
+}
+
 /// While `sources.json` can't be written, unpairing says so each time it is
 /// asked: the disk still has the key, and a crash would bring the source back.
 #[test]
@@ -322,6 +365,41 @@ fn raw(port: u16, head: &str, body: &[u8]) -> (String, Vec<u8>) {
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
     let status = String::from_utf8_lossy(&answer[9..12]).into_owned();
     (status, answer.split_off(end))
+}
+
+/// A restore that couldn't move its files is finished at the next start. What
+/// has been unpaired by then stays so.
+#[test]
+fn finishing_a_restore_lets_no_unpaired_source_in() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let path = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    let (_, backup) = raw(controller.port, "GET /api/v1/system/backup", b"");
+    // A folder where the zones go makes their move fail, and the rest waits
+    let zones = controller_home.0.join("zones.json");
+    let _ = std::fs::remove_file(&zones);
+    std::fs::create_dir(&zones).unwrap();
+    std::fs::write(zones.join("full"), "").unwrap();
+    let (status, _) = raw(controller.port, "POST /api/v1/system/restore", &backup);
+    assert_eq!(status, "204");
+    assert!(controller_home.0.join("restore.pending").exists());
+    std::fs::remove_dir_all(&zones).unwrap();
+    assert_eq!(controller.sources().len(), 1, "still paired");
+    assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+
+    let (port, linked) = (controller.port, links(&controller_home));
+    drop(controller);
+    let controller = Node::start(&controller_home, "controller", port, &[]);
+    assert!(!controller_home.0.join("restore.pending").exists());
+    assert!(zones.is_file(), "the restore is finished");
+    assert_eq!(controller.sources().len(), 0);
+    let refusals = || controller_home.log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("the source is refused", || refusals() > before);
+    assert_eq!(links(&controller_home), linked);
 }
 
 /// A backup from before an unpairing gives the source its settings back, not
@@ -491,6 +569,13 @@ async fn next(socket: &mut Socket) -> Option<Vec<u8>> {
     read.await.expect("an answer or the end")
 }
 
+/// Waits for the end of a link, past the controller's heartbeats.
+async fn ended(socket: &mut Socket) {
+    let end = async { while next(socket).await.is_some() {} };
+    let end = tokio::time::timeout(Duration::from_secs(4), end).await;
+    end.expect("the link ends at once");
+}
+
 async fn noise(port: u16, me: &Identity, controller: &[u8; 32]) -> (Socket, Channel, Vec<u8>) {
     let mut socket = dial(port).await;
     let (initiator, first) = Initiator::start(me.secret_key(), controller).unwrap();
@@ -597,10 +682,30 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
     let (mut newer, mut newer_channel, _) = noise(port, &me, &key).await;
     let connect = hello(&id, &json!({"kind": "connect"}));
     assert_eq!(result(&mut newer, &mut newer_channel, &connect).await, "ok");
-    assert_eq!(next(&mut socket).await, None, "the old link is closed");
-    // A message that doesn't decrypt ends the link
+    ended(&mut socket).await;
+    // Pings aren't proof that the source is there: without a heartbeat the
+    // link ends, though the controller's own heartbeats keep coming
+    let started = Instant::now();
+    let mut heartbeats = 0;
+    loop {
+        newer.send(Message::Ping(vec![].into())).await.ok();
+        match tokio::time::timeout(Duration::from_secs(1), next(&mut newer)).await {
+            Ok(Some(message)) => {
+                assert_eq!(newer_channel.open(&message).unwrap(), b"");
+                heartbeats += 1;
+            }
+            Ok(None) => break,
+            Err(_) => assert!(started.elapsed() < Duration::from_secs(25), "still open"),
+        }
+    }
+    assert!(started.elapsed() > Duration::from_secs(14));
+    assert!(heartbeats >= 3);
+
+    // A message that doesn't decrypt ends the link at once
+    let (mut newer, mut newer_channel, _) = noise(port, &me, &key).await;
+    assert_eq!(result(&mut newer, &mut newer_channel, &connect).await, "ok");
     newer.send(Message::binary(vec![0; 40])).await.unwrap();
-    assert_eq!(next(&mut newer).await, None);
+    ended(&mut newer).await;
     assert_eq!(controller.sources().len(), 1);
     assert_no_secret(&home, &code);
 }

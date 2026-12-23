@@ -43,7 +43,7 @@ Date: 2026-12-23
   - `POST /auth/requests` waits for the decision and answers with it. The request ends when the client hangs up. The key is made only while the client still waits for it.
   - `GET /auth/requests` lists the waiting requests, and `POST /auth/requests/{id}/reject` rejects one. Approving takes an optional `scope`, `control` by default: the admin chooses it, not the client.
   - A request id has 4 to 64 characters out of `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_`. An id that is waiting already is refused, so nobody can collect another client's key.
-  - At most 16 requests wait at a time, 2 from one address and 8 from one IPv6 /64, where a machine can take any address. The other 8 are left to IPv4 and other networks.
+  - At most 16 requests wait at a time, 2 from one address and 8 over IPv6, where a machine can take many addresses. The other 8 are left to IPv4.
 - **D7.** **The audit log** is the node's log. Every request that needs `admin` and changes something, every login and every decision on a request leaves a line starting with `audit:`, with who asked (`local`, `master` or the client's id), the method, the path and the answer's status. Bodies, queries and keys are never in it. A change that has begun goes on when its client hangs up, and leaves its line all the same.
 - **D8.** **`PUT /system`** writes `remote_access` to `node.toml`, keeping the rest of the file and its comments, and then does what `folo reload` does.
   - `/system` reports `remote_access` as it is set. `restart_required` lists the settings that wait for a restart.

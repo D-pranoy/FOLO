@@ -26,8 +26,9 @@ const TTL: Duration = Duration::from_secs(180);
 /// Requests waiting at once, and those from one address (ADR-0044 D6).
 const MAX_WAITING: usize = 16;
 const MAX_PER_ADDRESS: usize = 2;
-/// And those from one IPv6 /64, where a machine can take any address.
-const MAX_PER_NETWORK: usize = 8;
+/// And those over IPv6, where a machine can take many addresses: the rest is
+/// left to IPv4.
+const MAX_IPV6: usize = 8;
 
 fn bad_body(what: &str) -> Response {
     error(
@@ -128,17 +129,6 @@ impl Default for Requests {
     }
 }
 
-/// An IPv6 address's /64.
-fn network(ip: IpAddr) -> Option<[u16; 4]> {
-    match ip {
-        IpAddr::V4(_) => None,
-        IpAddr::V6(ip) => {
-            let [a, b, c, d, ..] = ip.segments();
-            Some([a, b, c, d])
-        }
-    }
-}
-
 /// A request's place in the list, given up when its client hangs up.
 struct Place<'a>(&'a Requests, u64);
 
@@ -177,11 +167,9 @@ impl Requests {
             let all = list.waiting.iter();
             all.filter(|w| same(w.ip)).count()
         };
-        let network = network(ip);
         if list.waiting.len() >= MAX_WAITING
             || count(&|other| other == ip) >= MAX_PER_ADDRESS
-            || (network.is_some()
-                && count(&|other| self::network(other) == network) >= MAX_PER_NETWORK)
+            || (ip.is_ipv6() && count(&|other| other.is_ipv6()) >= MAX_IPV6)
         {
             return Err(Box::new(error(
                 StatusCode::TOO_MANY_REQUESTS,

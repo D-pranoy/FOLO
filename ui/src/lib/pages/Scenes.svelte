@@ -1,19 +1,48 @@
-<!-- The Scenes section. Its contents come with RB-11's later steps. -->
+<!-- Scenes: the gallery, and Edit, the advanced editor of a zone's scene. -->
 <script lang="ts">
-  import Panel from "../components/Panel.svelte";
+  import type { Reaction } from "../logic/reactions";
+  import { routeHref } from "../logic/routes";
   import type { Session } from "../stores/session";
+  import MusicZone from "./MusicZone.svelte";
+  import PickedZone from "./PickedZone.svelte";
 
   interface Props {
     session: Session;
-    /** Whether the Advanced switch is on. */
-    advanced: boolean;
+    palettes: ReadonlyMap<string, readonly string[]>;
+    reactions: readonly Reaction[];
+    /** The id of the zone shown. */
+    picked: string;
+    /** Whether the editor is open, not the gallery. */
+    editing: boolean;
   }
 
-  // Declared for the contents to come
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  let _props: Props = $props();
+  let { session, palettes, reactions, picked = $bindable(), editing }: Props = $props();
 </script>
 
-<Panel title="Scenes">
-  <p>This section is still being built in this interface.</p>
-</Panel>
+<nav aria-label="Scenes">
+  <a class="btn" href={routeHref("scenes")} aria-current={editing ? undefined : "page"}>Gallery</a>
+  <a class="btn" href={`${routeHref("scenes")}/edit`} aria-current={editing ? "page" : undefined}>Edit</a>
+</nav>
+
+<PickedZone {session} picker="tabs" bind:picked>
+  {#snippet children(zone, surface)}
+    <MusicZone view={editing ? "edit" : "gallery"} {session} {zone} {surface} {palettes} {reactions} />
+  {/snippet}
+</PickedZone>
+
+<style>
+  nav {
+    display: flex;
+    gap: 8px;
+  }
+
+  a {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+  }
+
+  a[aria-current="page"] {
+    border-color: var(--accent);
+  }
+</style>

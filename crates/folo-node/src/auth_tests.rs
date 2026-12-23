@@ -300,13 +300,15 @@ async fn what_a_variable_or_a_flag_fixes_stays() {
 }
 
 #[tokio::test]
-async fn one_ipv6_network_cant_take_every_place() {
+async fn ipv6_clients_cant_take_every_place() {
     let setup = Arc::new(Setup::new(REMOTE));
     let mut tasks = Vec::new();
     for i in 1..=8 {
         let setup = Arc::clone(&setup);
         tasks.push(tokio::spawn(async move {
-            let peer = format!("[fd00::{i}]:5000");
+            // From two networks: a machine has an address in each
+            let network = if i % 2 == 0 { "fd00" } else { "fe80" };
+            let peer = format!("[{network}::{i}]:5000");
             let body = json!({"name": "x", "request_id": format!("many-{i}")});
             setup.ask(&peer, "POST", "/auth/requests", &[], &body).await
         }));

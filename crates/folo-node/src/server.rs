@@ -563,7 +563,7 @@ async fn source_link(
     let mut turn = None;
     if !loopback {
         // Strangers may send little, and few of them at once (ADR-0040 D8)
-        turn = node.sources.handshake_turn();
+        turn = node.sources.handshake_turn(peer.ip());
         if turn.is_none() {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
