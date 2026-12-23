@@ -332,6 +332,38 @@ jobs:
           "$bin/folo-source" migrate-v1 "$studio" migrated
           test -s migrated/zones.json
 
+  # The engine as a release ships it (RB-23 step 1): frozen with its schema
+  # file, and run from the frozen folder.
+  package-frozen-source:
+    name: Frozen engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the version from the tags
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --group packaging
+      - name: PyInstaller one-dir build
+        run: uv run pyinstaller --noconfirm packaging/folo-source.spec
+      - name: A session D-Bus for the media input
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus
+      - name: Smoke test (the schema file, the link, demo frames and the media input's modules)
+        run: |
+          bus=()
+          if [ "$RUNNER_OS" = Linux ]; then bus=(dbus-run-session --); fi
+          "${bus[@]}" uv run python scripts/smoke_frozen_source.py dist/folo-source/folo-source --real-inputs
+
   package-node:
     name: folo binary (${{ matrix.os }})
     strategy:
