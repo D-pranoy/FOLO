@@ -141,11 +141,14 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     let _alone = RESTORES.lock().unwrap_or_else(PoisonError::into_inner);
     let restored = backup::read(bytes)?;
     node.library.check_backup(&restored)?;
-    let documents = documents_of(&restored)?;
+    let mut documents = documents_of(&restored)?;
     let data = node.store.dir().to_path_buf();
     // Held until the moves are done, so no apply writes a base meanwhile
     let _writes = apply_api::show_writes();
     let _counts = output::led_counts_writes();
+    // And none is paired or unpaired
+    let _pairing = node.sources.pairing();
+    keep_pairings(node, &mut documents);
     let staging = data.join(RESTORE_DIR);
     let result = stage(&staging, &restored).and_then(|()| {
         node.store.restore(documents, |files| {
@@ -173,6 +176,31 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     node.refresh_engine();
     log::info!("restore: the documents, the library and the bases are the backup's");
     Ok(())
+}
+
+/// A backup gives sources their settings back, never their access: a key stays
+/// only where the same one is paired now. Otherwise a restore would let in
+/// again what has been unpaired since.
+fn keep_pairings(node: &Node, documents: &mut [(Doc, Value)]) {
+    let now = node.store.get(Doc::Sources);
+    let paired = |source: &Value| {
+        let sources = now["sources"].as_array().into_iter().flatten();
+        let mut same = sources.filter(|own| own["id"] == source["id"]);
+        same.any(|own| own["public_key"] == source["public_key"])
+    };
+    let restored = documents.iter_mut().filter(|(doc, _)| *doc == Doc::Sources);
+    for source in restored
+        .filter_map(|(_, value)| value["sources"].as_array_mut())
+        .flatten()
+    {
+        if source["public_key"] != "" && !paired(source) {
+            log::info!(
+                "restore: source {} isn't paired now and stays so",
+                source["id"]
+            );
+            source["public_key"] = "".into();
+        }
+    }
 }
 
 /// The backup's documents, clamped; a newer schema is `incompatible`.

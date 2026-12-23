@@ -43,6 +43,9 @@ const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
 pub struct SourceLinks {
     invites: Invites,
     links: Mutex<Links>,
+    /// Held while a source is paired or unpaired, disk included, and while a
+    /// restore replaces the documents: one at a time.
+    pairing: Mutex<()>,
     handshakes: Arc<Semaphore>,
     stopping: watch::Sender<bool>,
 }
@@ -59,6 +62,7 @@ impl Default for SourceLinks {
         Self {
             invites: Invites::default(),
             links: Mutex::default(),
+            pairing: Mutex::default(),
             handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
             stopping: watch::Sender::new(false),
         }
@@ -68,6 +72,12 @@ impl Default for SourceLinks {
 impl SourceLinks {
     fn lock(&self) -> MutexGuard<'_, Links> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps the pairings as they are until it is dropped. It is held over
+    /// file writes, so take it off the async threads.
+    pub fn pairing(&self) -> MutexGuard<'_, ()> {
+        self.pairing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the source `id` is linked now.
@@ -238,15 +248,6 @@ pub async fn cancel_invite(State(node): State<Arc<Node>>, Path(id): Path<String>
 
 // ---------------------------------------------------------------- pairing
 
-/// Writes the documents to disk now, off the async threads.
-async fn flush(node: &Arc<Node>) -> Result<(), String> {
-    let storing = Arc::clone(node);
-    match tokio::task::spawn_blocking(move || storing.store.flush()).await {
-        Ok(stored) => stored.map_err(|error| error.to_string()),
-        Err(_) => Err("the write failed".into()),
-    }
-}
-
 /// `DELETE /sources/{id}`: unpairs a source. Its key is forgotten, on disk
 /// too before the answer, and its link ends at once. The node's own engine
 /// isn't a paired source.
@@ -258,18 +259,28 @@ pub async fn unpair(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Re
             "the local source isn't a paired one",
         );
     }
-    let answer = api::delete_item(&node, SOURCES, &id);
-    if answer.status() != StatusCode::NO_CONTENT {
-        return answer;
+    let done = tokio::task::spawn_blocking(move || unpair_now(&node, &id)).await;
+    done.unwrap_or_else(|_| {
+        let why = "the source can't be unpaired";
+        error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why)
+    })
+}
+
+fn unpair_now(node: &Node, id: &str) -> Response {
+    let _pairing = node.sources.pairing();
+    let answer = api::delete_item(node, SOURCES, id);
+    if answer.status() == StatusCode::NO_CONTENT {
+        node.sources.end(id);
+        log::info!("unpaired source {id}");
     }
-    node.sources.end(&id);
-    log::info!("unpaired source {id}");
-    if let Err(why) = flush(&node).await {
+    // Also when it is gone already: the disk may still have it, after an
+    // unpairing that couldn't be saved
+    if let Err(why) = node.store.save(Doc::Sources) {
         log::error!("sources.json can't be written yet: {why}");
         return error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "the source is unpaired, but this isn't saved yet",
+            "the source is unpaired, but this isn't saved yet: try again",
         );
     }
     answer
@@ -303,6 +314,16 @@ fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Pairs a source, on disk before it hears of it, so neither side forgets alone.
+fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
+    let _pairing = node.sources.pairing();
+    pin(node, id, key, name)?;
+    if let Err(why) = node.store.save(Doc::Sources) {
+        log::error!("the new source isn't saved yet: {why}");
+    }
+    Ok(())
+}
+
 /// A source's payload, checked: the link's version, or why it is refused.
 /// Refusals are for the log only and hold nothing the source sent but its id.
 async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'static str, String> {
@@ -329,13 +350,11 @@ async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'st
                 .redeem(proof, channel.handshake_hash(), Instant::now(), unix_now())
                 .ok_or("no usable invite has its proof")?;
             let name = hello["node"]["name"].as_str().unwrap_or_default();
-            if pin(node, &id, &key, name).is_err() {
+            let (pairing, own, name) = (Arc::clone(node), id.clone(), name.to_owned());
+            let paired = move || pair(&pairing, &own, &key, &name);
+            if !matches!(tokio::task::spawn_blocking(paired).await, Ok(Ok(()))) {
                 invites.give_back(&redeemed);
                 return Err("sources.json can't take another source".into());
-            }
-            // On disk before the source hears of it, so neither side forgets alone
-            if let Err(why) = flush(node).await {
-                log::error!("the new source isn't saved yet: {why}");
             }
             log::info!("paired source {} by invite", fingerprint(&id));
             Ok(version)
