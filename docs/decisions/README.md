@@ -58,3 +58,4 @@ Architecture decision records (ADRs) are the highest authority in the [documenta
 | [0042](ADR-0042-python-client-library.md) | The Python client library | Accepted |
 | [0044](ADR-0044-client-access-in-detail.md) | Client access, in detail | Accepted |
 | [0045](ADR-0045-join-request-verification.md) | Verification codes that can't be forced | Accepted |
+| [0047](ADR-0047-update-manifest-and-verification.md) | The update manifest and its verification | Accepted |
