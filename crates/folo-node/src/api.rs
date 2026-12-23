@@ -81,16 +81,21 @@ pub async fn effects() -> Json<Value> {
     Json(EFFECTS.clone())
 }
 
-/// `GET /system`, before the desktop app and the service exist
-/// (docs/specs/client-api.md#before-their-run-books).
-fn system_of(node: &Node) -> Value {
+/// `GET /system`: remote access as it is set, and what waits for a restart
+/// (docs/specs/client-api.md#changing-the-system-settings). The desktop app
+/// and the service don't exist yet (#before-their-run-books).
+pub(crate) fn system_of(node: &Node) -> Value {
+    let waiting = node.restart_required();
     let settings = node.settings();
     let remote = &settings.settings.remote_access;
+    // The node runs with the other value until its restart
+    let enabled = remote.enabled != waiting.contains(&"remote_access.enabled");
     let service = node.place.service;
     json!({
-        "remote_access": {"enabled": remote.enabled, "allowed_hosts": remote.allowed_hosts},
+        "remote_access": {"enabled": enabled, "allowed_hosts": remote.allowed_hosts},
         "start_at_sign_in": false,
         "service": {"installed": service, "running": service},
+        "restart_required": waiting,
     })
 }
 

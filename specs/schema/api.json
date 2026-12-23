@@ -416,7 +416,8 @@
       "properties": {
         "remote_access": {"$ref": "node.json#/$defs/RemoteAccess"},
         "start_at_sign_in": {"description": "Loopback only.", "type": "boolean"},
-        "service": {"$ref": "#/$defs/ServiceStatus"}
+        "service": {"$ref": "#/$defs/ServiceStatus"},
+        "restart_required": {"description": "Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.", "type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 16}
       },
       "required": ["remote_access", "start_at_sign_in", "service"],
       "additionalProperties": false

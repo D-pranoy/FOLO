@@ -147,7 +147,9 @@ async fn a_key_is_shown_once_works_and_can_be_revoked() {
     let code = issued.body["connect_code"].as_str().unwrap();
     assert_eq!(
         code,
-        format!("folo://connect?v=1&n=test&a=tv.local:8777&k={key}&f=0123456789abcdef")
+        format!(
+            "folo://connect?v=1&n=test&a=tv.local:8777,test.local:8777&k={key}&f=0123456789abcdef"
+        )
     );
 
     let state = setup.with_key(key, "GET", "/state", &NONE).await;

@@ -183,3 +183,56 @@ async fn requests_end_unanswered_or_when_the_client_hangs_up() {
     let _ = gone.await;
     Arc::into_inner(setup).unwrap().stop().await;
 }
+
+#[tokio::test]
+async fn remote_access_is_written_to_node_toml_and_waits_for_a_restart() {
+    let setup = Setup::new(REMOTE);
+    let file = setup.node.place.folders.settings_file();
+    std::fs::write(&file, format!("# mine\n{REMOTE}")).unwrap();
+    let (_, control) = setup.issue("control").await;
+    let (_, admin) = setup.issue("admin").await;
+    let now = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    assert_eq!(now["restart_required"], json!([]));
+
+    let mut wanted = now.clone();
+    wanted["remote_access"]["allowed_hosts"] = json!(["tv.local", "den"]);
+    let refused = setup.with_key(&control, "PUT", "/system", &wanted).await;
+    refused.is(403, "insufficient_scope");
+    // Hosts count at once
+    let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body, wanted);
+    let host = [("host", "den:8777")];
+    let answer = setup.ask(LAN, "GET", "/health", &host, &NONE).await;
+    assert_eq!(answer.status, StatusCode::OK);
+
+    // Turning it off waits: the LAN is served until then, and it can be taken back
+    wanted["remote_access"]["enabled"] = json!(false);
+    let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
+    assert_eq!(answer.body["remote_access"]["enabled"], false);
+    let waiting = json!(["remote_access.enabled"]);
+    assert_eq!(answer.body["restart_required"], waiting);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# mine\n"), "{text}");
+    assert!(text.contains("enabled = false"), "{text}");
+    wanted["remote_access"]["enabled"] = json!(true);
+    let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
+    assert_eq!(answer.body, wanted);
+
+    // What the desktop app and the service will change
+    let mut sign_in = wanted.clone();
+    sign_in["start_at_sign_in"] = json!(true);
+    let remote = setup.with_key(&admin, "PUT", "/system", &sign_in).await;
+    remote.is(403, "loopback_only");
+    let local = setup.ask(LOCAL, "PUT", "/system", &[], &sign_in).await;
+    local.is(501, "not_implemented");
+    for host in ["http://tv.local", "tv.local:8777", ""] {
+        let mut bad = wanted.clone();
+        bad["remote_access"]["allowed_hosts"] = json!([host]);
+        let answer = setup.ask(LOCAL, "PUT", "/system", &[], &bad).await;
+        answer.is(400, "bad_body");
+    }
+    let empty = setup.ask(LOCAL, "PUT", "/system", &[], &json!({})).await;
+    empty.is(400, "bad_body");
+    setup.stop().await;
+}

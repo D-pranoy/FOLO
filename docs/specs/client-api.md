@@ -25,8 +25,8 @@ Every request goes through these checks in order. The first that fails answers:
 
 | Check | Fails with |
 |---|---|
-| The `Host` header names the node: a loopback name, or one of `remote_access.allowed_hosts` while remote access is on ([security](../architecture/security.md#rules)) | 403 `host_not_allowed` |
-| An `Origin` header, when the request has one, names the node the same way: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)) | 403 `origin_not_allowed` |
+| The `Host` header names the node: a loopback name or, while remote access is on, one of `remote_access.allowed_hosts`, the computer's name, that name with `.local`, or a private address ([security](../architecture/security.md#rules)) | 403 `host_not_allowed` |
+| An `Origin` header, when the request has one, names the node the same way, but a private address must be the request's own `Host`: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)) | 403 `origin_not_allowed` |
 | The client's address: loopback always; the private ranges only while remote access is on | 403 `client_not_allowed` |
 | Authentication: loopback clients and the unauthenticated endpoints need no key; every other request to `/api/` does. The live channel may send it [in its first message](#keys-and-sessions). | 401 `unauthorized`; 429 `too_many_attempts` |
 | The key's [scope](#scopes) covers the request | 403 `insufficient_scope` |
@@ -56,7 +56,6 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 | Endpoints | Run book |
 |---|---|
 | `/providers/{id}/hue/pair` | [RB-13](../runbooks/m5-devices.md#rb-13-hue-provider-and-zone-sync) |
-| `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
 | `DELETE /sources/{id}`; `/sources/join-requests/...`; `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
 
@@ -67,7 +66,7 @@ Until then:
 
 ## Client access
 
-Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Its endpoints arrive with [RB-15](../runbooks/m7-network.md#rb-15-client-access); those still missing are listed [above](#before-their-run-books).
+Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built in [RB-15](../runbooks/m7-network.md#rb-15-client-access).
 
 ### Scopes
 
@@ -228,7 +227,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 
 ### Source invites and joining
 
-- **`POST /sources/invites`** with `{uses, ttl_s}` (an empty body: one use, 600 s) answers 201 with `{id, code, expires}`. The `code` is a [source invite](pairing-and-connect.md#source-invite): treat it like a password. Errors: 400 `bad_body`; 409 `list_full` with 64 usable invites; 409 `no_address` while remote access is on and `remote_access.allowed_hosts` is empty; 409 `not_a_controller` on a source.
+- **`POST /sources/invites`** with `{uses, ttl_s}` (an empty body: one use, 600 s) answers 201 with `{id, code, expires}`. The `code` is a [source invite](pairing-and-connect.md#source-invite): treat it like a password. Errors: 400 `bad_body`; 409 `list_full` with 64 usable invites; 409 `no_address` while remote access is on and the computer has no name or address to give; 409 `not_a_controller` on a source.
 - **`POST /system/join`** with `{code}` gives a source an invite to use, as `folo join` does; loopback only. It waits up to 10 s for the outcome and answers 200 with `{controller: {id, name}, state}`: `connected`, `rejected` (the invite was used, has expired or isn't known), or `connecting` while the source keeps trying. Errors: 400 `bad_body`; 400 `bad_invite`; 409 `not_a_source` on a controller; 409 `already_paired` when the source has another owner.
 - **`public_key`** of a source is its pinned key: `PUT /sources/{id}` keeps the stored one.
 

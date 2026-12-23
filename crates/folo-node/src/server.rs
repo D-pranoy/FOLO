@@ -23,7 +23,8 @@ use tokio::net::TcpListener;
 use crate::access::{self, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
-    api, apply_api, auth_api, backup_api, clients_api, join, library_api, live, source_links, ui,
+    api, apply_api, auth_api, backup_api, clients_api, join, library_api, live, source_links,
+    system_api, ui,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -208,7 +209,7 @@ pub fn router(node: Arc<Node>) -> Router {
             &v1("/updates/policy"),
             later_get("RB-17").put(later("RB-17")),
         )
-        .route(&v1("/system"), get(api::system).put(later("RB-15")))
+        .route(&v1("/system"), get(api::system).put(system_api::put))
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
         .route(&v1("/system/join"), post(join::join))
@@ -335,7 +336,7 @@ async fn guard(
 
 /// The private ranges remote access serves (docs/architecture/security.md#rules):
 /// RFC 1918, link-local and unique-local IPv6.
-fn private(ip: IpAddr) -> bool {
+pub(crate) fn private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
@@ -369,13 +370,16 @@ async fn json_only(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// The loopback names, plus `remote_access.allowed_hosts` while remote
-/// access is on (docs/architecture/security.md).
+/// The loopback names, and while remote access is on also the node's names
+/// and private addresses (docs/architecture/security.md): DNS rebinding needs
+/// a name of the attacker's, so an address is safe here (ADR-0044 D9).
 fn host_allowed(node: &Node, headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };
-    name_allowed(node, host_name(host))
+    let name = host_name(host);
+    let address = || name.parse::<IpAddr>().is_ok_and(private);
+    name_allowed(node, name) || (node.settings().settings.remote_access.enabled && address())
 }
 
 fn other_site() -> Response {
@@ -402,6 +406,8 @@ fn own_origin(headers: &HeaderMap) -> bool {
 /// Whether a browser's `Origin` header, when it sends one, names the node
 /// the way the Host check allows: a page on another site can't use the API
 /// or the live channel through a loopback client (`null` origins included).
+/// A private address must be the request's own `Host`: otherwise a page on any
+/// device of the LAN would pass.
 fn origin_allowed(node: &Node, headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
@@ -412,6 +418,7 @@ fn origin_allowed(node: &Node, headers: &HeaderMap) -> bool {
         .and_then(|o| o.split_once("://"))
         .map(|(_, rest)| rest.split('/').next().unwrap_or_default());
     authority.is_some_and(|a| !a.is_empty() && name_allowed(node, host_name(a)))
+        || own_origin(headers)
 }
 
 fn name_allowed(node: &Node, name: &str) -> bool {
@@ -419,13 +426,21 @@ fn name_allowed(node: &Node, name: &str) -> bool {
         return true;
     }
     let settings = node.settings();
-    settings.settings.remote_access.enabled
-        && settings
-            .settings
-            .remote_access
-            .allowed_hosts
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(name))
+    let remote = &settings.settings.remote_access;
+    let same = |other: &str| other.eq_ignore_ascii_case(name);
+    remote.enabled
+        && (remote.allowed_hosts.iter().any(|host| same(host))
+            || same(&node.name)
+            || same(&local_name(&node.name)))
+}
+
+/// The computer's name as mDNS gives it.
+pub(crate) fn local_name(name: &str) -> String {
+    if name.to_ascii_lowercase().ends_with(".local") {
+        name.to_owned()
+    } else {
+        format!("{name}.local")
+    }
 }
 
 /// The name in a Host header, without its port or IPv6 brackets.
@@ -820,6 +835,36 @@ mod tests {
         };
         let (status, _, _) = ask("", "127.0.0.1:50000", request()).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_lan_reaches_the_node_by_its_names_and_addresses() {
+        for (host, status) in [
+            ("test:8777", 200),
+            ("TEST.local:8777", 200),
+            ("192.168.1.5:8777", 200),
+            ("[fd00::5]:8777", 200),
+            ("8.8.8.8:8777", 403),
+            ("test.evil.example", 403),
+        ] {
+            let (answer, _, _) = ask(REMOTE, LAN_PEER, get("/api/v1/health", host)).await;
+            assert_eq!(answer.as_u16(), status, "{host}");
+            let (answer, _, _) = ask("", "127.0.0.1:1", get("/api/v1/health", host)).await;
+            assert_eq!(answer, StatusCode::FORBIDDEN, "{host}");
+        }
+        // A page served by another device of the LAN isn't the node's
+        for (host, origin, status) in [
+            ("192.168.1.5:8777", "http://192.168.1.5:8777", 200),
+            ("192.168.1.5:8777", "http://192.168.1.9", 403),
+            ("localhost:8777", "http://192.168.1.9", 403),
+            ("localhost:8777", "http://test.local:8777", 200),
+        ] {
+            let mut request = get("/api/v1/health", host);
+            let origin_header = origin.parse().unwrap();
+            request.headers_mut().insert(header::ORIGIN, origin_header);
+            let (answer, _, _) = ask(REMOTE, "127.0.0.1:1", request).await;
+            assert_eq!(answer.as_u16(), status, "{host} {origin}");
+        }
     }
 
     #[tokio::test]

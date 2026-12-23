@@ -5,6 +5,7 @@
 //! logged.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,7 @@ use tokio::time::timeout;
 
 use crate::api::{self, Refused, SOURCES};
 use crate::node::Node;
-use crate::server::error;
+use crate::server::{self, error};
 
 /// A link on which nothing arrived for this long is closed (ADR-0040 D7).
 pub const LINK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -152,7 +153,8 @@ pub(crate) fn no_address() -> Response {
     )
 }
 
-/// Where sources and clients reach this node: the names its Host check accepts (ADR-0040 D4).
+/// Where sources and clients reach this node: the names its Host check accepts
+/// (ADR-0040 D4), the configured ones first (ADR-0044 D10).
 pub(crate) fn addresses(node: &Node) -> Vec<String> {
     let port = node.listen.port();
     let settings = node.settings();
@@ -160,8 +162,32 @@ pub(crate) fn addresses(node: &Node) -> Vec<String> {
     if !remote.enabled {
         return address("127.0.0.1", port).into_iter().collect();
     }
-    let hosts = remote.allowed_hosts.iter();
-    hosts.filter_map(|host| address(host, port)).collect()
+    let configured = remote.allowed_hosts.iter();
+    let mut hosts: Vec<String> = configured.map(|host| host.to_string()).collect();
+    hosts.push(server::local_name(&node.name));
+    hosts.extend(lan_address(node.listen.ip()).map(|ip| ip.to_string()));
+    let mut addresses: Vec<String> = Vec::new();
+    for address in hosts.iter().filter_map(|host| address(host, port)) {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    addresses
+}
+
+/// This machine's private address: the one it listens on or, listening on
+/// all, the one its default route leaves from. Connecting a UDP socket only
+/// picks the route: nothing is sent.
+fn lan_address(listen: IpAddr) -> Option<IpAddr> {
+    let ip = if listen.is_unspecified() {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        // TEST-NET-1 (RFC 5737): no machine has it
+        socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+        socket.local_addr().ok()?.ip()
+    } else {
+        listen
+    };
+    server::private(ip).then_some(ip)
 }
 
 /// `POST /sources/invites` (docs/specs/client-api.md#source-invites-and-joining).

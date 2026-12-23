@@ -1110,6 +1110,8 @@ class SystemSettings(TypedDict):
     # Loopback only.
     start_at_sign_in: bool
     service: ServiceStatus
+    # Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.
+    restart_required: NotRequired[list[str]]
 
 
 type Tags = list[str]
