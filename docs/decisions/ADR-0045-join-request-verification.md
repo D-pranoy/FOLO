@@ -1,4 +1,4 @@
-# ADR-0042: Verification codes that can't be forced
+# ADR-0045: Verification codes that can't be forced
 
 Status: Proposed
 Date: 2026-12-23
