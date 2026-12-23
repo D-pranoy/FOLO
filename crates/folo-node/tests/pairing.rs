@@ -367,6 +367,41 @@ fn raw(port: u16, head: &str, body: &[u8]) -> (String, Vec<u8>) {
     (status, answer.split_off(end))
 }
 
+/// A restore that couldn't move its files is finished at the next start. What
+/// has been unpaired by then stays so.
+#[test]
+fn finishing_a_restore_lets_no_unpaired_source_in() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let path = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    let (_, backup) = raw(controller.port, "GET /api/v1/system/backup", b"");
+    // A folder where the zones go makes their move fail, and the rest waits
+    let zones = controller_home.0.join("zones.json");
+    let _ = std::fs::remove_file(&zones);
+    std::fs::create_dir(&zones).unwrap();
+    std::fs::write(zones.join("full"), "").unwrap();
+    let (status, _) = raw(controller.port, "POST /api/v1/system/restore", &backup);
+    assert_eq!(status, "204");
+    assert!(controller_home.0.join("restore.pending").exists());
+    std::fs::remove_dir_all(&zones).unwrap();
+    assert_eq!(controller.sources().len(), 1, "still paired");
+    assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+
+    let (port, linked) = (controller.port, links(&controller_home));
+    drop(controller);
+    let controller = Node::start(&controller_home, "controller", port, &[]);
+    assert!(!controller_home.0.join("restore.pending").exists());
+    assert!(zones.is_file(), "the restore is finished");
+    assert_eq!(controller.sources().len(), 0);
+    let refusals = || controller_home.log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("the source is refused", || refusals() > before);
+    assert_eq!(links(&controller_home), linked);
+}
+
 /// A backup from before an unpairing gives the source its settings back, not
 /// its access. A source that is still paired stays so.
 #[test]
