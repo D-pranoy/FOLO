@@ -146,14 +146,15 @@
    "type": "object",
    "properties": {
     "address": {
-     "description": "host:port.",
+     "description": "host:port, or [IPv6]:port.",
      "type": "string",
-     "maxLength": 264
+     "maxLength": 264,
+     "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"
     },
     "public_key": {
-     "description": "Its static X25519 key, base64url.",
+     "description": "Its static X25519 key: 32 bytes, base64url.",
      "type": "string",
-     "pattern": "^[A-Za-z0-9_-]{43}$"
+     "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
     },
     "name": {
      "type": "string",

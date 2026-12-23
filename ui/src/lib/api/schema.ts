@@ -3579,9 +3579,9 @@ export interface components {
         };
         /** @description A controller to ask, as it advertises itself. */
         AskController: {
-            /** @description host:port. */
+            /** @description host:port, or [IPv6]:port. */
             address: string;
-            /** @description Its static X25519 key, base64url. */
+            /** @description Its static X25519 key: 32 bytes, base64url. */
             public_key: string;
             name?: string;
         };

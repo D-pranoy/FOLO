@@ -97,12 +97,19 @@ class AskController(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    address: Annotated[str, Field(description='host:port.', max_length=264)]
+    address: Annotated[
+        str,
+        Field(
+            description='host:port, or [IPv6]:port.',
+            max_length=264,
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$',
+        ),
+    ]
     public_key: Annotated[
         str,
         Field(
-            description='Its static X25519 key, base64url.',
-            pattern='^[A-Za-z0-9_-]{43}$',
+            description='Its static X25519 key: 32 bytes, base64url.',
+            pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$',
         ),
     ]
     name: Annotated[str | None, Field(max_length=64)] = None

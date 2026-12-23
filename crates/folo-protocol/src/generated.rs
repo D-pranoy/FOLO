@@ -358,14 +358,14 @@ impl<'de> ::serde::Deserialize<'de> for ApplyResultZone {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AskController {
-    ///host:port.
+    ///host:port, or [IPv6]:port.
     pub address: AskControllerAddress,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<AskControllerName>,
-    ///Its static X25519 key, base64url.
+    ///Its static X25519 key: 32 bytes, base64url.
     pub public_key: AskControllerPublicKey,
 }
-///host:port.
+///host:port, or [IPv6]:port.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct AskControllerAddress(::std::string::String);
@@ -387,6 +387,19 @@ impl ::std::str::FromStr for AskControllerAddress {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         if value.chars().count() > 264usize {
             return Err("longer than 264 characters".into());
+        }
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        {
+            ::regress::Regex::new(
+                    "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$",
+                )
+                .unwrap()
+        });
+        if PATTERN.find(value).is_none() {
+            return Err(
+                "doesn't match pattern \"^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$\""
+                    .into(),
+            );
         }
         Ok(Self(value.to_string()))
     }
@@ -473,7 +486,7 @@ impl<'de> ::serde::Deserialize<'de> for AskControllerName {
             })
     }
 }
-///Its static X25519 key, base64url.
+///Its static X25519 key: 32 bytes, base64url.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct AskControllerPublicKey(::std::string::String);
@@ -494,9 +507,11 @@ impl ::std::str::FromStr for AskControllerPublicKey {
         value: &str,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
-        { ::regress::Regex::new("^[A-Za-z0-9_-]{43}$").unwrap() });
+        { ::regress::Regex::new("^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$").unwrap() });
         if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[A-Za-z0-9_-]{43}$\"".into());
+            return Err(
+                "doesn't match pattern \"^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$\"".into(),
+            );
         }
         Ok(Self(value.to_string()))
     }

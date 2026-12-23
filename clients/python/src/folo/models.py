@@ -40,9 +40,9 @@ class ApplyResult(TypedDict):
 
 # A controller to ask, as it advertises itself.
 class AskController(TypedDict):
-    # host:port.
+    # host:port, or [IPv6]:port.
     address: str
-    # Its static X25519 key, base64url.
+    # Its static X25519 key: 32 bytes, base64url.
     public_key: str
     name: NotRequired[str]
 
