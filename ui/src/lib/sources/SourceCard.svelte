@@ -1,12 +1,14 @@
-<!-- One source: its link, its name and role, and its inputs. Unpairing arrives with the node's endpoint. -->
+<!-- One source: its link, its name and role, and its inputs; a paired one can be unpaired. -->
 <script lang="ts">
   import type { StartDrag } from "../canvas/pointer";
   import Card from "../components/Card.svelte";
+  import ConfirmButton from "../components/ConfirmButton.svelte";
   import Pill from "../components/Pill.svelte";
   import Switch from "../components/Switch.svelte";
   import AudioInput from "../panels/AudioInput.svelte";
   import type { Session } from "../stores/session";
   import { writeSource, type Source } from "../stores/source";
+  import { toast } from "../stores/toasts";
   import ScreenInputs from "./ScreenInputs.svelte";
   import { link, LOCAL, sourceName } from "./sources";
 
@@ -22,6 +24,16 @@
   const live = session.live;
   const state = $derived(link($live.status?.sources[source.id]?.state));
   const title = $derived(sourceName([source], source.id));
+
+  async function unpair(): Promise<void> {
+    const name = source.name;
+    try {
+      await session.run((client) => client.delete("/sources/{id}", { path: { id: source.id } }));
+      toast(`Unpaired ${name}`);
+    } catch (cause) {
+      toast(`Couldn't unpair ${name}: ${(cause as Error).message}`);
+    }
+  }
 
   function rename(input: HTMLInputElement): void {
     const name = input.value.trim();
@@ -58,6 +70,16 @@
 
   <h3 class="section-label">Screens</h3>
   <ScreenInputs {session} {source} />
+
+  {#if source.id !== LOCAL}
+    <p class="note">
+      Unpairing ends its link at once. It is refused until it gets a new invite, so cancel any invite it could still
+      use.
+    </p>
+    <div class="unpair">
+      <ConfirmButton label="Unpair" confirm="Unpair it?" onconfirm={() => void unpair()} />
+    </div>
+  {/if}
 </Card>
 
 <style>
@@ -71,6 +93,10 @@
   .note {
     color: var(--muted);
     font-size: 12.5px;
+  }
+
+  .unpair {
+    align-self: flex-start;
   }
 
   .name {
