@@ -1,12 +1,13 @@
 # M7 Network
 
-Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, 5 and 9, but for the parts noted there; RB-18 step 2)
+Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1 to 3, 5 and 9, but for the parts noted there; RB-18 step 2)
 
 ## RB-15: Client access
 
 **Goal:** LAN-only remote access with per-client keys, connect codes and several controllers per client.
 **Depends on:** RB-07, RB-11.
 **Decided in:** [ADR-0009](../decisions/ADR-0009-client-access.md), with [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md).
+**Status:** step 2 is done in `folo-node` (`access`, `clients_api`), with the connect code of step 3 (`folo-pairing`), the backoff and the audit log of step 5, and their tests from step 8.
 
 1. **Remote access setting:** off by default. When on, bind the configured interface, allow private client ranges only (loopback, RFC 1918, link-local, fc00::/7) and extend the Host allowlist with LAN names.
 2. **Client keys** per [pairing and connect](../specs/pairing-and-connect.md#client-connect-code):

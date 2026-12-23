@@ -164,7 +164,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// The master admin key (arrives with RB-15).
+    /// The master admin key: print it, or replace it and print the new one.
     Token {
         #[command(subcommand)]
         command: TokenCommand,
@@ -309,19 +309,13 @@ pub fn main() -> ExitCode {
         Some(Command::Config {
             command: ConfigCommand::Import { path },
         }) => crate::import::command(&cli.location, path),
-        Some(Command::Token { .. }) => not_yet("folo token", "RB-15"),
+        Some(Command::Token { command }) => crate::access::command(&cli.location, &command),
         Some(Command::Pair {
             command: PairCommand::Reset,
         }) => crate::join::reset_command(&cli.location),
         Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
     ExitCode::from(status)
-}
-
-/// A command whose run book hasn't landed yet.
-fn not_yet(command: &str, run_book: &str) -> u8 {
-    eprintln!("{command} isn't available yet: it arrives with {run_book}.");
-    EXIT_FAILED
 }
 
 #[cfg(test)]
@@ -428,6 +422,7 @@ mod tests {
             "folo config import",
             "folo join",
             "folo pair reset",
+            "folo token show\\|rotate",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
         }

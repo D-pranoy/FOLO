@@ -47,11 +47,16 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
 ) -> &'static str {
     let (mut writer, mut reader) = socket.split();
     let (answers, mut answered) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (configs, arriving) = mpsc::unbounded_channel();
+    let (ready, mut configured) = mpsc::unbounded_channel();
+    // Ends with the session, which holds the other end
+    tokio::spawn(clamp_in_turn(arriving, ready));
     let mut link = Link {
         node,
         channel,
         assembler: Assembler::default(),
         answers,
+        configs,
         newest: Newest::default(),
         queue: VecDeque::new(),
         last_seen: Instant::now(),
@@ -89,6 +94,16 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
                 return why;
             },
             Some(answer) = answered.recv() => link.queue(&answer),
+            // Taken and answered in one go, after every frame that waited:
+            // none rendered under the old one goes out after the answer
+            Some((id, config)) = configured.recv() => {
+                let result = config.map(|config| {
+                    node.take_config(config);
+                    link.newest.configured = true;
+                    json!({})
+                });
+                link.queue(&answer(&id, result));
+            }
             _ = pass_on.tick() => {
                 for message in link.newest.take(node) {
                     link.queue(&message);
@@ -112,6 +127,8 @@ struct Link<'a> {
     assembler: Assembler,
     /// Where the engine's answers come back.
     answers: mpsc::UnboundedSender<Vec<u8>>,
+    /// Where configurations go to be checked.
+    configs: mpsc::UnboundedSender<(Value, Value)>,
     newest: Newest,
     /// Plaintexts on their way to the controller.
     queue: VecDeque<Vec<u8>>,
@@ -142,10 +159,7 @@ impl Link<'_> {
         self.last_seen = Instant::now();
         let whole = self.assembler.push(plaintext);
         if let Some(message) = whole.map_err(|_| "its fragments don't fit together")? {
-            let answer = receive(self.node, &message, &self.answers, &mut self.newest);
-            if let Some(answer) = answer {
-                self.queue(&answer);
-            }
+            receive(self.node, &message, &self.answers, &self.configs);
         }
         Ok(())
     }
@@ -173,45 +187,58 @@ fn refusal(code: i64, message: &str) -> RpcError {
     }
 }
 
-/// Handles a message of the controller. The configuration is taken and
-/// answered here, before any frame rendered under it can go out; the engine's
-/// answers come through `answers` when they're ready.
+/// A `config.apply`'s id, and its configuration once checked.
+type Checked = (Value, Result<Value, RpcError>);
+
+/// Checks configurations one after the other. A large one takes a while, which
+/// no async thread should be held up for.
+async fn clamp_in_turn(
+    mut arriving: mpsc::UnboundedReceiver<(Value, Value)>,
+    ready: mpsc::UnboundedSender<Checked>,
+) {
+    while let Some((id, params)) = arriving.recv().await {
+        let checked = tokio::task::spawn_blocking(move || config_of(&params)).await;
+        let failed = |_| {
+            Err(refusal(
+                INVALID_PARAMS,
+                "the configuration can't be checked",
+            ))
+        };
+        if ready.send((id, checked.unwrap_or_else(failed))).is_err() {
+            return;
+        }
+    }
+}
+
+/// Handles a message of the controller. A configuration goes to be checked;
+/// the engine's answers come through `answers` when they're ready.
 fn receive(
     node: &Arc<Node>,
     message: &[u8],
     answers: &mpsc::UnboundedSender<Vec<u8>>,
-    newest: &mut Newest,
-) -> Option<Vec<u8>> {
-    let (&TYPE_RPC, body) = message.split_first()? else {
-        return None;
+    configs: &mpsc::UnboundedSender<(Value, Value)>,
+) {
+    let Some((&TYPE_RPC, body)) = message.split_first() else {
+        return;
     };
     let Ok(mut request) = serde_json::from_slice::<Value>(body) else {
         log::warn!("ignored a message of the controller that isn't JSON");
-        return None;
+        return;
     };
     let (Some(method), Some(id)) = (request["method"].as_str(), request.get("id")) else {
-        return None;
+        return;
     };
     let (method, id) = (method.to_owned(), id.clone());
     let params = request["params"].take();
     if method == "config.apply" {
-        let result = config_of(&params).map(|config| {
-            log::debug!(
-                "took configuration {} from the controller",
-                params["revision"]
-            );
-            node.take_config(config);
-            newest.configured = true;
-            json!({})
-        });
-        return Some(answer(&id, result));
+        let _ = configs.send((id, params));
+        return;
     }
     let (node, answers) = (Arc::clone(node), answers.clone());
     tokio::spawn(async move {
         let result = call(&node, &method, params).await;
         let _ = answers.send(answer(&id, result));
     });
-    None
 }
 
 /// `config.apply`'s params as the engine gets them: clamped, without the

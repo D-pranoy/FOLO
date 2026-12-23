@@ -39,8 +39,10 @@ getrandom = { version = "0.3", features = ["std"] }
 semver = "1"
 log = { version = "0.4", features = ["std"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = "0.29"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Taking Ctrl+C back (node.rs), and the stop test's console helper
@@ -49,7 +51,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 [dev-dependencies]
 folo-capture-core = { path = "../folo-capture-core" }
 serde = "1"
-sha2 = "0.10"
 tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 folo-provider-hyperion = { path = "../folo-provider-hyperion", features = ["testing"] }
