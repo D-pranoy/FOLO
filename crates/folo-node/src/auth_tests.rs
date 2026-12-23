@@ -236,3 +236,44 @@ async fn remote_access_is_written_to_node_toml_and_waits_for_a_restart() {
     empty.is(400, "bad_body");
     setup.stop().await;
 }
+
+#[tokio::test]
+async fn what_a_variable_or_a_flag_fixes_stays() {
+    let setup = Setup::new(REMOTE);
+    let file = setup.node.place.folders.settings_file();
+    std::fs::write(&file, REMOTE).unwrap();
+    let wanted = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    let by = |setting, name, value| folo_settings::Override {
+        setting,
+        source: folo_settings::Source::Flag,
+        name,
+        value,
+    };
+    setup.node.settings().overrides = vec![
+        by("remote_access.enabled", "--remote-access", json!(true)),
+        by(
+            "remote_access.allowed_hosts",
+            "--allowed-host",
+            json!(["tv.local"]),
+        ),
+    ];
+    let mut off = wanted.clone();
+    off["remote_access"]["enabled"] = json!(false);
+    let mut fewer = wanted.clone();
+    fewer["remote_access"]["allowed_hosts"] = json!([]);
+    for (body, name) in [(off, "--remote-access"), (fewer, "--allowed-host")] {
+        let answer = setup.ask(LOCAL, "PUT", "/system", &[], &body).await;
+        answer.is(409, "overridden");
+        assert_eq!(answer.body["error"]["details"]["by"], name);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), REMOTE);
+
+    // Another host goes into the file, the flag's own doesn't
+    let mut more = wanted.clone();
+    more["remote_access"]["allowed_hosts"] = json!(["tv.local", "den"]);
+    let answer = setup.ask(LOCAL, "PUT", "/system", &[], &more).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(r#"allowed_hosts = ["den"]"#), "{text}");
+    setup.stop().await;
+}
