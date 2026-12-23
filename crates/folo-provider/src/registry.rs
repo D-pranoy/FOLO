@@ -102,7 +102,11 @@ impl std::error::Error for CreateError {}
 #[derive(Default)]
 pub struct Registry {
     kinds: BTreeMap<ProviderInstanceKind, Arc<dyn ProviderKind>>,
+    guard: Option<Guard>,
 }
+
+/// Decides whether an instance may be used at all; an error says why not.
+type Guard = Box<dyn Fn(&ProviderInstance) -> Result<(), String> + Send + Sync>;
 
 impl Registry {
     #[must_use]
@@ -113,6 +117,15 @@ impl Registry {
     /// Adds a kind, replacing one registered for the same kind before.
     pub fn register(&mut self, kind: Arc<dyn ProviderKind>) {
         self.kinds.insert(kind.kind(), kind);
+    }
+
+    /// Refuses the instances `guard` refuses, whatever their kind says, before anything reaches
+    /// for their device: the demo allows its own fakes only.
+    pub fn restrict(
+        &mut self,
+        guard: impl Fn(&ProviderInstance) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        self.guard = Some(Box::new(guard));
     }
 
     #[must_use]
@@ -182,6 +195,9 @@ impl Registry {
                 runbook: runbook(kind),
             });
         };
+        if let Some(guard) = &self.guard {
+            guard(instance).map_err(|why| CreateError::Provider(ProviderError::Failed(why)))?;
+        }
         provider
             .create(instance, secrets)
             .map_err(CreateError::Provider)

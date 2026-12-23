@@ -331,7 +331,8 @@ impl CaptureSink for CaptureLog {
 /// `folo run` from the command line: a Tokio runtime, stopped by signals.
 #[must_use]
 pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
-    if args.managed {
+    // The demo ignores them too: they may name a real node's folders
+    if args.managed || args.demo {
         drop_folo_variables();
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -345,6 +346,9 @@ pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
             return EXIT_FAILED;
         }
     };
+    if args.demo {
+        return runtime.block_on(crate::demo::run(location, args, stop_signal()));
+    }
     runtime.block_on(run(location, args, stop_signal()))
 }
 
@@ -408,7 +412,7 @@ pub async fn run_with_workers(
     run_inner(location, args, engine, capture, None, stop).await
 }
 
-async fn run_inner(
+pub(crate) async fn run_inner(
     location: &LocationArgs,
     args: &RunArgs,
     engine: Option<EngineCommand>,

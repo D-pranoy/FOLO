@@ -7,7 +7,7 @@ FOLO
 - Hue-style zones
 - a desktop app for Windows and Linux
 
-The rebuild lands on the `v1` branch; `main` is the frozen legacy studio ([ADR-0030](docs/decisions/ADR-0030-rebuild-on-a-v1-branch.md)). The vision, roadmap, decisions and specifications live in [docs/](docs/README.md) and are the source of truth. The sections below describe the current studio. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md); report security problems privately as described in [SECURITY.md](SECURITY.md).
+The rebuild lands on the `v1` branch; `main` is the frozen legacy studio ([ADR-0030](docs/decisions/ADR-0030-rebuild-on-a-v1-branch.md)). The vision, roadmap, decisions and specifications live in [docs/](docs/README.md) and are the source of truth. The sections below describe the current studio; to try the rebuild, see [Run FOLO from source](docs/guides/run-from-source.md). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md); report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 >

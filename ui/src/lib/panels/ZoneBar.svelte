@@ -21,9 +21,11 @@
     onreactive: (mode: Reactive) => void;
     onoutput: () => void;
     onambient: () => void;
+    onmusic: () => void;
   }
 
-  let { session, zone, master, sourceId, startDrag, onbrightness, onreactive, onoutput, onambient }: Props = $props();
+  let { session, zone, master, sourceId, startDrag, onbrightness, onreactive, onoutput, onambient, onmusic }: Props =
+    $props();
 
   // svelte-ignore state_referenced_locally
   const live = session.live;
@@ -37,6 +39,7 @@
   const source = $derived($live.status?.sources[sourceId]);
   const input = $derived(source?.input);
   const beat = $derived(source?.beat);
+  const media = $derived(source?.media);
   const ambient = $derived($live.status?.zones[zone.id]?.ambient ?? 0);
   // The providers that drive this zone's lights
   const providers = $derived.by(() => {
@@ -77,6 +80,11 @@
   <div class="pills">
     <Pill label={audio.label} status={audio.status} />
     <Pill label={output.label} status={output.status} />
+    {#if media && (media.state === "playing" || media.state === "paused")}
+      <button type="button" class={["btn", "playing", { paused: media.state === "paused" }]} onclick={onmusic}>
+        ♪ <span>{[media.title, media.artist].filter(Boolean).join(" · ") || "Unknown title"}</span>
+      </button>
+    {/if}
     {#if beat && beat.bpm > 0}
       <span class="tempo">
         <!-- A new element on each beat, so that its one fade starts again -->
@@ -137,6 +145,22 @@
 
   .controls {
     gap: 14px;
+  }
+
+  .playing {
+    display: inline-flex;
+    gap: 6px;
+    max-width: min(280px, 100%);
+  }
+
+  .playing span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .paused {
+    opacity: 0.55;
   }
 
   .tempo {

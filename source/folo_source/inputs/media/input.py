@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from folo_source.inputs.base import InputKind, InputState
+from folo_source.inputs.demo import DemoNowPlaying, DemoPlayer
 from folo_source.inputs.media import linux, windows
 
 UNSUPPORTED = 'Now playing needs Windows or Linux'
@@ -32,12 +33,20 @@ class MediaInput:
     """
     Follows the player while `enabled()` (the media input's `enabled`).
     `audio()` returns the audio input settings: the player of the app the
-    audio input captures is preferred.
+    audio input captures is preferred. `demo` follows the demo's player and
+    never looks at the real ones.
     """
 
-    def __init__(self, enabled: Callable[[], bool], audio: Callable[[], Mapping[str, Any]]) -> None:
-        self.session: windows.NowPlaying | linux.NowPlaying | None = None
-        if sys.platform == 'win32':
+    def __init__(
+        self,
+        enabled: Callable[[], bool],
+        audio: Callable[[], Mapping[str, Any]],
+        demo: DemoPlayer | None = None,
+    ) -> None:
+        self.session: windows.NowPlaying | linux.NowPlaying | DemoNowPlaying | None = None
+        if demo is not None:
+            self.session = DemoNowPlaying(enabled, demo)
+        elif sys.platform == 'win32':
             self.session = windows.NowPlaying(enabled, audio)
         elif sys.platform == 'linux':
             self.session = linux.NowPlaying(enabled, audio)
