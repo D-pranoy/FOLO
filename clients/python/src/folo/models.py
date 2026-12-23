@@ -573,6 +573,39 @@ class MediaState(TypedDict):
 type Name = str
 
 
+# A ProviderInstance to add: what is left out gets its default.
+class NewProviderInstance(TypedDict):
+    id: NotRequired[Id]
+    kind: NotRequired[Literal['hyperion', 'wled', 'hue']]
+    name: NotRequired[Name]
+    enabled: NotRequired[bool]
+    rate_hz: NotRequired[int]
+    settings: NotRequired[ProviderSettings]
+    # raster is reserved.
+    output: NotRequired[Literal['element', 'raster']]
+
+
+# A Zone to add: what is left out gets its default.
+class NewZone(TypedDict):
+    id: NotRequired[Id]
+    name: NotRequired[Name]
+    type: NotRequired[Literal['music', 'screen', 'desk', 'room', 'custom']]
+    bounds: NotRequired[Bounds]
+    reference: NotRequired[Reference]
+    targets: NotRequired[list[Target]]
+    surfaces: NotRequired[list[Surface]]
+    mappings: NotRequired[list[Mapping]]
+    flash_limiter: NotRequired[FlashLimiter]
+    hue_sync: NotRequired[HueSync]
+    reactive: NotRequired[Literal['on', 'auto', 'off']]
+    ambient: NotRequired[Ambient]
+    beat_offset_ms: NotRequired[int]
+    album_colors: NotRequired[bool]
+    # Whether the zone drives its targets. At most one active zone drives a target
+    # (docs/architecture/spatial-model.md#zone-activation-rules).
+    active: NotRequired[bool]
+
+
 # Unplaced: manual mappings only.
 class NoPlacement(TypedDict):
     kind: Literal['none']

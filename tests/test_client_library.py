@@ -130,7 +130,7 @@ def test_a_node_answers_as_the_types_say() -> None:
         # A zone, from adding it to removing it
         state = await client.get_state()
         before = len(state['zones']['zones'])
-        blank: Any = {'name': 'Library test', 'active': False}
+        blank: models.NewZone = {'name': 'Library test', 'active': False}
         zone = await client.create_zone(blank)
         assert problems(zone, models.Zone) == []
         revision = (await client.get_zones())['revision']

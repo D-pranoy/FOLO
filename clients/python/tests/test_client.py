@@ -152,6 +152,24 @@ def test_answers_that_are_not_the_api(controller: Recorder) -> None:
         run(controller, lambda client: client.get_info())
 
 
+def test_a_session_that_raises_for_status() -> None:
+    async def refuse(request: web.Request) -> web.Response:
+        return await refusal(401, 'unauthorized', why='revoked')(request)
+
+    async def main() -> None:
+        app = web.Application()
+        app.router.add_get('/api/v1/info', refuse)
+        async with (
+            TestServer(app) as server,
+            aiohttp.ClientSession(raise_for_status=True) as session,
+        ):
+            await FoloClient(session, str(server.make_url('/')), key=KEY).get_info()
+
+    with pytest.raises(FoloAuthenticationError) as caught:
+        asyncio.run(main())
+    assert (caught.value.code, caught.value.details) == ('unauthorized', {'why': 'revoked'})
+
+
 def test_follows_no_redirect() -> None:
     asked: list[str] = []
 

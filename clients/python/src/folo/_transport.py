@@ -111,6 +111,7 @@ class Transport:
                 data=data,
                 timeout=aiohttp.ClientTimeout(total=timeout),
                 allow_redirects=False,  # one could send the key elsewhere
+                raise_for_status=False,  # whatever the session does: the error is in the body
             ) as response:
                 status, answer = response.status, await response.read()
         except TimeoutError as error:

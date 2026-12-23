@@ -118,6 +118,8 @@ class Contract:
         }
         self.sent = {LIVE_SENT}
         self.received = {LIVE_RECEIVED}
+        # Items a POST adds and answers with: what is left out gets its default
+        self.added: set[str] = set()
         self.operations = [
             self._operation(path, method, item[method], item.get('parameters', []))
             for path, item in self.document['paths'].items()
@@ -174,6 +176,10 @@ class Contract:
         answer = 'None'
         for kind, content in good.get('content', {}).items():
             answer = self._type(content['schema'], self.received) if kind == JSON else 'bytes'
+        if method == 'post' and body == answer and answer.startswith('models.'):
+            name = answer.removeprefix('models.')
+            self.added.add(name)
+            body = f'models.New{name} | {body}'
         return Operation(
             id=node['operationId'],
             method=method.upper(),
@@ -375,6 +381,10 @@ def models_source(contract: Contract) -> str:
     used = received | _closure(contract.defs, contract.sent)
     defs = _named({name: copy.deepcopy(contract.defs[name]) for name in sorted(used)})
     only_sent = defs.keys() - _closure(defs, contract.received)
+    for name in sorted(contract.added):
+        about = f'A {name} to add: what is left out gets its default.'
+        defs[f'New{name}'] = {**defs[name], 'description': about}
+        only_sent.add(f'New{name}')
     body = '\n\n\n'.join(_definition(name, defs[name], name in only_sent) for name in sorted(defs))
     return (
         f'{HEADER}"""The client API\'s types: plain dicts, as the JSON has them (ADR-0042)."""\n\n'

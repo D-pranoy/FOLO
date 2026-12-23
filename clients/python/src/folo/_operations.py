@@ -62,7 +62,7 @@ class Operations(Transport):
 
     async def create_zone(
         self,
-        body: models.Zone,
+        body: models.NewZone | models.Zone,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> models.Zone:
@@ -294,7 +294,7 @@ class Operations(Transport):
 
     async def create_provider(
         self,
-        body: models.ProviderInstance,
+        body: models.NewProviderInstance | models.ProviderInstance,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> models.ProviderInstance:
