@@ -18,6 +18,7 @@ import numpy.typing as npt
 from folo_source.core import now_us
 from folo_source.inputs.audio.analyzer import SAMPLERATE, Analyzer, AutoLevel, Spectrum
 from folo_source.inputs.audio.capture import Capture
+from folo_source.inputs.audio.common import CaptureBase, OnAudio
 from folo_source.inputs.base import InputKind, InputState
 
 MAX_DT = 0.1  # longest step a packet stands for after a gap in the audio
@@ -42,20 +43,22 @@ class AudioInput:
     sources.json: `device`, `app`, `app_mode`, `gain`, `auto_level`) and
     hands every analysed packet to `on_packet`, on the capture thread.
     On Linux app capture is unavailable (ADR-0031), and outside Windows and
-    Linux capture is; its state and message say so.
+    Linux capture is; its state and message say so. `capture` replaces this
+    platform's capture, as the demo's does (inputs/demo.py).
     """
 
     def __init__(
         self,
         settings: Callable[[], Mapping[str, Any]],
         on_packet: Callable[[AudioPacket], None],
+        capture: Callable[[Callable[[], Mapping[str, Any]], OnAudio], CaptureBase] = Capture,
     ) -> None:
         self.settings = settings
         self.on_packet = on_packet
         self.analyzer = Analyzer()
         self.level = AutoLevel()
         self._source: tuple[Any, ...] | None = None  # the source auto level has been following
-        self.capture = Capture(settings, self._on_audio)
+        self.capture = capture(settings, self._on_audio)
 
     @property
     def kind(self) -> InputKind:

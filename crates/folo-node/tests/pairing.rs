@@ -230,6 +230,145 @@ fn a_source_joins_by_invite_once_and_links_again_after_a_loss() {
     }
 }
 
+/// Unpairing lasts: over a restart too, and until a new invite.
+#[test]
+fn unpaired_sources_and_cancelled_invites_are_out() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let delete = |node: &Node, path: &str| {
+        let (status, body) = node.call("DELETE", path, &json!({}));
+        (status, body["error"]["code"].clone())
+    };
+    let missing = (404, json!("not_found"));
+
+    let cancelled = controller.invite(&json!({"uses": 2}));
+    let (_, listed) = controller.call("GET", "/sources/invites", &Value::Null);
+    assert_eq!(
+        (listed[0]["uses"].as_u64(), listed[1].is_null()),
+        (Some(2), true)
+    );
+    assert_eq!(listed[0].as_object().unwrap().len(), 3, "no code");
+    let invite = format!("/sources/invites/{}", listed[0]["id"].as_str().unwrap());
+    assert_eq!(delete(&controller, &invite).0, 204);
+    assert_eq!(delete(&controller, &invite), missing);
+    let refused = source.join(&source_home, &cancelled);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+
+    let code = controller.invite(&json!({}));
+    let joined = source.join(&source_home, &code);
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let (_, none) = controller.call("GET", "/sources/invites", &Value::Null);
+    assert_eq!(none, json!([]), "used up");
+    let paired = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    assert_eq!(delete(&controller, &paired).0, 204);
+    let stored = std::fs::read(controller_home.0.join("sources.json")).unwrap();
+    let stored: Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(stored["sources"], json!([]), "on disk with the answer");
+    assert_eq!(delete(&controller, &paired), missing);
+    assert_eq!(
+        delete(&controller, "/sources/local"),
+        (409, json!("not_paired"))
+    );
+    until("the source is refused", || {
+        controller_home.log().contains("it isn't paired\"")
+    });
+
+    let port = controller.port;
+    drop(controller);
+    let controller = Node::start(&controller_home, "controller", port, &[]);
+    let refusals = || controller_home.log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("it is refused after a restart too", || refusals() > before);
+    assert_eq!(controller.sources().len(), 0);
+    assert_eq!(links(&controller_home), 1);
+}
+
+/// While `sources.json` can't be written, unpairing says so each time it is
+/// asked: the disk still has the key, and a crash would bring the source back.
+#[test]
+fn unpairing_isnt_done_before_it_is_on_disk() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let path = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    let delete = || controller.call("DELETE", &path, &json!({})).0;
+    // A folder where the document goes makes every write of it fail
+    let document = controller_home.0.join("sources.json");
+    std::fs::remove_file(&document).unwrap();
+    std::fs::create_dir(&document).unwrap();
+    std::fs::write(document.join("full"), "").unwrap();
+    assert_eq!((delete(), delete()), (500, 500));
+    assert_eq!(controller.sources().len(), 0, "out already");
+    std::fs::remove_dir_all(&document).unwrap();
+    assert_eq!(delete(), 404);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&document).unwrap()).unwrap();
+    assert_eq!(stored["sources"], json!([]));
+}
+
+/// Sends a request with a body of bytes; returns the status and the body.
+fn raw(port: u16, head: &str, body: &[u8]) -> (String, Vec<u8>) {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let length = body.len();
+    let head = format!(
+        "{head} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/zip\r\nContent-Length: {length}\r\n\r\n"
+    );
+    std::io::Write::write_all(&mut stream, head.as_bytes()).unwrap();
+    std::io::Write::write_all(&mut stream, body).unwrap();
+    let mut answer = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut answer).unwrap();
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let status = String::from_utf8_lossy(&answer[9..12]).into_owned();
+    (status, answer.split_off(end))
+}
+
+/// A backup from before an unpairing gives the source its settings back, not
+/// its access. A source that is still paired stays so.
+#[test]
+fn a_restore_lets_no_unpaired_source_in() {
+    let homes = [Home::new(), Home::new(), Home::new()];
+    let controller = Node::controller(&homes[0]);
+    let (gone, kept) = (Node::source(&homes[1]), Node::source(&homes[2]));
+    for (source, home) in [(&gone, &homes[1]), (&kept, &homes[2])] {
+        let joined = source.join(home, &controller.invite(&json!({})));
+        assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    }
+    let id = gone.status()["id"].clone();
+    let path = format!("/sources/{}", id.as_str().unwrap());
+    let named = json!({"name": "Attic"});
+    assert_eq!(controller.call("PUT", &path, &named).0, 200);
+    let (status, backup) = raw(controller.port, "GET /api/v1/system/backup", b"");
+    assert_eq!(status, "200");
+    assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+    let linked = links(&homes[0]);
+
+    let (status, _) = raw(controller.port, "POST /api/v1/system/restore", &backup);
+    assert_eq!(status, "204");
+    let sources = controller.sources();
+    let of = |id: &Value| sources.iter().find(|s| s["id"] == *id).unwrap();
+    assert_eq!(
+        (&of(&id)["name"], &of(&id)["public_key"]),
+        (&json!("Attic"), &json!(""))
+    );
+    assert_ne!(of(&kept.status()["id"])["public_key"], "");
+    assert_eq!(controller.status()["pairing"]["sources"], 1);
+    let refusals = || homes[0].log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("the unpaired source is refused still", || {
+        refusals() > before
+    });
+    assert_eq!(links(&homes[0]), linked);
+
+    // A new invite pairs it again, under its settings
+    let joined = gone.join(&homes[1], &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let (_, again) = controller.call("GET", &path, &Value::Null);
+    assert_eq!(again["name"], "Attic");
+    assert_ne!(again["public_key"], "");
+}
+
 #[test]
 fn another_controller_at_the_same_address_is_never_trusted() {
     let (controller_home, impostor_home, source_home) = (Home::new(), Home::new(), Home::new());

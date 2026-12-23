@@ -2140,6 +2140,32 @@
    ],
    "additionalProperties": false
   },
+  "InviteInfo": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "uses": {
+     "description": "How many more sources may use it.",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64
+    },
+    "expires": {
+     "description": "Unix seconds.",
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "id",
+    "uses",
+    "expires"
+   ],
+   "additionalProperties": false
+  },
   "InviteRequest": {
    "type": "object",
    "properties": {

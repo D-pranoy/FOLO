@@ -18,12 +18,12 @@ Date: 2026-12-23
 
 - **D1.** **Client keys** are stored as the SHA-256 of the whole key, in hexadecimal. A key holds 256 random bits, so a slow password hash would add nothing. `last_used` is written at most every 10 minutes per client.
 - **D2.** **The master admin key** has the format of a client key and the `admin` scope. It is kept in a file of its own, `master-key` in the data folder, readable by its owner only.
-  - A controller makes it on its first start and logs only that it exists. No log, API answer or backup holds it.
+  - A controller makes it on its first start and logs only that it exists. Each start makes the file readable by its owner only again. No log, API answer or backup holds it.
   - `folo token show` prints it from the file, whether or not the node runs. `folo token rotate` replaces the file and prints the new key.
   - The node reads the file when it checks a key, so a rotation counts at once. A file of its own means that the command and the running node never write the same file.
   - `master_key_hash` in `secrets.json` stays in the contract, unused.
 - **D3.** **Scopes.** A request from another machine needs `admin` unless this list gives it to `control`, so a new route starts out closed:
-  - every `GET`, except `/clients...`, `/auth/requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`
+  - every `GET`, except `/clients...`, `/auth/requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and those only loopback clients get
   - `PUT /show`, `POST /show/reset`, `POST /scenes/{ref}/apply`
   - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
   - `PUT /zones/{id}`, while it leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are: the first two choose devices, and the third protects people
@@ -36,7 +36,7 @@ Date: 2026-12-23
   - A session has a random 256-bit id in the cookie `folo_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`). The cookie isn't `Secure`, because client access is plain HTTP.
   - It has the scope of the key it was opened with, and ends with that key: on revocation, on rotation, on logout, or after 30 days without use. At most 256 are kept; the one unused for longest goes first.
   - Cookies don't tell ports apart. So a request that relies on a session, and has an `Origin`, must come from the node's own origin, port included.
-- **D5.** **Backoff.** A wrong key, wherever it is sent, counts against the client's address (its /64 for IPv6).
+- **D5.** **Backoff.** A wrong key, wherever it is sent, counts against the client's address. IPv6 addresses count one by one, because the machines of a LAN share a /64; a client that changes its address gains nothing against keys of 256 random bits.
   - After 5 wrong keys, every request with a key or a login from that address gets `429 too_many_attempts` with `Retry-After`: 1 s at first, doubling with each further wrong key up to 60 s. A right key, or 15 minutes without a wrong one, clears the count.
   - The same wrong key sent again isn't another guess. A program with a revoked key therefore doesn't lock out its machine.
 - **D6.** **The approval flow.**
@@ -44,7 +44,7 @@ Date: 2026-12-23
   - `GET /auth/requests` lists the waiting requests, and `POST /auth/requests/{id}/reject` rejects one. Approving takes an optional `scope`, `control` by default: the admin chooses it, not the client.
   - A request id has 4 to 64 characters out of `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_`. An id that is waiting already is refused, so nobody can collect another client's key.
   - At most 16 requests wait at a time, and 2 from one address.
-- **D7.** **The audit log** is the node's log. Every request that needs `admin` and changes something, every login and every decision on a request leaves a line starting with `audit:`, with who asked (`local`, `master` or the client's id), the method, the path and the answer's status. Bodies, queries and keys are never in it.
+- **D7.** **The audit log** is the node's log. Every request that needs `admin` and changes something, every login and every decision on a request leaves a line starting with `audit:`, with who asked (`local`, `master` or the client's id), the method, the path and the answer's status. Bodies, queries and keys are never in it. A change that has begun goes on when its client hangs up, and leaves its line all the same.
 - **D8.** **`PUT /system`** writes `remote_access` to `node.toml`, keeping the rest of the file and its comments, and then does what `folo reload` does.
   - `/system` reports `remote_access` as it is set. `restart_required` lists the settings that wait for a restart.
   - A value that a variable or a flag fixes is refused with `409 overridden`.

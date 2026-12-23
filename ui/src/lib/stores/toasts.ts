@@ -8,6 +8,8 @@ export const TOAST_ACTION_MS = 9000;
 export interface Toast {
   message: string;
   action?: { label: string; run: () => void };
+  /** The action's own message, without what joined it. */
+  own?: string;
 }
 
 const current = writable<Toast | null>(null);
@@ -48,8 +50,8 @@ export function toast(message: string, action?: Toast["action"]): void {
     return show({ message, action });
   }
   // A plain message joins the pending one, which keeps its button
-  const [first] = pending.message.split(" · ");
-  show({ ...pending, message: `${first} · ${message}` });
+  const own = pending.own ?? pending.message;
+  show({ ...pending, own, message: `${own} · ${message}` });
 }
 
 export const undoToast = (message: string, undo: () => void): void => toast(message, { label: "Undo", run: undo });

@@ -27,7 +27,7 @@ include-operation-id = [
   "getPackItem", "putPackItem", "deletePackItem", "getPackPreview", "getLibraryItems",
   "getBackup",
   "login", "logout", "requestClientKey", "approveClientKeyRequest", "putSystem",
-  "deleteSource", "getJoinRequests", "approveJoinRequest", "rejectJoinRequest",
+  "getJoinRequests", "approveJoinRequest", "rejectJoinRequest",
   "ingestSurfaces",
   "getUpdates", "approveUpdate", "skipUpdate", "getUpdatePolicy", "putUpdatePolicy",
 ]

@@ -3,7 +3,7 @@
 //! log. No key is ever logged, and only hashes of keys are kept in memory.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -97,7 +97,9 @@ impl Caller {
         }
     }
 
-    fn name(&self) -> &str {
+    /// What the audit log calls them.
+    #[must_use]
+    pub fn name(&self) -> &str {
         match &self.who {
             Who::Local => "local",
             Who::Master => "master",
@@ -171,29 +173,17 @@ struct Guesses {
 #[derive(Default)]
 struct Backoff(HashMap<IpAddr, Guesses>);
 
-/// The address wrong keys count against: an IPv6 client can pick any
-/// address in its /64.
-fn counted(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(ip) => {
-            let [a, b, c, d, ..] = ip.segments();
-            IpAddr::V6(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
-        }
-        ip @ IpAddr::V4(_) => ip,
-    }
-}
-
 impl Backoff {
     /// How long `ip` still has to wait.
     fn wait(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
-        let until = self.0.get(&counted(ip))?.until?;
+        let until = self.0.get(&ip.to_canonical())?.until?;
         until.checked_duration_since(now).filter(|w| !w.is_zero())
     }
 
     fn wrong(&mut self, ip: IpAddr, key: Hash, now: Instant) {
         self.0
             .retain(|_, g| now.saturating_duration_since(g.last) < FORGET_AFTER);
-        let ip = counted(ip);
+        let ip = ip.to_canonical();
         if self.0.len() >= MAX_ADDRESSES && !self.0.contains_key(&ip) {
             let oldest = self.0.iter().min_by_key(|(_, g)| g.last).map(|(ip, _)| *ip);
             if let Some(oldest) = oldest {
@@ -222,7 +212,7 @@ impl Backoff {
     }
 
     fn right(&mut self, ip: IpAddr) {
-        self.0.remove(&counted(ip));
+        self.0.remove(&ip.to_canonical());
     }
 }
 
@@ -233,6 +223,9 @@ pub struct Access {
     master: PathBuf,
     backoff: Mutex<Backoff>,
     unproven: Arc<Semaphore>,
+    /// The audit log's lines, for the tests.
+    #[cfg(test)]
+    pub(crate) lines: Mutex<Vec<String>>,
 }
 
 impl Access {
@@ -243,11 +236,22 @@ impl Access {
             master: data.join(MASTER_FILE),
             backoff: Mutex::default(),
             unproven: Arc::new(Semaphore::new(UNPROVEN)),
+            #[cfg(test)]
+            lines: Mutex::default(),
         }
     }
 
     fn backoff(&self) -> MutexGuard<'_, Backoff> {
         self.backoff.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps an audit line for the tests; the log has it already.
+    #[cfg_attr(not(test), allow(clippy::unused_self, clippy::needless_pass_by_value))]
+    fn audited(&self, line: String) {
+        #[cfg(test)]
+        self.lines.lock().unwrap().push(line);
+        #[cfg(not(test))]
+        let _ = line;
     }
 
     /// A place among the live connections that haven't sent a key yet.
@@ -379,14 +383,41 @@ pub fn needs_admin(method: &Method, path: &str) -> bool {
     }
 }
 
-/// Notes a request that needs `admin` and changes something (ADR-0044 D7).
-pub fn audit(caller: &Caller, method: &Method, path: &str, status: StatusCode) {
-    let path: String = path.chars().take(200).collect();
-    log::info!(
-        "audit: {} {method} {path} {}",
-        caller.name(),
-        status.as_u16()
-    );
+/// The audit log's line for a request that needs `admin` and changes
+/// something (ADR-0044 D7). It is written when this is dropped, whatever ends
+/// the request.
+pub struct AuditLine {
+    node: Arc<Node>,
+    request: String,
+    status: Option<StatusCode>,
+}
+
+impl AuditLine {
+    #[must_use]
+    pub fn new(node: &Arc<Node>, who: &str, method: &Method, path: &str) -> Self {
+        let path: String = path.chars().take(200).collect();
+        Self {
+            node: Arc::clone(node),
+            request: format!("{who} {method} {path}"),
+            status: None,
+        }
+    }
+
+    pub fn answered(&mut self, status: StatusCode) {
+        self.status = Some(status);
+    }
+}
+
+impl Drop for AuditLine {
+    fn drop(&mut self) {
+        let line = match self.status {
+            Some(status) => format!("audit: {} {}", self.request, status.as_u16()),
+            // It panicked, or the node is stopping
+            None => format!("audit: {} unfinished", self.request),
+        };
+        log::info!("{line}");
+        self.node.access.audited(line);
+    }
 }
 
 // ---------------------------------------------------------------- issuing keys
@@ -458,7 +489,11 @@ pub fn ensure_master(role: &str, data: &Path) {
     }
     let path = data.join(MASTER_FILE);
     let made = match read_master(&path) {
-        Ok(Some(_)) => return,
+        // Whoever could read it since it was made can't any more
+        Ok(Some(_)) => match files::restrict(&path) {
+            Ok(()) => return,
+            Err(error) => Err(error),
+        },
         Ok(None) => write_master(&path).map(drop),
         Err(error) => Err(error),
     };
@@ -595,16 +630,17 @@ mod tests {
     }
 
     #[test]
-    fn wrong_keys_are_forgotten_and_ipv6_counts_by_network() {
+    fn wrong_keys_are_forgotten_and_dont_lock_out_a_neighbour() {
         let (mut backoff, now) = (Backoff::default(), Instant::now());
         for guess in 0..5 {
-            backoff.wrong(ip(&format!("fd00::{}", guess + 1)), [guess; 32], now);
+            backoff.wrong(ip("fe80::bad"), [guess; 32], now);
         }
-        assert!(backoff.wait(ip("fd00::99"), now).is_some());
-        assert_eq!(backoff.wait(ip("fd00:0:0:1::1"), now), None);
+        assert!(backoff.wait(ip("fe80::bad"), now).is_some());
+        // Every link-local address is in the same /64
+        assert_eq!(backoff.wait(ip("fe80::1"), now), None);
         let later = now + FORGET_AFTER;
-        backoff.wrong(ip("fd00::1"), [9; 32], later);
-        assert_eq!(backoff.0[&counted(ip("fd00::1"))].count, 1);
+        backoff.wrong(ip("fe80::bad"), [9; 32], later);
+        assert_eq!(backoff.0[&ip("fe80::bad")].count, 1);
     }
 
     #[test]
