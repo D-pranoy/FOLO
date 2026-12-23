@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.5.0
+  version: 1.6.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -351,7 +351,7 @@ paths:
     delete:
       tags: [sources]
       operationId: deleteSource
-      summary: Unpair a source
+      summary: Unpair a source; its link ends at once
       responses:
         '204': {description: Unpaired.}
         default: {$ref: '#/components/responses/Error'}
@@ -410,6 +410,19 @@ paths:
         '204': {description: Done.}
         default: {$ref: '#/components/responses/Error'}
   /sources/invites:
+    get:
+      tags: [sources]
+      operationId: getInvites
+      summary: The invites that can still be used, without their codes (admin)
+      responses:
+        '200':
+          description: The outstanding invites, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: 'schema/api.json#/$defs/InviteInfo'}
+        default: {$ref: '#/components/responses/Error'}
     post:
       tags: [sources]
       operationId: createInvite
@@ -424,6 +437,15 @@ paths:
           content:
             application/json:
               schema: {$ref: 'schema/api.json#/$defs/Invite'}
+        default: {$ref: '#/components/responses/Error'}
+  /sources/invites/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    delete:
+      tags: [sources]
+      operationId: cancelInvite
+      summary: Cancel an invite (admin)
+      responses:
+        '204': {description: Cancelled.}
         default: {$ref: '#/components/responses/Error'}
   /sources/join-requests:
     get:

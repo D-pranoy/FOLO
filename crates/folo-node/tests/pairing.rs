@@ -230,6 +230,60 @@ fn a_source_joins_by_invite_once_and_links_again_after_a_loss() {
     }
 }
 
+/// Unpairing lasts: over a restart too, and until a new invite.
+#[test]
+fn unpaired_sources_and_cancelled_invites_are_out() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let delete = |node: &Node, path: &str| {
+        let (status, body) = node.call("DELETE", path, &json!({}));
+        (status, body["error"]["code"].clone())
+    };
+    let missing = (404, json!("not_found"));
+
+    let cancelled = controller.invite(&json!({"uses": 2}));
+    let (_, listed) = controller.call("GET", "/sources/invites", &Value::Null);
+    assert_eq!(
+        (listed[0]["uses"].as_u64(), listed[1].is_null()),
+        (Some(2), true)
+    );
+    assert_eq!(listed[0].as_object().unwrap().len(), 3, "no code");
+    let invite = format!("/sources/invites/{}", listed[0]["id"].as_str().unwrap());
+    assert_eq!(delete(&controller, &invite).0, 204);
+    assert_eq!(delete(&controller, &invite), missing);
+    let refused = source.join(&source_home, &cancelled);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+
+    let code = controller.invite(&json!({}));
+    let joined = source.join(&source_home, &code);
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let (_, none) = controller.call("GET", "/sources/invites", &Value::Null);
+    assert_eq!(none, json!([]), "used up");
+    let paired = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    assert_eq!(delete(&controller, &paired).0, 204);
+    let stored = std::fs::read(controller_home.0.join("sources.json")).unwrap();
+    let stored: Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(stored["sources"], json!([]), "on disk with the answer");
+    assert_eq!(delete(&controller, &paired), missing);
+    assert_eq!(
+        delete(&controller, "/sources/local"),
+        (409, json!("not_paired"))
+    );
+    until("the source is refused", || {
+        controller_home.log().contains("it isn't paired\"")
+    });
+
+    let port = controller.port;
+    drop(controller);
+    let controller = Node::start(&controller_home, "controller", port, &[]);
+    let refusals = || controller_home.log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("it is refused after a restart too", || refusals() > before);
+    assert_eq!(controller.sources().len(), 0);
+    assert_eq!(links(&controller_home), 1);
+}
+
 #[test]
 fn another_controller_at_the_same_address_is_never_trusted() {
     let (controller_home, impostor_home, source_home) = (Home::new(), Home::new(), Home::new());

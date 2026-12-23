@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
@@ -19,6 +19,7 @@ use folo_pairing::invite::{Invite, Invites, IssueError, address};
 use folo_pairing::noise::{Channel, respond};
 use folo_protocol::clamp::clamp;
 use folo_store::{Doc, StoreError};
+use folo_supervisor::config::LOCAL_SOURCE;
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, VERSIONS};
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -94,6 +95,11 @@ impl SourceLinks {
         let number = links.next;
         links.open.insert(id.to_owned(), (number, replace));
         (number, replaced)
+    }
+
+    /// Ends the link of a source that was unpaired, as its sender drops.
+    fn end(&self, id: &str) {
+        self.lock().open.remove(id);
     }
 
     fn close(&self, id: &str, number: u64) {
@@ -211,7 +217,63 @@ pub async fn create_invite(State(node): State<Arc<Node>>, body: api::Body) -> Re
     (StatusCode::CREATED, Json(body)).into_response()
 }
 
+/// `GET /sources/invites`: the invites that can still be used, without codes.
+pub async fn invites(State(node): State<Arc<Node>>) -> Json<Value> {
+    let outstanding = node.sources.invites.outstanding(Instant::now(), unix_now());
+    let list = outstanding
+        .iter()
+        .map(|i| json!({"id": i.id, "uses": i.uses, "expires": i.expires}));
+    Json(list.collect())
+}
+
+/// `DELETE /sources/invites/{id}`: cancels an invite.
+pub async fn cancel_invite(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Response {
+    let invites = &node.sources.invites;
+    if !invites.cancel(&id, Instant::now(), unix_now()) {
+        return Refused::NotFound.response();
+    }
+    log::info!("cancelled source invite {id}");
+    StatusCode::NO_CONTENT.into_response()
+}
+
 // ---------------------------------------------------------------- pairing
+
+/// Writes the documents to disk now, off the async threads.
+async fn flush(node: &Arc<Node>) -> Result<(), String> {
+    let storing = Arc::clone(node);
+    match tokio::task::spawn_blocking(move || storing.store.flush()).await {
+        Ok(stored) => stored.map_err(|error| error.to_string()),
+        Err(_) => Err("the write failed".into()),
+    }
+}
+
+/// `DELETE /sources/{id}`: unpairs a source. Its key is forgotten, on disk
+/// too before the answer, and its link ends at once. The node's own engine
+/// isn't a paired source.
+pub async fn unpair(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Response {
+    if id == LOCAL_SOURCE {
+        return error(
+            StatusCode::CONFLICT,
+            "not_paired",
+            "the local source isn't a paired one",
+        );
+    }
+    let answer = api::delete_item(&node, SOURCES, &id);
+    if answer.status() != StatusCode::NO_CONTENT {
+        return answer;
+    }
+    node.sources.end(&id);
+    log::info!("unpaired source {id}");
+    if let Err(why) = flush(&node).await {
+        log::error!("sources.json can't be written yet: {why}");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the source is unpaired, but this isn't saved yet",
+        );
+    }
+    answer
+}
 
 /// Whether `sources.json` pins this key for the source `id`.
 fn paired(node: &Node, id: &str, key: &str) -> bool {
@@ -272,11 +334,8 @@ async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'st
                 return Err("sources.json can't take another source".into());
             }
             // On disk before the source hears of it, so neither side forgets alone
-            let storing = Arc::clone(node);
-            match tokio::task::spawn_blocking(move || storing.store.flush()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(why)) => log::error!("the new source isn't saved yet: {why}"),
-                Err(_) => log::error!("the new source isn't saved yet"),
+            if let Err(why) = flush(node).await {
+                log::error!("the new source isn't saved yet: {why}");
             }
             log::info!("paired source {} by invite", fingerprint(&id));
             Ok(version)
@@ -360,7 +419,7 @@ pub async fn serve(
         log::info!("source {} linked", fingerprint(&id));
         let why = tokio::select! {
             why = session(&node, &mut socket, channel, &id) => why,
-            _ = replaced => "it linked again",
+            _ = replaced => "it linked again or was unpaired",
             _ = stopping.wait_for(|stop| *stop) => "the node is stopping",
         };
         node.sources.close(&id, number);
