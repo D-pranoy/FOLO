@@ -185,6 +185,59 @@ async fn requests_end_unanswered_or_when_the_client_hangs_up() {
 }
 
 #[tokio::test]
+async fn remote_access_is_written_to_node_toml_and_waits_for_a_restart() {
+    let setup = Setup::new(REMOTE);
+    let file = setup.node.place.folders.settings_file();
+    std::fs::write(&file, format!("# mine\n{REMOTE}")).unwrap();
+    let (_, control) = setup.issue("control").await;
+    let (_, admin) = setup.issue("admin").await;
+    let now = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    assert_eq!(now["restart_required"], json!([]));
+
+    let mut wanted = now.clone();
+    wanted["remote_access"]["allowed_hosts"] = json!(["tv.local", "den"]);
+    let refused = setup.with_key(&control, "PUT", "/system", &wanted).await;
+    refused.is(403, "insufficient_scope");
+    // Hosts count at once
+    let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body, wanted);
+    let host = [("host", "den:8777")];
+    let answer = setup.ask(LAN, "GET", "/health", &host, &NONE).await;
+    assert_eq!(answer.status, StatusCode::OK);
+
+    // Turning it off waits: the LAN is served until then, and it can be taken back
+    wanted["remote_access"]["enabled"] = json!(false);
+    let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
+    assert_eq!(answer.body["remote_access"]["enabled"], false);
+    let waiting = json!(["remote_access.enabled"]);
+    assert_eq!(answer.body["restart_required"], waiting);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# mine\n"), "{text}");
+    assert!(text.contains("enabled = false"), "{text}");
+    wanted["remote_access"]["enabled"] = json!(true);
+    let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
+    assert_eq!(answer.body, wanted);
+
+    // What the desktop app and the service will change
+    let mut sign_in = wanted.clone();
+    sign_in["start_at_sign_in"] = json!(true);
+    let remote = setup.with_key(&admin, "PUT", "/system", &sign_in).await;
+    remote.is(403, "loopback_only");
+    let local = setup.ask(LOCAL, "PUT", "/system", &[], &sign_in).await;
+    local.is(501, "not_implemented");
+    for host in ["http://tv.local", "tv.local:8777", ""] {
+        let mut bad = wanted.clone();
+        bad["remote_access"]["allowed_hosts"] = json!([host]);
+        let answer = setup.ask(LOCAL, "PUT", "/system", &[], &bad).await;
+        answer.is(400, "bad_body");
+    }
+    let empty = setup.ask(LOCAL, "PUT", "/system", &[], &json!({})).await;
+    empty.is(400, "bad_body");
+    setup.stop().await;
+}
+
+#[tokio::test]
 async fn a_key_can_only_push_out_its_own_sessions() {
     let setup = Setup::new(REMOTE);
     let (_, admin) = setup.issue("admin").await;
@@ -198,6 +251,51 @@ async fn a_key_can_only_push_out_its_own_sessions() {
     assert_eq!(state.status, StatusCode::OK);
     let state = with_cookie(&setup, &first, "GET", "/state").await;
     state.is(401, "unauthorized");
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn what_a_variable_or_a_flag_fixes_stays() {
+    let setup = Setup::new(REMOTE);
+    let file = setup.node.place.folders.settings_file();
+    std::fs::write(&file, REMOTE).unwrap();
+    let mut wanted = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    wanted["remote_access"]["allowed_hosts"] = json!(["tv.local", "flag"]);
+    let by = |setting, name, value| folo_settings::Override {
+        setting,
+        source: folo_settings::Source::Flag,
+        name,
+        value,
+    };
+    setup.node.settings().overrides = vec![
+        by("remote_access.enabled", "--remote-access", json!(true)),
+        by(
+            "remote_access.allowed_hosts",
+            "--allowed-host",
+            json!(["tv.local", "flag"]),
+        ),
+    ];
+    let mut off = wanted.clone();
+    off["remote_access"]["enabled"] = json!(false);
+    let mut fewer = wanted.clone();
+    fewer["remote_access"]["allowed_hosts"] = json!([]);
+    for (body, name) in [(off, "--remote-access"), (fewer, "--allowed-host")] {
+        let answer = setup.ask(LOCAL, "PUT", "/system", &[], &body).await;
+        answer.is(409, "overridden");
+        assert_eq!(answer.body["error"]["details"]["by"], name);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), REMOTE);
+
+    // Another host goes into the file, and the flag's only if it was there
+    let mut more = wanted.clone();
+    more["remote_access"]["allowed_hosts"] = json!(["tv.local", "flag", "den"]);
+    let answer = setup.ask(LOCAL, "PUT", "/system", &[], &more).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains(r#"allowed_hosts = ["tv.local", "den"]"#),
+        "{text}"
+    );
     setup.stop().await;
 }
 
@@ -279,6 +377,33 @@ async fn logins_leave_audit_lines_without_the_key() {
 }
 
 #[tokio::test]
+async fn a_lan_name_needs_a_key_on_this_machine_too() {
+    let setup = Setup::new(REMOTE);
+    let (_, key) = setup.issue("control").await;
+    let body = json!({"name": "x", "scope": "admin"});
+    for (host, origin) in [
+        ("test.local:8777", "http://test.local:8777"),
+        ("192.168.1.9:8777", "http://192.168.1.9:8777"),
+        ("localhost:8777", "http://test.local:8777"),
+        ("test:8777", "http://localhost:8777"),
+    ] {
+        let headers = [("host", host), ("origin", origin)];
+        let answer = setup.ask(LOCAL, "POST", "/clients", &headers, &body).await;
+        answer.is(401, "unauthorized");
+    }
+    let bearer = format!("Bearer {key}");
+    let headers = [("host", "test.local:8777"), ("authorization", &bearer)];
+    let answer = setup.ask(LOCAL, "GET", "/state", &headers, &NONE).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    for origin in ["http://localhost:5173", "http://127.0.0.1:8777"] {
+        let headers = [("host", "localhost:8777"), ("origin", origin)];
+        let answer = setup.ask(LOCAL, "GET", "/clients", &headers, &NONE).await;
+        assert_eq!(answer.status, StatusCode::OK, "{origin}");
+    }
+    setup.stop().await;
+}
+
+#[tokio::test]
 async fn a_session_in_use_gets_its_cookie_again() {
     let setup = Setup::new(REMOTE);
     let (_, key) = setup.issue("control").await;
@@ -314,4 +439,36 @@ async fn a_session_in_use_gets_its_cookie_again() {
     assert_eq!(cookies.len(), 1);
     assert!(cookies[0].to_str().unwrap().contains("Max-Age=0"));
     setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_change_that_cant_be_applied_leaves_node_toml_as_it_was() {
+    for before in [Some(format!("# mine\n{REMOTE}")), None] {
+        let setup = Setup::new(REMOTE);
+        let file = setup.node.place.folders.settings_file();
+        let data = setup.node.place.folders.data.clone();
+        if let Some(text) = &before {
+            std::fs::write(&file, text).unwrap();
+        }
+        let now = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+        let mut wanted = now.clone();
+        wanted["remote_access"]["allowed_hosts"] = json!(["tv.local", "den"]);
+        // The reload reads both of these
+        for broken in ["secrets.json", "zones.json"] {
+            let broken = data.join(broken);
+            std::fs::write(&broken, "[]").unwrap();
+            let answer = setup.ask(LOCAL, "PUT", "/system", &[], &wanted).await;
+            answer.is(422, "reload_failed");
+            assert_eq!(std::fs::read_to_string(&file).ok(), before);
+            let still = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await;
+            assert_eq!(still.body, now);
+            std::fs::remove_file(&broken).unwrap();
+        }
+        // Once they can be read, the same change goes through
+        let answer = setup.ask(LOCAL, "PUT", "/system", &[], &wanted).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        assert_eq!(answer.body, wanted);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("den"));
+        setup.stop().await;
+    }
 }

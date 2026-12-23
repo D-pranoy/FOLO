@@ -6156,6 +6156,15 @@
     },
     "service": {
      "$ref": "#/$defs/ServiceStatus"
+    },
+    "restart_required": {
+     "description": "Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.",
+     "type": "array",
+     "items": {
+      "type": "string",
+      "maxLength": 64
+     },
+     "maxItems": 16
     }
    },
    "required": [
