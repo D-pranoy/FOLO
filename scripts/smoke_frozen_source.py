@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,8 @@ def check(condition: bool, message: str) -> None:
 
 def migrate(engine: Path, work: Path) -> None:
     out = work / 'migrated'
-    subprocess.run([engine, 'migrate-v1', STUDIO, out], cwd=work, check=True, timeout=START_TIMEOUT)
+    studio = shutil.copy(STUDIO, work)  # the migration leaves a backup beside its source
+    subprocess.run([engine, 'migrate-v1', studio, out], cwd=work, check=True, timeout=START_TIMEOUT)
     check((out / 'zones.json').stat().st_size > 0, 'migrate-v1 wrote no zones')
 
 
