@@ -20,8 +20,9 @@ use folo_supervisor::{LinkSocket, Message};
 use serde_json::json;
 use tokio::net::TcpListener;
 
+use crate::access::{self, Caller, needs_admin};
 use crate::node::Node;
-use crate::{api, apply_api, backup_api, join, library_api, live, source_links, ui};
+use crate::{api, apply_api, backup_api, clients_api, join, library_api, live, source_links, ui};
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -40,13 +41,15 @@ const ZIP_ROUTES: [(Method, &str); 2] = [
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 /// Endpoints other machines may call without a key: they use their own
 /// proofs, or reveal nothing (ADR-0035 D1).
-const WITHOUT_KEY: [&str; 5] = [
-    "/api/v1/health",
-    "/api/v1/source-link",
-    "/api/v1/capture-link",
-    "/api/v1/auth/login",
-    "/api/v1/auth/requests",
+const WITHOUT_KEY: [(Method, &str); 5] = [
+    (Method::GET, "/api/v1/health"),
+    (Method::GET, "/api/v1/source-link"),
+    (Method::GET, "/api/v1/capture-link"),
+    (Method::POST, "/api/v1/auth/login"),
+    (Method::POST, "/api/v1/auth/requests"),
 ];
+/// The live channel also takes a key in its first message (live.rs).
+const LIVE: &str = "/api/v1/live";
 /// The UI's Content Security Policy (docs/architecture/security.md#rules).
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; \
@@ -173,10 +176,13 @@ pub fn router(node: Arc<Node>) -> Router {
             later_post("RB-16"),
         )
         .merge(library_routes())
-        .route(&v1("/clients"), later_get("RB-15").post(later("RB-15")))
+        .route(
+            &v1("/clients"),
+            get(clients_api::clients).post(clients_api::issue),
+        )
         .route(
             &v1("/clients/{id}"),
-            later_get("RB-15").delete(later("RB-15")),
+            get(clients_api::client).delete(clients_api::revoke),
         )
         .route(&v1("/updates"), later_get("RB-17"))
         .route(&v1("/updates/{node}/approve"), later_post("RB-17"))
@@ -247,7 +253,7 @@ async fn headers(request: Request, next: Next) -> Response {
 async fn guard(
     State(node): State<Arc<Node>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let remote_access = node.settings().settings.remote_access.enabled;
@@ -277,15 +283,40 @@ async fn guard(
         );
     }
     let path = request.uri().path();
-    if !loopback && path.starts_with("/api/") && !WITHOUT_KEY.contains(&path) {
-        // Client keys and sessions arrive with RB-15; until then none is valid
-        return error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "a client key is needed",
-        );
+    let open = !path.starts_with("/api/")
+        || WITHOUT_KEY
+            .iter()
+            .any(|(method, open)| method == request.method() && *open == path);
+    let caller = if loopback {
+        Caller::local()
+    } else if open {
+        return next.run(request).await;
+    } else if let Some(key) = access::bearer(request.headers()) {
+        match node.access.check(&node, ip, key) {
+            Ok(caller) => caller,
+            Err(denied) => return denied.response(),
+        }
+    } else if path == LIVE {
+        return next.run(request).await;
+    } else {
+        return access::unauthorized();
+    };
+    if open || !needs_admin(request.method(), path) {
+        request.extensions_mut().insert(caller);
+        return next.run(request).await;
     }
-    next.run(request).await
+    let audited = !request.method().is_safe();
+    let (method, path) = (request.method().clone(), path.to_owned());
+    let response = if caller.admin {
+        request.extensions_mut().insert(caller.clone());
+        next.run(request).await
+    } else {
+        access::insufficient_scope()
+    };
+    if audited {
+        access::audit(&caller, &method, &path, response.status());
+    }
+    response
 }
 
 /// The private ranges remote access serves (docs/architecture/security.md#rules):
@@ -670,8 +701,7 @@ mod tests {
 
     #[tokio::test]
     async fn with_remote_access_the_lan_needs_a_key_for_the_api() {
-        // Health and the UI's files need no key; the rest of the API does,
-        // and no key is valid before RB-15
+        // Health and the UI's files need no key; the rest of the API does
         let (status, _, body) = ask(REMOTE, LAN_PEER, get("/api/v1/health", "tv.local:8777")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let (status, headers, _) = ask(REMOTE, LAN_PEER, get("/", "tv.local:8777")).await;
@@ -689,7 +719,11 @@ mod tests {
         let (status, _, body) = ask(&source, LAN_PEER, link()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"]["code"], "not_a_controller");
-        for path in ["/api/v1/state", "/api/v1/system/status", "/api/v1/live"] {
+        for path in [
+            "/api/v1/state",
+            "/api/v1/system/status",
+            "/api/v1/auth/requests",
+        ] {
             let (status, headers, body) = ask(REMOTE, LAN_PEER, get(path, "tv.local")).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
             assert_eq!(body["error"]["code"], "unauthorized");

@@ -126,11 +126,11 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo status [--json]` | The [status](#status-and-health), from the running node or, when none runs, from the home's files | 0 while a node runs; 1 when it doesn't answer; 3 when none runs |
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |
-| `folo token show\|rotate` | Prints the master admin key, or replaces it and prints the new one ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D2), whether or not the node runs. Arrives with [RB-15](../runbooks/m7-network.md#rb-15-client-access) | 0 when printed; 1 on a failure, or when there is no key yet |
+| `folo token show\|rotate` | Prints the master admin key, or replaces it and prints the new one ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D2), whether or not the node runs. | 0 when printed; 1 on a failure, or when there is no key yet |
 | `folo join <code>` | Gives the running source an invite, and says how it went (ADR-0040 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
 | `folo pair reset` | Pairing recovery ([RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) step 9) | |
 
-A usage error exits with status 2. Until their run books land, `token` and `pair` say so and exit with status 1.
+A usage error exits with status 2. Until its run book lands, `pair` says so and exits with status 1.
 
 **First run:** a node whose data folder has no `zones.json` imports the first `studio.json` it finds, in its home and then in its working directory, with `folo-source migrate-v1` (ADR-0034 D10, [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md) D5).
 

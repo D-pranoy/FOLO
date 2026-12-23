@@ -5,13 +5,15 @@
 //! data, so nothing queues up for a slow client.
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Extension, State};
+use axum::http::StatusCode;
 use axum::response::Response;
 use folo_controller::ZoneLive;
 use folo_store::Doc;
@@ -20,9 +22,11 @@ use folo_supervisor::{Received, WorkerState};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
+use zeroize::Zeroizing;
 
+use crate::access::Caller;
 use crate::node::Node;
-use crate::server::not_a_websocket;
+use crate::server::{error, not_a_websocket};
 use crate::zones;
 
 /// Updates per second per connection.
@@ -39,6 +43,10 @@ const CLOSE_POLICY: u16 = 1008;
 const CLOSE_GOING_AWAY: u16 = 1001;
 /// How long a client may take to accept a message before it's dropped.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a client without a key in its request has to send it.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a connection checks that its key still counts.
+const CHECK_KEY_EVERY: Duration = Duration::from_secs(1);
 /// Frame types on the link (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const SURFACE_FRAME: u8 = 0x02;
 const SIGNAL_FRAME: u8 = 0x03;
@@ -121,14 +129,51 @@ impl Hub {
 /// `GET /api/v1/live`.
 pub async fn live(
     State(node): State<Arc<Node>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    caller: Option<Extension<Caller>>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let Ok(upgrade) = upgrade else {
         return not_a_websocket();
     };
-    upgrade
-        .max_message_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| session(node, socket))
+    let upgrade = upgrade.max_message_size(MAX_MESSAGE);
+    if let Some(Extension(caller)) = caller {
+        return upgrade.on_upgrade(move |socket| session(node, socket, caller));
+    }
+    // No key came with the request (server.rs): the first message brings it
+    let Some(turn) = node.access.unproven_turn() else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "too many clients are connecting at once",
+        );
+    };
+    upgrade.on_upgrade(move |mut socket| async move {
+        match authenticate(&node, &mut socket, peer.ip()).await {
+            Ok(caller) => {
+                drop(turn);
+                session(node, socket, caller).await;
+            }
+            Err(why) => close(&mut socket, CLOSE_POLICY, why).await,
+        }
+    })
+}
+
+/// The caller of a connection whose first message must be `auth`.
+async fn authenticate(
+    node: &Node,
+    socket: &mut WebSocket,
+    ip: IpAddr,
+) -> Result<Caller, &'static str> {
+    let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = first else {
+        return Err("a client key is needed");
+    };
+    let Some(ClientMessage::Auth(key)) = ClientMessage::parse(text.as_str()) else {
+        return Err("a client key is needed");
+    };
+    let checked = node.access.check(node, ip, &key);
+    checked.map_err(|_| "the client key isn't valid")
 }
 
 /// What a topic is about (live.json's `Topic`).
@@ -182,7 +227,7 @@ impl Topic {
 enum ClientMessage {
     Subscribe(Vec<(String, Topic)>),
     Unsubscribe(Vec<(String, Topic)>),
-    Auth,
+    Auth(Zeroizing<String>),
 }
 
 impl ClientMessage {
@@ -207,7 +252,7 @@ impl ClientMessage {
             "auth" => {
                 let auth = value.as_object().filter(|a| a.len() == 1)?;
                 let key = auth.get("key")?.as_str()?;
-                (key.chars().count() <= 128).then_some(Self::Auth)
+                (key.chars().count() <= 128).then(|| Self::Auth(Zeroizing::new(key.to_owned())))
             }
             _ => None,
         }
@@ -632,12 +677,14 @@ impl ConfigSummary {
     }
 }
 
-async fn session(node: Arc<Node>, mut socket: WebSocket) {
+async fn session(node: Arc<Node>, mut socket: WebSocket, caller: Caller) {
     let id = node.live.join();
     let mut client = Client::new(&node);
     let mut stopping = node.live.stopping.subscribe();
     let mut tick = tokio::time::interval(Duration::from_millis(1000 / RATE_HZ));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut check = tokio::time::interval(CHECK_KEY_EVERY);
+    check.set_missed_tick_behavior(MissedTickBehavior::Skip);
     'session: loop {
         tokio::select! {
             message = socket.recv() => {
@@ -658,8 +705,8 @@ async fn session(node: Arc<Node>, mut socket: WebSocket) {
                         }
                     }
                     Some(ClientMessage::Unsubscribe(topics)) => client.unsubscribe(topics),
-                    // Loopback clients need no key; keys arrive with RB-15
-                    Some(ClientMessage::Auth) => {}
+                    // Whoever got here has shown a key already, or needs none
+                    Some(ClientMessage::Auth(_)) => {}
                     None => {
                         close(&mut socket, CLOSE_POLICY, "not a subscribe, unsubscribe or auth message").await;
                         break;
@@ -674,6 +721,12 @@ async fn session(node: Arc<Node>, mut socket: WebSocket) {
                     if !deliver(&mut socket, message).await {
                         break 'session;
                     }
+                }
+            }
+            _ = check.tick() => {
+                if !node.access.still_valid(&node, &caller) {
+                    close(&mut socket, CLOSE_POLICY, "the client key was revoked").await;
+                    break;
                 }
             }
             () = async { let _ = stopping.wait_for(|stop| *stop).await; } => {
@@ -740,7 +793,7 @@ mod tests {
         );
         assert_eq!(
             ClientMessage::parse(r#"{"auth": {"key": "folo_c_x"}}"#),
-            Some(ClientMessage::Auth)
+            Some(ClientMessage::Auth(Zeroizing::new("folo_c_x".into())))
         );
         for bad in [
             "hello",
