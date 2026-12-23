@@ -68,6 +68,8 @@ async function node(
       screens: [],
     },
   };
+  // These tests are about the page behind the first run (first-run.spec.ts has its own)
+  await page.addInitScript(() => localStorage.setItem("folo.wizards", '{"controller":{"closed":true}}'));
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (path === "/state") return route.fulfill({ json: now });
