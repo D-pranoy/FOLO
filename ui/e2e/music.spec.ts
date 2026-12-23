@@ -11,8 +11,12 @@ interface State {
 }
 
 /** A node that keeps the show document it is sent. */
-async function node(page: Page): Promise<{ names: () => string[] }> {
+async function node(
+  page: Page,
+  tweak: (now: any) => void = () => undefined, // eslint-disable-line @typescript-eslint/no-explicit-any
+): Promise<{ names: () => string[] }> {
   const now = structuredClone(state);
+  tweak(now);
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (path === "/state") return route.fulfill({ json: now });
@@ -61,4 +65,90 @@ test("a folded card stays folded", async ({ page }) => {
   await expect(title).toHaveAttribute("aria-expanded", "false");
   await page.reload();
   await expect(title).toHaveAttribute("aria-expanded", "false");
+});
+
+test("an Undo goes back into the scene it came from", async ({ page }) => {
+  let now: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  await node(page, (made) => {
+    now = made;
+    const other = structuredClone(made.show.scenes[0]);
+    other.id = "bbbbbbbb";
+    other.layers_by_role["strip.main"] = [{ ...other.layers_by_role["strip.main"][0], id: "0000000b", name: "OnlyB" }];
+    made.show.scenes.push(other);
+  });
+  // The save that empties the scene is answered with another scene playing
+  let switched = false;
+  await page.route("**/api/v1/show", async (route) => {
+    const sent = route.request().postDataJSON();
+    if (!switched && sent.scenes[0].layers_by_role["strip.main"].length === 0) {
+      sent.active[Object.keys(sent.active)[0] ?? ""] = "bbbbbbbb";
+      switched = true;
+    }
+    sent.revision = now.show.revision + 1;
+    now.show = sent;
+    await route.fulfill({ json: sent });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Clear" }).click();
+  await page.getByRole("button", { name: "Confirm clear" }).click();
+  await expect(page.getByRole("button", { name: "Select OnlyB" })).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  const names = (i: number) => now.show.scenes[i].layers_by_role["strip.main"].map((l: { name: string }) => l.name);
+  await expect.poll(() => names(0)).toHaveLength(3);
+  expect(names(1)).toEqual(["OnlyB"]);
+});
+
+test("adding a kind keeps a pending Undo and offers its own", async ({ page }) => {
+  await node(page);
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await page.getByRole("button", { name: "Clear" }).click();
+  await page.getByRole("button", { name: "Confirm clear" }).click();
+  await page.getByRole("button", { name: "+ Lows" }).click();
+  await expect(rows).toHaveCount(1);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(3);
+});
+
+test("two zones of one name can both be picked", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await node(page, (now) => now.zones.zones.push({ ...structuredClone(now.zones.zones[0]), id: "cccccccc" }));
+  await page.goto("/");
+  const zones = page.getByRole("group", { name: "Zone" });
+  await zones.getByRole("button", { name: "Music 2" }).click();
+  await expect(zones.getByRole("button", { name: "Music 2" })).toHaveAttribute("aria-pressed", "true");
+  expect(problems).toEqual([]);
+});
+
+test("a second finger leaves the first drag its end", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "touch is driven through the Chrome protocol");
+  let now: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  await node(page, (made) => (now = made));
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  const track = page.getByLabel("Segment track");
+  await track.scrollIntoViewIfNeeded();
+  const box = await track.boundingBox();
+  if (!box) throw new Error("not shown");
+  const session = await page.context().newCDPSession(page);
+  const at = (f: number, id: number) => ({ x: box.x + box.width * f, y: box.y + 18, id });
+  const touch = (type: "touchStart" | "touchEnd", touchPoints: ReturnType<typeof at>[]) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints });
+  await touch("touchStart", [at(0.1, 1)]);
+  await touch("touchStart", [at(0.1, 1), at(0.8, 2)]);
+  await touch("touchEnd", [at(0.1, 1)]);
+  await touch("touchEnd", []);
+  // A change made elsewhere reaches the page: nothing is still dragging
+  await page.route("**/api/v1/show", async (route) => {
+    const sent = route.request().postDataJSON();
+    sent.scenes[0].layers_by_role["strip.main"][1].name = "FromNode";
+    sent.revision = 50;
+    now.show = sent;
+    await route.fulfill({ json: sent });
+  });
+  await page.getByRole("button", { name: "Add segment" }).click();
+  await expect(page.getByRole("button", { name: "Select FromNode" })).toBeVisible();
 });

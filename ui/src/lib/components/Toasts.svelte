@@ -1,6 +1,6 @@
 <!-- The message at the foot of the page; level 2 glass, so it doesn't blur. -->
 <script lang="ts">
-  import { dismiss, toasts } from "../stores/toasts";
+  import { act, toasts } from "../stores/toasts";
 </script>
 
 <div class="place" role="status">
@@ -8,17 +8,7 @@
     <div class="toast">
       <span>{$toasts.message}</span>
       {#if $toasts.action}
-        <button
-          type="button"
-          class="btn"
-          onclick={() => {
-            const action = $toasts.action;
-            dismiss();
-            action?.run();
-          }}
-        >
-          {$toasts.action.label}
-        </button>
+        <button type="button" class="btn" onclick={act}>{$toasts.action.label}</button>
       {/if}
     </div>
   {/if}

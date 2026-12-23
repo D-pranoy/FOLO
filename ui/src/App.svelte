@@ -6,6 +6,7 @@
   import Segmented from "./lib/components/Segmented.svelte";
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
+  import { uniqueName } from "./lib/logic/segments";
   import MusicZone from "./lib/pages/MusicZone.svelte";
   import { createSession } from "./lib/stores/session";
   import { toast } from "./lib/stores/toasts";
@@ -48,8 +49,15 @@
       .filter((z) => z.surfaces.some((s) => s.kind === "strip"))
       .sort((a, b) => Number(b.type === "music") - Number(a.type === "music")),
   );
+  // Two zones may have one name, so each is picked by its id
+  const names = $derived(
+    playable.reduce<{ name: string; id: string }[]>(
+      (made, z) => [...made, { id: z.id, name: uniqueName(made, z.name) }],
+      [],
+    ),
+  );
   let picked = $state("");
-  const zone = $derived(playable.find((z) => z.name === picked) ?? playable[0]);
+  const zone = $derived(playable.find((z) => z.id === picked) ?? playable[0]);
   const surface = $derived(zone?.surfaces.find((s) => s.kind === "strip"));
 </script>
 
@@ -59,8 +67,11 @@
     {#if playable.length > 1}
       <Segmented
         label="Zone"
-        options={playable.map((z) => z.name)}
-        bind:value={() => zone?.name ?? "", (v) => (picked = v)}
+        options={names.map((n) => n.name)}
+        bind:value={
+          () => names.find((n) => n.id === zone?.id)?.name ?? "",
+          (v) => (picked = names.find((n) => n.name === v)?.id ?? "")
+        }
       />
     {/if}
     <span class="pills">
@@ -81,7 +92,7 @@
       <p>{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
     </Panel>
   {:else if zone && surface}
-    {#key `${zone.id}/${surface.id}`}
+    {#key `${zone.id}/${surface.id}/${surface.sources[0] ?? ""}`}
       <MusicZone {session} {zone} {surface} {palettes} />
     {/key}
   {:else}

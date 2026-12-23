@@ -32,7 +32,7 @@
   // svelte-ignore state_referenced_locally
   const show = session.show;
   // svelte-ignore state_referenced_locally
-  const feed = liveFeed(session, surface.id);
+  const feed = liveFeed(session, surface.id, surface.sources[0] ?? "local");
 
   const ledCount = $derived(surface.cells_width ?? surface.resolution.width);
   const sceneId = $derived($show.doc?.active[zone.id]);
@@ -59,12 +59,11 @@
     return named.length ? named : [["#4B00FF", "#8F00FF"]];
   }
 
-  function writeLayers(change: (old: readonly Layer[]) => Layer[]): void {
-    const id = sceneId;
+  function writeLayers(change: (old: readonly Layer[]) => Layer[], id = sceneId, role = surface.role): void {
     if (!id) return;
     show.edit(id, (doc) => {
       const target = doc.scenes.find((s) => s.id === id);
-      if (target) target.layers_by_role[surface.role] = change(target.layers_by_role[surface.role] ?? []);
+      if (target) target.layers_by_role[role] = change(target.layers_by_role[role] ?? []);
     });
   }
 
@@ -74,8 +73,11 @@
   /** A change that can be taken back: the layers as they were. */
   function undoable(message: string, next: readonly Segment[]): void {
     const before = structuredClone($state.snapshot(layers)) as Layer[];
+    // Another scene may be playing by the time it is taken back
+    const id = sceneId;
+    const role = surface.role;
     write(next);
-    undoToast(message, () => writeLayers(() => before));
+    undoToast(message, () => writeLayers(() => before, id, role));
   }
 
   function add(partial: Partial<Segment> = {}, others: readonly Segment[] = segments): void {
@@ -95,10 +97,14 @@
     }
     const next = made.segments.map((s) => ({ ...s }));
     settleLanes(next, made.added.id);
+    const before = structuredClone($state.snapshot(layers)) as Layer[];
+    const id = sceneId;
+    const role = surface.role;
     write(next);
     chosen = made.added.id;
     const where = `LEDs ${made.added.start}–${made.added.end}`;
-    toast(`Added ${made.added.name} on ${where}${made.host ? `, the right half of ${made.host.name}` : ""}`);
+    const taken = made.host ? `, the right half of ${made.host.name}` : "";
+    undoToast(`Added ${made.added.name} on ${where}${taken}`, () => writeLayers(() => before, id, role));
   }
 
   function splitUp(): void {
@@ -108,11 +114,38 @@
     chosen = next[0]?.id ?? null;
   }
 
+  /**
+   * Puts back the scene this zone plays now, and its brightness and background,
+   * after the controller changed them. Other zones' changes stay.
+   */
+  function snapshot(): () => void {
+    const before = scene && structuredClone(scene);
+    const looks = zone.surfaces.map((s) => ({ id: s.id, master: s.master, background: s.background }));
+    const zoneId = zone.id;
+    return () => {
+      show.edit(zoneId, (doc: ShowDocument) => {
+        if (!before) {
+          doc.active = Object.fromEntries(Object.entries(doc.active).filter(([id]) => id !== zoneId));
+          return;
+        }
+        const at = doc.scenes.findIndex((s) => s.id === before.id);
+        if (at < 0) doc.scenes.push(structuredClone(before));
+        else doc.scenes[at] = structuredClone(before);
+        doc.active[zoneId] = before.id;
+      });
+      session.zones.edit(zoneId, (doc) => {
+        for (const surface of doc.zones.find((z) => z.id === zoneId)?.surfaces ?? []) {
+          const look = looks.find((l) => l.id === surface.id);
+          if (look) Object.assign(surface, { master: look.master, background: look.background });
+        }
+      });
+    };
+  }
+
   /** Reset runs on the controller, so it works without this page too. */
   async function reset(): Promise<void> {
-    const doc = $show.doc;
-    if (!doc) return;
-    const before = structuredClone({ active: doc.active, scenes: doc.scenes, bindings: doc.bindings });
+    if (!$show.doc) return;
+    const undo = snapshot();
     try {
       await session.run((client) => client.post("/show/reset", { body: { zones: [zone.id] } }));
     } catch (cause) {
@@ -120,9 +153,7 @@
       return;
     }
     chosen = undefined;
-    undoToast("Reset to the default segments", () =>
-      show.edit(zone.id, (now: ShowDocument) => Object.assign(now, structuredClone(before))),
-    );
+    undoToast("Reset to the default segments", undo);
   }
 </script>
 

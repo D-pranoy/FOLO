@@ -32,4 +32,23 @@
   $effect(() => disarm);
 </script>
 
-<button type="button" class="btn danger" {title} onclick={click} onblur={disarm}>{armed ? confirm : label}</button>
+<button type="button" class="btn danger" {title} onclick={click} onblur={disarm}>
+  <span class={{ off: armed }}>{label}</span>
+  <span class={{ off: !armed }}>{confirm}</span>
+</button>
+
+<style>
+  button {
+    display: inline-grid;
+    place-items: center;
+  }
+
+  span {
+    grid-area: 1 / 1;
+  }
+
+  /* Hidden from sight and from screen readers, but still taking its width */
+  .off {
+    visibility: hidden;
+  }
+</style>
