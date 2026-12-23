@@ -239,10 +239,10 @@ impl Output {
                 }
             }
             // A pattern ends when another active zone now drives its target, on overlapping
-            // addresses too (the core ends those that share the id)
+            // addresses too (the core ends those on the same target)
             for (zone, target) in core.patterns() {
                 if zones::busy(&zones_doc, &zone, &target) {
-                    core.stop_pattern(&target);
+                    core.stop_pattern(&zone, &target);
                 }
             }
         }
@@ -254,7 +254,10 @@ impl Output {
     fn reconcile(&self, node: &Node, providers: &Value, zones: &[Zone]) {
         let mut targets: Vec<Target> = Vec::new();
         for target in zones.iter().flat_map(|z| &z.targets) {
-            if !targets.iter().any(|t| t.id == target.id) {
+            let known = targets
+                .iter()
+                .any(|t| t.id == target.id && t.provider.instance == target.provider.instance);
+            if !known {
                 targets.push(target.clone());
             }
         }
