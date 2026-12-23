@@ -1,6 +1,6 @@
 # ADR-0036: The controller's output: zones, projection and adapters
 
-Status: Accepted
+Status: Accepted · D4 superseded by [ADR-0046](ADR-0046-same-target-id.md)
 Date: 2026-10-26
 
 ## Context
@@ -29,7 +29,7 @@ This supersedes **ADR-0007 D2's order of stages** only. ADR-0007's other decisio
 **Zones and activation**
 
 - **D3.** **Activation is stored, and effective activation is derived.** A zone has `active` (boolean, default true). The **effective** state is the stored one minus the losers of a conflict check: when active zones share a target, the one that comes first in `zones.json` keeps it, and each later one is effectively inactive, with a warning in the log. The check runs on every load and on every write of a zone (`POST` and `PUT`), so a new zone that shares a target with an active one comes up inactive, and a suppressed zone comes up as soon as the zone that held its target is deactivated, as it would after a restart. The file's `active` isn't rewritten by the check. `GET` of a zone gives the stored document; `ZoneActivation.active` and the live channel give the effective state.
-- **D4.** (Superseded by [ADR-0046](ADR-0046-same-target-id.md): the same id counts only on the same provider instance.) **A shared target** is the same target id **or** an overlapping `(provider instance, address range)` within one provider instance: overlapping LED ranges, or at least one Hue channel in common. Two instances that happen to reach the same physical device aren't detected.
+- **D4.** **A shared target** is the same target id **or** an overlapping `(provider instance, address range)` within one provider instance: overlapping LED ranges, or at least one Hue channel in common. Two instances that happen to reach the same physical device aren't detected.
 - **D5.** **`take_over`.** `POST /zones/{id}/activate` with `take_over: true` deactivates the conflicting zones **entirely** (not only the shared target) and activates this one. Without it, a conflict is answered `200` with `{active: false, conflicts}` and nothing changes; this holds for a stored-active zone that the check suppressed too. The new state is written to `zones.json`.
 - **D6.** **The engine renders only active zones.** `config.apply` assigns the surfaces of effectively active zones and no others ([control plane](../architecture/control-plane.md#supervision)). Surfaces are numbered in the order of that call, so activating or deactivating a zone renumbers the later ones. The controller therefore drops every frame it holds at each `config.apply` and takes frames again only from the engine's answer on, and the engine sends no frame under the old numbering after answering ([source link](../specs/source-link.md#surface-frames)). An inactive zone has no surface frames or levels, so a client can't preview it.
 
