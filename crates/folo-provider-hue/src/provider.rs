@@ -13,21 +13,26 @@ use folo_protocol::generated::{
     ProviderInstanceKind, ProviderSecrets, ProviderSettings,
 };
 use folo_provider::{
-    AdminError, AdminMethod, BoxFuture, DeliveryPolicy, DescribedTarget, ElementOutput, Provider,
-    ProviderError, ProviderKind,
+    AdminError, AdminMethod, BoxFuture, DeliveryPolicy, DescribedTarget, ElementOutput,
+    PairFailure, PairRequest, Provider, ProviderError, ProviderKind,
 };
+use futures_util::StreamExt;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 use crate::areas::{AreaStore, MemoryAreas};
-use crate::bridge::{BridgeInfo, client_for};
+use crate::bridge::{BridgeInfo, ProbeTrust, client_for, probe};
 use crate::discovery::{DiscoveryConfig, discover};
 use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
 use crate::model::{EntertainmentConfiguration, HueTarget, Inventory};
+use crate::pairing::{PairingError, PairingProgress, PairingSettings, pair};
 use crate::rest::{BridgeClient, RestError, RestLimits};
 use crate::restore::Restores;
 use crate::stream::StreamState;
-use crate::trust::{Anchors, BridgeTrust, Fingerprint, MemoryPins, PinStore};
+use crate::trust::{
+    Anchors, BridgeTrust, Fingerprint, MemoryPins, PinStore, fingerprint_hex, parse_fingerprint,
+};
 
 /// What a node can choose about Hue; the defaults are a real bridge's.
 #[derive(Clone)]
@@ -45,6 +50,9 @@ pub struct HueOptions {
     /// How long after a stop FOLO puts lights back itself: past the bridge's own restore.
     pub restore_pause: Duration,
     pub discovery: DiscoveryConfig,
+    /// How long pairing waits for the link button, and how often it asks.
+    pub pairing_window: Duration,
+    pub pairing_poll: Duration,
     /// Certificates people confirmed.
     pub pins: Arc<dyn PinStore>,
     /// The entertainment areas FOLO created, by bridge.
@@ -65,6 +73,8 @@ impl Default for HueOptions {
             action_pause: Duration::from_millis(500),
             restore_pause: Duration::from_secs(1),
             discovery: DiscoveryConfig::default(),
+            pairing_window: PairingSettings::new("").window,
+            pairing_poll: PairingSettings::new("").poll,
             pins: Arc::new(MemoryPins::default()),
             areas: Arc::new(MemoryAreas::default()),
         }
@@ -124,6 +134,100 @@ impl ProviderKind for HueKind {
         provider.instance_id.clone_from(&instance.id);
         Ok(Arc::new(provider))
     }
+
+    fn pair<'a>(
+        &'a self,
+        instance: &'a ProviderInstance,
+        request: PairRequest,
+        waiting: mpsc::Sender<String>,
+    ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
+        let ProviderSettings::HueSettings(settings) = &instance.settings else {
+            return None;
+        };
+        Some(Box::pin(pair_bridge(
+            &self.options,
+            settings,
+            request,
+            waiting,
+        )))
+    }
+}
+
+/// Finds out who is at the instance's address, decides whether to believe it and pairs with its
+/// link button.
+async fn pair_bridge(
+    options: &HueOptions,
+    settings: &HueSettings,
+    request: PairRequest,
+    waiting: mpsc::Sender<String>,
+) -> Result<ProviderSecrets, PairFailure> {
+    let failed = |e: &dyn std::fmt::Display| PairFailure::Failed(e.to_string());
+    let bridge_id = (*settings.bridge_id).clone();
+    if bridge_id.is_empty() {
+        return Err(PairFailure::Failed(
+            "the instance has no bridge id: choose a bridge from discovery".into(),
+        ));
+    }
+    let endpoint = Endpoint::parse(&settings.address).map_err(|e| failed(&e))?;
+    let found = probe(&endpoint, &options.anchors, options.rest)
+        .await
+        .map_err(|e| failed(&e))?;
+    if !found.info.bridge_id.eq_ignore_ascii_case(&bridge_id) {
+        return Err(PairFailure::Failed(format!(
+            "the device at {} is bridge {}, not {bridge_id}",
+            endpoint.host, found.info.bridge_id
+        )));
+    }
+    found.info.check_supported().map_err(|e| failed(&e))?;
+    let mut pinned = options.pins.pinned(&bridge_id);
+    match found.trust {
+        ProbeTrust::Trusted => {}
+        ProbeTrust::Rejected(e) => return Err(failed(&e)),
+        ProbeTrust::NeedsConfirmation(_) => {
+            let presented = found.certificate.fingerprint;
+            if pinned.is_some_and(|pinned| pinned != presented) {
+                log::warn!("bridge {bridge_id}: its certificate isn't the one confirmed before");
+            }
+            let confirmed = request
+                .certificate_sha256
+                .as_deref()
+                .and_then(parse_fingerprint);
+            if confirmed == Some(presented) {
+                options.pins.pin(&bridge_id, presented);
+                pinned = Some(presented);
+            } else if pinned != Some(presented) {
+                return Err(PairFailure::Failed(format!(
+                    "the bridge's certificate isn't signed by Signify. If this is your bridge, \
+                     pair again with certificate_sha256 {}",
+                    fingerprint_hex(&presented)
+                )));
+            }
+        }
+    }
+    let trust = BridgeTrust {
+        bridge_id,
+        anchors: options.anchors.clone(),
+        pinned,
+    };
+    let client = client_for(&endpoint, trust, None, options.rest).map_err(|e| failed(&e))?;
+    let how = PairingSettings {
+        window: options.pairing_window,
+        poll: options.pairing_poll,
+        ..PairingSettings::new(request.device_name)
+    };
+    let mut progress = |progress: PairingProgress| {
+        if matches!(progress, PairingProgress::Waiting { .. }) {
+            // A full channel already says to press the button
+            let _ = waiting.try_send((*progress.api().message).clone());
+        }
+    };
+    let credentials = pair(&client, &how, &mut progress)
+        .await
+        .map_err(|e| match e {
+            PairingError::TimedOut => PairFailure::TimedOut,
+            other => failed(&other),
+        })?;
+    credentials.secrets().map_err(|e| failed(&e))
 }
 
 /// A connected bridge.
@@ -339,6 +443,23 @@ impl Provider for HueProvider {
     ) -> BoxFuture<'_, Result<Value, AdminError>> {
         let action = action.to_owned();
         Box::pin(async move { self.administer(&action, method, body).await })
+    }
+
+    fn watch_changes(
+        &self,
+        changed: mpsc::Sender<Vec<String>>,
+    ) -> Option<BoxFuture<'_, Result<(), ProviderError>>> {
+        Some(Box::pin(async move {
+            let mut events = std::pin::pin!(self.area_changes().await?);
+            let mut ids = Vec::new();
+            while changed.send(ids).await.is_ok() {
+                match events.next().await {
+                    Some(next) => ids = next?,
+                    None => break,
+                }
+            }
+            Ok(())
+        }))
     }
 
     fn delivery_policy(&self) -> DeliveryPolicy {

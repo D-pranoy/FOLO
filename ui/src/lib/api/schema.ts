@@ -3085,6 +3085,10 @@ export interface components {
             name: string;
             address: string;
         };
+        HuePairRequest: {
+            /** @description The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal). */
+            certificate_sha256?: string;
+        };
         /** @description Progress of the link-button pairing. */
         HuePairing: {
             /** @enum {unknown} */
@@ -4431,7 +4435,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["HuePairRequest"];
+            };
+        };
         responses: {
             /** @description Pairing progress. */
             200: {

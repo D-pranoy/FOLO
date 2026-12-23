@@ -162,6 +162,13 @@
       "required": ["kind", "id", "name", "address"],
       "additionalProperties": false
     },
+    "HuePairRequest": {
+      "type": "object",
+      "properties": {
+        "certificate_sha256": {"description": "The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).", "type": "string", "maxLength": 95}
+      },
+      "additionalProperties": false
+    },
     "HuePairing": {
       "description": "Progress of the link-button pairing.",
       "type": "object",

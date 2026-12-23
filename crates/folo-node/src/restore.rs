@@ -16,6 +16,7 @@ use folo_store::{Doc, files};
 use serde_json::Value;
 
 use crate::apply_api;
+use crate::hue_sync;
 use crate::node::Node;
 use crate::output;
 
@@ -363,6 +364,12 @@ fn move_into_place(data: &Path, finishing: bool) -> io::Result<()> {
                 unless_missing(fs::remove_file(counts))?;
             } else {
                 move_file(&counts, &data.join(LED_COUNTS))?;
+                // What Hue zones last synced was about the zones replaced: kept, a two-way
+                // sync would push the restored values over newer ones on the bridge
+                // instead of asking. Once the zones have moved, it is about them
+                if from.is_file() {
+                    unless_missing(fs::remove_file(data.join(hue_sync::LINKS_FILE)))?;
+                }
             }
         } else if name == Doc::Show.file() {
             if stays {
@@ -423,7 +430,10 @@ mod tests {
         write(&staging, "show.json", 5, "restored");
         write(&data, "show.json", 4, "from before");
         write(&staging, "zones.json", 1, "restored");
+        fs::write(data.join(hue_sync::LINKS_FILE), "{}").unwrap();
         recover(&data).unwrap();
+        // It was about the zones replaced
+        assert!(!data.join(hue_sync::LINKS_FILE).exists());
         let what = |name: &str| {
             let document: Value =
                 serde_json::from_slice(&fs::read(data.join(name)).unwrap()).unwrap();
