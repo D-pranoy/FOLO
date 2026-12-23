@@ -220,7 +220,7 @@ pub async fn system_logs(
 
 /// Whether the request has no body, where one may be left out. Only spaces are a body, and one
 /// that isn't JSON.
-fn no_body(body: &Body) -> bool {
+pub(crate) fn no_body(body: &Body) -> bool {
     matches!(body, Ok(bytes) if bytes.is_empty())
 }
 
@@ -395,7 +395,7 @@ pub(crate) const CLIENTS: Items = Items {
     definition: "Client",
     defaults: None,
 };
-const PROVIDERS: Items = Items {
+pub(crate) const PROVIDERS: Items = Items {
     doc: Doc::Providers,
     key: "providers",
     definition: "ProviderInstance",
@@ -832,10 +832,12 @@ pub async fn put_provider(
 }
 
 pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Response {
+    let _saving = node.pairings.saving();
     let answer = delete_item(&node, PROVIDERS, &id);
     if answer.status() == StatusCode::NO_CONTENT {
         // A later instance with the same id must not inherit the credentials
         node.secrets.forget_provider(&id);
+        node.pairings.end(&id);
     }
     answer
 }

@@ -66,6 +66,10 @@ pub struct State_ {
     pub identified: Vec<String>,
     /// The next `start` actions answer 500 this many times.
     pub start_failures: u32,
+    /// The `Retry-After` of those answers, in seconds.
+    pub retry_after: u64,
+    /// When set, `POST /api` answers a redirect there.
+    pub redirect_to: Option<String>,
     /// The next requests answer 429 this many times.
     pub rate_limited: u32,
     /// What the streamed lights go back to: their state when the stream started.
@@ -224,6 +228,8 @@ impl FakeBridge {
             identified: Vec::new(),
             start_failures: 0,
             rate_limited: 0,
+            retry_after: 0,
+            redirect_to: None,
             before_stream: Vec::new(),
             restoring: None,
             next_area: 0,
@@ -364,7 +370,7 @@ fn record(state: &Shared, method: &str, path: &str, body: &Value) -> Option<Resp
         let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
         response
             .headers_mut()
-            .insert("retry-after", HeaderValue::from_static("0"));
+            .insert("retry-after", HeaderValue::from(s.retry_after));
         return Some(response);
     }
     None
@@ -407,6 +413,9 @@ async fn pair(State(state): State<Shared>, axum::Json(body): axum::Json<Value>) 
     }
     let mut s = state.lock().unwrap();
     s.pair_attempts += 1;
+    if let Some(to) = s.redirect_to.clone() {
+        return (StatusCode::TEMPORARY_REDIRECT, [("location", to)]).into_response();
+    }
     if body.get("devicetype").is_none() {
         return axum::Json(
             json!([{"error": {"type": 2, "description": "body contains invalid json"}}]),

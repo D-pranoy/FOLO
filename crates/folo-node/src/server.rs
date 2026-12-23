@@ -25,7 +25,8 @@ use tokio::net::TcpListener;
 use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
-    api, apply_api, auth_api, backup_api, clients_api, join, library_api, live, source_links, ui,
+    api, apply_api, auth_api, backup_api, clients_api, join, library_api, live, pairing,
+    source_links, ui,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -215,7 +216,7 @@ pub fn router(node: Arc<Node>) -> Router {
             &v1("/providers/{id}/admin/{action}"),
             get(api::get_provider_admin).post(api::post_provider_admin),
         )
-        .route(&v1("/providers/{id}/hue/pair"), later_post("RB-13"))
+        .route(&v1("/providers/{id}/hue/pair"), post(pairing::hue_pair))
         .merge(source_routes())
         .merge(library_routes())
         .merge(access_routes())

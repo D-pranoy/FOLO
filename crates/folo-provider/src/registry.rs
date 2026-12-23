@@ -3,6 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use tokio::sync::mpsc;
+
+use crate::traits::{PairFailure, PairRequest};
+use crate::types::BoxFuture;
 
 use std::time::Duration;
 
@@ -159,6 +163,25 @@ impl Registry {
             }
         }
         found
+    }
+
+    /// Pairs with an instance's device ([`ProviderKind::pair`]); `None` when its kind isn't
+    /// registered or has no pairing.
+    #[must_use]
+    pub fn pair<'a>(
+        &'a self,
+        instance: &'a ProviderInstance,
+        request: PairRequest,
+        waiting: mpsc::Sender<String>,
+    ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
+        let provider = self.kinds.get(&instance.kind)?;
+        // As in `create`: nothing may reach for a device the guard refuses
+        if let Some(guard) = &self.guard
+            && let Err(why) = guard(instance)
+        {
+            return Some(Box::pin(std::future::ready(Err(PairFailure::Failed(why)))));
+        }
+        provider.pair(instance, request, waiting)
     }
 
     /// Makes the provider of an instance.

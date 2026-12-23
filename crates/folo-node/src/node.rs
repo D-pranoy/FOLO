@@ -24,7 +24,7 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, auth_api, import, join, live, lock, logs, output, providers, restore, server,
+    access, auth_api, import, join, live, lock, logs, output, pairing, providers, restore, server,
     source_links, zones,
 };
 
@@ -57,6 +57,8 @@ pub struct Node {
     pub output: output::Output,
     /// What the node keeps of the providers' credentials (`secrets.json`).
     pub secrets: Arc<providers::SecretsFile>,
+    /// The pairings under way (RB-13).
+    pub pairings: pairing::Pairings,
     /// The node's static key, for the source link's Noise handshake.
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
@@ -276,6 +278,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
+        pairings: pairing::Pairings::default(),
     })
 }
 
@@ -494,6 +497,7 @@ pub(crate) async fn run_inner(
 
 /// Everything up to serving: the lock, the settings, the log, the first
 /// run, the documents, the identity, the listeners and the supervisor.
+#[allow(clippy::too_many_lines)] // the node is put together here, part by part
 async fn start(
     location: &LocationArgs,
     flags: Vec<(&'static str, String)>,
@@ -593,6 +597,7 @@ async fn start(
         live: live::Hub::default(),
         output: output::Output::new(registry),
         secrets,
+        pairings: pairing::Pairings::default(),
     });
     node.check_zones();
     node.refresh_engine();
@@ -777,6 +782,7 @@ async fn serve_until(
         }
     }
     node.live.stop();
+    node.pairings.stop();
     node.sources.stop();
     node.requests.stop();
     let _ = join_halt.send(true);

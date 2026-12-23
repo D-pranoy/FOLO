@@ -111,6 +111,8 @@ const MAX_PENDING: usize = 1 << 20;
 
 /// How many times a `429` is waited out.
 const RATE_LIMIT_TRIES: u32 = 3;
+/// The longest a `429`'s `Retry-After` is obeyed: the device says it, so it isn't trusted.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 
 impl BridgeClient {
     /// A client that checks the bridge with `tls` (see [`crate::trust`]).
@@ -125,6 +127,8 @@ impl BridgeClient {
     ) -> Result<Self, ProviderError> {
         let http = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
+            // A bridge doesn't redirect, and a device posing as one mustn't send us elsewhere
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(limits.connect_timeout)
             .pool_max_idle_per_host(limits.concurrent)
             .build()
@@ -193,7 +197,7 @@ impl BridgeClient {
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.parse::<u64>().ok())
-                    .map(Duration::from_secs);
+                    .map(|seconds| Duration::from_secs(seconds).min(MAX_RETRY_AFTER));
                 tokio::time::sleep(told.unwrap_or(wait)).await;
                 wait *= 2;
                 continue;
