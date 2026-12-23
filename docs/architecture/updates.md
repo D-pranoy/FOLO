@@ -14,7 +14,7 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifes
 
 - Every release artifact is signed with the **update signing key**, in the minisign-compatible format used by Tauri's updater, and listed with its SHA-256.
 - Two manifests:
-  - `latest.json` (Tauri format)
+  - `latest.json` (Tauri format); nothing in FOLO takes updates from it
   - `folo-update.json`: every artifact by install type and architecture ([specification](../specs/update-manifest.md)), itself signed in `folo-update.json.sig`
 - The public key is built into the node and the desktop app. Verification can't be turned off. Until the update signing key exists, no key is built in and nodes refuse every update.
 - Releases also carry `SHA256SUMS` and build-provenance attestations ([ADR-0019](../decisions/ADR-0019-ci-cd-versioning-and-releases.md)).

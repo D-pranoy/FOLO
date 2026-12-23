@@ -39,7 +39,9 @@ Date: 2026-12-23
 ## Consequences
 
 - [RB-23](../runbooks/m8-release.md#rb-23-release-pipeline) signs the manifest as its last signing step and uploads `folo-update.json.sig`. The packaging writes the marker (RB-19 to RB-22).
-- Someone who controls the release page can still **hide** a new release. Nodes then stay on their version, and nothing tells them. They can't be made to install anything FOLO didn't sign, or anything older.
+- Someone who controls the release page can **hide** releases. Nodes then stay on their version, or go only as far as a signed release that is still shown, even one that was superseded or withdrawn. Manifests don't expire, and nothing tells the node. It can't be made to install anything FOLO didn't sign, or anything older than what it runs.
 - Someone who holds the signing key can ship anything. Key custody and approvals are the defence.
 - The format has room to grow: readers ignore members, install types and architectures they don't know. A change they can't ignore gets a new file name beside the old one, or installed nodes could never read their next update.
+- A node that missed the release that added the new key refuses every release signed only with the new key, and by D9 it doesn't go back to the earlier one. It needs a manual update, so the old key keeps signing for as long as such nodes should update by themselves.
+- Nothing in FOLO takes updates from `latest.json`, the manifest in Tauri's format that releases also carry: it has none of the protection of D4 and D5.
 - Lost keys: if the signing key is lost before a rotation, installed nodes need a manual update.
