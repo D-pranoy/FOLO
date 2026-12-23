@@ -21,12 +21,12 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 
 | Id | Item | Where | Specification | Status |
 |---|---|---|---|---|
-| `mode-scroll` | The `scroll` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-scroll.md` | specified |
-| `mode-drops` | The `drops` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-drops.md` | specified |
-| `mode-scan` | The `scan` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-scan.md` | specified |
-| `mode-wipe` | The `wipe` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-wipe.md` | specified |
-| `mode-flow` | The `flow` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-flow.md` | specified |
-| `mode-fire` | The `fire` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-fire.md` | specified |
+| `mode-scroll` | The `scroll` mode of the audio visualizer | `source/folo_source/effects/moving/scroll.py` | `docs/specs/effects/mode-scroll.md` | rewritten |
+| `mode-drops` | The `drops` mode of the audio visualizer | `source/folo_source/effects/moving/drops.py` | `docs/specs/effects/mode-drops.md` | rewritten |
+| `mode-scan` | The `scan` mode of the audio visualizer | `source/folo_source/effects/moving/scan.py` | `docs/specs/effects/mode-scan.md` | rewritten |
+| `mode-wipe` | The `wipe` mode of the audio visualizer | `source/folo_source/effects/moving/wipe.py` | `docs/specs/effects/mode-wipe.md` | rewritten |
+| `mode-flow` | The `flow` mode of the audio visualizer | `source/folo_source/effects/moving/flow.py` | `docs/specs/effects/mode-flow.md` | rewritten |
+| `mode-fire` | The `fire` mode of the audio visualizer | `source/folo_source/effects/moving/fire.py` | `docs/specs/effects/mode-fire.md` | rewritten |
 | `ledfx-energy` | The Energy scene | `folo/effects:ledfx-energy` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-energy.md` | rewritten |
 | `ledfx-scroll` | The Scroll scene | `folo/effects:ledfx-scroll` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scroll.md` | ported |
 | `ledfx-wavelength` | The Wavelength scene | `folo/effects:ledfx-wavelength` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-wavelength.md` | rewritten |
