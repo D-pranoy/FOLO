@@ -7,6 +7,7 @@
   import type { Session } from "../stores/session";
   import { writeSource, type Source } from "../stores/source";
   import { toast } from "../stores/toasts";
+  import { watchSource } from "../stores/topics";
 
   interface Props {
     session: Session;
@@ -31,6 +32,9 @@
     stopped: "Stopped",
   } as const;
 
+  // The id alone, so that an edit of the source doesn't subscribe again
+  const id = $derived(source.id);
+  $effect(() => watchSource(session, id, ["beat", "media"]));
   const status = $derived($live.status?.sources[source.id]);
   const media = $derived(status?.media);
   const beat = $derived(status?.beat);
