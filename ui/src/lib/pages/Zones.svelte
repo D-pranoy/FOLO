@@ -1,6 +1,6 @@
-<!-- The Zones section. Its contents come with RB-11's later steps. -->
+<!-- The Zones section: setting up zones and testing their lights. -->
 <script lang="ts">
-  import Panel from "../components/Panel.svelte";
+  import ZonesPage from "../zones/ZonesPage.svelte";
   import type { Session } from "../stores/session";
 
   interface Props {
@@ -9,11 +9,9 @@
     advanced: boolean;
   }
 
-  // Declared for the contents to come
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  let _props: Props = $props();
+  // Nothing here is advanced yet
+  // eslint-disable-next-line svelte/no-unused-props
+  let { session }: Props = $props();
 </script>
 
-<Panel title="Zones">
-  <p>This section is still being built in this interface.</p>
-</Panel>
+<ZonesPage {session} />
