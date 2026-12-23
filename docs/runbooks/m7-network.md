@@ -1,6 +1,6 @@
 # M7 Network
 
-Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3 and 5, but for the parts noted there)
+Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3 and 5, but for the parts noted there; RB-18 step 2)
 
 ## RB-15: Client access
 
@@ -89,11 +89,16 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3 and 5, but for t
 ## RB-18: Home Assistant readiness
 
 **Goal:** everything a future Home Assistant integration needs, without the integration itself.
-**Depends on:** RB-15, RB-16.
+**Depends on:** RB-15, RB-16. Step 2 needs neither: the library follows the contract, and its unbuilt endpoints answer `501`.
+**Decided in:** [ADR-0022](../decisions/ADR-0022-home-assistant-integration-strategy.md) and [ADR-0042](../decisions/ADR-0042-python-client-library.md).
 
-1. **API checks:** stable controller and zone ids; mDNS TXT `id` and `api`; full-state WebSocket push; the effect catalog with parameter schemas; approval-based pairing; scoped keys; OTA summary and release URL.
-2. **Client library:** `python-folo`, async (aiohttp), typed, accepting an injected session, generated from the OpenAPI contract plus hand-written live-channel support.
-3. **Publishing:** to PyPI from CI on tagged releases (OSI licence, public pipeline, versions matching tags).
-4. **Tests:** against the controller in demo mode.
+1. **API checks:** stable controller and zone ids; mDNS TXT `id` and `api`; full-state WebSocket push; the effect catalog with parameter schemas; approval-based pairing; scoped keys; OTA summary and release URL. Known gaps:
+   - `NodeUpdate` has no release URL (add it with RB-17)
+   - the planned restart button has no endpoint ([what the entities use](../specs/client-library.md#what-the-home-assistant-entities-use))
+2. **Client library:** `python-folo`, async (aiohttp), typed, accepting an injected session, per its [specification](../specs/client-library.md):
+   1. the package, the generated types and methods, the transport and the errors
+   2. the live channel and the frames
+3. **Publishing:** to PyPI from CI on tagged releases (OSI licence, public pipeline, versions matching tags), as part of [RB-23](m8-release.md#rb-23-release-pipeline).
+4. **Tests:** against a fake controller, and against the controller in demo mode (until it has one, a node with a home of its own).
 
 **Done when:** the client library is published and covers the entity model planned in [Home Assistant](../integrations/home-assistant.md#chosen-approach).

@@ -97,3 +97,35 @@ a {
     transition: none !important;
   }
 }
+
+.btn {
+  min-height: 32px;
+  padding: 4px 14px;
+  background: var(--panel-3);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.btn:hover,
+.btn:active {
+  border-color: var(--line-hover);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn.danger {
+  color: var(--err-text);
+}
+
+@media (pointer: coarse) {
+  .btn {
+    min-height: 48px;
+  }
+}
