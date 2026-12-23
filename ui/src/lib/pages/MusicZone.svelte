@@ -1,5 +1,7 @@
 <!-- One zone's strip: its spectrum, LEDs and segments, as the studio showed them. -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   import Analyzer from "../canvas/Analyzer.svelte";
   import { liveFeed } from "../canvas/feed";
   import Strip from "../canvas/Strip.svelte";
@@ -148,6 +150,14 @@
       .catch(() => undefined);
   });
   const played = $derived($sources.doc?.sources.find((s) => s.id === sourceId) ?? defaults);
+
+  let settingsCard = $state<ReturnType<typeof Card>>();
+
+  async function showWarning(): Promise<void> {
+    settingsCard?.open();
+    await tick();
+    document.getElementById("photosensitivity-warning")?.focus();
+  }
 
   let ambientCard = $state<HTMLElement>();
   let musicCard = $state<HTMLElement>();
@@ -317,7 +327,16 @@
 />
 
 <Card title="Effects" key="effects">
-  <Library {session} {segments} {layers} {ledCount} {reactions} {newId} onapply={(entry) => void apply(entry)} />
+  <Library
+    {session}
+    {segments}
+    {layers}
+    {ledCount}
+    {reactions}
+    {newId}
+    onapply={(entry) => void apply(entry)}
+    onwarning={() => void showWarning()}
+  />
 </Card>
 
 {#if !scene}
@@ -428,7 +447,7 @@
   </Card>
 {/if}
 
-<Card title="Settings" key="settings" folded>
+<Card bind:this={settingsCard} title="Settings" key="settings" folded>
   <Settings {session} {zone} {surface} onzone={writeZone} />
 </Card>
 

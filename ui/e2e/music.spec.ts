@@ -470,6 +470,25 @@ test("effects apply, search, and presets are saved and deleted", async ({ page }
   await page.getByRole("button", { name: "Delete", exact: true }).first().click();
   await page.getByRole("button", { name: "Confirm delete" }).first().click();
   await expect(mine).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(mine).toHaveAccessibleName(/default/);
   expect(server.names()).toHaveLength(3);
   expect(problems).toEqual([]);
+});
+
+test("a flashing effect says so and links to the warning", async ({ page }) => {
+  const strobe = {
+    ref: "folo/effects:ledfx-strobe",
+    pack: "folo/effects",
+    item: pack("effects/scenes/ledfx-strobe.json"),
+  };
+  await node(page);
+  await page.route("**/api/v1/library/items?type=scenes", (route) => route.fulfill({ json: [strobe] }));
+  await page.goto("/");
+  await page.getByRole("searchbox", { name: "Search effects" }).fill("strobe");
+  await expect(page.getByRole("button", { name: /^Apply .*, flashing$/ })).toBeVisible();
+  await page.getByRole("link", { name: /^Flashing: / }).click();
+  const warning = page.locator("#photosensitivity-warning");
+  await expect(warning).toBeFocused();
+  await expect(warning).toContainText("flashing lights can trigger seizures");
 });

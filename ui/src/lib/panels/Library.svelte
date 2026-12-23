@@ -20,7 +20,7 @@
   import type { Reaction } from "../logic/reactions";
   import type { Segment } from "../logic/segment";
   import type { Session } from "../stores/session";
-  import { toast } from "../stores/toasts";
+  import { toast, undoToast } from "../stores/toasts";
   import PresetForm from "./PresetForm.svelte";
 
   interface Props {
@@ -30,10 +30,12 @@
     ledCount: number;
     reactions: readonly Reaction[];
     onapply: (entry: Entry) => void;
+    /** Takes the person to the photosensitivity warning. */
+    onwarning: () => void;
     newId: () => string;
   }
 
-  let { session, segments, layers, ledCount, reactions, onapply, newId }: Props = $props();
+  let { session, segments, layers, ledCount, reactions, onapply, onwarning, newId }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const show = session.show;
@@ -108,10 +110,11 @@
 
   const itemPath = (id: string) => ({ path: { pack: SAVED_PACK, type: "scenes", item: id } }) as const;
 
-  async function write(done: string, request: () => Promise<unknown>): Promise<void> {
+  async function write(done: string, request: () => Promise<unknown>, undo?: () => void): Promise<void> {
     try {
       await request();
-      toast(done);
+      if (undo) undoToast(done, undo);
+      else toast(done);
     } catch (cause) {
       toast(`Couldn't change the preset: ${(cause as Error).message}`);
     }
@@ -133,15 +136,8 @@
 
   function saveEdit(entry: Entry, name: string, tags: string[]): void {
     editing = null;
-    // The preset as it is now, not as it was when the form opened
-    const body = {
-      id: entry.id,
-      schema_version: 2,
-      description: entry.description,
-      hints: {},
-      led_count: entry.ledCount,
-      scene: { ...entry.scene, name, tags },
-    };
+    // Everything else the preset held stays with it
+    const body = { ...entry.item, scene: { ...entry.scene, name, tags } };
     void write(`Saved ${name}`, () =>
       session.client.put("/library/packs/{pack}/items/{type}/{item}", {
         ...itemPath(entry.id),
@@ -157,9 +153,19 @@
 
   function remove(entry: Entry): void {
     editing = expanded = null;
-    if (defaultRef === entry.ref) session.show.edit("default", (doc) => (doc.default_scene = ""));
-    void write(`Deleted ${entry.name}`, () =>
-      session.client.delete("/library/packs/{pack}/items/{type}/{item}", itemPath(entry.id)),
+    const wasDefault = defaultRef === entry.ref;
+    if (wasDefault) session.show.edit("default", (doc) => (doc.default_scene = ""));
+    const restore = (): void => {
+      const body = entry.item as unknown as Record<string, never>;
+      void write(`Restored ${entry.name}`, async () => {
+        await session.client.put("/library/packs/{pack}/items/{type}/{item}", { ...itemPath(entry.id), body });
+        if (wasDefault) session.show.edit("default", (doc) => (doc.default_scene = entry.ref));
+      });
+    };
+    void write(
+      `Deleted ${entry.name}`,
+      () => session.client.delete("/library/packs/{pack}/items/{type}/{item}", itemPath(entry.id)),
+      restore,
     );
   }
 
@@ -206,16 +212,29 @@
                 type="button"
                 class="apply"
                 aria-current={active.has(entry.ref) ? "true" : undefined}
-                aria-label={`Apply ${entry.name} (${entry.source}), ${entry.tempo}${defaultRef === entry.ref ? ", default" : ""}`}
+                aria-label={`Apply ${entry.name} (${entry.source}), ${entry.tempo}${defaultRef === entry.ref ? ", default" : ""}${made?.flashing && entry.source !== "Saved" ? ", flashing" : ""}`}
                 onclick={() => onapply(entry)}
               >
                 <span class="preview" aria-hidden="true"><i style:background={gradient(entry)}></i></span>
                 <span class="name">{entry.name}</span>
                 <span class="badge">{entry.source}</span>
-                {#if made?.flashing && entry.source !== "Saved"}<span class="badge flash">Flashing</span>{/if}
                 {#if defaultRef === entry.ref}<span aria-hidden="true">★</span>{/if}
                 <span class={["tempo", entry.tempo.replace(" ", "-").toLowerCase()]} title={entry.tempo}></span>
               </button>
+              {#if made?.flashing && entry.source !== "Saved"}
+                <!-- Beside the button, so that it is a link of its own -->
+                <a
+                  class="badge flash"
+                  href="#photosensitivity-warning"
+                  aria-label={`Flashing: ${entry.name}, read the photosensitivity warning`}
+                  onclick={(event) => {
+                    event.preventDefault();
+                    onwarning();
+                  }}
+                >
+                  Flashing
+                </a>
+              {/if}
               <button
                 type="button"
                 class="btn"
@@ -412,6 +431,18 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  a.flash {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+  }
+
+  @media (pointer: coarse) {
+    a.flash {
+      min-height: 48px;
+    }
   }
 
   .badge {

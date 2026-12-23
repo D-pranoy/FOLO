@@ -45,7 +45,7 @@
   </label>
   <p class="row"><span>LEDs</span> <span class="mono">{surface.resolution.width}</span></p>
   <p class="note">{zone.name} has {zone.targets.length} light{zone.targets.length === 1 ? "" : "s"}.</p>
-  <p class="warning">
+  <p class="warning" id="photosensitivity-warning" tabindex="-1">
     <strong>Photosensitivity warning.</strong> Lights driven by FOLO can flash quickly and in patterns. For a small number
     of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and
     see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation

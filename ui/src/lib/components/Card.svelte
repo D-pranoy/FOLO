@@ -22,6 +22,11 @@
     collapsed = !collapsed;
     setCollapsed(key, collapsed);
   }
+
+  /** Opens a folded card, for a link into it. */
+  export function open(): void {
+    if (collapsed) toggle();
+  }
 </script>
 
 <Panel>

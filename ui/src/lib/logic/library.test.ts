@@ -62,6 +62,7 @@ describe("the effects menu", () => {
     const item = savedItem("ab12", "Mine", ["Pop"], layers, 30);
     const saved = toEntry({ ref: "local/my-presets:ab12", pack: "local/my-presets", item });
     expect(saved.source).toBe("Saved");
+    expect(saved.item).toBe(item);
     expect(entrySegments(saved, 60).at(-1)?.end).toBeGreaterThanOrEqual(58);
   });
 

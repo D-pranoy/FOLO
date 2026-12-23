@@ -45,6 +45,8 @@ export interface Entry {
   scene: Scene;
   /** The strip length its cells were made for; 0 when it has none. */
   ledCount: number;
+  /** The item as the library holds it, to be written back whole. */
+  item: Record<string, unknown>;
 }
 
 export function tempoOf(segments: readonly Pick<Segment, "attack" | "release">[]): Tempo {
@@ -98,7 +100,17 @@ export function toEntry({ ref, pack, item }: Item): Entry {
       : pack === "folo/effects"
         ? "Effect"
         : "Pack";
-  const entry = { ref, id, description, source, scene, ledCount, name: scene.name, tags: scene.tags } as const;
+  const entry = {
+    ref,
+    id,
+    description,
+    source,
+    scene,
+    ledCount,
+    item: item as Record<string, unknown>,
+    name: scene.name,
+    tags: scene.tags,
+  } as const;
   return { ...entry, tempo: tempoOf(entrySegments(entry, ledCount || 60)) };
 }
 
