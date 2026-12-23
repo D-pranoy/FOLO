@@ -103,7 +103,7 @@
         </div>
       </Panel>
     {:else}
-      <Panel title="No zones yet"><p>A zone is a set of lights and where they are in the room.</p></Panel>
+      <Panel title="Nothing set up yet"><p>A zone is a set of lights and where they are in the room.</p></Panel>
     {/each}
     <button type="button" class="btn start" onclick={begin}>Set up a new zone</button>
   {:else if step === "type"}
