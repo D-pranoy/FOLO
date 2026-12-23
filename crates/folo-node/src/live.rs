@@ -4,7 +4,7 @@
 //! Each connection gets at most 30 updates a second, each with the newest
 //! data, so nothing queues up for a slow client.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use axum::response::Response;
 use folo_controller::ZoneLive;
 use folo_store::Doc;
 use folo_supervisor::config::{LOCAL_SOURCE, Wanted};
-use folo_supervisor::{Received, WorkerState};
+use folo_supervisor::{Received, SourceLink, WorkerState};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
@@ -57,10 +57,13 @@ const DOCUMENTS: [(Doc, &str); 5] = [
     (Doc::Clients, "clients"),
 ];
 
-/// Every connection's wants from the local engine, so the node asks it
-/// only for what some client watches.
+/// What a connection wants of each source.
+type Wants = BTreeMap<String, Wanted>;
+
+/// Every connection's wants, so the node asks a source only for what some
+/// client watches.
 pub struct Hub {
-    clients: Mutex<HashMap<u64, Wanted>>,
+    clients: Mutex<HashMap<u64, Wants>>,
     next: AtomicU64,
     stopping: watch::Sender<bool>,
 }
@@ -76,40 +79,46 @@ impl Default for Hub {
 }
 
 impl Hub {
-    fn clients(&self) -> MutexGuard<'_, HashMap<u64, Wanted>> {
+    fn clients(&self) -> MutexGuard<'_, HashMap<u64, Wants>> {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What some connection wants from the local engine.
+    /// What some connection wants of a source.
     #[must_use]
-    pub fn wanted(&self) -> Wanted {
-        self.clients()
-            .values()
-            .fold(Wanted::default(), |all, one| Wanted {
-                beat: all.beat || one.beat,
-                spectrum: all.spectrum || one.spectrum,
-                levels: all.levels || one.levels,
-            })
+    pub fn wanted(&self, source: &str) -> Wanted {
+        self.all().remove(source).unwrap_or_default()
+    }
+
+    /// What some connection wants of each source.
+    fn all(&self) -> Wants {
+        let mut all = Wants::new();
+        for (source, one) in self.clients().values().flatten() {
+            let held = all.entry(source.clone()).or_default();
+            held.beat |= one.beat;
+            held.spectrum |= one.spectrum;
+            held.levels |= one.levels;
+        }
+        all
     }
 
     fn join(&self) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.clients().insert(id, Wanted::default());
+        self.clients().insert(id, Wants::new());
         id
     }
 
     /// Sets a connection's wants; true when what all of them want changed.
-    fn set(&self, client: u64, wanted: Wanted) -> bool {
-        let before = self.wanted();
+    fn set(&self, client: u64, wanted: Wants) -> bool {
+        let before = self.all();
         self.clients().insert(client, wanted);
-        self.wanted() != before
+        self.all() != before
     }
 
     /// Forgets a connection; true when what all of them want changed.
     fn leave(&self, client: u64) -> bool {
-        let before = self.wanted();
+        let before = self.all();
         self.clients().remove(&client);
-        self.wanted() != before
+        self.all() != before
     }
 
     /// Closes every connection: the node is stopping.
@@ -222,8 +231,8 @@ struct Client {
     /// The last `status` message sent.
     status: Option<Value>,
     /// The update of the last frame or `levels` message sent, by topic
-    /// (and surface index for `levels`).
-    sent: HashMap<(String, u16), u64>,
+    /// source (and surface index for `levels`).
+    sent: HashMap<(String, String, u16), u64>,
     /// The revision of each document as last told.
     revisions: HashMap<&'static str, u64>,
     /// The newest library event told (ADR-0038 D28).
@@ -260,7 +269,7 @@ impl Client {
     fn unsubscribe(&mut self, topics: Vec<(String, Topic)>) {
         for (text, _) in topics {
             self.topics.remove(&text);
-            self.sent.retain(|(topic, _), _| *topic != text);
+            self.sent.retain(|(topic, _, _), _| *topic != text);
         }
     }
 
@@ -272,19 +281,18 @@ impl Client {
             .unwrap_or(u16::MAX)
     }
 
-    /// What it wants from the local engine.
-    fn wanted(&self) -> Wanted {
-        let local = |name: &String| name == LOCAL_SOURCE;
-        let mut wanted = Wanted::default();
+    /// What it wants of each source.
+    fn wanted(&self) -> Wants {
+        let mut wants = Wants::new();
         for (topic, _) in self.topics.values() {
             match topic {
-                Topic::Beat(name) if local(name) => wanted.beat = true,
-                Topic::Spectrum(name) if local(name) => wanted.spectrum = true,
-                Topic::Levels(name) if local(name) => wanted.levels = true,
+                Topic::Beat(name) => wants.entry(name.clone()).or_default().beat = true,
+                Topic::Spectrum(name) => wants.entry(name.clone()).or_default().spectrum = true,
+                Topic::Levels(name) => wants.entry(name.clone()).or_default().levels = true,
                 _ => {}
             }
         }
-        wanted
+        wants
     }
 
     /// Everything that changed since the last update, newest data only.
@@ -308,10 +316,14 @@ impl Client {
             out.push(text(&json!({"type": "status", "data": status})));
             self.status = Some(status);
         }
-        if node.supervisor.linked() {
-            let config = ConfigSummary::now(node);
-            node.supervisor
-                .received(|received| self.engine_data(&config, received, &mut out));
+        let mut served = HashSet::new();
+        for (source, link) in node.source_links() {
+            if link.linked() {
+                let config = ConfigSummary::now(&link);
+                link.received(|received| {
+                    self.source_data(&source, &config, received, &mut served, &mut out);
+                });
+            }
         }
         self.target_frames(node, &mut out);
         out
@@ -328,7 +340,7 @@ impl Client {
                 let Some(frame) = published.targets.get(id) else {
                     continue;
                 };
-                let key = (text.clone(), 0);
+                let key = (text.clone(), String::new(), 0);
                 if self.sent.insert(key, frame.update) != Some(frame.update) {
                     out.push(reindexed(&frame.value, SURFACE_INDEX_AT, *index));
                 }
@@ -336,13 +348,22 @@ impl Client {
         });
     }
 
-    /// `levels` messages and frames from the local engine.
-    fn engine_data(&mut self, config: &ConfigSummary, received: &Received, out: &mut Vec<Message>) {
+    /// `levels` messages and frames from a source. `served` holds the surface
+    /// topics an earlier source has a frame for: the first one is shown
+    /// (ADR-0043 D6).
+    fn source_data(
+        &mut self,
+        source: &str,
+        config: &ConfigSummary,
+        received: &Received,
+        served: &mut HashSet<String>,
+        out: &mut Vec<Message>,
+    ) {
         for (text, (topic, index)) in &self.topics {
             match topic {
-                Topic::Levels(name) if name == LOCAL_SOURCE => {
+                Topic::Levels(name) if name == source => {
                     for (surface, levels) in &received.levels {
-                        let key = (text.clone(), *surface);
+                        let key = (text.clone(), source.to_owned(), *surface);
                         let Some(id) = config.surfaces.get(usize::from(*surface)) else {
                             continue;
                         };
@@ -351,33 +372,34 @@ impl Client {
                         }
                         self.sent.insert(key, levels.update);
                         let data = json!({
-                            "source": LOCAL_SOURCE,
+                            "source": source,
                             "surface": id,
                             "layers": levels.value["layers"],
                         });
                         out.push(self::text(&json!({"type": "levels", "data": data})));
                     }
                 }
-                Topic::Spectrum(name) if name == LOCAL_SOURCE => {
+                Topic::Spectrum(name) if name == source => {
                     let Some(signal) = config.signal("spectrum") else {
                         continue;
                     };
                     let frame = received.frames.get(&(SIGNAL_FRAME, signal));
                     if let (Some(frame), Some(index)) = (frame, index) {
-                        let key = (text.clone(), 0);
+                        let key = (text.clone(), source.to_owned(), 0);
                         if self.sent.insert(key, frame.update) != Some(frame.update) {
                             out.push(reindexed(&frame.value, SIGNAL_INDEX_AT, *index));
                         }
                     }
                 }
-                Topic::Surface(id) => {
+                Topic::Surface(id) if !served.contains(text) => {
                     let Some(surface) = config.surfaces.iter().position(|s| s == id) else {
                         continue;
                     };
                     let surface = u16::try_from(surface).unwrap_or(u16::MAX);
                     let frame = received.frames.get(&(SURFACE_FRAME, surface));
                     if let (Some(frame), Some(index)) = (frame, index) {
-                        let key = (text.clone(), 0);
+                        served.insert(text.clone());
+                        let key = (text.clone(), source.to_owned(), 0);
                         if self.sent.insert(key, frame.update) != Some(frame.update) {
                             out.push(reindexed(&frame.value, SURFACE_INDEX_AT, *index));
                         }
@@ -519,19 +541,13 @@ fn source_part(node: &Node, topic: &Topic) -> Option<Value> {
     let (Topic::Input(id) | Topic::Beat(id) | Topic::Media(id)) = topic else {
         return None;
     };
-    if id != LOCAL_SOURCE || !node.supervisor.linked() {
-        return None;
-    }
+    let link = node.source_link(id).filter(SourceLink::linked)?;
     match topic {
-        Topic::Input(_) => node
-            .supervisor
-            .received(|r| r.notifications.get("input").map(|n| n.value.clone())),
-        Topic::Media(_) => node
-            .supervisor
-            .received(|r| r.notifications.get("media").map(|n| n.value.clone())),
+        Topic::Input(_) => link.received(|r| r.notifications.get("input").map(|n| n.value.clone())),
+        Topic::Media(_) => link.received(|r| r.notifications.get("media").map(|n| n.value.clone())),
         _ => {
-            let signal = ConfigSummary::now(node).signal("beat")?;
-            let frame = node.supervisor.received(|r| {
+            let signal = ConfigSummary::now(&link).signal("beat")?;
+            let frame = link.received(|r| {
                 r.frames
                     .get(&(SIGNAL_FRAME, signal))
                     .map(|f| Arc::clone(&f.value))
@@ -618,10 +634,9 @@ impl ConfigSummary {
         Self { surfaces, signals }
     }
 
-    /// The configuration the engine has now.
-    fn now(node: &Node) -> Self {
-        node.supervisor
-            .with_config(|config| config.map(Self::of).unwrap_or_default())
+    /// The configuration a source has now.
+    fn now(link: &SourceLink) -> Self {
+        link.with_config(|config| config.map(Self::of).unwrap_or_default())
     }
 
     fn signal(&self, name: &str) -> Option<u16> {
@@ -790,14 +805,13 @@ mod tests {
             json!({"surface:wall": {"index": 0}}),
             "already subscribed topics aren't added again"
         );
-        assert_eq!(
-            client.wanted(),
-            Wanted::default(),
-            "nothing asked of the engine"
-        );
+        assert_eq!(client.wanted(), Wants::new(), "nothing asked of any source");
         client.subscribe(topics(&["beat:local", "levels:local", "beat:remote"]));
         let wanted = client.wanted();
-        assert!(wanted.beat && wanted.levels && !wanted.spectrum);
+        let local = wanted["local"];
+        assert!(local.beat && local.levels && !local.spectrum);
+        let remote = wanted["remote"];
+        assert!(remote.beat && !remote.levels, "each source its own");
     }
 
     #[test]
@@ -841,10 +855,14 @@ mod tests {
             beat: true,
             ..Wanted::default()
         };
-        assert!(hub.set(a, beat));
-        assert!(!hub.set(b, beat), "already wanted");
+        let of = |source: &str| Wants::from([(source.to_owned(), beat)]);
+        assert!(hub.set(a, of("local")));
+        assert!(!hub.set(b, of("local")), "already wanted");
         assert!(!hub.leave(a), "b still wants it");
+        assert!(hub.set(b, of("attic")), "of another source");
+        assert_eq!(hub.wanted("attic"), beat);
+        assert_eq!(hub.wanted("local"), Wanted::default());
         assert!(hub.leave(b));
-        assert_eq!(hub.wanted(), Wanted::default());
+        assert_eq!(hub.wanted("attic"), Wanted::default());
     }
 }

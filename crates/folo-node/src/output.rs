@@ -22,8 +22,7 @@ use folo_provider::{
 use folo_provider_hyperion::DESCRIBE_EVERY;
 use folo_provider_hyperion::layout::{Seen, follow_led_counts};
 use folo_store::Doc;
-use folo_supervisor::Stamped;
-use folo_supervisor::config::LOCAL_SOURCE;
+use folo_supervisor::{SourceLink, Stamped};
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -66,7 +65,7 @@ struct Starting {
     config: SenderConfig,
 }
 
-/// What the engine's link sent that the output task has taken.
+/// What a source's link sent that the output task has taken.
 #[derive(Default)]
 struct Intake {
     /// The newest update taken.
@@ -106,7 +105,8 @@ pub struct Output {
     /// Senders being stopped, by instance: an instance that changed, went away or was disabled
     /// releases its targets, and a sender of the same instance starts only once they're done.
     retiring: Mutex<HashMap<String, Vec<JoinHandle<()>>>>,
-    intake: Mutex<Intake>,
+    /// By source.
+    intakes: Mutex<HashMap<String, Intake>>,
     published: Mutex<Published>,
 }
 
@@ -134,7 +134,7 @@ impl Output {
             configured: Mutex::new(Configured::default()),
             instances: Mutex::new(BTreeMap::new()),
             retiring: Mutex::new(HashMap::new()),
-            intake: Mutex::new(Intake::default()),
+            intakes: Mutex::default(),
             published: Mutex::new(Published::default()),
         }
     }
@@ -177,7 +177,7 @@ impl Output {
         let mut core = locked(&self.core);
         self.configure(node, &mut core);
         let now = self.now_us();
-        self.take_engine_data(node, &mut core, now);
+        self.take_sources(node, &mut core, now);
         let mut out = core.step(now);
         drop(core);
         self.start_ready();
@@ -402,24 +402,44 @@ impl Output {
         }
     }
 
-    /// Takes the frames, the activity and the now playing the engine sent since the last step.
-    fn take_engine_data(&self, node: &Node, core: &mut OutputCore, now: u64) {
-        let mut intake = locked(&self.intake);
-        let links = *node.supervisor.links().borrow();
+    /// Takes what every source sent since the last step.
+    fn take_sources(&self, node: &Node, core: &mut OutputCore, now: u64) {
+        let links = node.source_links();
+        let mut intakes = locked(&self.intakes);
+        intakes.retain(|source, _| {
+            let paired = links.iter().any(|(id, _)| id == source);
+            if !paired {
+                core.forget_source(source);
+            }
+            paired
+        });
+        for (source, link) in &links {
+            let intake = intakes.entry(source.clone()).or_default();
+            Self::take_source(source, link, intake, core, now);
+        }
+    }
+
+    /// Takes the frames, the activity and the now playing a source sent since the last step.
+    fn take_source(
+        source: &str,
+        link: &SourceLink,
+        intake: &mut Intake,
+        core: &mut OutputCore,
+        now: u64,
+    ) {
+        let links = *link.links().borrow();
         if links != intake.links {
-            // A link made or ended: what the engine sent before is gone
+            // A link made or ended: what the source sent before is gone
             intake.links = links;
             intake.told_lz4 = false;
-            core.forget_source(LOCAL_SOURCE);
+            core.forget_source(source);
         }
-        if !node.supervisor.linked() {
+        if !link.linked() {
             return;
         }
-        let summary = node
-            .supervisor
-            .with_config(|config| config.map(ConfigSummary::of).unwrap_or_default());
+        let summary = link.with_config(|config| config.map(ConfigSummary::of).unwrap_or_default());
         let since = intake.update;
-        let (frames, activity, media, newest) = node.supervisor.received(|received| {
+        let (frames, activity, media, newest) = link.received(|received| {
             let frames: Vec<(u16, Arc<Vec<u8>>)> = received
                 .frames
                 .iter()
@@ -437,10 +457,8 @@ impl Output {
         });
         // A configuration published while the frames were read may have renumbered them:
         // nothing is taken, and the next step reads them again under the new numbering
-        let moved = node
-            .supervisor
-            .with_config(|config| config.map(ConfigSummary::of).unwrap_or_default())
-            != summary;
+        let moved =
+            link.with_config(|config| config.map(ConfigSummary::of).unwrap_or_default()) != summary;
         if moved {
             return;
         }
@@ -451,13 +469,13 @@ impl Output {
             };
             match decode_surface(&bytes) {
                 Ok(frame) => {
-                    if let Err(refused) = core.frame(surface, LOCAL_SOURCE, &frame, now) {
+                    if let Err(refused) = core.frame(surface, source, &frame, now) {
                         log::debug!("dropped a frame of surface {surface}: {refused:?}");
                     }
                 }
                 Err(FrameError::Lz4Unsupported) if !intake.told_lz4 => {
                     intake.told_lz4 = true;
-                    log::warn!("dropped LZ4 frames from the effect engine: LZ4 arrives with RB-16");
+                    log::warn!("dropped LZ4 frames of source {source}: it was asked for none");
                 }
                 Err(error) => log::debug!("dropped a frame of surface {surface}: {error:?}"),
             }
@@ -467,11 +485,11 @@ impl Output {
                 .as_u64()
                 .and_then(|i| summary.surfaces.get(usize::try_from(i).ok()?));
             let active = activity["active"].as_bool().unwrap_or(false);
-            core.activity(LOCAL_SOURCE, surface.map(String::as_str), active, now);
+            core.activity(source, surface.map(String::as_str), active, now);
         }
         if let Some(media) = media {
             let state = media["state"].as_str().unwrap_or_default();
-            core.media(LOCAL_SOURCE, Media::from_state(state));
+            core.media(source, Media::from_state(state));
         }
     }
 
