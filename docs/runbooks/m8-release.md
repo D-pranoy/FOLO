@@ -74,6 +74,7 @@ Status: Accepted · Implementation: Not started
 4. **AppImage:** start at sign-in through XDG with the `$APPIMAGE` path (warn if it moves); links the system libpipewire.
 5. **Arch:** `packaging/arch/PKGBUILD` for `folo-bin`, repackaging the release tarball with the same units and Arch dependency names (`pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1`, `libayatana-appindicator`). CI validates it with `makepkg` in an `archlinux` container. Publishing to the AUR is a maintainer step in the release checklist.
 6. **Build hosts:** `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64).
+   - **Open, to decide with an ADR before this step:** these hosts can't build `folo-capture` with its `portal` feature, which needs PipeWire 1.0's development files ([display capture](../integrations/display-capture.md#linux-wayland)); without it the packages have no screen capture. Either the agent is built elsewhere, which raises its glibc baseline above [ADR-0018](../decisions/ADR-0018-packaging-and-supported-platforms.md) D4's, or newer PipeWire headers are brought to these hosts. CI's `package-capture-linux` job shows the release build working on Ubuntu 24.04.
 7. **Tests:**
    - install the deb in Ubuntu 22.04 and 24.04 containers and check the layout (`dpkg -c`)
    - `systemd-analyze verify`
@@ -106,7 +107,7 @@ Status: Accepted · Implementation: Not started
 
 1. **`build.yml`** (reusable and manual), on a matrix of `windows-latest` (x64), `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64):
    1. Build the UI.
-   2. Freeze the effect engine (PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux.
+   2. Freeze the effect engine (PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
    3. Build the node and the capture agent.
    4. Bundle them into the Tauri app.
    5. `tauri build` (Windows: NSIS; Linux: deb, rpm, AppImage) with updater artifacts.
