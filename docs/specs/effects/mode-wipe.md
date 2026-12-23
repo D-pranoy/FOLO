@@ -1,6 +1,6 @@
 # The `wipe` mode
 
-Status: Proposed · Implementation: Partial (rewritten in `source/folo_source/effects/moving/wipe.py`; the engine still draws today's ported mode)
+Status: Proposed · Implementation: Done (`source/folo_source/effects/moving/wipe.py`)
 
 Id `mode-wipe` in [the clean-room list](README.md#the-clean-room-rewrite-gate). The line, levels, hits, colours, glow and state are in [what the moving modes share](modes-common.md).
 
