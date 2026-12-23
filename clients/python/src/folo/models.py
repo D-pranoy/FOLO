@@ -38,6 +38,11 @@ class ApplyResult(TypedDict):
     skipped: list[str]
 
 
+class ApproveRequest(TypedDict):
+    # The new key's scope.
+    scope: NotRequired[Literal['control', 'admin']]
+
+
 # A controller to ask, as it advertises itself.
 class AskController(TypedDict):
     # host:port, or [IPv6]:port.
@@ -194,6 +199,17 @@ class ClientInfo(TypedDict):
     scope: Literal['control', 'admin']
     created: int
     last_used: int
+
+
+# A client waiting for an admin's approval.
+class ClientKeyRequest(TypedDict):
+    # The request id its user sees.
+    id: str
+    name: str
+    # Where the request came from.
+    address: str
+    # Unix seconds.
+    expires: int
 
 
 class ClientRequest(TypedDict):

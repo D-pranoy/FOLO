@@ -963,7 +963,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** The clients waiting for an admin's approval, oldest first (admin) */
+        get: operations["getClientKeyRequests"];
         put?: never;
         /** Approval-based client pairing; the call returns once an admin decides or it expires (3 minutes) */
         post: operations["requestClientKey"];
@@ -985,6 +986,24 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["approveClientKeyRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/requests/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rejectClientKeyRequest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3600,6 +3619,16 @@ export interface components {
         LoginRequest: {
             key: string;
         };
+        /** @description A client waiting for an admin's approval. */
+        ClientKeyRequest: {
+            /** @description The request id its user sees. */
+            id: string;
+            name: string;
+            /** @description Where the request came from. */
+            address: string;
+            /** @description Unix seconds. */
+            expires: number;
+        };
         /** @description Approval-based client pairing (docs/specs/pairing-and-connect.md#approval-based-client-pairing). */
         AuthRequest: {
             name: string;
@@ -3611,6 +3640,14 @@ export interface components {
             state: "pending" | "approved" | "rejected" | "expired";
             /** @description Only when approved. */
             key?: string;
+        };
+        ApproveRequest: {
+            /**
+             * @description The new key's scope.
+             * @default control
+             * @enum {unknown}
+             */
+            scope: "control" | "admin";
         };
         /** @description status, or a topic about one source, zone, surface or target. */
         Topic: string;
@@ -5414,6 +5451,27 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getClientKeyRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The waiting requests. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientKeyRequest"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     requestClientKey: {
         parameters: {
             query?: never;
@@ -5448,9 +5506,34 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveRequest"];
+            };
+        };
         responses: {
             /** @description Approved. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    rejectClientKeyRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rejected. */
             204: {
                 headers: {
                     [name: string]: unknown;

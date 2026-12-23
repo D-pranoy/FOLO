@@ -241,3 +241,44 @@ def test_stopping_the_capture_is_quick() -> None:
     assert capture.thread is not None
     capture.thread.join(3.0)
     assert not capture.thread.is_alive()
+
+
+def test_a_hung_player_stops_neither_the_frames_nor_the_heartbeat(
+    node: FakeNode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The controller goes dark after 0.5 s without a frame, and restarts the engine after 5 s."""
+    engine = SourceEngine(node.url, TOKEN, lambda reason: None, seed=1, demo=True)
+    answers = threading.Event()
+
+    def hung(action: str) -> bool:
+        return answers.wait(20.0)
+
+    monkeypatch.setattr(engine.media, 'control', hung)
+    engine.start()
+    try:
+        assert engine.link.wait_connected(5.0)
+        assert node.request('config.apply', config_apply(), 1)['result'] == {}
+        node.wait_for(lambda: len(node.received(link.TYPE_SURFACE)) > 10)
+        node.send_request('media.control', {'action': 'play_pause'}, 2)
+        gaps: list[float] = []
+        count, last = len(node.received(link.TYPE_SURFACE)), time.monotonic()
+        beats = len(node.notifications('status'))
+        end = last + 2.0
+        while time.monotonic() < end:
+            now_count = len(node.received(link.TYPE_SURFACE))
+            if now_count != count:
+                gaps.append(time.monotonic() - last)
+                count, last = now_count, time.monotonic()
+            time.sleep(0.005)
+        gaps.append(time.monotonic() - last)
+        assert max(gaps) < 0.4
+        assert len(node.notifications('status')) > beats
+        # and other requests are answered meanwhile
+        assert 'result' in node.request('inputs.list', {}, 3)
+        assert node.request('config.apply', config_apply(), 4)['result'] == {}
+        assert node.answer(2) is None
+        answers.set()
+        assert node.wait_for(lambda: node.answer(2))['result'] == {}
+    finally:
+        answers.set()
+        engine.stop()

@@ -21,10 +21,10 @@ A node's own effect engine uses the same endpoint on loopback, `ws://127.0.0.1:<
 - **Losing the node:** the engine reconnects with the backoff above, and exits after 30 s without its node.
 - **Refused:** a response other than `ok` ends the engine with a non-zero exit status. The node starts a new one with a new token.
 - **Exit status** of `folo-source`: 0 after a stop request or a restart the node asked for; 1 when the link was refused or the node lost; 2 when the environment lacks the link's URL or token.
-- **What the engine answers:**
+- **What the engine answers.** `inputs.list`, `media.control` and `media.art` wait for the sound system or a media player, so they are answered apart from the others: frames, `status` and other answers go on meanwhile and may overtake them. A request that has waited for 5 s, when the node has given up on it, isn't carried out any more.
   - `config.apply`: clamped like any document the node sends, then `{}`.
   - `inputs.list`: the input listing. Its `screens` are empty: the node adds the capture agent's ([display capture](../integrations/display-capture.md#the-agent-and-its-link)).
-  - `media.control`: `{}`, or the error `-32000` when no player took the action.
+  - `media.control`: `{}`, or the error `-32000` when no player took the action (in 3 s on Windows, 1.5 s on Linux) or too many are waiting.
   - `media.art`: the art shown now, or the error `-32000` when `art_id` isn't it any more.
   - `restart {component: engine}`: `{}`, then it exits for the node to start it again. Other components get `-32602`.
   - Every other method gets `-32601`; they belong to the node.
