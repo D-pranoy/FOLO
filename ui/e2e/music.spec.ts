@@ -8,6 +8,15 @@ const state = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.me
 
 interface State {
   show: { revision: number; scenes: { layers_by_role: Record<string, { name: string }[]> }[] };
+  zones: { revision: number; zones: Zone[] };
+}
+
+interface Zone {
+  id: string;
+  reactive: string;
+  active: boolean;
+  ambient: { color: string };
+  surfaces: { master: number }[];
 }
 
 const items = (type: string, ids: string[]) =>
@@ -25,7 +34,7 @@ const library: Record<string, unknown> = {
 async function node(
   page: Page,
   tweak: (now: any) => void = () => undefined, // eslint-disable-line @typescript-eslint/no-explicit-any
-): Promise<{ names: () => string[] }> {
+): Promise<{ names: () => string[]; zone: () => Zone | undefined }> {
   const now = structuredClone(state);
   tweak(now);
   await page.route("**/api/v1/**", async (route) => {
@@ -39,10 +48,27 @@ async function node(
       now.show = { ...sent, revision: now.show.revision + 1 };
       return route.fulfill({ json: now.show });
     }
+    if (path.startsWith("/zones")) {
+      const zone = now.zones.zones[0];
+      if (zone && route.request().method() === "PUT") {
+        Object.assign(zone, route.request().postDataJSON() as Zone);
+        now.zones.revision++;
+        return route.fulfill({ json: zone });
+      }
+      if (zone && path.endsWith("/deactivate")) {
+        zone.active = false;
+        now.zones.revision++;
+        return route.fulfill({ json: {} });
+      }
+      return route.fulfill({ json: now.zones });
+    }
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
   });
   await page.routeWebSocket("**/api/v1/live", () => undefined);
-  return { names: () => now.show.scenes[0]?.layers_by_role["strip.main"]?.map((l) => l.name) ?? [] };
+  return {
+    names: () => now.show.scenes[0]?.layers_by_role["strip.main"]?.map((l) => l.name) ?? [],
+    zone: () => now.zones.zones[0],
+  };
 }
 
 test("segments are listed, edited, saved and brought back", async ({ page }, info) => {
@@ -262,5 +288,34 @@ test("applying a preset offers Undo, and two of one name are both listed", async
   await expect(rows).toHaveCount(4);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(rows).toHaveCount(3);
+});
+
+test("the zone's mode, brightness, output and ambient light are saved", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  const server = await node(page);
+  await page.goto("/");
+
+  await page.getByRole("group", { name: "Audio reactive" }).getByRole("button", { name: "Auto" }).click();
+  await expect.poll(() => server.zone()?.reactive).toBe("auto");
+  await expect(page.getByLabel("Switch to ambient light after")).toBeVisible();
+
+  await page.getByRole("button", { name: "Pink" }).click();
+  await expect.poll(() => server.zone()?.ambient.color).toBe("#FF3399");
+
+  const percent = page.getByLabel("Brightness, %").first();
+  await expect(percent).toHaveValue("100");
+  await page.getByRole("heading", { name: "FOLO" }).click();
+  await page.keyboard.press("[");
+  await expect(percent).toHaveValue("95");
+  await expect.poll(() => server.zone()?.surfaces[0]?.master).toBeCloseTo(0.893, 2);
+
+  const output = page.getByRole("button", { name: "Output", exact: true });
+  await output.click();
+  await expect(output).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText("Output off")).toBeVisible();
+
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-zone.png`, fullPage: true });
   expect(problems).toEqual([]);
 });
