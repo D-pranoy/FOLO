@@ -147,7 +147,16 @@
       maxlength="40"
       aria-label="Segment name"
       value={segment.name}
-      oninput={(event) => onchange({ ...segment, name: event.currentTarget.value.trim() || "Segment" })}
+      oninput={(event) => {
+        // A blank field is left alone while typing; leaving it names the segment
+        const name = event.currentTarget.value;
+        if (name.trim()) onchange({ ...segment, name });
+      }}
+      onchange={(event) => {
+        const name = event.currentTarget.value.trim() || "Segment";
+        event.currentTarget.value = name;
+        onchange({ ...segment, name });
+      }}
     />
     <button
       type="button"

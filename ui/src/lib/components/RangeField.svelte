@@ -1,6 +1,6 @@
 <!-- A labelled slider with a number beside it. -->
 <script lang="ts">
-  import { noDrag, type StartDrag } from "../canvas/pointer";
+  import { createHold, noDrag, type StartDrag } from "../canvas/pointer";
 
   interface Props {
     label: string;
@@ -51,18 +51,23 @@
     return position / scale;
   }
 
-  let release: (() => void) | null = null;
-  function end(): void {
-    release?.();
-    release = null;
+  // One pointer's drag, ended by that pointer only
+  const hold = createHold();
+  function end(event: PointerEvent): void {
+    if (!hold.owns(event.pointerId)) return;
+    stop();
   }
-  function begin(): void {
-    end();
-    release = startDrag();
-    window.addEventListener("pointerup", end, { once: true });
-    window.addEventListener("pointercancel", end, { once: true });
+  function stop(): void {
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    hold.drop();
   }
-  $effect(() => end);
+  function begin(event: PointerEvent): void {
+    if (!hold.take(event.pointerId, startDrag)) return;
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  }
+  $effect(() => stop);
 
   function typed(event: Event & { currentTarget: HTMLInputElement }): void {
     const input = event.currentTarget;
