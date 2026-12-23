@@ -7,8 +7,8 @@
 headers = { "Content-Type" = "application/json" }
 
 [checks]
-# Loopback clients need no key: checking authentication needs a client key
-# and another machine, which arrive with RB-15
+# Loopback clients need no key, and the harness is one:
+# crates/folo-node/src/access_tests.rs checks authentication as another machine
 ignored_auth.enabled = false
 # No server errors, but where the operations below document them
 not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx"]
@@ -26,7 +26,6 @@ include-operation-id = [
   "applyScene", "resetShow", "getPacks", "getPack", "removePack", "exportPack",
   "getPackItem", "putPackItem", "deletePackItem", "getPackPreview", "getLibraryItems",
   "getBackup",
-  "getClients", "issueClient", "getClient", "revokeClient",
   "login", "logout", "requestClientKey", "approveClientKeyRequest", "putSystem",
   "getJoinRequests", "approveJoinRequest", "rejectJoinRequest",
   "ingestSurfaces",

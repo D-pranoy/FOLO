@@ -164,7 +164,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// The master admin key (arrives with RB-15).
+    /// The master admin key: print it, or replace it and print the new one.
     Token {
         #[command(subcommand)]
         command: TokenCommand,
@@ -308,7 +308,7 @@ pub fn main() -> ExitCode {
         Some(Command::Config {
             command: ConfigCommand::Import { path },
         }) => crate::import::command(&cli.location, path),
-        Some(Command::Token { .. }) => not_yet("folo token", "RB-15"),
+        Some(Command::Token { command }) => crate::access::command(&cli.location, &command),
         Some(Command::Pair { .. }) => not_yet("folo pair reset", "RB-16"),
         Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
@@ -424,6 +424,7 @@ mod tests {
             "folo reload",
             "folo config import",
             "folo join",
+            "folo token show\\|rotate",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
         }
