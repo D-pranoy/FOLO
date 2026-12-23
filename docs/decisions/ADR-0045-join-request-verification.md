@@ -1,6 +1,6 @@
 # ADR-0045: Verification codes that can't be forced
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-23
 
 ## Context
@@ -38,7 +38,7 @@ Longer codes only make this slower. Three things are needed: nobody may know the
 - **D6.** **A person confirms on both sides.**
   - An admin approves the request on the controller. A person at the source confirms there that the codes match. Whoever does this has both screens in view, or is on the phone with someone who does. Both dialogs say so, and in neither is the confirming button the default.
   - After the person at the source has confirmed, and not before, the source sends `{confirmed: true}`.
-  - The controller pins the source's key and answers `ok` only when it has both the approval and this message, and the pairing is on disk ([ADR-0040](ADR-0040-pairing-by-invite.md) D2).
+  - The controller pins the source's key and answers `ok` only when it has both the approval and this message, and the pairing is on disk (ADR-0041 D3).
   - The source pins the controller's key, and takes any other message from it, only after both its own person's confirmation and `ok`. When its person says that the codes differ, or nobody confirms within the 10 minutes, it closes the link and keeps nothing.
 - **D7.** **An approval is for one handshake.** It names the request and its code, and pins the key of that handshake. A dropped link ends the request, on both screens. A new request has new nonces and a new code, and never takes the place of one on screen: while a source key has a request, another from the same key is `rejected`.
 - **D8.** **Anything out of order ends the link,** and nothing is pinned. There is no way back to the old code. Either side closes the link on:
@@ -46,7 +46,7 @@ Longer codes only make this slower. Three things are needed: nobody may know the
   - a nonce that doesn't fit the commitment, or a second reveal
   - `pending` with a `verification_code`
   - `ok` before `pending`, or before the source sent `confirmed`; `confirmed` before the reveal
-  - any other message before `ok`
+  - any other message before `ok`, except `rejected` and the link's heartbeat (a Noise message with an empty plaintext), which both ends send from `pending` on
 
 ## Alternatives considered
 
@@ -73,4 +73,3 @@ Longer codes only make this slower. Three things are needed: nobody may know the
   - `ok` without the source's confirmation closes the link and pins nothing; so does a confirmation without an approval, for the controller
   - every case of D8, with 31 and 33 bytes for each value
   - a dropped link ends an approved or listed request, and a second request of the same key doesn't replace the first
-- **Before this is accepted,** someone other than its author reviews it.
