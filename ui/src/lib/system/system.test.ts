@@ -47,9 +47,13 @@ describe("restoreFailure", () => {
     );
   });
 
-  it("doesn't say what happened when no answer came", () => {
-    const text = restoreFailure(new ApiError(0, "network", "connection lost"));
-    expect(text).toContain("may or may not have been restored");
+  it.each([
+    new ApiError(0, "network", "connection lost"),
+    new ApiError(500, "internal", "the disk is full"),
+    new ApiError(503, "http", "503 Service Unavailable"),
+  ])("doesn't say what happened after $status", (error) => {
+    const text = restoreFailure(error);
+    expect(text).toContain("may or may not be restored");
     expect(text).not.toContain("Nothing was restored");
   });
 });
