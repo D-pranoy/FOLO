@@ -231,10 +231,68 @@ def test_the_hooks_note_each_case_sent(tmp_path: Path, monkeypatch: pytest.Monke
 
 def test_path_parameters_a_client_would_rewrite_are_left_out() -> None:
     # `/zones/./deactivate` goes out as `/zones/deactivate`, and `..` climbs a level
-    for rewritten in ('.', '..'):
+    # `/zones//test` goes out as `/zones/test`
+    for rewritten in ('', '.', '..'):
         assert not schemathesis_hooks.reaches_the_node({'id': rewritten})
         assert not schemathesis_hooks.reaches_the_node({'id': 'z1', 'action': rewritten})
     for kept in ('...', '.a', 'a.', 'z1', '%2E', ' . '):
         assert schemathesis_hooks.reaches_the_node({'id': kept})
     assert schemathesis_hooks.reaches_the_node(None)
     assert schemathesis_hooks.reaches_the_node({})
+
+
+@pytest.mark.skipif(shutil.which('st') is None, reason='needs schemathesis on PATH')
+def test_a_linked_id_a_client_would_rewrite_is_not_sent(tmp_path: Path) -> None:
+    # As schemathesis infers for specs/openapi.yaml: linked by the id of the request
+    link = {'operationId': 'testZone', 'parameters': {'path.id': '$request.body#/id'}}
+    text = {'type': 'string'}
+    sent_zone = {
+        'type': 'object',
+        'required': ['id'],
+        'properties': {'id': {'enum': ['', '.', '..', 'z1']}},
+    }
+    zone_id = {'name': 'id', 'in': 'path', 'required': True, 'schema': text}
+    spec = {
+        'openapi': '3.1.0',
+        'info': {'title': 'Zones', 'version': '1'},
+        'paths': {
+            '/zones': {
+                'post': {
+                    'requestBody': {
+                        'required': True,
+                        'content': {'application/json': {'schema': sent_zone}},
+                    },
+                    'responses': {'201': {'description': 'Added.', 'links': {'Test': link}}},
+                }
+            },
+            '/zones/{id}/test': {
+                'parameters': [zone_id],
+                'post': {
+                    'operationId': 'testZone',
+                    'responses': {'200': {'description': 'Started.'}},
+                },
+            },
+        },
+    }
+    paths: set[str] = set()
+
+    class Recorder(Stub):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            paths.add(self.path)
+            self.reply(201 if self.path == '/zones' else 200, {'id': 'new'})
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Recorder)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f'http://127.0.0.1:{server.server_address[1]}'
+        cmd = ['st', 'run', str(write(tmp_path, 'openapi.json', spec)), '--url', url]
+        cmd += ['--phases', 'stateful', '--mode', 'positive', '--max-examples', '50', '--seed', '1']
+        hooks = str(conformance.SCHEMATHESIS_HOOKS)
+        env = {**os.environ, 'PYTHONUTF8': '1', 'SCHEMATHESIS_HOOKS': hooks}
+        subprocess.run(cmd, capture_output=True, check=False, env=env)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert '/zones/z1/test' in paths  # the link was followed
+    assert not paths & {'/zones/test', '/zones//test', '/test'}

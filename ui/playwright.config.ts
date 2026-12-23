@@ -14,6 +14,8 @@ export default defineConfig({
     command: `npm run build && npx vite preview --host 127.0.0.1 --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}/gallery.html`,
     reuseExistingServer: false,
+    // The build comes first, which a busy machine does slowly
+    timeout: 240_000,
   },
   projects: [
     { name: "desktop-chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } } },

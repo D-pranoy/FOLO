@@ -43,7 +43,7 @@ MANIFEST = 'folo-pack.json'
 ROLE = 'strip.main'
 EFFECT = {'id': 'audio-visualizer', 'version': '1.0.0'}
 # A change to a pack's items raises its version (D17)
-PACK_VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.4'}
+PACK_VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.5'}
 PACK_LICENSES = {
     'folo/core': 'MIT',
     'folo/genres': 'MIT',

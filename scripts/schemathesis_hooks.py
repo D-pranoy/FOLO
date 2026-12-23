@@ -10,6 +10,12 @@ left out. No id is `.` or `..` (docs/specs/config-model.md), and the schemas of
 `{id}` and `{item}` say so, but schemathesis still generates them as negative
 values there, and in the other path parameters.
 
+The same goes for an empty path parameter: schemathesis joins `/zones//test`
+to the base URL as `/zones/test`. It generates none itself, but its stateful
+phase links `POST /zones` to `/zones/{id}/test` by the id in the request, which
+may be empty (the node gives such a zone a new id). The node's own tests send
+such paths as they are (crates/folo-node/tests/api.rs).
+
 They also note each case that is about to be sent in the file the harness
 names, so that it can tell a case that got no response from one that was never
 sent.
@@ -23,12 +29,12 @@ from typing import Any
 
 import schemathesis
 
-DOT_SEGMENTS = frozenset({'.', '..'})
+REWRITTEN = frozenset({'', '.', '..'})
 
 
 def reaches_the_node(path_parameters: Mapping[str, object] | None) -> bool:
     """Whether a URL with these path parameters reaches the node as generated."""
-    return all(str(value) not in DOT_SEGMENTS for value in (path_parameters or {}).values())
+    return all(str(value) not in REWRITTEN for value in (path_parameters or {}).values())
 
 
 @schemathesis.hook  # type: ignore[reportUnknownMemberType]  # the decorator is partly untyped

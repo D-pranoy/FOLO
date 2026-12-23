@@ -1,0 +1,70 @@
+<!-- A panel that folds under its title. Which ones are folded is remembered per browser. -->
+<script lang="ts">
+  import type { Snippet } from "svelte";
+
+  import { isCollapsed, setCollapsed } from "../collapsed";
+  import Panel from "./Panel.svelte";
+
+  interface Props {
+    title: string;
+    /** The key it is remembered by, the studio's. */
+    key: string;
+    children: Snippet;
+  }
+
+  let { title, key, children }: Props = $props();
+  // svelte-ignore state_referenced_locally
+  let collapsed = $state(isCollapsed(key));
+
+  function toggle(): void {
+    collapsed = !collapsed;
+    setCollapsed(key, collapsed);
+  }
+</script>
+
+<Panel>
+  <h2>
+    <button type="button" aria-expanded={!collapsed} onclick={toggle}>
+      <span>{title}</span>
+      <span class="chevron" aria-hidden="true">▾</span>
+    </button>
+  </h2>
+  {#if !collapsed}
+    {@render children()}
+  {/if}
+</Panel>
+
+<style>
+  h2 {
+    font-size: 14px;
+    font-weight: 650;
+  }
+
+  button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 32px;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .chevron {
+    color: var(--muted);
+  }
+
+  button[aria-expanded="false"] .chevron {
+    transform: rotate(-90deg);
+  }
+
+  @media (pointer: coarse) {
+    button {
+      min-height: 48px;
+    }
+  }
+</style>
