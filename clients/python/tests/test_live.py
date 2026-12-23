@@ -181,8 +181,24 @@ def test_malformed_messages(text: str) -> None:
     run(script, use)
 
 
+@pytest.mark.parametrize('index', ['0', [], {}, True, 1.5, -1, 65536])
+def test_malformed_indexes(index: Any) -> None:
+    async def script(socket: web.WebSocketResponse) -> None:
+        await socket.receive_json()
+        await socket.send_json(subscribed(surface_a={'index': index}))
+        await until_closed(socket)
+
+    async def use(client: FoloClient) -> None:
+        async with client.live(['surface:a']) as live:
+            with pytest.raises(FoloResponseError, match='frame index'):
+                await anext(live)
+
+    run(script, use)
+
+
+@pytest.mark.parametrize('raising', [False, True])
 @pytest.mark.parametrize(('status', 'kind'), [(401, FoloAuthenticationError), (403, FoloApiError)])
-def test_refused_upgrades(status: int, kind: type[FoloApiError]) -> None:
+def test_refused_upgrades(status: int, kind: type[FoloApiError], raising: bool) -> None:
     async def refuse(_: web.Request) -> web.Response:
         return web.json_response({}, status=status)
 
@@ -191,7 +207,7 @@ def test_refused_upgrades(status: int, kind: type[FoloApiError]) -> None:
         app.router.add_get('/api/v1/live', refuse)
         async with (
             TestServer(app) as server,
-            aiohttp.ClientSession() as session,
+            aiohttp.ClientSession(raise_for_status=raising) as session,
             FoloClient(session, str(server.make_url('/')), key=KEY).live(),
         ):
             pass

@@ -29,6 +29,7 @@ HEARTBEAT = 30.0  # seconds between pings
 # The largest surface as rgbf32 stays well below it
 MAX_MESSAGE = 16 * 1024 * 1024
 POLICY_VIOLATION = 1008
+MAX_INDEX = 0xFFFF
 
 # docs/specs/source-link.md#surface-frames and #signal-frames
 FORMAT_VERSION = 1
@@ -172,7 +173,8 @@ class LiveChannel:
                 self._socket = await self._session.ws_connect(
                     self._url, headers=headers, heartbeat=HEARTBEAT, max_msg_size=MAX_MESSAGE
                 )
-        except aiohttp.WSServerHandshakeError as error:
+        # Its base, which a session with raise_for_status raises instead of WSServerHandshakeError
+        except aiohttp.ClientResponseError as error:
             if error.status < 400:
                 raise FoloResponseError(f'status {error.status} instead of a WebSocket') from error
             kind = FoloAuthenticationError if error.status == 401 else FoloApiError
@@ -278,6 +280,8 @@ class LiveChannel:
         for topic, index in indexes.items():
             if index is None:
                 continue
+            if type(index) is not int or not 0 <= index <= MAX_INDEX:
+                raise FoloResponseError(f'{index!r} is not a frame index')
             # The index may have been another topic's until now
             self._by_index.pop(index, None)
             if topic in self._wanted:
