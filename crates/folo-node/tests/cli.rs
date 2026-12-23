@@ -90,7 +90,7 @@ fn import_without_a_studio_json_fails() {
 #[test]
 fn later_commands_say_so_and_usage_errors_exit_with_2() {
     let home = Home::new();
-    for args in [&["token", "show"][..], &["pair", "reset"]] {
+    for args in [&["token", "show"][..], &["token", "rotate"]] {
         let output = folo(&home.0, args);
         assert_eq!(status_code(&output), 1, "{args:?}");
         assert!(

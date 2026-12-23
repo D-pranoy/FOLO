@@ -159,7 +159,7 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
-    /// Pairing recovery (arrives with RB-16).
+    /// Pairing recovery.
     Pair {
         #[command(subcommand)]
         command: PairCommand,
@@ -191,6 +191,7 @@ pub enum TokenCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum PairCommand {
+    /// Forget this source's controller. The node must be stopped.
     Reset,
 }
 
@@ -299,7 +300,9 @@ pub fn main() -> ExitCode {
             command: ConfigCommand::Import { path },
         }) => crate::import::command(&cli.location, path),
         Some(Command::Token { .. }) => not_yet("folo token", "RB-15"),
-        Some(Command::Pair { .. }) => not_yet("folo pair reset", "RB-16"),
+        Some(Command::Pair {
+            command: PairCommand::Reset,
+        }) => crate::join::reset_command(&cli.location),
         Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
     ExitCode::from(status)
@@ -401,6 +404,7 @@ mod tests {
             "folo reload",
             "folo config import",
             "folo join",
+            "folo pair reset",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
         }

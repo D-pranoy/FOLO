@@ -237,6 +237,52 @@ fn a_source_joins_by_invite_once_and_links_again_after_a_loss() {
     }
 }
 
+/// A source whose controller is gone for good forgets it at the machine, and
+/// keeps its identity.
+#[test]
+fn pair_reset_lets_a_source_join_another_controller() {
+    let (lost_home, new_home, source_home) = (Home::new(), Home::new(), Home::new());
+    let reset = || {
+        let output = folo(&source_home.0)
+            .args(["pair", "reset"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.code(), said)
+    };
+    assert_eq!(reset().0, Some(0), "nothing to forget");
+    assert_eq!(
+        std::fs::read_dir(&source_home.0).unwrap().count(),
+        0,
+        "or to make"
+    );
+
+    let lost = Node::controller(&lost_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &lost.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let id = source.status()["id"].clone();
+    drop(lost);
+    let new = Node::controller(&new_home);
+    let refused = source.join(&source_home, &new.invite(&json!({})));
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("folo pair reset"));
+
+    assert_eq!(reset().0, Some(3), "not while the node runs");
+    drop(source);
+    let (status, said) = reset();
+    assert_eq!(status, Some(0));
+    assert!(said.starts_with("forgot controller"), "{said}");
+    assert!(source_home.secrets().get("pairing").is_none());
+    assert_eq!(reset(), (Some(0), "not paired\n".into()));
+
+    let source = Node::source(&source_home);
+    assert_eq!(source.status()["id"], id);
+    let joined = source.join(&source_home, &new.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    assert_eq!(new.sources()[0]["id"], id);
+}
+
 /// Unpairing lasts: over a restart too, and until a new invite.
 #[test]
 fn unpaired_sources_and_cancelled_invites_are_out() {
