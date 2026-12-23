@@ -393,7 +393,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-blocks.json",
-      "sha256": "0da0505e9354d2c2aa8f51e6ed2595ee21fac61f7f22341c693730eb0fc66391"
+      "sha256": "f2cb6b0b0a0b6360a2a7b3ad7cac89a06f1d26e9da0e42e49939a82c1687d9ad"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-energy.json",
@@ -421,7 +421,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-power.json",
-      "sha256": "76c721713df653fc0515c6253db73a3d0ee8d01053516aaa4ddae4247e331523"
+      "sha256": "8a20b548714f6da6616c130cf0232f9efed76fca1070ae7ffc4a198565592835"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-rain.json",
