@@ -2,16 +2,19 @@
 //! a controller advertises itself over mDNS while other machines can reach it,
 //! and a source looks for its controller when that has moved.
 
+use std::net::IpAddr;
+
 use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, Network, find};
 
 use crate::api::CLIENT_API_VERSION;
 use crate::node::Node;
+use crate::server::local_name;
 
 /// The most addresses tried after one search. Anyone on the LAN can answer it.
 const MAX_FOUND: usize = 32;
 
 /// Where mDNS runs: this crate's own tests stay off the LAN.
-pub const NETWORK: Network = if cfg!(test) {
+const NETWORK: Network = if cfg!(test) {
     Network::LOOPBACK
 } else {
     Network::LAN
@@ -46,15 +49,25 @@ fn advert(node: &Node) -> Option<Advert> {
         public_key: *node.identity.public_key_bytes(),
         api: CLIENT_API_VERSION.to_owned(),
         name: node.name.clone(),
-        host: node.name.clone(),
+        host: local_name(&node.name),
         port: node.listen.port(),
     })
+}
+
+/// Where a controller that listens on `ip` is advertised: where it can be
+/// reached.
+fn network(ip: IpAddr) -> Network {
+    if cfg!(test) || ip.is_unspecified() {
+        NETWORK
+    } else {
+        Network::only(ip)
+    }
 }
 
 /// Advertises this node, if it is to be found. A failure is only logged:
 /// invites hold addresses, so nothing depends on it.
 pub fn advertise(node: &Node) -> Option<Advertiser> {
-    match Advertiser::start(NETWORK, advert(node)?) {
+    match Advertiser::start(network(node.listen.ip()), advert(node)?) {
         Ok(advertiser) => Some(advertiser),
         Err(why) => {
             log::warn!("sources can't find this controller by themselves: {why}");
