@@ -318,6 +318,91 @@ fn a_pairing_that_cant_be_saved_is_not_promised() {
     assert_no_secret(&controller_home, &code);
 }
 
+/// While `sources.json` can't be written, unpairing says so each time it is
+/// asked: the disk still has the key, and a crash would bring the source back.
+#[test]
+fn unpairing_isnt_done_before_it_is_on_disk() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let path = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    let delete = || controller.call("DELETE", &path, &json!({})).0;
+    // A folder where the document goes makes every write of it fail
+    let document = controller_home.0.join("sources.json");
+    std::fs::remove_file(&document).unwrap();
+    std::fs::create_dir(&document).unwrap();
+    std::fs::write(document.join("full"), "").unwrap();
+    assert_eq!((delete(), delete()), (500, 500));
+    assert_eq!(controller.sources().len(), 0, "out already");
+    std::fs::remove_dir_all(&document).unwrap();
+    assert_eq!(delete(), 404);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&document).unwrap()).unwrap();
+    assert_eq!(stored["sources"], json!([]));
+}
+
+/// Sends a request with a body of bytes; returns the status and the body.
+fn raw(port: u16, head: &str, body: &[u8]) -> (String, Vec<u8>) {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let length = body.len();
+    let head = format!(
+        "{head} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/zip\r\nContent-Length: {length}\r\n\r\n"
+    );
+    std::io::Write::write_all(&mut stream, head.as_bytes()).unwrap();
+    std::io::Write::write_all(&mut stream, body).unwrap();
+    let mut answer = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut answer).unwrap();
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let status = String::from_utf8_lossy(&answer[9..12]).into_owned();
+    (status, answer.split_off(end))
+}
+
+/// A backup from before an unpairing gives the source its settings back, not
+/// its access. A source that is still paired stays so.
+#[test]
+fn a_restore_lets_no_unpaired_source_in() {
+    let homes = [Home::new(), Home::new(), Home::new()];
+    let controller = Node::controller(&homes[0]);
+    let (gone, kept) = (Node::source(&homes[1]), Node::source(&homes[2]));
+    for (source, home) in [(&gone, &homes[1]), (&kept, &homes[2])] {
+        let joined = source.join(home, &controller.invite(&json!({})));
+        assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    }
+    let id = gone.status()["id"].clone();
+    let path = format!("/sources/{}", id.as_str().unwrap());
+    let named = json!({"name": "Attic"});
+    assert_eq!(controller.call("PUT", &path, &named).0, 200);
+    let (status, backup) = raw(controller.port, "GET /api/v1/system/backup", b"");
+    assert_eq!(status, "200");
+    assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+    let linked = links(&homes[0]);
+
+    let (status, _) = raw(controller.port, "POST /api/v1/system/restore", &backup);
+    assert_eq!(status, "204");
+    let sources = controller.sources();
+    let of = |id: &Value| sources.iter().find(|s| s["id"] == *id).unwrap();
+    assert_eq!(
+        (&of(&id)["name"], &of(&id)["public_key"]),
+        (&json!("Attic"), &json!(""))
+    );
+    assert_ne!(of(&kept.status()["id"])["public_key"], "");
+    assert_eq!(controller.status()["pairing"]["sources"], 1);
+    let refusals = || homes[0].log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("the unpaired source is refused still", || {
+        refusals() > before
+    });
+    assert_eq!(links(&homes[0]), linked);
+
+    // A new invite pairs it again, under its settings
+    let joined = gone.join(&homes[1], &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let (_, again) = controller.call("GET", &path, &Value::Null);
+    assert_eq!(again["name"], "Attic");
+    assert_ne!(again["public_key"], "");
+}
+
 #[test]
 fn another_controller_at_the_same_address_is_never_trusted() {
     let (controller_home, impostor_home, source_home) = (Home::new(), Home::new(), Home::new());

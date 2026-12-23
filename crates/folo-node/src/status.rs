@@ -56,9 +56,11 @@ fn build(parts: &Parts<'_>) -> Value {
             json!({"id": p["id"], "kind": p["kind"], "enabled": p["enabled"], "state": state})
         })
         .collect();
-    let paired = parts.sources["sources"]
-        .as_array()
-        .map_or(0, |s| s.iter().filter(|s| s["id"] != "local").count());
+    let paired = parts.sources["sources"].as_array().map_or(0, |s| {
+        // A restored source has no key until it is paired again
+        let paired = |s: &&Value| s["public_key"].as_str().is_some_and(|key| !key.is_empty());
+        s.iter().filter(paired).count()
+    });
     let mut workers = Map::new();
     for (name, worker) in [(WORKER, parts.worker), (CAPTURE_WORKER, parts.capture)] {
         if let Some(worker) = worker {
