@@ -8,10 +8,9 @@
     session: Session;
     zone: Zone;
     surface: Zone["surfaces"][number];
-    onzone: (change: (zone: Zone) => void) => void;
   }
 
-  let { session, zone, surface, onzone }: Props = $props();
+  let { session, zone, surface }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const zones = session.zones;
@@ -26,23 +25,9 @@
       });
     }
   }
-
-  const background = (color: string): void =>
-    onzone((z) => {
-      for (const s of z.surfaces) if (s.id === surface.id) s.background = color;
-    });
 </script>
 
 <div class="body">
-  <label class="row">
-    <span>Background</span>
-    <input
-      type="color"
-      value={surface.background.toLowerCase()}
-      oninput={(event) => background(event.currentTarget.value.toUpperCase())}
-    />
-    <span class="note">LEDs outside segments</span>
-  </label>
   <p class="row"><span>LEDs</span> <span class="mono">{surface.resolution.width}</span></p>
   <p class="note">{zone.name} has {zone.targets.length} light{zone.targets.length === 1 ? "" : "s"}.</p>
   <p class="warning" id="photosensitivity-warning" tabindex="-1">
@@ -67,15 +52,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-  }
-
-  input {
-    width: 48px;
-    height: 40px;
-    padding: 0;
-    background: none;
-    border: 1px solid var(--line-2);
-    border-radius: var(--radius-control);
   }
 
   .note {

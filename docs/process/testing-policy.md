@@ -10,7 +10,7 @@ Decided in [ADR-0024](../decisions/ADR-0024-testing-strategy-and-device-safety.m
 |---|---|---|
 | Unit | Pure logic in every language | Every PR |
 | Golden | Renderer frames from synthetic audio (seeded); migration outputs; projection images; packet bytes (HueStream, DDP, DNRGB); black-bar detection | Every PR |
-| Contract | OpenAPI and AsyncAPI conformance against the Rust and Python implementations; Python and Rust clamping agree on a shared corpus | Every PR |
+| Contract | OpenAPI and AsyncAPI conformance against the Rust and Python implementations (the generated API requests use a fixed seed on a PR and a random one on `v1`); Python and Rust clamping agree on a shared corpus | Every PR |
 | Integration | The node with fakes: Hyperion JSON server, WLED UDP receiver, Hue bridge double (REST plus `openssl s_server` DTLS-PSK), multi-node source links | Every PR |
 | End to end | Playwright against a node in demo mode (synthetic audio, fake providers); Chromium and WebKit; phone, tablet and desktop sizes with touch emulation | Every PR, once the UI exists |
 | Packaging | Install, upgrade and uninstall matrices (Windows NSIS; deb, rpm and Arch in containers); update dry-runs | Release builds and nightly |

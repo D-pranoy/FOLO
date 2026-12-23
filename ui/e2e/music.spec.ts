@@ -17,7 +17,7 @@ interface Zone {
   reactive: string;
   active: boolean;
   ambient: { color: string };
-  surfaces: { master: number }[];
+  surfaces: { master: number; background: string }[];
   beat_offset_ms: number;
   album_colors: boolean;
   flash_limiter: { enabled: boolean };
@@ -373,10 +373,18 @@ test("the zone's mode, brightness, output and ambient light are saved", async ({
 
   await page.getByRole("group", { name: "Audio reactive" }).getByRole("button", { name: "Auto" }).click();
   await expect.poll(() => server.zone()?.reactive).toBe("auto");
+  // The ambient light is the zone's, under Zones; Home's indicator leads there
+  await expect(page.getByRole("heading", { name: "Ambient light" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Ambient light settings" }).click();
+  await expect(page.getByRole("heading", { name: "Ambient light" })).toBeVisible();
   await expect(page.getByLabel("Switch to ambient light after")).toBeVisible();
-
   await page.getByRole("button", { name: "Pink" }).click();
   await expect.poll(() => server.zone()?.ambient.color).toBe("#FF3399");
+  await page.getByLabel("Background", { exact: false }).fill("#112233");
+  await expect.poll(() => server.zone()?.surfaces[0]?.background).toBe("#112233");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-zones-light.png`, fullPage: true });
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Home" }).click();
 
   const percent = page.getByLabel("Brightness, %").first();
   await expect(percent).toHaveValue("100");
@@ -409,8 +417,13 @@ test("music, audio input and settings are saved", async ({ page }, info) => {
   await page.getByRole("button", { name: "Reset beat timing" }).click();
   await expect.poll(() => server.zone()?.beat_offset_ms).toBe(0);
 
+  // The audio input is the source's, under Sources
+  await expect(page.getByLabel("Listen to", { exact: false })).toHaveCount(0);
+  const sections = page.getByRole("navigation", { name: "Sections" });
+  await sections.getByRole("link", { name: "Sources" }).click();
   await page.getByLabel("Listen to", { exact: false }).selectOption("in:Microphone");
   await expect.poll(() => server.source().inputs.audio.device).toBe("in:Microphone");
+  await sections.getByRole("link", { name: "Home" }).click();
 
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await expect(settings).toHaveAttribute("aria-expanded", "false");
@@ -424,15 +437,15 @@ test("music, audio input and settings are saved", async ({ page }, info) => {
   expect(problems).toEqual([]);
 });
 
-test("the input panels are those of the source the strip plays", async ({ page }) => {
+test("the music panel is that of the source the strip plays", async ({ page }) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
   const server = await node(page, (now) => {
     now.zones.zones[0].surfaces[0].sources = ["bbbbbbbb"];
   });
   await page.goto("/");
-  await page.getByLabel("Listen to", { exact: false }).selectOption("out:Monitor");
-  await expect.poll(() => server.source().inputs.audio.device).toBe("Monitor");
+  await page.getByRole("switch", { name: "Read media players" }).uncheck({ force: true });
+  await expect.poll(() => server.source().inputs.media.enabled).toBe(false);
   expect(server.source().id).toBe("bbbbbbbb");
   expect(problems).toEqual([]);
 });

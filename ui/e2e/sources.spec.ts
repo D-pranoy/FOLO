@@ -36,6 +36,11 @@ const source = (id: string, name: string): Saved => ({
   },
 });
 
+// An invite in the right form; its key and secret are made up
+const INVITE =
+  "folo://join?v=1&c=awbfmb6x7xznqlxu&pk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" +
+  "&a=controller.local:8777&s=q6urq6urq6urq6urq6urqw&e=4000000000&n=Living%20room";
+
 /** A node with its own engine and one paired source that is offline. */
 async function node(page: Page, role = "controller") {
   const state = structuredClone(fixture);
@@ -142,10 +147,15 @@ test("sources are listed, ordered, renamed and invited", async ({ page }, info) 
 test("a source joins a controller with its invite", async ({ page }) => {
   const server = await node(page, "source");
   await page.goto("/#/sources");
-  await page.getByRole("textbox", { name: "Invite code from the controller" }).fill("  made-up-code  ");
-  await page.getByRole("button", { name: "Join", exact: true }).click();
+  const field = page.getByRole("textbox", { name: "Invite link" });
+  const join = page.getByRole("button", { name: "Join", exact: true });
+  await field.fill("made-up-code");
+  await expect(join).toBeDisabled();
+  await field.fill(`  ${INVITE}  `);
+  await join.click();
   await expect(page.getByText("Connected to Living room")).toBeVisible();
-  expect(server.joins).toEqual([{ code: "made-up-code" }]);
+  await expect(field).toHaveValue("");
+  expect(server.joins).toEqual([{ code: INVITE }]);
   await expect(page.getByRole("button", { name: "Create invite" })).toHaveCount(0);
   expect(server.problems).toEqual([]);
 });

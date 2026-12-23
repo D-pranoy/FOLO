@@ -7,6 +7,7 @@
   import { setBar, setText } from "../render/bars";
   import type { Session } from "../stores/session";
   import { writeSource, type Source } from "../stores/source";
+  import { watchSource } from "../stores/topics";
 
   interface Props {
     session: Session;
@@ -21,6 +22,9 @@
   const REFRESH_MS = 5000;
 
   const audio = $derived(source.inputs.audio);
+  // The id alone, so that an edit of the source doesn't subscribe again
+  const id = $derived(source.id);
+  $effect(() => watchSource(session, id, ["input"]));
   const input = $derived($live.status?.sources[source.id]?.input);
   let list = $state.raw<InputList | null>(null);
   const groups = $derived(sourceGroups(list, audio));

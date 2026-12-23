@@ -18,7 +18,7 @@ use folo_protocol::generated::{DiscoverRequest, ProviderInstanceKind};
 use folo_provider::{AdminError, AdminMethod, runbook};
 use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
-use folo_supervisor::{RequestError, RpcError};
+use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
@@ -66,7 +66,7 @@ fn info_of(node: &Node) -> Value {
         "role": node.role,
         "contracts": {
             "client_api": CLIENT_API_VERSION,
-            "source_link": folo_supervisor::link::VERSIONS[0],
+            "source_link": folo_supervisor::link::REMOTE_VERSIONS[0],
             "config": SCHEMA_VERSION,
         },
         "capabilities": [],
@@ -148,7 +148,15 @@ pub async fn system_status(
     if let Some(refused) = loopback_only(peer) {
         return refused;
     }
-    Json(status::of_running(&node)).into_response()
+    // It reads `secrets.json`: off the async threads, which a slow disk would hold up
+    match tokio::task::spawn_blocking(move || status::of_running(&node)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the status can't be read",
+        ),
+    }
 }
 
 /// `POST /system/reload`; its body is `{}` (openapi.yaml).
@@ -1002,11 +1010,10 @@ pub async fn put_source(
     put_item(&node, SOURCES, &id, &headers, body, add, true)
 }
 
-/// Whether a request can go to the source `id`: only the local engine
-/// answers requests before RB-16 step 5.
-fn reachable(node: &Node, id: &str) -> Result<(), Refusal> {
-    if local_runs(node, id) {
-        return Ok(());
+/// The link a request to the source `id` goes through.
+fn reachable(node: &Node, id: &str) -> Result<SourceLink, Refusal> {
+    if let Some(link) = node.source_link(id) {
+        return Ok(link);
     }
     if find(&node.store.get(Doc::Sources), SOURCES, id).is_some() {
         return Err(Box::new(offline()));
@@ -1044,10 +1051,13 @@ fn request_failed(failure: &RequestError, not_available: StatusCode) -> Response
 }
 
 pub async fn source_inputs(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    match node.supervisor.request("inputs.list", json!({})).await {
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    match link.request("inputs.list", json!({})).await {
+        // Another node has put its own screens in
+        Ok(inputs) if id != LOCAL_SOURCE => Json(inputs).into_response(),
         Ok(inputs) => Json(with_screens(&node, inputs).await).into_response(),
         Err(failure) => request_failed(&failure, StatusCode::NOT_FOUND),
     }
@@ -1065,37 +1075,34 @@ pub async fn with_screens(node: &Node, mut inputs: Value) -> Value {
 }
 
 /// The source's latest `media` notification, while it's linked.
-fn media_of(node: &Node) -> Option<Value> {
-    if !node.supervisor.linked() {
+fn media_of(link: &SourceLink) -> Option<Value> {
+    if !link.linked() {
         return None;
     }
-    node.supervisor
-        .received(|r| r.notifications.get("media").map(|m| m.value.clone()))
+    link.received(|r| r.notifications.get("media").map(|m| m.value.clone()))
 }
 
 pub async fn source_media(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    media_of(&node).map_or_else(offline, |media| Json(media).into_response())
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    media_of(&link).map_or_else(offline, |media| Json(media).into_response())
 }
 
 pub async fn source_media_art(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    let Some(media) = media_of(&node) else {
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    let Some(media) = media_of(&link) else {
         return offline();
     };
     let art_id = media["art"].as_u64().unwrap_or(0);
     if art_id == 0 {
         return error(StatusCode::NOT_FOUND, "not_available", "no album art");
     }
-    let art = match node
-        .supervisor
-        .request("media.art", json!({"art_id": art_id}))
-        .await
-    {
+    let art = match link.request("media.art", json!({"art_id": art_id})).await {
         Ok(art) => art,
         Err(failure) => return request_failed(&failure, StatusCode::NOT_FOUND),
     };
@@ -1149,11 +1156,11 @@ pub async fn source_media_control(
             "the body must be {\"action\": \"play_pause\" | \"next\" | \"previous\"}",
         );
     };
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    match node
-        .supervisor
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    match link
         .request("media.control", json!({"action": action}))
         .await
     {

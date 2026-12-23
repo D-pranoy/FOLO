@@ -10,13 +10,12 @@
   import Card from "../components/Card.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
   import { segmentsOf, withSegments, type Layer } from "../logic/layers";
+  import { routeHref } from "../logic/routes";
   import { settleLanes } from "../logic/lanes";
   import type { Segment } from "../logic/segment";
   import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
-  import AmbientLight from "../panels/AmbientLight.svelte";
-  import AudioInput from "../panels/AudioInput.svelte";
   import Music from "../panels/Music.svelte";
   import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
@@ -161,7 +160,6 @@
     document.getElementById("photosensitivity-warning")?.focus();
   }
 
-  let ambientCard = $state<HTMLElement>();
   let musicCard = $state<HTMLElement>();
 
   /** Delete and Ctrl/⌘+D, except while typing. */
@@ -325,7 +323,7 @@
     onbrightness={setBrightness}
     onreactive={setReactive}
     onoutput={() => void toggleOutput()}
-    onambient={() => ambientCard?.scrollIntoView({ block: "start" })}
+    onambient={() => (location.hash = `${routeHref("zones")}/${zone.id}`)}
     onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
   />
 {/if}
@@ -431,34 +429,16 @@
   </Card>
 {/if}
 
-{#if view === "home"}
-  <div bind:this={ambientCard}>
-    <Card title="Ambient light" key="ambient">
-      <AmbientLight
-        {session}
-        {zone}
-        {sourceId}
-        {startDrag}
-        onreactive={setReactive}
-        onchange={(ambient) => writeZone((z) => (z.ambient = ambient))}
-      />
+{#if view === "home" && played}
+  <div bind:this={musicCard}>
+    <Card title="Music" key="music">
+      <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
     </Card>
   </div>
-
-  {#if played}
-    <div bind:this={musicCard}>
-      <Card title="Music" key="music">
-        <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
-      </Card>
-    </div>
-    <Card title="Audio input" key="audio-input">
-      <AudioInput {session} source={played} {startDrag} />
-    </Card>
-  {/if}
 {/if}
 
 <Card bind:this={settingsCard} title="Settings" key="settings" folded>
-  <Settings {session} {zone} {surface} onzone={writeZone} />
+  <Settings {session} {zone} {surface} />
 </Card>
 
 <style>

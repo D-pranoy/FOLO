@@ -147,6 +147,9 @@ export function createSession(options: SessionOptions = {}) {
   const live =
     options.live?.(handlers) ??
     createLiveClient({ handlers, ...(key ? { key } : {}), ...(origin ? { url: liveUrl(origin) } : {}) });
+  // Every section reads it: source links, zones and providers. The node sends
+  // nothing that wasn't asked for, and the client asks again on a reconnect
+  live.subscribe("status");
 
   function checkStale(): void {
     if (all.some((d) => d.stale && d.free)) void check();

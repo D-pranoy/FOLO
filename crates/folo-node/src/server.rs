@@ -16,7 +16,9 @@ use axum::routing::{MethodRouter, delete, get, post};
 use folo_pairing::noise::MAX_MESSAGE;
 use folo_supervisor::capture::{self, MAX_MESSAGE_BYTES};
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL};
-use folo_supervisor::{LinkSocket, Message};
+use folo_supervisor::{LinkReader, LinkSocket, LinkWriter, Message, SplitSocket};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -699,6 +701,52 @@ impl LinkSocket for Socket {
     }
 }
 
+impl SplitSocket for Socket {
+    type Reader = SocketReader;
+    type Writer = SocketWriter;
+
+    fn split(self) -> (Self::Reader, Self::Writer) {
+        let (writer, stream) = self.socket.split();
+        let first = self.first;
+        (SocketReader { stream, first }, SocketWriter(writer))
+    }
+}
+
+/// The reading half of a [`Socket`].
+pub struct SocketReader {
+    stream: SplitStream<WebSocket>,
+    first: Option<Message>,
+}
+
+impl LinkReader for SocketReader {
+    async fn recv(&mut self) -> Option<Message> {
+        if let Some(first) = self.first.take() {
+            return Some(first);
+        }
+        loop {
+            match self.stream.next().await?.ok()? {
+                ws::Message::Text(text) => return Some(Message::Text(text.as_str().to_owned())),
+                ws::Message::Binary(bytes) => return Some(Message::Binary(bytes.to_vec())),
+                ws::Message::Ping(_) | ws::Message::Pong(_) => {}
+                ws::Message::Close(_) => return None,
+            }
+        }
+    }
+}
+
+/// The writing half of a [`Socket`].
+pub struct SocketWriter(SplitSink<WebSocket, ws::Message>);
+
+impl LinkWriter for SocketWriter {
+    async fn send(&mut self, message: Message) -> bool {
+        let message = match message {
+            Message::Text(text) => ws::Message::Text(text.into()),
+            Message::Binary(bytes) => ws::Message::Binary(bytes.into()),
+        };
+        self.0.send(message).await.is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -907,6 +955,42 @@ mod tests {
         };
         let (status, _, _) = ask("", "127.0.0.1:50000", request()).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// The status reads `secrets.json`. A disk that takes its time must hold up
+    /// that request only, not the thread every link and timer runs on: this
+    /// test has just one.
+    #[tokio::test]
+    async fn a_slow_secrets_file_holds_up_nothing_but_the_status() {
+        let dir = Dir::new();
+        let node = crate::node::for_tests(&dir.0, "");
+        let secrets = Arc::clone(&node.secrets);
+        let (held, holding) = std::sync::mpsc::channel();
+        let slow = std::time::Duration::from_secs(2);
+        let writer = std::thread::spawn(move || {
+            secrets.update(|_| {
+                held.send(()).unwrap();
+                std::thread::sleep(slow);
+            })
+        });
+        holding.recv().unwrap();
+        let started = std::time::Instant::now();
+        let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let status = router(Arc::clone(&node))
+            .layer(MockConnectInfo(peer))
+            .oneshot(get("/api/v1/system/status", "localhost"));
+        let status = tokio::spawn(status);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Nor any other request, all of which look at the settings
+        let health = router(Arc::clone(&node))
+            .layer(MockConnectInfo(peer))
+            .oneshot(get("/api/v1/health", "localhost"));
+        assert_eq!(health.await.unwrap().status(), StatusCode::OK);
+        assert!(started.elapsed() < slow / 2, "the thread was held up");
+        assert_eq!(status.await.unwrap().unwrap().status(), StatusCode::OK);
+        writer.join().unwrap().unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
     }
 
     #[tokio::test]
