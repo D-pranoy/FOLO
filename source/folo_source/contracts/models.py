@@ -586,7 +586,7 @@ class Discovery(BaseModel):
     enabled: Annotated[
         bool,
         Field(
-            description='In the source role: look for controllers on the LAN over mDNS.'
+            description='Find each other on the LAN over mDNS: a source looks for controllers, and a controller with remote access on advertises itself.'
         ),
     ] = True
 

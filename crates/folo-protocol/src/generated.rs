@@ -5474,7 +5474,7 @@ impl<'de> ::serde::Deserialize<'de> for DiscoveredDeviceName {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Discovery {
-    ///In the source role: look for controllers on the LAN over mDNS.
+    ///Find each other on the LAN over mDNS: a source looks for controllers, and a controller with remote access on advertises itself.
     #[serde(default = "defaults::default_bool::<true>")]
     pub enabled: bool,
 }

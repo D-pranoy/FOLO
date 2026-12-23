@@ -1607,7 +1607,7 @@
    "type": "object",
    "properties": {
     "enabled": {
-     "description": "In the source role: look for controllers on the LAN over mDNS.",
+     "description": "Find each other on the LAN over mDNS: a source looks for controllers, and a controller with remote access on advertises itself.",
      "type": "boolean",
      "default": true
     }

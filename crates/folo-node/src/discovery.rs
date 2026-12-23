@@ -41,10 +41,13 @@ pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String>
 }
 
 /// What this node advertises; `None` unless it is a controller that listens
-/// for other machines. Both wait for a restart to change, so once is enough.
+/// for other machines, and discovery is on. Decided once, at the start.
 fn advert(node: &Node) -> Option<Advert> {
-    let remote_access = node.settings().settings.remote_access.enabled;
-    let reachable = node.role == "controller" && remote_access && !node.listen.ip().is_loopback();
+    let wanted = {
+        let settings = &node.settings().settings;
+        settings.remote_access.enabled && settings.discovery.enabled
+    };
+    let reachable = node.role == "controller" && wanted && !node.listen.ip().is_loopback();
     reachable.then(|| Advert {
         public_key: *node.identity.public_key_bytes(),
         api: CLIENT_API_VERSION.to_owned(),
@@ -109,12 +112,14 @@ mod tests {
     #[tokio::test]
     async fn only_a_controller_that_others_can_reach_is_advertised() {
         let source = format!("role = \"source\"\n{REMOTE}");
+        let hidden = format!("{REMOTE}[discovery]\nenabled = false\n");
         for (node_toml, listen, advertised) in [
             (REMOTE, "0.0.0.0:8777", true),
             (REMOTE, "192.168.1.5:9000", true),
             (REMOTE, "127.0.0.1:8777", false),
             ("", "0.0.0.0:8777", false),
             (source.as_str(), "0.0.0.0:8777", false),
+            (hidden.as_str(), "0.0.0.0:8777", false),
         ] {
             let (node, dir) = node(node_toml, listen);
             let advert = advert(&node);

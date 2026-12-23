@@ -49,7 +49,7 @@ Going back: the owner controller releases the source, or someone at the machine 
   - The host is the first label of the computer's own name with `.local` (`pc.local` for `pc.example.com`), which the Host check accepts. It is shared with the operating system's mDNS and other nodes on the computer, so FOLO doesn't probe for it: a conflict would rename it.
   - A node that stops withdraws its records, the computer's address among them. A search that is under way may then miss another node on that computer; the next search finds it.
   - The addresses are the computer's, and follow its changes. Loopback isn't advertised. A controller that listens on one address (`listen.address`) advertises that one, on its network only.
-- **A controller advertises only while remote access is on** and it listens for other machines (`crates/folo-node/src/discovery.rs`). Before that, none could connect. When mDNS fails, the node logs it and runs on: invites hold addresses.
+- **A controller advertises only while remote access and `discovery.enabled` are on** when it starts, and it listens for other machines (`crates/folo-node/src/discovery.rs`). Before that, none could connect. When mDNS fails, the node logs it and runs on: invites hold addresses.
 - **Sources may browse** for controllers to offer join requests. `discovery.enabled` turns off every search a source makes; invites carry addresses.
 - **An answer proves nothing,** because anyone on the LAN can send one:
   - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
@@ -109,7 +109,7 @@ Recovery: `folo pair reset` or the local UI. You must be at the machine; it can'
   Variables take `true`, `on`, `yes` or `1` and `false`, `off`, `no` or `0` for booleans, in any case. An override the node can't read is ignored with a warning, so the layer below it stands; one out of range is clamped.
 - List settings (hostnames, allowed origins) add up across sources instead of replacing each other, without duplicates, up to the setting's limit.
 - `folo reload` applies hot-reloadable changes and reports those that need a restart (ADR-0034 D7):
-  - applied while running: `log_level`, `remote_access.allowed_hosts`, `local_source.enabled`, `discovery.enabled` and the documents
+  - applied while running: `log_level`, `remote_access.allowed_hosts`, `local_source.enabled`, `discovery.enabled` (for a source's searches; a controller starts or stops advertising at its next start) and the documents
   - after a restart: `role`, `listen`, `data_dir` and `remote_access.enabled`
   - Variables and flags stay as the node was started with them.
 

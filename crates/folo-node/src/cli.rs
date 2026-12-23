@@ -103,7 +103,7 @@ pub struct RunArgs {
     /// The local source: on or off.
     #[arg(long = "local-source", value_name = "ON|OFF")]
     pub local_source: Option<String>,
-    /// Looking for controllers on the LAN, as a source: on or off.
+    /// Finding each other on the LAN over mDNS: on or off.
     #[arg(long, value_name = "ON|OFF")]
     pub discovery: Option<String>,
     /// Not a flag: a listener already bound to `127.0.0.1` and [`port`](Self::port), served
