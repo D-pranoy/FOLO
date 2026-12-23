@@ -175,6 +175,8 @@ impl Node {
         };
         let fresh = folo_settings::layer(file.as_deref(), &env_var, &self.flags, self.place.launch)
             .map_err(|e| format!("{}: {e}", file_path.display()))?;
+        // Read first: when this fails, nothing has changed
+        self.secrets.load().map_err(|e| e.to_string())?;
         let documents = self.store.reload().map_err(|e| e.to_string())?;
         let found = {
             let mut settings = self.settings();
@@ -538,7 +540,7 @@ async fn start(
     }
     let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     let identity = Arc::new(ensure_identity(&store)?);
-    let secrets = providers::SecretsFile::of(&store);
+    let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
     let role = role_of(&place.layered);
     access::ensure_master(&role, &place.folders.data);
@@ -664,6 +666,14 @@ fn ensure_identity(store: &Store) -> Result<Identity, Failure> {
         fingerprint(&identity.node_id())
     );
     Ok(identity)
+}
+
+/// The shared secrets, read once, so that the providers' credentials are known.
+fn load_secrets(store: &Store) -> Result<Arc<providers::SecretsFile>, Failure> {
+    let secrets = providers::SecretsFile::of(store);
+    let failed = |e: folo_store::StoreError| Failure::new(EXIT_FAILED, e.to_string());
+    secrets.load().map_err(failed)?;
+    Ok(secrets)
 }
 
 /// `secrets.json` as the node last wrote it.
