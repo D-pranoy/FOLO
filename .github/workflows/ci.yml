@@ -261,7 +261,11 @@ jobs:
       - name: The client API against OpenAPI, on a node of its own (RB-07 step 7)
         run: |
           cargo build --locked -p folo-node
-          uv run python scripts/conformance.py api --node target/debug/folo
+          uv run python scripts/conformance.py api --node target/debug/folo $SEED
+        env:
+          # A pull request fails for what it changes, not for the draw; pushes to v1 keep
+          # looking for new cases. The log ends with the seed, to repeat a run with --seed
+          SEED: ${{ github.event_name == 'pull_request' && '--seed 1' || '' }}
       - name: The Python client library against a node of its own, and its package (RB-18 step 2)
         run: |
           uv run pytest tests/test_client_library.py
