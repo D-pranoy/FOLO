@@ -40,7 +40,9 @@ ACTIVITY_EVERY = 0.1
 INPUT_EVERY = 0.1
 METRICS_EVERY = 1.0
 # JSON-RPC: what the request asked for isn't there (no player, no such art)
-NOT_AVAILABLE = -32000
+NOT_AVAILABLE = source_link.NOT_CARRIED_OUT
+# Requests that ask the player or the sound system, which may take their time or hang
+SLOW_REQUESTS = ('inputs.list', 'media.control', 'media.art')
 MEDIA_ACTIONS = ('play_pause', 'next', 'previous')
 
 
@@ -76,7 +78,9 @@ class SourceEngine:
             lambda: self._inputs['media']['enabled'], lambda: self._inputs['audio'], player
         )
         self.screen = ScreenInput('', on_frame=self._screen_frame)
-        self.link = LocalLink(url, token, self.handle, on_end, on_screen=self.screen.push)
+        self.link = LocalLink(
+            url, token, self.handle, on_end, on_screen=self.screen.push, slow=SLOW_REQUESTS
+        )
         self.executor = Executor(
             self.audio.analyzer,
             lifecycle.random_generator(seed),
@@ -139,7 +143,7 @@ class SourceEngine:
     # ------------------------------------------------------------ the node's requests
 
     def handle(self, method: str, params: Mapping[str, Any]) -> Any:
-        """Answers a request from the node (on the link's thread)."""
+        """Answers a request: on the link's thread, SLOW_REQUESTS on a thread each."""
         if method == 'config.apply':
             return self._apply(params)
         if method == 'inputs.list':

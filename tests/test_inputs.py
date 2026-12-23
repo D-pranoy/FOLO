@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 import numpy as np
+import pytest
 
 from folo_source.contracts import models
 from folo_source.inputs.audio.analyzer import channel_peaks
@@ -17,6 +18,7 @@ from folo_source.inputs.audio.input import AudioInput, AudioPacket
 from folo_source.inputs.base import Input
 from folo_source.inputs.generator import GeneratorInput
 from folo_source.inputs.listing import list_inputs
+from folo_source.inputs.media import windows
 from folo_source.inputs.media.input import MediaInput
 from folo_source.inputs.screen import ScreenInput
 from tests import golden_cases, synth
@@ -125,3 +127,36 @@ def test_generator_noise_is_smooth_and_repeatable() -> None:
     # 2 values a second, eased: at most a small step every 10 ms
     assert max(abs(b - a) for a, b in itertools.pairwise(values)) < 0.05
     assert max(values) - min(values) > 0.5
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows media sessions')
+def test_a_player_that_never_answers_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    from winrt.windows.foundation import AsyncStatus
+
+    class Operation:
+        def __init__(self, status: AsyncStatus) -> None:
+            self.status, self.waited, self.cancelled = status, 0.0, False
+
+        def wait(self, timeout: float) -> AsyncStatus:
+            self.waited = timeout
+            return self.status
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def get_results(self) -> bool:
+            return True
+
+    class Session:
+        def __init__(self, operation: Operation) -> None:
+            self.try_toggle_play_pause_async = lambda: operation
+            self.try_skip_next_async = lambda: operation
+            self.try_skip_previous_async = lambda: operation
+
+    playing = windows.NowPlaying(lambda: True, audio_settings)
+    hung, quick = Operation(AsyncStatus.STARTED), Operation(AsyncStatus.COMPLETED)
+    monkeypatch.setattr(playing, '_session', Session(hung))
+    assert not playing.control('play_pause')
+    assert hung.waited == windows.CONTROL_TIMEOUT and hung.cancelled
+    monkeypatch.setattr(playing, '_session', Session(quick))
+    assert playing.control('next') and not quick.cancelled
