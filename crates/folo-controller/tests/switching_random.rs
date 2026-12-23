@@ -55,7 +55,7 @@ fn zones(rng: &mut Rng) -> Vec<Zone> {
 }
 
 #[test]
-fn any_sequence_of_events_keeps_every_target_its_size_and_ends_dark() {
+fn any_sequence_of_events_keeps_every_target_its_size_and_ends_uniform() {
     let mut rng = Rng(0x00f0_1507);
     let mut taken = 0;
     for _ in 0..150 {
@@ -128,4 +128,16 @@ fn any_sequence_of_events_keeps_every_target_its_size_and_ends_dark() {
         }
     }
     assert!(taken > 1_000, "{taken}");
+}
+
+#[test]
+fn a_forgotten_source_is_off_the_lights_at_once() {
+    let mut core = OutputCore::new();
+    core.configure(0, &[strip_zone("one", 3, "one", &json!({"active": true}))]);
+    core.frame("main", "local", &strip_frame(0, &[200; 9]), 0)
+        .unwrap();
+    assert_eq!(core.step(0).targets["one-strip"], [200; 9]);
+    // No time has passed, so only forgetting the source can take its frame off
+    core.forget_source("local");
+    assert_eq!(core.step(0).targets["one-strip"], [0; 9]);
 }
