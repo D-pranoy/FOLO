@@ -1,0 +1,412 @@
+//! A source's link to its controller once it is up (RB-16 step 5, ADR-0043):
+//! the node takes the controller's configuration for its effect engine,
+//! answers the controller's requests, and passes on the newest of what the
+//! engine sent.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use folo_pairing::fragment::{Assembler, split};
+use folo_pairing::noise::Channel;
+use folo_protocol::clamp::clamp;
+use folo_supervisor::link::{REMOTE_HEARTBEAT, REMOTE_TIMEOUT};
+use folo_supervisor::{RequestError, RpcError, WORKER, WorkerState};
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{self, Message};
+
+use crate::api::with_screens;
+use crate::node::Node;
+
+/// What the engine sent is passed on at most this often.
+const PASS_ON_EVERY: Duration = Duration::from_micros(16_667);
+/// How long the controller has to take a part of a message.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often the node sends `status` while its engine isn't linked.
+const STATUS_EVERY: Duration = Duration::from_secs(1);
+/// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
+const TYPE_RPC: u8 = 0x01;
+const TYPE_SURFACE: u8 = 0x02;
+/// JSON-RPC errors.
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const NOT_AVAILABLE: i64 = -32000;
+
+/// The link, until it ends; returns why it did. It reads while it sends: with
+/// the controller sending a large configuration and this end its frames, both
+/// would wait for the other to read otherwise.
+pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
+    node: &Arc<Node>,
+    socket: &mut WebSocketStream<T>,
+    channel: &mut Channel,
+) -> &'static str {
+    let (mut writer, mut reader) = socket.split();
+    let (answers, mut answered) = mpsc::unbounded_channel::<Vec<u8>>();
+    let mut link = Link {
+        node,
+        channel,
+        assembler: Assembler::default(),
+        answers,
+        newest: Newest::default(),
+        queue: VecDeque::new(),
+        last_seen: Instant::now(),
+    };
+    let mut heartbeat = interval(REMOTE_HEARTBEAT);
+    let mut status = interval(STATUS_EVERY);
+    let mut pass_on = interval(PASS_ON_EVERY);
+    pass_on.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        // What waits goes out first, in order: frames under one numbering
+        // never pass the answer that ends it
+        if let Some(part) = link.queue.pop_front() {
+            let Ok(sealed) = link.channel.seal(&part) else {
+                return "a message can't be encrypted";
+            };
+            let sending = timeout(SEND_TIMEOUT, writer.send(Message::binary(sealed)));
+            tokio::pin!(sending);
+            loop {
+                tokio::select! {
+                    sent = &mut sending => {
+                        if matches!(sent, Ok(Ok(()))) {
+                            break;
+                        }
+                        return "the connection ended";
+                    }
+                    message = reader.next() => if let Err(why) = link.take(message) {
+                        return why;
+                    }
+                }
+            }
+            continue;
+        }
+        tokio::select! {
+            message = reader.next() => if let Err(why) = link.take(message) {
+                return why;
+            },
+            Some(answer) = answered.recv() => link.queue(&answer),
+            _ = pass_on.tick() => {
+                for message in link.newest.take(node) {
+                    link.queue(&message);
+                }
+            }
+            _ = status.tick() => if let Some(status) = own_status(node) {
+                link.queue(&status);
+            },
+            _ = heartbeat.tick() => link.queue(&[]),
+            () = sleep_until(link.last_seen + REMOTE_TIMEOUT) => {
+                return "nothing arrived for too long";
+            }
+        }
+    }
+}
+
+/// What a session keeps between messages.
+struct Link<'a> {
+    node: &'a Arc<Node>,
+    channel: &'a mut Channel,
+    assembler: Assembler,
+    /// Where the engine's answers come back.
+    answers: mpsc::UnboundedSender<Vec<u8>>,
+    newest: Newest,
+    /// Plaintexts on their way to the controller.
+    queue: VecDeque<Vec<u8>>,
+    last_seen: Instant,
+}
+
+impl Link<'_> {
+    fn queue(&mut self, message: &[u8]) {
+        match split(message) {
+            Some(parts) => self.queue.extend(parts),
+            None => log::error!("dropped a message longer than the source link takes"),
+        }
+    }
+
+    /// Takes what arrived; an error is why the link ends.
+    fn take(
+        &mut self,
+        message: Option<Result<Message, tungstenite::Error>>,
+    ) -> Result<(), &'static str> {
+        let bytes = match message {
+            Some(Ok(Message::Binary(bytes))) => bytes,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => return Ok(()),
+            _ => return Err("the controller closed it"),
+        };
+        let opened = self.channel.open(&bytes);
+        let plaintext = opened.map_err(|_| "a message didn't decrypt")?;
+        // Only this shows that the controller is there (ADR-0041 D1)
+        self.last_seen = Instant::now();
+        let whole = self.assembler.push(plaintext);
+        if let Some(message) = whole.map_err(|_| "its fragments don't fit together")? {
+            let answer = receive(self.node, &message, &self.answers, &mut self.newest);
+            if let Some(answer) = answer {
+                self.queue(&answer);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn rpc(body: &Value) -> Vec<u8> {
+    let mut out = vec![TYPE_RPC];
+    out.extend_from_slice(body.to_string().as_bytes());
+    out
+}
+
+fn answer(id: &Value, result: Result<Value, RpcError>) -> Vec<u8> {
+    rpc(&match result {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(RpcError { code, message }) => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+        }
+    })
+}
+
+fn refusal(code: i64, message: &str) -> RpcError {
+    RpcError {
+        code,
+        message: message.to_owned(),
+    }
+}
+
+/// Handles a message of the controller. The configuration is taken and
+/// answered here, before any frame rendered under it can go out; the engine's
+/// answers come through `answers` when they're ready.
+fn receive(
+    node: &Arc<Node>,
+    message: &[u8],
+    answers: &mpsc::UnboundedSender<Vec<u8>>,
+    newest: &mut Newest,
+) -> Option<Vec<u8>> {
+    let (&TYPE_RPC, body) = message.split_first()? else {
+        return None;
+    };
+    let Ok(mut request) = serde_json::from_slice::<Value>(body) else {
+        log::warn!("ignored a message of the controller that isn't JSON");
+        return None;
+    };
+    let (Some(method), Some(id)) = (request["method"].as_str(), request.get("id")) else {
+        return None;
+    };
+    let (method, id) = (method.to_owned(), id.clone());
+    let params = request["params"].take();
+    if method == "config.apply" {
+        let result = config_of(&params).map(|config| {
+            log::debug!(
+                "took configuration {} from the controller",
+                params["revision"]
+            );
+            node.take_config(config);
+            newest.configured = true;
+            json!({})
+        });
+        return Some(answer(&id, result));
+    }
+    let (node, answers) = (Arc::clone(node), answers.clone());
+    tokio::spawn(async move {
+        let result = call(&node, &method, params).await;
+        let _ = answers.send(answer(&id, result));
+    });
+    None
+}
+
+/// `config.apply`'s params as the engine gets them: clamped, without the
+/// revision, which this node's own link gives it.
+fn config_of(params: &Value) -> Result<Value, RpcError> {
+    let lists = [
+        &params["surfaces"],
+        &params["scenes"],
+        &params["publish"]["surfaces"],
+    ];
+    if !lists.iter().all(|list| list.is_array()) {
+        return Err(refusal(INVALID_PARAMS, "not a configuration"));
+    }
+    let mut config = clamp("ConfigApplyParams", params, &mut folo_store::new_id)
+        .map_err(|error| refusal(INVALID_PARAMS, &error.to_string()))?;
+    if let Some(config) = config.as_object_mut() {
+        config.remove("revision");
+    }
+    Ok(config)
+}
+
+/// A request's result, from the engine.
+async fn call(node: &Node, method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "inputs.list" | "media.control" | "media.art" => {}
+        "restart" if params["component"] == "engine" => {}
+        "restart" => return Err(refusal(INVALID_PARAMS, "only the engine can be restarted")),
+        _ => return Err(refusal(METHOD_NOT_FOUND, "method not found")),
+    }
+    let result = node.supervisor.request(method, params).await;
+    match result {
+        Ok(inputs) if method == "inputs.list" => Ok(with_screens(node, inputs).await),
+        Ok(result) => Ok(result),
+        Err(RequestError::Rpc(error)) => Err(error),
+        Err(RequestError::Offline | RequestError::Timeout) => {
+            Err(refusal(NOT_AVAILABLE, "the effect engine doesn't answer"))
+        }
+    }
+}
+
+/// `status` while the engine isn't linked to send it (ADR-0043 D4).
+fn own_status(node: &Node) -> Option<Vec<u8>> {
+    if node.supervisor.linked() {
+        return None;
+    }
+    let worker = node.supervisor.status().state;
+    let state = match worker {
+        WorkerState::Failed | WorkerState::Stopped => "degraded",
+        WorkerState::Starting | WorkerState::Running => "starting",
+    };
+    let params =
+        json!({"state": state, "workers": {WORKER: worker.name()}, "inputs": {}, "errors": []});
+    Some(rpc(
+        &json!({"jsonrpc": "2.0", "method": "status", "params": params}),
+    ))
+}
+
+/// What has been passed on of what the engine sent.
+#[derive(Default)]
+struct Newest {
+    /// This link's first `config.apply` was taken.
+    configured: bool,
+    /// The newest update passed on.
+    update: u64,
+}
+
+impl Newest {
+    /// What the engine sent since the last time, the newest of each, in the
+    /// order it came.
+    fn take(&mut self, node: &Node) -> Vec<Vec<u8>> {
+        if !self.configured || !node.supervisor.linked() {
+            return Vec::new();
+        }
+        let since = self.update;
+        let (mut messages, update) = node.supervisor.received(|received| {
+            let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
+            let notify = |method: &str, params: &Value| {
+                rpc(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+            };
+            for (method, sent) in &received.notifications {
+                if sent.update > since {
+                    out.push((sent.update, notify(method, &sent.value)));
+                }
+            }
+            for sent in received.levels.values().filter(|sent| sent.update > since) {
+                out.push((sent.update, notify("levels", &sent.value)));
+            }
+            for ((kind, _), sent) in &received.frames {
+                if sent.update > since {
+                    let mut message = Vec::with_capacity(sent.value.len() + 1);
+                    message.push(*kind);
+                    message.extend_from_slice(&sent.value);
+                    out.push((sent.update, message));
+                }
+            }
+            (out, received.updates)
+        });
+        self.update = update;
+        messages.sort_by_key(|(update, message)| {
+            // A frame says more when the activity it goes with is known
+            (message.first() == Some(&TYPE_SURFACE), *update)
+        });
+        messages.into_iter().map(|(_, message)| message).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_configurations_are_taken_as_such() {
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"surfaces": [], "scenes": []}),
+        ] {
+            assert_eq!(config_of(&bad).unwrap_err().code, INVALID_PARAMS, "{bad}");
+        }
+        let params = json!({"revision": 7, "inputs": {}, "surfaces": [], "scenes": [],
+            "publish": {"surfaces": [], "signals": [], "levels": []}});
+        let config = config_of(&params).unwrap();
+        assert!(config.get("revision").is_none());
+        assert_eq!(config["surfaces"], json!([]));
+    }
+
+    /// The controller sends a large message and reads nothing until it is out,
+    /// over a connection that holds a few bytes: this end has to read while its
+    /// own `status` is stuck.
+    #[tokio::test]
+    async fn a_session_reads_while_it_sends() {
+        use folo_identity::Identity;
+        use folo_pairing::noise::{Initiator, respond};
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let dir = std::env::temp_dir().join(format!("folo-duplex-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let controller = Identity::generate().unwrap();
+        let (initiator, first) =
+            Initiator::start(node.identity.secret_key(), controller.public_key_bytes()).unwrap();
+        let (mut theirs, answer) = respond(controller.secret_key(), &first).unwrap();
+        let mut ours = initiator.finish(&answer).unwrap();
+        let (near, far) = tokio::io::duplex(64);
+        let mut near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let mut far = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+        let request = json!({"jsonrpc": "2.0", "id": 9, "method": "packs.install",
+            "params": {"inline": "x".repeat(300_000)}});
+        let peer = async {
+            for part in split(&rpc(&request)).unwrap() {
+                let sealed = theirs.seal(&part).unwrap();
+                far.send(Message::binary(sealed)).await.unwrap();
+            }
+            loop {
+                let Some(Ok(Message::Binary(bytes))) = far.next().await else {
+                    panic!("the link ended");
+                };
+                let message = theirs.open(&bytes).unwrap();
+                if message.windows(6).any(|w| w == b"-32601") {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            why = session(&node, &mut near, &mut ours) => panic!("{why}"),
+            done = timeout(Duration::from_secs(4), peer) => done.expect("the answer"),
+        }
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn other_methods_are_refused() {
+        let dir = std::env::temp_dir().join(format!("folo-session-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        for (method, params, code) in [
+            ("packs.install", json!({}), METHOD_NOT_FOUND),
+            ("restart", json!({"component": "node"}), INVALID_PARAMS),
+            ("restart", json!({"component": "engine"}), NOT_AVAILABLE),
+            ("inputs.list", json!({}), NOT_AVAILABLE),
+        ] {
+            let refused = call(&node, method, params).await.unwrap_err();
+            assert_eq!(refused.code, code, "{method}");
+        }
+        // Without an engine the node says how things are itself
+        let status = own_status(&node).unwrap();
+        let status: Value = serde_json::from_slice(&status[1..]).unwrap();
+        let params = status["params"].clone();
+        serde_json::from_value::<folo_protocol::generated::StatusParams>(params).unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

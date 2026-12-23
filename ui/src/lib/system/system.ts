@@ -33,16 +33,32 @@ export function logTime(time_ms: number): string {
   return `${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
 }
 
-/** The node's own name for a backup, made here because a fetched download loses it. */
+/** The name the node gives a backup, made here because a fetched download loses it. */
 export function backupName(at: Date): string {
   const date = `${at.getUTCFullYear()}${two(at.getUTCMonth() + 1)}${two(at.getUTCDate())}`;
-  return `folo-backup-${date}-${two(at.getUTCHours())}${two(at.getUTCMinutes())}${two(at.getUTCSeconds())}.zip`;
+  return `folo-backup-${date}T${two(at.getUTCHours())}${two(at.getUTCMinutes())}${two(at.getUTCSeconds())}Z.zip`;
 }
 
-/** Why a restore was refused, naming the file in the archive when the node does. */
-export function restoreError(error: unknown): string {
-  if (!(error instanceof ApiError)) return String(error);
+/**
+ * What a failed restore says, naming the file in the archive when the node
+ * does. Without an answer, or with a server error, the node may have restored
+ * all the same, or finish doing so when it next starts.
+ */
+export function restoreFailure(error: unknown): string {
+  if (!(error instanceof ApiError)) return `Nothing was restored. ${String(error)}`;
+  if (error.code === "network" || error.status >= 500) {
+    return `The restore wasn't confirmed: the backup may or may not be restored, now or when FOLO next starts. Check before trying again. (${error.message})`;
+  }
   const { path, reason } = error.details;
-  if (typeof path === "string" && path) return `${path}: ${typeof reason === "string" ? reason : error.message}`;
-  return error.message;
+  const why =
+    typeof path === "string" && path
+      ? `${path}: ${typeof reason === "string" ? reason : error.message}`
+      : error.message;
+  return `Nothing was restored. ${why}`;
+}
+
+/** What a reload of the settings did. */
+export function reloadMessage(applied: readonly string[], restart: readonly string[]): string {
+  if (applied.length) return `Applied: ${applied.join(", ")}`;
+  return restart.length ? "Nothing applies until FOLO restarts" : "Nothing had changed";
 }

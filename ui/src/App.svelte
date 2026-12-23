@@ -16,6 +16,7 @@
   import { advanced, setAdvanced } from "./lib/stores/advanced";
   import { createSession } from "./lib/stores/session";
   import { toast } from "./lib/stores/toasts";
+  import FirstRun from "./lib/wizards/FirstRun.svelte";
 
   const session = createSession({
     onNotice: ({ reason }) =>
@@ -26,6 +27,8 @@
   const SECTIONS = { zones: Zones, sources: Sources, devices: Devices, system: System };
   let route = $state(routeOf(location.hash));
   let subroute = $state(subrouteOf(location.hash));
+  let firstRun = $state<FirstRun>();
+  let settingUp = $state(false);
   // The zone Home and Scenes show, kept while another section is open
   let picked = $state("");
 
@@ -87,7 +90,12 @@
     </span>
   </header>
 
-  <nav aria-label="Sections">
+  {#if $app.loaded}
+    <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
+  {/if}
+
+  <!-- The first run has the page to itself -->
+  <nav aria-label="Sections" hidden={settingUp}>
     {#each ROUTES as [id, name] (id)}
       <a class="btn" href={routeHref(id)} aria-current={route === id ? "page" : undefined}>{name}</a>
     {/each}
@@ -98,6 +106,8 @@
     <Panel>
       <p>{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
     </Panel>
+  {:else if settingUp}
+    <!-- Nothing else until it is done or skipped -->
   {:else if route === "home"}
     <Home {session} {palettes} {reactions} bind:picked />
   {:else if route === "scenes"}
@@ -110,6 +120,9 @@
   <footer>
     <Switch label="Reduce transparency" bind:checked={reduce} onchange={setReduceTransparency} />
     <a href="./gallery.html">Component gallery</a>
+    {#if $app.loaded && !settingUp}
+      <button type="button" class="btn" onclick={() => firstRun?.resume()}>Open setup</button>
+    {/if}
   </footer>
 </main>
 <Toasts />
@@ -135,6 +148,10 @@
 
   nav {
     gap: 8px;
+  }
+
+  nav[hidden] {
+    display: none;
   }
 
   nav a {

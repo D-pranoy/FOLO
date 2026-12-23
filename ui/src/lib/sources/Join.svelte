@@ -1,6 +1,7 @@
 <!-- On a source: give it a controller's invite. The node takes it from its own browser only. -->
 <script lang="ts">
   import { ApiError } from "../api/client";
+  import CodePaste from "../codes/CodePaste.svelte";
   import type { Session } from "../stores/session";
 
   interface Props {
@@ -9,22 +10,23 @@
 
   let { session }: Props = $props();
 
-  let code = $state("");
+  // A code that was taken is cleared from the field
+  let taken = $state(0);
   let busy = $state(false);
   let message = $state("");
   let failed = $state("");
 
-  async function join(): Promise<void> {
+  async function join(code: string): Promise<void> {
     busy = true;
     message = failed = "";
     try {
-      const result = await session.client.post("/system/join", { body: { code: code.trim() } });
+      const result = await session.client.post("/system/join", { body: { code } });
       const name = result.controller.name || "the controller";
       if (result.state === "connected") {
-        code = "";
+        taken++;
         message = `Connected to ${name}`;
       } else if (result.state === "connecting") {
-        code = "";
+        taken++;
         message = `Still trying to reach ${name}`;
       } else {
         failed = `${name} refused the invite: it was used, has expired or isn't known.`;
@@ -41,8 +43,9 @@
 </script>
 
 <p class="note">Create an invite on the controller, then paste its code here.</p>
-<textarea rows="4" aria-label="Invite code from the controller" bind:value={code}></textarea>
-<button type="button" class="btn start" disabled={busy || !code.trim()} onclick={() => void join()}>Join</button>
+{#key taken}
+  <CodePaste kind="join" action="Join" {busy} oncode={(code) => code.kind === "join" && void join(code.code)} />
+{/key}
 {#if busy}<p class="note" role="status">Joining…</p>{/if}
 {#if message}<p class="note" role="status">{message}</p>{/if}
 {#if failed}<p class="warning" role="alert">{failed}</p>{/if}
@@ -56,20 +59,5 @@
   .warning {
     color: var(--warn);
     font-size: 12.5px;
-  }
-
-  textarea {
-    width: 100%;
-    padding: 4px 8px;
-    background: var(--well);
-    border: 1px solid var(--line-2);
-    border-radius: var(--radius-control);
-    color: var(--text);
-    font: 12px var(--mono);
-    resize: vertical;
-  }
-
-  .start {
-    align-self: flex-start;
   }
 </style>

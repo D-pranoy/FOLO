@@ -1,7 +1,7 @@
 //! The controller's side of remote sources (RB-16 steps 1 and 3, ADR-0040):
 //! it issues invites, answers the Noise handshake, pins a source's key when
-//! its invite's proof is right, and keeps the links of paired sources. What
-//! goes over a link comes with RB-16 step 5. No code, secret or proof is ever
+//! its invite's proof is right, and keeps the links of paired sources, whose
+//! messages `folo-supervisor` handles as it does the engine's. No code, secret or proof is ever
 //! logged.
 
 use std::collections::HashMap;
@@ -16,12 +16,17 @@ use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use folo_identity::{fingerprint, node_id};
+use folo_pairing::fragment::{Assembler, split};
 use folo_pairing::invite::{Invite, Invites, IssueError, address};
 use folo_pairing::noise::{Channel, respond};
 use folo_protocol::clamp::clamp;
 use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
-use folo_supervisor::link::{HANDSHAKE_TIMEOUT, VERSIONS};
+use folo_supervisor::config::source_config;
+use folo_supervisor::link::{HANDSHAKE_TIMEOUT, REMOTE_VERSIONS as VERSIONS};
+use folo_supervisor::{LinkReader, LinkWriter, SourceLink, SplitSocket};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
@@ -29,11 +34,8 @@ use tokio::time::timeout;
 use crate::api::{self, Refused, SOURCES};
 use crate::node::Node;
 use crate::server::error;
+use crate::zones;
 
-/// A link on which no message decrypted for this long is closed, and how
-/// often each end sends its heartbeat (ADR-0041 D1).
-pub const LINK_TIMEOUT: Duration = Duration::from_secs(15);
-pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 /// How often a link checks its source is still paired.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Other machines' connections in the handshake at once (ADR-0040 D8).
@@ -50,6 +52,11 @@ const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
 pub struct SourceLinks {
     invites: Invites,
     links: Mutex<Links>,
+    /// The paired sources' links in the order of `sources.json`, linked or not.
+    /// The output step reads them 60 times a second: held for a moment only.
+    remotes: Mutex<Vec<(String, SourceLink)>>,
+    /// Held while the configurations are made, so an older one can't win.
+    configuring: Mutex<()>,
     /// Addresses with connections in the handshake, and how many each has.
     handshakes: Arc<Mutex<HashMap<IpAddr, usize>>>,
     /// Held while a source is paired or unpaired, disk included, and while a
@@ -70,6 +77,8 @@ impl Default for SourceLinks {
         Self {
             invites: Invites::default(),
             links: Mutex::default(),
+            remotes: Mutex::default(),
+            configuring: Mutex::default(),
             handshakes: Arc::default(),
             pairing: Mutex::default(),
             stopping: watch::Sender::new(false),
@@ -80,6 +89,57 @@ impl Default for SourceLinks {
 impl SourceLinks {
     fn lock(&self) -> MutexGuard<'_, Links> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn remotes(&self) -> MutexGuard<'_, Vec<(String, SourceLink)>> {
+        self.remotes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The paired sources' links.
+    #[must_use]
+    pub fn links(&self) -> Vec<(String, SourceLink)> {
+        self.remotes().clone()
+    }
+
+    /// A paired source's link.
+    #[must_use]
+    pub fn link(&self, id: &str) -> Option<SourceLink> {
+        let remotes = self.remotes();
+        let found = remotes.iter().find(|(own, _)| own == id);
+        found.map(|(_, link)| link.clone())
+    }
+
+    /// Gives every paired source its configuration from the documents, and
+    /// forgets those that aren't paired any more.
+    pub fn configure(&self, node: &Node) {
+        let _order = self
+            .configuring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let zones = zones::with_effective(&node.store.get(Doc::Zones));
+        let show = node.store.get(Doc::Show);
+        let sources = node.store.get(Doc::Sources);
+        let mut before = self.links();
+        let mut remotes = Vec::new();
+        for source in api::list(&sources, SOURCES) {
+            let id = source["id"].as_str().unwrap_or_default();
+            let key = source["public_key"].as_str().unwrap_or_default();
+            if id == LOCAL_SOURCE || key.is_empty() {
+                continue;
+            }
+            let known = before.iter().position(|(own, _)| own == id);
+            let link = known.map_or_else(
+                || {
+                    let peer = format!("source {}", fingerprint(id));
+                    node.supervisor.for_remote(peer)
+                },
+                |at| before.swap_remove(at).1,
+            );
+            let wanted = node.live.wanted(id);
+            link.set_config(Some(source_config(&zones, &show, &sources, id, wanted)));
+            remotes.push((id.to_owned(), link));
+        }
+        *self.remotes() = remotes;
     }
 
     /// Keeps the pairings as they are until it is dropped. It is held over
@@ -536,8 +596,10 @@ pub async fn serve(node: Arc<Node>, mut socket: WebSocket, first: &[u8], turn: O
     if let Some((channel, id)) = done {
         let (number, replaced) = node.sources.open(&id);
         log::info!("source {} linked", fingerprint(&id));
+        let key = URL_SAFE_NO_PAD.encode(channel.remote_key());
         let why = tokio::select! {
             why = session(&node, &mut socket, channel, &id) => why,
+            () = until_unpaired(&node, &id, &key) => "it isn't paired any more",
             _ = replaced => "it linked again or was unpaired",
             _ = stopping.wait_for(|stop| *stop) => "the node is stopping",
         };
@@ -547,53 +609,113 @@ pub async fn serve(node: Arc<Node>, mut socket: WebSocket, first: &[u8], turn: O
     let _ = timeout(CHECK_EVERY, socket.send(Message::Close(None))).await;
 }
 
-/// A linked source, until the link ends; returns why it did.
-async fn session(
-    node: &Node,
-    socket: &mut WebSocket,
-    mut channel: Channel,
-    id: &str,
-) -> &'static str {
-    let key = URL_SAFE_NO_PAD.encode(channel.remote_key());
-    let mut last_seen = tokio::time::Instant::now();
+/// Completes once `sources.json` doesn't pin this key for the source any more.
+async fn until_unpaired(node: &Node, id: &str, key: &str) {
     let mut check = tokio::time::interval(CHECK_EVERY);
-    let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
     loop {
-        tokio::select! {
-            message = socket.recv() => {
-                let Some(Ok(message)) = message else {
-                    return "the connection ended";
-                };
-                match message {
-                    // Its messages are used from RB-16 step 5 on. Only what
-                    // decrypts shows that the source is there (ADR-0041 D1)
-                    Message::Binary(bytes) => if channel.open(&bytes).is_ok() {
-                        last_seen = tokio::time::Instant::now();
-                    } else {
-                        return "a message didn't decrypt";
-                    },
-                    Message::Ping(_) | Message::Pong(_) => {}
-                    Message::Text(_) => return "it sent text",
-                    Message::Close(_) => return "it closed the link",
+        check.tick().await;
+        if !paired(node, id, key) {
+            return;
+        }
+    }
+}
+
+/// A linked source, until the link ends; returns why it did.
+async fn session(node: &Node, socket: &mut WebSocket, channel: Channel, id: &str) -> &'static str {
+    let Some(link) = node.sources.link(id) else {
+        return "it isn't paired any more";
+    };
+    link.serve(Encrypted { socket, channel }).await;
+    "the connection ended"
+}
+
+/// A source's connection as the link sees it: whole messages, decrypted.
+struct Encrypted<'a> {
+    socket: &'a mut WebSocket,
+    channel: Channel,
+}
+
+/// Both halves use the channel, each for a moment at a time.
+type SharedChannel = Arc<Mutex<Channel>>;
+
+fn channel_of(shared: &SharedChannel) -> MutexGuard<'_, Channel> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct EncryptedReader<'a> {
+    stream: SplitStream<&'a mut WebSocket>,
+    channel: SharedChannel,
+    assembler: Assembler,
+}
+
+struct EncryptedWriter<'a> {
+    sink: SplitSink<&'a mut WebSocket, Message>,
+    channel: SharedChannel,
+}
+
+impl<'a> SplitSocket for Encrypted<'a> {
+    type Reader = EncryptedReader<'a>;
+    type Writer = EncryptedWriter<'a>;
+
+    fn split(self) -> (Self::Reader, Self::Writer) {
+        let (sink, stream) = self.socket.split();
+        let channel = Arc::new(Mutex::new(self.channel));
+        let reader = EncryptedReader {
+            stream,
+            channel: Arc::clone(&channel),
+            assembler: Assembler::default(),
+        };
+        (reader, EncryptedWriter { sink, channel })
+    }
+}
+
+impl LinkReader for EncryptedReader<'_> {
+    /// The next message. A heartbeat comes as an empty one, and so does a
+    /// fragment with more to follow: both show that the source is there.
+    /// WebSocket pings don't (ADR-0041 D1).
+    async fn recv(&mut self) -> Option<folo_supervisor::Message> {
+        loop {
+            match self.stream.next().await?.ok()? {
+                Message::Binary(bytes) => {
+                    let opened = channel_of(&self.channel).open(&bytes);
+                    let Ok(plaintext) = opened else {
+                        log::warn!("closing a source's link: a message didn't decrypt");
+                        return None;
+                    };
+                    let Ok(message) = self.assembler.push(plaintext) else {
+                        log::warn!("closing a source's link: its fragments don't fit together");
+                        return None;
+                    };
+                    let message = message.unwrap_or_default();
+                    return Some(folo_supervisor::Message::Binary(message));
                 }
-            }
-            _ = heartbeat.tick() => {
-                let Ok(sealed) = channel.seal(&[]) else {
-                    return "a heartbeat can't be encrypted";
-                };
-                if !send(socket, sealed).await {
-                    return "the connection ended";
-                }
-            }
-            _ = check.tick() => {
-                if !paired(node, id, &key) {
-                    return "it isn't paired any more";
-                }
-                if last_seen.elapsed() > LINK_TIMEOUT {
-                    return "it sent nothing for too long";
-                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                Message::Text(_) | Message::Close(_) => return None,
             }
         }
+    }
+}
+
+impl LinkWriter for EncryptedWriter<'_> {
+    async fn send(&mut self, message: folo_supervisor::Message) -> bool {
+        let folo_supervisor::Message::Binary(message) = message else {
+            return false;
+        };
+        let Some(parts) = split(&message) else {
+            log::error!("a message to a source is longer than the link takes");
+            return false;
+        };
+        for part in parts {
+            let sealed = channel_of(&self.channel).seal(&part);
+            let Ok(sealed) = sealed else {
+                return false;
+            };
+            let sending = self.sink.send(Message::Binary(sealed.into()));
+            if !matches!(timeout(HANDSHAKE_TIMEOUT, sending).await, Ok(Ok(()))) {
+                return false;
+            }
+        }
+        true
     }
 }
 

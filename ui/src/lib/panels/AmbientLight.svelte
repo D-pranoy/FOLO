@@ -7,6 +7,7 @@
   import { formatSeconds, IDLE_STEPS, idleStep, showing, type Reactive } from "../logic/ambient";
   import { percentFromScale, scaleFromPercent } from "../logic/brightness";
   import type { Session } from "../stores/session";
+  import { watchSource } from "../stores/topics";
 
   interface Props {
     session: Session;
@@ -42,6 +43,7 @@
     ["breathe", "Breathe", "Slowly brightens and dims"],
   ] as const;
 
+  $effect(() => watchSource(session, sourceId, ["media"]));
   const ambient = $derived(zone.ambient);
   const media = $derived($live.status?.sources[sourceId]?.media);
   const paused = $derived(ambient.on_pause && (media?.state === "paused" || media?.state === "stopped"));

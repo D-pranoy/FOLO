@@ -1,21 +1,22 @@
 # Updates (OTA)
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (`crates/folo-update`: versions, channels, the marker, the manifest and its checks; no downloads, approvals or applying)
 
-Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md).
+Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifest and its checks, [ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md).
 
 ## Release channels
 
 - **Stable:** tags `vX.Y.Z`.
-- **Beta:** tags `vX.Y.Z-beta.N`. Betas are checkpoints towards the same stable version.
+- **Beta:** tags `vX.Y.Z-beta.N`. Betas are checkpoints towards the same stable version. The beta channel also offers stable versions.
+- Nodes only move to a newer version. One that leaves the beta channel waits for a stable version newer than its beta.
 
 ## Artifacts and signatures
 
 - Every release artifact is signed with the **update signing key**, in the minisign-compatible format used by Tauri's updater, and listed with its SHA-256.
 - Two manifests:
-  - `latest.json` (Tauri format)
-  - `folo-update.json`: every artifact by install type and architecture
-- The public key is built into the node and the desktop app. Verification can't be turned off.
+  - `latest.json` (Tauri format); nothing in FOLO takes updates from it
+  - `folo-update.json`: every artifact by install type and architecture ([specification](../specs/update-manifest.md)), itself signed in `folo-update.json.sig`
+- The public key is built into the node and the desktop app. Verification can't be turned off. Until the update signing key exists, no key is built in and nodes refuse every update.
 - Releases also carry `SHA256SUMS` and build-provenance attestations ([ADR-0019](../decisions/ADR-0019-ci-cd-versioning-and-releases.md)).
 
 ## Flow
@@ -36,7 +37,7 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md).
 
 ## Apply step by install type
 
-The install type is recorded by the packaging as a marker file.
+The install type is recorded by the packaging as a [marker file](../specs/update-manifest.md#install-type-marker). A node without one came from no package and isn't updated.
 
 | Install type | Applied by | Method |
 |---|---|---|
