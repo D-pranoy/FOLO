@@ -17,7 +17,7 @@ How to run the rebuild's node (`folo`) with the new UI from a checkout of `v1`, 
 | Git | |
 | [uv](https://docs.astral.sh/uv/) | Installs Python 3.13 and the locked packages |
 | [rustup](https://rustup.rs/) | The version is pinned in `rust-toolchain.toml` |
-| [Node.js](https://nodejs.org/) 22 | Builds the UI |
+| [Node.js](https://nodejs.org/) 22.12 or newer | Builds the UI |
 | Windows: Visual Studio C++ build tools and [Strawberry Perl](https://strawberryperl.com/) | The build compiles its own OpenSSL. The Perl that comes with Git can't do it: set `OPENSSL_SRC_PERL` to Strawberry's `perl.exe` |
 | Linux: a C compiler, `pkg-config`, OpenSSL's development files and `libpulse0` | `libpulse0` is for audio capture |
 
@@ -37,6 +37,8 @@ cargo build -p folo-node -p folo-capture
 On Linux, `folo-capture` needs its `portal` feature to capture the screen ([display capture](../integrations/display-capture.md)); the command above builds it without.
 
 ## Run
+
+> **Before the first run, read [Move from `studio.json`](#move-from-studiojson).** A first run imports the first `studio.json` it finds, in the node's home and then in the folder you start it from. Started from the root of a studio checkout, as below, that is your live file, and with Hyperion on in it the node drives your strip at once.
 
 `uv run` puts the effect engine (`folo-source`) on the `PATH`, where the node looks for it. Give the node a home folder of its own, outside the checkout:
 
