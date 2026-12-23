@@ -22,7 +22,9 @@ use tokio::net::TcpListener;
 
 use crate::access::{self, Caller, needs_admin};
 use crate::node::Node;
-use crate::{api, apply_api, backup_api, clients_api, join, library_api, live, source_links, ui};
+use crate::{
+    api, apply_api, auth_api, backup_api, clients_api, join, library_api, live, source_links, ui,
+};
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -117,6 +119,28 @@ fn library_routes() -> Router<Arc<Node>> {
         .route(&v1("/library/items"), get(library_api::items))
 }
 
+/// The paths of client access (RB-15), apart for `router`'s length.
+fn access_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(
+            &v1("/clients"),
+            get(clients_api::clients).post(clients_api::issue),
+        )
+        .route(
+            &v1("/clients/{id}"),
+            get(clients_api::client).delete(clients_api::revoke),
+        )
+        .route(&v1("/auth/login"), post(auth_api::login))
+        .route(&v1("/auth/logout"), post(auth_api::logout))
+        .route(
+            &v1("/auth/requests"),
+            get(auth_api::requests).post(auth_api::request),
+        )
+        .route(&v1("/auth/requests/{id}/approve"), post(auth_api::approve))
+        .route(&v1("/auth/requests/{id}/reject"), post(auth_api::reject))
+}
+
 /// Every path of specs/openapi.yaml, with the methods it lists.
 pub fn router(node: Arc<Node>) -> Router {
     let v1 = |path: &str| format!("/api/v1{path}");
@@ -176,14 +200,7 @@ pub fn router(node: Arc<Node>) -> Router {
             later_post("RB-16"),
         )
         .merge(library_routes())
-        .route(
-            &v1("/clients"),
-            get(clients_api::clients).post(clients_api::issue),
-        )
-        .route(
-            &v1("/clients/{id}"),
-            get(clients_api::client).delete(clients_api::revoke),
-        )
+        .merge(access_routes())
         .route(&v1("/updates"), later_get("RB-17"))
         .route(&v1("/updates/{node}/approve"), later_post("RB-17"))
         .route(&v1("/updates/{node}/skip"), later_post("RB-17"))
@@ -201,10 +218,6 @@ pub fn router(node: Arc<Node>) -> Router {
             &v1("/system/restore"),
             post(backup_api::restore).layer(DefaultBodyLimit::max(RESTORE_BODY_LIMIT)),
         )
-        .route(&v1("/auth/login"), later_post("RB-15"))
-        .route(&v1("/auth/logout"), later_post("RB-15"))
-        .route(&v1("/auth/requests"), later_post("RB-15"))
-        .route(&v1("/auth/requests/{id}/approve"), later_post("RB-15"))
         .route(&v1("/live"), get(live::live))
         .route(&v1("/ingest/surfaces"), later_get("RB-16"))
         .route(&v1("/source-link"), get(source_link))
@@ -265,11 +278,7 @@ async fn guard(
         );
     }
     if !origin_allowed(&node, request.headers()) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "origin_not_allowed",
-            "requests from other sites aren't served",
-        );
+        return other_site();
     }
     // A dual-stack listener sees 127.0.0.1 as ::ffff:127.0.0.1
     let ip = peer.ip().to_canonical();
@@ -296,6 +305,11 @@ async fn guard(
             Ok(caller) => caller,
             Err(denied) => return denied.response(),
         }
+    } else if let Some(caller) = node.access.session(&node, request.headers()) {
+        if !own_origin(request.headers()) {
+            return other_site();
+        }
+        caller
     } else if path == LIVE {
         return next.run(request).await;
     } else {
@@ -314,7 +328,7 @@ async fn guard(
         access::insufficient_scope()
     };
     if audited {
-        access::audit(&caller, &method, &path, response.status());
+        access::audit(caller.name(), &method, &path, response.status());
     }
     response
 }
@@ -362,6 +376,27 @@ fn host_allowed(node: &Node, headers: &HeaderMap) -> bool {
         return false;
     };
     name_allowed(node, host_name(host))
+}
+
+fn other_site() -> Response {
+    error(
+        StatusCode::FORBIDDEN,
+        "origin_not_allowed",
+        "requests from other sites aren't served",
+    )
+}
+
+/// Whether an `Origin`, when there is one, is the node's own, port included:
+/// cookies don't tell ports apart, so a session needs it (ADR-0044 D4).
+fn own_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let authority = origin.to_str().ok().and_then(|o| o.split_once("://"));
+    authority
+        .zip(host)
+        .is_some_and(|((_, authority), host)| authority.eq_ignore_ascii_case(host))
 }
 
 /// Whether a browser's `Origin` header, when it sends one, names the node

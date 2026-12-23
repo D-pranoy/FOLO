@@ -40,11 +40,25 @@ const MAX_WRONG_KEYS: usize = 64;
 /// Live connections that haven't sent their key yet, at once.
 const UNPROVEN: usize = 16;
 
-/// SHA-256 of a whole key.
+/// The session cookie (specs/openapi.yaml: `folo_session`).
+pub const SESSION_COOKIE: &str = "folo_session";
+/// A session ends after this long without use (ADR-0044 D4).
+pub const SESSION_UNUSED: Duration = Duration::from_hours(30 * 24);
+/// Sessions kept at once.
+const MAX_SESSIONS: usize = 256;
+
+/// SHA-256 of a whole key, or of a session's id.
 type Hash = [u8; 32];
 
 fn hash_of(key: &str) -> Hash {
     Sha256::digest(key.as_bytes()).into()
+}
+
+/// 256 random bits, base64url.
+fn random_text() -> Result<Zeroizing<String>, getrandom::Error> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    getrandom::fill(bytes.as_mut_slice())?;
+    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice())))
 }
 
 /// A new key in the format of a client key.
@@ -53,13 +67,13 @@ fn hash_of(key: &str) -> Hash {
 ///
 /// When the operating system gives no random bytes.
 fn new_key() -> Result<Zeroizing<String>, getrandom::Error> {
-    let mut bytes = Zeroizing::new([0u8; 32]);
-    getrandom::fill(bytes.as_mut_slice())?;
-    let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
-    Ok(Zeroizing::new(format!("{PREFIX}{}", text.as_str())))
+    Ok(Zeroizing::new(format!(
+        "{PREFIX}{}",
+        random_text()?.as_str()
+    )))
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -85,6 +99,8 @@ pub struct Caller {
     pub admin: bool,
     /// The hash of the key they used; `None` on this machine.
     key: Option<Hash>,
+    /// The session they came with, if one did.
+    session: Option<Hash>,
 }
 
 impl Caller {
@@ -94,10 +110,13 @@ impl Caller {
             who: Who::Local,
             admin: true,
             key: None,
+            session: None,
         }
     }
 
-    fn name(&self) -> &str {
+    /// What the audit log calls them.
+    #[must_use]
+    pub fn name(&self) -> &str {
         match &self.who {
             Who::Local => "local",
             Who::Master => "master",
@@ -153,6 +172,16 @@ pub fn insufficient_scope() -> Response {
         StatusCode::FORBIDDEN,
         "insufficient_scope",
         "this needs a key with the admin scope",
+    )
+}
+
+/// `500`: a key or a session can't be made.
+#[must_use]
+pub fn no_random() -> Response {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "the operating system gave no random bytes",
     )
 }
 
@@ -228,10 +257,19 @@ impl Backoff {
 
 // ---------------------------------------------------------------- checking keys
 
+/// A browser session.
+struct Session {
+    /// The hash of the key it was opened with, and ends with.
+    key: Hash,
+    used: Instant,
+}
+
 /// The node's side of client access.
 pub struct Access {
     master: PathBuf,
     backoff: Mutex<Backoff>,
+    /// By the hash of their id.
+    sessions: Mutex<HashMap<Hash, Session>>,
     unproven: Arc<Semaphore>,
 }
 
@@ -242,12 +280,17 @@ impl Access {
         Self {
             master: data.join(MASTER_FILE),
             backoff: Mutex::default(),
+            sessions: Mutex::default(),
             unproven: Arc::new(Semaphore::new(UNPROVEN)),
         }
     }
 
     fn backoff(&self) -> MutexGuard<'_, Backoff> {
         self.backoff.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, HashMap<Hash, Session>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A place among the live connections that haven't sent a key yet.
@@ -268,6 +311,7 @@ impl Access {
                 who: Who::Client(client["id"].as_str().unwrap_or_default().to_owned()),
                 admin: client["scope"] == "admin",
                 key: Some(key),
+                session: None,
             });
         }
         // Read each time, so `folo token rotate` counts at once (ADR-0044 D2)
@@ -276,6 +320,7 @@ impl Access {
             who: Who::Master,
             admin: true,
             key: Some(key),
+            session: None,
         })
     }
 
@@ -301,10 +346,74 @@ impl Access {
         Ok(caller)
     }
 
-    /// Whether the caller's key still counts: it may have been revoked or rotated.
+    /// Opens a session for the holder of a key: its id, for the cookie.
+    ///
+    /// # Errors
+    ///
+    /// When the operating system gives no random bytes.
+    pub fn open_session(&self, caller: &Caller) -> Result<Zeroizing<String>, getrandom::Error> {
+        let id = random_text()?;
+        let now = Instant::now();
+        let mut sessions = self.sessions();
+        sessions.retain(|_, s| now.saturating_duration_since(s.used) < SESSION_UNUSED);
+        if sessions.len() >= MAX_SESSIONS {
+            let oldest = sessions
+                .iter()
+                .min_by_key(|(_, s)| s.used)
+                .map(|(id, _)| *id);
+            if let Some(oldest) = oldest {
+                sessions.remove(&oldest);
+            }
+        }
+        if let Some(key) = caller.key {
+            sessions.insert(hash_of(&id), Session { key, used: now });
+        }
+        Ok(id)
+    }
+
+    /// Whose session the request's cookie names, while its key counts.
+    #[must_use]
+    pub fn session(&self, node: &Node, headers: &HeaderMap) -> Option<Caller> {
+        let id = hash_of(session_cookie(headers)?);
+        let now = Instant::now();
+        let key = {
+            let mut sessions = self.sessions();
+            let session = sessions.get_mut(&id)?;
+            if now.saturating_duration_since(session.used) >= SESSION_UNUSED {
+                sessions.remove(&id);
+                return None;
+            }
+            session.used = now;
+            session.key
+        };
+        let Some(caller) = self.holder(node, key) else {
+            self.sessions().remove(&id);
+            return None;
+        };
+        if let Who::Client(client) = &caller.who {
+            touch(node, client);
+        }
+        Some(Caller {
+            session: Some(id),
+            ..caller
+        })
+    }
+
+    /// Ends the session the request's cookie names, if there is one.
+    pub fn close_session(&self, headers: &HeaderMap) {
+        if let Some(id) = session_cookie(headers) {
+            self.sessions().remove(&hash_of(id));
+        }
+    }
+
+    /// Whether the caller's key and session still count: the key may have
+    /// been revoked or rotated, and the session closed.
     #[must_use]
     pub fn still_valid(&self, node: &Node, caller: &Caller) -> bool {
-        caller
+        let open = caller
+            .session
+            .is_none_or(|id| self.sessions().contains_key(&id));
+        open && caller
             .key
             .is_none_or(|key| self.holder(node, key).is_some_and(|c| c.who == caller.who))
     }
@@ -330,6 +439,17 @@ fn touch(node: &Node, id: &str) {
     if stored.is_err() {
         log::debug!("client {id} went away while its last use was noted");
     }
+}
+
+/// The session id in the request's cookies.
+fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    let cookies = headers.get_all(header::COOKIE).iter();
+    cookies
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SESSION_COOKIE)
+        .map(|(_, id)| id)
 }
 
 /// The key of an `Authorization: Bearer` header.
@@ -380,13 +500,9 @@ pub fn needs_admin(method: &Method, path: &str) -> bool {
 }
 
 /// Notes a request that needs `admin` and changes something (ADR-0044 D7).
-pub fn audit(caller: &Caller, method: &Method, path: &str, status: StatusCode) {
+pub fn audit(who: &str, method: &Method, path: &str, status: StatusCode) {
     let path: String = path.chars().take(200).collect();
-    log::info!(
-        "audit: {} {method} {path} {}",
-        caller.name(),
-        status.as_u16()
-    );
+    log::info!("audit: {who} {method} {path} {}", status.as_u16());
 }
 
 // ---------------------------------------------------------------- issuing keys
@@ -397,13 +513,7 @@ pub(crate) fn issue(
     name: &str,
     scope: &str,
 ) -> Result<(Value, Zeroizing<String>), Refused> {
-    let key = new_key().map_err(|_| {
-        Refused::Raw(Box::new(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "the operating system gave no random bytes",
-        )))
-    })?;
+    let key = new_key().map_err(|_| Refused::Raw(Box::new(no_random())))?;
     let mut id = String::new();
     let document = node.store.update(Doc::Clients, |document| {
         let mut all = api::list(document, CLIENTS).to_vec();

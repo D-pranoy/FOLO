@@ -89,6 +89,15 @@ class ApplyResult(BaseModel):
     ]
 
 
+class ApproveRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    scope: Annotated[
+        Literal['control', 'admin'], Field(description="The new key's scope.")
+    ] = 'control'
+
+
 class AudioApp(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -157,7 +166,11 @@ class AuthRequest(BaseModel):
     )
     name: Annotated[str, Field(max_length=64)]
     request_id: Annotated[
-        str, Field(description="Random, shown to the client's user.", max_length=64)
+        str,
+        Field(
+            description="Random, shown to the client's user.",
+            pattern='^[A-Za-z0-9_-]{4,64}$',
+        ),
     ]
 
 
@@ -417,6 +430,24 @@ class ClientInfo(BaseModel):
     scope: Literal['control', 'admin']
     created: Annotated[int, Field(ge=0)]
     last_used: Annotated[int, Field(ge=0)]
+
+
+class ClientKeyRequest(BaseModel):
+    """
+    A client waiting for an admin's approval.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str, Field(description='The request id its user sees.', max_length=64)
+    ]
+    name: Annotated[str, Field(max_length=64)]
+    address: Annotated[
+        str, Field(description='Where the request came from.', max_length=64)
+    ]
+    expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
 
 
 class ClientRequest(BaseModel):
