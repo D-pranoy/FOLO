@@ -18,3 +18,6 @@ export function routeOf(hash: string): Route {
   const name = hash.replace(/^#\/?/, "").split("/")[0];
   return ROUTES.find(([route]) => route === name)?.[0] ?? "home";
 }
+
+/** The page within a section: `edit` of `#/scenes/edit`. */
+export const subrouteOf = (hash: string): string => hash.replace(/^#\/?/, "").split("/")[1] ?? "";

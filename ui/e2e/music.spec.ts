@@ -148,7 +148,7 @@ test("segments are listed, edited, saved and brought back", async ({ page }, inf
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
   const server = await node(page);
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows).toHaveCount(3);
 
@@ -171,7 +171,7 @@ test("segments are listed, edited, saved and brought back", async ({ page }, inf
 
 test("a folded card stays folded", async ({ page }) => {
   await node(page);
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   const title = page.getByRole("button", { name: "Segments", exact: true });
   await title.click();
   await expect(title).toHaveAttribute("aria-expanded", "false");
@@ -200,7 +200,7 @@ test("an Undo goes back into the scene it came from", async ({ page }) => {
     now.show = sent;
     await route.fulfill({ json: sent });
   });
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   await page.getByRole("button", { name: "Clear" }).click();
   await page.getByRole("button", { name: "Confirm clear" }).click();
   await expect(page.getByRole("button", { name: "Select OnlyB" })).toBeVisible();
@@ -212,7 +212,7 @@ test("an Undo goes back into the scene it came from", async ({ page }) => {
 
 test("adding a kind keeps a pending Undo and offers its own", async ({ page }) => {
   await node(page);
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   const rows = page.getByRole("button", { name: /^Select / });
   await page.getByRole("button", { name: "Clear" }).click();
   await page.getByRole("button", { name: "Confirm clear" }).click();
@@ -229,9 +229,11 @@ test("two zones of one name can both be picked", async ({ page }) => {
   page.on("pageerror", (error) => problems.push(error.message));
   await node(page, (now) => now.zones.zones.push({ ...structuredClone(now.zones.zones[0]), id: "cccccccc" }));
   await page.goto("/");
-  const zones = page.getByRole("group", { name: "Zone" });
-  await zones.getByRole("button", { name: "Music 2" }).click();
-  await expect(zones.getByRole("button", { name: "Music 2" })).toHaveAttribute("aria-pressed", "true");
+  const second = page.getByRole("button", { name: /^Music 2 / });
+  await second.click();
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  // Each says what it plays, and from where
+  await expect(second).toContainText("This computer");
   expect(problems).toEqual([]);
 });
 
@@ -239,7 +241,7 @@ test("a second finger leaves the first drag its end", async ({ page, browserName
   test.skip(browserName !== "chromium", "touch is driven through the Chrome protocol");
   let now: any; // eslint-disable-line @typescript-eslint/no-explicit-any
   await node(page, (made) => (now = made));
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
   const track = page.getByLabel("Segment track");
   await track.scrollIntoViewIfNeeded();
@@ -269,7 +271,7 @@ test("the inspector edits the selected segment", async ({ page }, info) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
   const server = await node(page);
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows).toHaveCount(3);
 
@@ -298,7 +300,7 @@ test("the inspector edits the selected segment", async ({ page }, info) => {
 
 test("a cleared name can be typed anew, spaces and all", async ({ page }) => {
   const server = await node(page);
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   const name = page.getByLabel("Segment name");
   await name.click();
   await page.keyboard.press("ControlOrMeta+A");
@@ -316,7 +318,7 @@ test("presets and range colours change the segments", async ({ page }, info) => 
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
   await node(page);
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows).toHaveCount(3);
 
@@ -345,7 +347,7 @@ test("applying a preset offers Undo, and two of one name are both listed", async
   await page.route("**/api/v1/library/items?type=reactions", (route) =>
     route.fulfill({ json: [...reactions, reactions[1]] }),
   );
-  await page.goto("/");
+  await page.goto("/#/scenes/edit");
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows.first()).toContainText("Fill");
   await expect(page.getByRole("button", { name: /Bass strobe/ })).toHaveCount(2);
@@ -439,9 +441,8 @@ test("effects apply, search, and presets are saved and deleted", async ({ page }
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
   const server = await node(page);
-  await page.goto("/");
+  await page.goto("/#/scenes");
   const rows = page.getByRole("button", { name: /^Select / });
-  await expect(rows).toHaveCount(3);
 
   const search = page.getByRole("searchbox", { name: "Search effects" });
   await search.fill("house");
@@ -449,9 +450,13 @@ test("effects apply, search, and presets are saved and deleted", async ({ page }
   await expect(page.getByRole("button", { name: /^Apply / })).toHaveCount(1);
   await edm.click();
   await expect(edm).toHaveAttribute("aria-current", "true");
+  // The segments it laid are in the editor, and Undo still works from there
+  const pages = page.getByRole("navigation", { name: "Scenes" });
+  await pages.getByRole("link", { name: "Edit" }).click();
   await expect(rows).not.toHaveCount(3);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(rows).toHaveCount(3);
+  await pages.getByRole("link", { name: "Gallery" }).click();
   await search.fill("");
 
   await page.getByRole("button", { name: "Save current" }).click();
@@ -484,7 +489,7 @@ test("a flashing effect says so and links to the warning", async ({ page }) => {
   };
   await node(page);
   await page.route("**/api/v1/library/items?type=scenes", (route) => route.fulfill({ json: [strobe] }));
-  await page.goto("/");
+  await page.goto("/#/scenes");
   await page.getByRole("searchbox", { name: "Search effects" }).fill("strobe");
   await expect(page.getByRole("button", { name: /^Apply .*, flashing$/ })).toBeVisible();
   await page.getByRole("link", { name: /^Flashing: / }).click();
@@ -500,7 +505,9 @@ test("the sections are linked, a reload stays put, and Advanced is remembered", 
   await page.goto("/");
   const sections = page.getByRole("navigation", { name: "Sections" });
   await expect(sections.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
-  for (const name of ["Zones", "Scenes", "Sources", "Devices", "System"]) {
+  await sections.getByRole("link", { name: "Scenes" }).click();
+  await expect(page.getByRole("searchbox", { name: "Search effects" })).toBeVisible();
+  for (const name of ["Zones", "Sources", "Devices", "System"]) {
     await sections.getByRole("link", { name }).click();
     await expect(page.getByRole("heading", { name })).toBeVisible();
   }
@@ -509,6 +516,7 @@ test("the sections are linked, a reload stays put, and Advanced is remembered", 
   await expect(page.getByRole("heading", { name: "System" })).toBeVisible();
   await expect(page.getByRole("switch", { name: "Advanced" })).toBeChecked();
   await sections.getByRole("link", { name: "Home" }).click();
-  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  await expect(page.getByRole("heading", { name: "Zones" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(0);
   expect(problems).toEqual([]);
 });
