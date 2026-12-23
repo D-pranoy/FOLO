@@ -13,11 +13,13 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any, cast
 
 from folo_source.contracts import clamp
 from folo_source.core import now_us
 from folo_source.inputs.audio.input import MAX_DT, AudioInput, AudioPacket
+from folo_source.inputs.demo import DemoCapture, DemoPlayer, demo_sources
 from folo_source.inputs.listing import list_inputs
 from folo_source.inputs.media.input import MediaInput
 from folo_source.inputs.screen import ScreenInput
@@ -47,17 +49,31 @@ class SourceEngine:
     The engine on the local link at `url` with `token`. `on_end(reason)` is
     called once it should exit: the link gave up (`refused`, `lost`,
     `failed`) or the node asked it to restart (`restart`). `seed` makes the
-    random modes repeatable.
+    random modes repeatable. With `demo`, a synthetic player stands in for the
+    audio capture and the media sessions (inputs/demo.py): nothing of this
+    computer's sound or players is read, listed or controlled.
     """
 
     def __init__(
-        self, url: str, token: str, on_end: Callable[[str], None], seed: int | None = None
+        self,
+        url: str,
+        token: str,
+        on_end: Callable[[str], None],
+        seed: int | None = None,
+        demo: bool = False,
     ) -> None:
+        player = DemoPlayer() if demo else None
+        self.demo = demo
         self.on_end = on_end
         self._inputs: dict[str, Any] = cast(dict[str, Any], clamp.clamp('SourceInputs', {}))
-        self.audio = AudioInput(lambda: self._inputs['audio'], self.submit)
+        if player is None:
+            self.audio = AudioInput(lambda: self._inputs['audio'], self.submit)
+        else:
+            self.audio = AudioInput(
+                lambda: self._inputs['audio'], self.submit, partial(DemoCapture, player)
+            )
         self.media = MediaInput(
-            lambda: self._inputs['media']['enabled'], lambda: self._inputs['audio']
+            lambda: self._inputs['media']['enabled'], lambda: self._inputs['audio'], player
         )
         self.screen = ScreenInput('', on_frame=self._screen_frame)
         self.link = LocalLink(url, token, self.handle, on_end, on_screen=self.screen.push)
@@ -127,6 +143,8 @@ class SourceEngine:
         if method == 'config.apply':
             return self._apply(params)
         if method == 'inputs.list':
+            if self.demo:
+                return list_inputs(self.media.available, demo_sources)
             return list_inputs(self.media.available)
         if method == 'media.control':
             return self._media_control(params)

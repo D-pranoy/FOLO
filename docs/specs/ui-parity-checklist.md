@@ -1,6 +1,6 @@
 # UI parity checklist
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (the parts of [RB-11](../runbooks/m4-interface.md#rb-11-user-interface) built so far)
 
 Every feature of the current studio UI (`web/studio.js`, `index.html`, `studio.css`) that the new UI must keep.
 - **Fix** marks a defect that is corrected rather than reproduced.

@@ -1,5 +1,7 @@
 <!-- One zone's strip: its spectrum, LEDs and segments, as the studio showed them. -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   import Analyzer from "../canvas/Analyzer.svelte";
   import { liveFeed } from "../canvas/feed";
   import Strip from "../canvas/Strip.svelte";
@@ -14,11 +16,17 @@
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
   import AmbientLight from "../panels/AmbientLight.svelte";
+  import AudioInput from "../panels/AudioInput.svelte";
+  import Music from "../panels/Music.svelte";
+  import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
+  import type { Source } from "../stores/source";
   import { enforce } from "../logic/limits";
   import type { Reaction } from "../logic/reactions";
   import ColourRanges from "../panels/ColourRanges.svelte";
+  import { entrySegments, type Entry } from "../logic/library";
   import Inspector from "../panels/Inspector.svelte";
+  import Library from "../panels/Library.svelte";
   import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
@@ -131,13 +139,35 @@
     }
   }
 
+  // svelte-ignore state_referenced_locally
+  const sources = session.sources;
+  // The source by id, for while the document doesn't list it (the local one)
+  let defaults = $state.raw<Source | undefined>(undefined);
+  $effect(() => {
+    void session.client
+      .get("/sources/{id}", { path: { id: sourceId } })
+      .then((source) => (defaults = source))
+      .catch(() => undefined);
+  });
+  const played = $derived($sources.doc?.sources.find((s) => s.id === sourceId) ?? defaults);
+
+  let settingsCard = $state<ReturnType<typeof Card>>();
+
+  async function showWarning(): Promise<void> {
+    settingsCard?.open();
+    await tick();
+    document.getElementById("photosensitivity-warning")?.focus();
+  }
+
   let ambientCard = $state<HTMLElement>();
+  let musicCard = $state<HTMLElement>();
 
   /** Delete and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
     const target = event.target as HTMLElement;
     if (event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
-    if (event.key === "Delete") remove();
+    if (event.key === "Escape") chosen = null;
+    else if (event.key === "Delete") remove();
     else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
     else return;
     event.preventDefault();
@@ -215,12 +245,17 @@
    * Puts back the scene this zone plays now, and its brightness and background,
    * after the controller changed them. Other zones' changes stay.
    */
-  function snapshot(): () => void {
+  function snapshot(): (replaced?: ShowDocument["scenes"]) => void {
     const before = scene && structuredClone(scene);
     const looks = zone.surfaces.map((s) => ({ id: s.id, master: s.master, background: s.background }));
     const zoneId = zone.id;
-    return () => {
+    return (replaced = []) => {
       show.edit(zoneId, (doc: ShowDocument) => {
+        for (const old of replaced) {
+          const i = doc.scenes.findIndex((s) => s.id === old.id);
+          if (i < 0) doc.scenes.push(structuredClone(old));
+          else doc.scenes[i] = structuredClone(old);
+        }
         if (!before) {
           doc.active = Object.fromEntries(Object.entries(doc.active).filter(([id]) => id !== zoneId));
           return;
@@ -237,6 +272,28 @@
         }
       });
     };
+  }
+
+  /** Applying runs on the controller, which copies the scene into the show. */
+  async function apply(entry: Entry): Promise<void> {
+    if (!$show.doc) return;
+    const before = structuredClone($show.doc.scenes);
+    const undo = snapshot();
+    try {
+      await session.run((client) =>
+        client.post("/scenes/{ref}/apply", { path: { ref: entry.ref }, body: { zone: zone.id } }),
+      );
+    } catch (cause) {
+      toast(`Couldn't apply ${entry.name}: ${(cause as Error).message}`);
+      return;
+    }
+    // It may have replaced the zone's earlier copy of the scene, changes and all
+    const now = new Map($show.doc.scenes.map((s) => [s.id, JSON.stringify(s)]));
+    const replaced = before.filter((s) => JSON.stringify(s) !== now.get(s.id));
+    chosen = entrySegments(entry, ledCount)[0]?.id;
+    undoToast(`${entry.name} is on`, () => {
+      undo(replaced);
+    });
   }
 
   /** Reset runs on the controller, so it works without this page too. */
@@ -266,7 +323,21 @@
   onreactive={setReactive}
   onoutput={() => void toggleOutput()}
   onambient={() => ambientCard?.scrollIntoView({ block: "start" })}
+  onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
 />
+
+<Card title="Effects" key="effects">
+  <Library
+    {session}
+    {segments}
+    {layers}
+    {ledCount}
+    {reactions}
+    {newId}
+    onapply={(entry) => void apply(entry)}
+    onwarning={() => void showWarning()}
+  />
+</Card>
 
 {#if !scene}
   <Card title="Segments" key="segments">
@@ -364,6 +435,21 @@
     />
   </Card>
 </div>
+
+{#if played}
+  <div bind:this={musicCard}>
+    <Card title="Music" key="music">
+      <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
+    </Card>
+  </div>
+  <Card title="Audio input" key="audio-input">
+    <AudioInput {session} source={played} {startDrag} />
+  </Card>
+{/if}
+
+<Card bind:this={settingsCard} title="Settings" key="settings" folded>
+  <Settings {session} {zone} {surface} onzone={writeZone} />
+</Card>
 
 <style>
   .actions {

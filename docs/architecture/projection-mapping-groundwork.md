@@ -1,6 +1,6 @@
 # Projection-mapping groundwork
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (among them the `Projector` interface and the reserved raster output; each item lands with the run book of the document that holds it)
 
 Projection mapping (projectors and displays as targets, warping, GPU projection) is **out of scope for version 1**. The items below are built now so it can be added later without reworking the core. Decided in [ADR-0025](../decisions/ADR-0025-projection-mapping-groundwork.md).
 

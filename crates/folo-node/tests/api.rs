@@ -1516,6 +1516,37 @@ impl ProviderKind for AdminKind {
 /// 501 for a kind not implemented here, 404 for an unknown action or instance, and 409 for a
 /// disabled instance.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_body_may_be_left_out_but_not_blank() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let node = Running::start(&home, false).await;
+    let zone = json!({"id": "z1", "name": "Desk"});
+    let made = node.send_json("POST", "/api/v1/zones", &zone).await;
+    assert_eq!(made.status, 201);
+    let provider = json!({"id": "p1", "kind": "hyperion", "enabled": false,
+        "settings": {"kind": "hyperion"}});
+    assert_eq!(add_provider(&node, provider).await.status, 201);
+    let json_type = [("Content-Type", "application/json")];
+    for path in [
+        "/api/v1/providers/discover",
+        "/api/v1/zones/z1/activate",
+        "/api/v1/zones/z1/test",
+        "/api/v1/zones/z1/identify",
+        "/api/v1/providers/p1/admin/instances",
+        "/api/v1/show/reset",
+    ] {
+        for blank in [" ", "\r\n\t"] {
+            let answer = node.call("POST", path, &json_type, Some(blank)).await;
+            let code = answer.code();
+            assert_eq!((answer.status, code), (400, json!("bad_body")), "{path}");
+        }
+        let left_out = node.call("POST", path, &json_type, Some("")).await;
+        assert_ne!(left_out.status, 400, "{path}");
+    }
+    assert_eq!(node.stop().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn discovery_and_administration_go_through_the_registry() {
     let _serial = ONE_AT_A_TIME.lock().await;
     let home = Home::new();
