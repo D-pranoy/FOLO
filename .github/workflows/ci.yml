@@ -359,6 +359,10 @@ jobs:
           bus=()
           if [ "$RUNNER_OS" = Linux ]; then bus=(dbus-run-session --); fi
           "${bus[@]}" uv run python scripts/smoke_frozen_source.py dist/folo-source/folo-source --real-inputs
+      - name: TEMPORARY diagnosis, the unfrozen engine
+        if: always() && runner.os == 'Windows'
+        run: |
+          for i in 1 2 3 4 5 6; do uv run python scripts/smoke_frozen_source.py .venv/Scripts/folo-source --real-inputs || true; done
 
   package-node:
     name: folo binary (${{ matrix.os }})

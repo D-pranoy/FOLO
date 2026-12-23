@@ -103,6 +103,8 @@ def real_inputs(engine: Path, work: Path) -> None:
             return None if state == 'starting' else state
 
         state = node.wait_for(media_state, timeout=20.0)
+        print('media', node.notifications('media')[-1]['params'], flush=True)
+        print('status', node.notifications('status')[-1]['params'], flush=True)
         check(state != 'unavailable', 'the media input is unavailable: a module is missing')
 
 
