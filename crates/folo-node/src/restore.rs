@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use folo_library::archive::Entries;
 use folo_library::backup::{self, APPLIED, Contents, DOCUMENTS, LED_COUNTS, LIBRARY, Restored};
-use folo_library::{LibraryError, limits};
+use folo_library::{LibraryError, limits, reference};
 use folo_protocol::clamp::SCHEMA_VERSION;
 use folo_store::{Doc, files};
 use serde_json::Value;
@@ -157,7 +157,7 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
             // finished at the next start, and the node goes on with the backup's
             // state in memory so a later write can't undo the moves already made
             node.library.replace_all(&restored.packs, || {
-                if let Err(error) = move_into_place(&data) {
+                if let Err(error) = move_into_place(&data, false) {
                     log::error!("restore: a move failed, the next start finishes it: {error}");
                 }
                 Ok(())
@@ -271,54 +271,115 @@ fn sync_tree(dir: &Path) {
 /// Whether the document `saved` is newer than its `staged` copy. A restore gives
 /// each document the revision after the node's, so a higher one on disk was
 /// saved by the running node since.
-fn saved_since(saved: &Path, staged: &Path) -> bool {
-    let revision = |path: &Path| {
-        let document: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        document["revision"].as_u64()
+///
+/// # Errors
+///
+/// When either is there but can't be read: which one is newer isn't known then,
+/// so neither may replace the other.
+fn saved_since(saved: &Path, staged: &Path) -> io::Result<bool> {
+    let revision = |path: &Path| match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|document| document["revision"].as_u64())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     };
-    revision(saved)
-        .zip(revision(staged))
-        .is_some_and(|(saved, staged)| saved > staged)
+    let revisions = revision(saved)?.zip(revision(staged)?);
+    Ok(revisions.is_some_and(|(saved, staged)| saved > staged))
+}
+
+/// Moves the staged file, if it is still there.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_file() {
+        fs::rename(from, to)?;
+    }
+    Ok(())
+}
+
+/// Puts the staged folder, if it is still there, in the place of the one in use.
+fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_dir() {
+        unless_missing(fs::remove_dir_all(to))?;
+        fs::rename(from, to)?;
+    }
+    Ok(())
+}
+
+/// The result of a removal; what isn't there needs none.
+fn unless_missing(removed: io::Result<()>) -> io::Result<()> {
+    match removed {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Gives the staged bases those of the scenes applied since, for a `show.json`
+/// that stays: each scene keeps the base that has its provenance, and has none
+/// when neither does.
+fn keep_bases(data: &Path) -> io::Result<()> {
+    let (saved, staged) = (data.join(APPLIED), data.join(RESTORE_DIR).join(APPLIED));
+    if !staged.is_dir() {
+        return Ok(());
+    }
+    let show: Value = serde_json::from_slice(&fs::read(data.join(Doc::Show.file()))?)?;
+    for scene in show["scenes"].as_array().into_iter().flatten() {
+        let name = reference::base_file_name(scene["id"].as_str().unwrap_or_default());
+        let base_in = |dir: &Path| match fs::read(dir.join(&name)) {
+            Ok(bytes) => Ok(Some(bytes).filter(|bytes| {
+                serde_json::from_slice::<Value>(bytes)
+                    .is_ok_and(|base| base["provenance"] == scene["provenance"])
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+        if let Some(bytes) = base_in(&saved)? {
+            files::write_atomic(&staged.join(&name), &bytes, false)?;
+        } else if base_in(&staged)?.is_none() {
+            unless_missing(fs::remove_file(staged.join(&name)))?;
+        }
+    }
+    Ok(())
 }
 
 /// Moves what `restore/` holds into the data folder and removes the marker.
 /// It can run again after an interruption: what has moved is no longer there.
-/// Between a move that failed and the next start the node goes on, from the
-/// backup's state: documents it has saved since stay. A source unpaired in that
-/// time would be paired again otherwise.
-fn move_into_place(data: &Path) -> io::Result<()> {
+///
+/// `finishing` is for the start of a node. Between a move that failed and that
+/// start the node went on, from the backup's state: documents it has saved since
+/// stay, with their bases and LED counts. A source unpaired in that time would be
+/// paired again otherwise. During the restore itself nothing is newer.
+///
+/// The LED counts and the bases move before the document they belong to. While
+/// that is staged, its revision says which of them are newer; once it has moved,
+/// what is saved beside it can't be replaced.
+fn move_into_place(data: &Path, finishing: bool) -> io::Result<()> {
     let staging = data.join(RESTORE_DIR);
-    // The counts right after the zones they are about: a zones move that fails leaves both
-    // staged, so a describe before the next start can't part them
-    let [zones, others @ ..] = DOCUMENTS;
-    for name in [zones, LED_COUNTS].into_iter().chain(others) {
+    for name in DOCUMENTS {
         let (from, to) = (staging.join(name), data.join(name));
-        if !from.is_file() {
-            continue;
+        let stays = finishing && saved_since(&to, &from)?;
+        if name == Doc::Zones.file() {
+            let counts = staging.join(LED_COUNTS);
+            if stays {
+                unless_missing(fs::remove_file(counts))?;
+            } else {
+                move_file(&counts, &data.join(LED_COUNTS))?;
+            }
+        } else if name == Doc::Show.file() {
+            if stays {
+                keep_bases(data)?;
+            }
+            move_folder(&staging.join(APPLIED), &data.join(APPLIED))?;
         }
-        if saved_since(&to, &from) {
+        if stays {
             log::info!("restore: {name} was changed since and stays as it is");
             fs::remove_file(&from)?;
         } else {
-            fs::rename(&from, &to)?;
+            move_file(&from, &to)?;
         }
     }
-    for name in [LIBRARY, APPLIED] {
-        let from = staging.join(name);
-        if from.is_dir() {
-            let to = data.join(name);
-            match fs::remove_dir_all(&to) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-            fs::rename(&from, &to)?;
-        }
-    }
+    move_folder(&staging.join(LIBRARY), &data.join(LIBRARY))?;
     fs::remove_file(data.join(MARKER))?;
-    match fs::remove_dir_all(&staging) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+    unless_missing(fs::remove_dir_all(&staging))
 }
 
 /// At the start of a node: finishes a restore whose marker was left behind,
@@ -331,7 +392,7 @@ fn move_into_place(data: &Path) -> io::Result<()> {
 pub fn recover(data: &Path) -> io::Result<()> {
     if data.join(MARKER).exists() {
         log::warn!("restore: finishing a restore that was interrupted");
-        return move_into_place(data);
+        return move_into_place(data, true);
     }
     match fs::remove_dir_all(data.join(RESTORE_DIR)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -377,31 +438,153 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    /// Open elsewhere without read sharing: which one is newer isn't known.
+    #[cfg(windows)]
     #[test]
-    fn a_failed_zones_move_leaves_the_counts_staged_with_them() {
-        let data = std::env::temp_dir().join(format!("folo-moves-{}", folo_store::new_id()));
+    fn a_document_that_cant_be_read_is_never_replaced() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_DELETE: u32 = 4;
+        let data = std::env::temp_dir().join(format!("folo-held-{}", folo_store::new_id()));
         let staging = data.join(RESTORE_DIR);
         fs::create_dir_all(&staging).unwrap();
-        fs::write(staging.join("zones.json"), "restored zones").unwrap();
-        fs::write(staging.join(LED_COUNTS), "restored counts").unwrap();
         fs::write(data.join(MARKER), "").unwrap();
+        let saved = data.join("sources.json");
+        fs::write(staging.join("sources.json"), r#"{"revision": 5}"#).unwrap();
+        fs::write(&saved, r#"{"revision": 6}"#).unwrap();
+        let mut sharing = fs::OpenOptions::new();
+        sharing.read(true).share_mode(FILE_SHARE_DELETE);
+
+        let held = sharing.open(&saved).unwrap();
+        assert!(recover(&data).is_err());
+        drop(held);
+        assert_eq!(fs::read(&saved).unwrap(), br#"{"revision": 6}"#);
+        assert!(data.join(MARKER).exists() && staging.join("sources.json").is_file());
+
+        // The next start, with the file free
+        recover(&data).unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), br#"{"revision": 6}"#);
+        assert!(!data.join(MARKER).exists() && !staging.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A data folder with a complete `restore/`, and a way to write into both.
+    fn interrupted(name: &str) -> std::path::PathBuf {
+        let data = std::env::temp_dir().join(format!("folo-{name}-{}", folo_store::new_id()));
+        fs::create_dir_all(data.join(RESTORE_DIR).join(APPLIED)).unwrap();
+        fs::create_dir_all(data.join(APPLIED)).unwrap();
+        fs::write(data.join(MARKER), "").unwrap();
+        data
+    }
+
+    fn scene(id: &str, version: &str, layer: &str) -> Value {
+        serde_json::json!({"id": id, "provenance": {"version": version}, "layer": layer})
+    }
+
+    fn write_base(dir: &Path, scene: &Value) {
+        let name = reference::base_file_name(scene["id"].as_str().unwrap());
+        fs::write(dir.join(APPLIED).join(name), scene.to_string()).unwrap();
+    }
+
+    fn layer_of(data: &Path, id: &str) -> Option<String> {
+        let bytes = fs::read(data.join(APPLIED).join(reference::base_file_name(id))).ok()?;
+        let base: Value = serde_json::from_slice(&bytes).unwrap();
+        Some(base["layer"].as_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn a_show_that_stays_keeps_the_bases_of_its_scenes() {
+        let data = interrupted("bases");
+        let staging = data.join(RESTORE_DIR);
+        let show = |revision: u64, scenes: &[Value]| {
+            serde_json::json!({"revision": revision, "scenes": scenes}).to_string()
+        };
+        let (old, new) = (|id| scene(id, "1", ""), |id| scene(id, "2", ""));
+        fs::write(
+            staging.join("show.json"),
+            show(5, &[old("applied"), old("left"), old("lost")]),
+        )
+        .unwrap();
+        fs::write(
+            data.join("show.json"),
+            show(6, &[new("applied"), old("left"), new("lost")]),
+        )
+        .unwrap();
+        for id in ["applied", "left", "lost"] {
+            write_base(&staging, &scene(id, "1", "backup"));
+        }
+        // Applied since; from before the restore; and one whose base couldn't be written
+        write_base(&data, &scene("applied", "2", "since"));
+        write_base(&data, &scene("left", "0", "before"));
+        recover(&data).unwrap();
+        assert_eq!(layer_of(&data, "applied").as_deref(), Some("since"));
+        assert_eq!(layer_of(&data, "left").as_deref(), Some("backup"));
+        assert_eq!(layer_of(&data, "lost"), None);
+        assert!(!data.join(MARKER).exists() && !staging.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn zones_that_stay_keep_their_led_counts() {
+        let data = interrupted("counts");
+        let staging = data.join(RESTORE_DIR);
+        fs::write(staging.join("zones.json"), r#"{"revision": 5}"#).unwrap();
+        fs::write(staging.join(LED_COUNTS), "restored counts").unwrap();
+        fs::write(data.join("zones.json"), r#"{"revision": 6}"#).unwrap();
+        fs::write(data.join(LED_COUNTS), "counts since").unwrap();
+        recover(&data).unwrap();
+        assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"counts since");
+        assert!(!data.join(MARKER).exists() && !staging.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A file put there by hand, without a reload.
+    #[test]
+    fn a_restore_itself_replaces_whatever_is_on_disk() {
+        let data = interrupted("by-hand");
+        fs::write(
+            data.join(RESTORE_DIR).join("show.json"),
+            r#"{"revision": 5}"#,
+        )
+        .unwrap();
+        fs::write(data.join("show.json"), r#"{"revision": 900}"#).unwrap();
+        move_into_place(&data, false).unwrap();
+        assert_eq!(
+            fs::read(data.join("show.json")).unwrap(),
+            br#"{"revision": 5}"#
+        );
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn counts_and_bases_move_before_their_documents() {
+        let data = interrupted("moves");
+        let staging = data.join(RESTORE_DIR);
+        fs::write(staging.join("zones.json"), r#"{"revision": 5}"#).unwrap();
+        fs::write(staging.join(LED_COUNTS), "restored counts").unwrap();
+        fs::write(staging.join("show.json"), r#"{"revision": 5}"#).unwrap();
+        write_base(&staging, &scene("s", "1", "backup"));
         fs::write(data.join(LED_COUNTS), "old counts").unwrap();
         // A folder that isn't empty, where the file goes: the move fails, on every platform
-        fs::create_dir_all(data.join("zones.json/in-the-way")).unwrap();
-
-        assert!(move_into_place(&data).is_err());
-        assert!(staging.join("zones.json").is_file() && staging.join(LED_COUNTS).is_file());
-        assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"old counts");
-
-        // The next start, with the way free: whatever was saved meanwhile is replaced
-        fs::remove_dir_all(data.join("zones.json")).unwrap();
-        fs::write(data.join(LED_COUNTS), "newer counts").unwrap();
-        recover(&data).unwrap();
-        assert_eq!(
-            fs::read(data.join("zones.json")).unwrap(),
-            b"restored zones"
-        );
+        let blocked = |name: &str| fs::create_dir_all(data.join(name).join("in-the-way")).unwrap();
+        blocked("zones.json");
+        assert!(move_into_place(&data, false).is_err());
+        assert!(staging.join("zones.json").is_file());
         assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"restored counts");
+
+        fs::remove_dir_all(data.join("zones.json")).unwrap();
+        blocked("show.json");
+        assert!(move_into_place(&data, false).is_err());
+        assert!(staging.join("show.json").is_file());
+        assert_eq!(layer_of(&data, "s").as_deref(), Some("backup"));
+
+        // The next start, with the way free: what was saved beside them meanwhile stays
+        fs::remove_dir_all(data.join("show.json")).unwrap();
+        fs::write(data.join(LED_COUNTS), "newer counts").unwrap();
+        write_base(&data, &scene("s", "2", "since"));
+        recover(&data).unwrap();
+        assert!(data.join("zones.json").is_file() && data.join("show.json").is_file());
+        assert_eq!(fs::read(data.join(LED_COUNTS)).unwrap(), b"newer counts");
+        assert_eq!(layer_of(&data, "s").as_deref(), Some("since"));
         assert!(!data.join(MARKER).exists() && !staging.exists());
         fs::remove_dir_all(&data).unwrap();
     }

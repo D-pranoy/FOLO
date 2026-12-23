@@ -7,10 +7,12 @@
     /** When false, one click is enough. */
     needed?: boolean;
     title?: string;
+    /** What tells it from others of the same label, for screen readers. */
+    about?: string;
     onconfirm: () => void;
   }
 
-  let { label, confirm, needed = true, title, onconfirm }: Props = $props();
+  let { label, confirm, needed = true, title, about, onconfirm }: Props = $props();
   let armed = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -32,7 +34,14 @@
   $effect(() => disarm);
 </script>
 
-<button type="button" class="btn danger" {title} onclick={click} onblur={disarm}>
+<button
+  type="button"
+  class="btn danger"
+  {title}
+  aria-label={about ? `${armed ? confirm : label} ${about}` : undefined}
+  onclick={click}
+  onblur={disarm}
+>
   <span class={{ off: armed }}>{label}</span>
   <span class={{ off: !armed }}>{confirm}</span>
 </button>

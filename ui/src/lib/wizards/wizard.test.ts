@@ -1,0 +1,93 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { back, complete, current, load, resume, skip, skipAll, START, store, type Step } from "./wizard";
+
+const STEPS: Step[] = [{ id: "welcome" }, { id: "warning", required: true }, { id: "role" }, { id: "done" }];
+const at = (p: typeof START): string => current(STEPS, p).id;
+
+describe("a wizard", () => {
+  it("goes step by step to its end", () => {
+    let p = START;
+    for (const id of ["welcome", "warning", "role", "done"]) {
+      expect(at(p)).toBe(id);
+      expect(p.closed).toBe(false);
+      p = complete(STEPS, p);
+    }
+    expect(p.closed).toBe(true);
+  });
+
+  it("skips a step, but not a required one", () => {
+    const warning = skip(STEPS, START);
+    expect(at(warning)).toBe("warning");
+    expect(skip(STEPS, warning)).toBe(warning);
+  });
+
+  it("shows the required step to someone who skips everything", () => {
+    const warning = skipAll(STEPS, START);
+    expect(at(warning)).toBe("warning");
+    expect(warning.closed).toBe(false);
+    expect(complete(STEPS, warning).closed).toBe(true);
+  });
+
+  it("closes at once when nothing required is left", () => {
+    const p = complete(STEPS, complete(STEPS, START));
+    expect(skipAll(STEPS, p).closed).toBe(true);
+  });
+
+  it("goes back, and keeps a done step done", () => {
+    const role = complete(STEPS, complete(STEPS, START));
+    const again = back(STEPS, role);
+    expect(at(again)).toBe("warning");
+    expect(at(complete(STEPS, again))).toBe("role");
+    expect(skip(STEPS, back(STEPS, back(STEPS, role))).skipped).toEqual([]);
+  });
+
+  it("resumes at the first step that isn't done", () => {
+    const closed = skipAll(STEPS, complete(STEPS, skip(STEPS, START)));
+    expect(closed.closed).toBe(true);
+    const open = resume(STEPS, closed);
+    expect(at(open)).toBe("welcome");
+    expect(open.closed).toBe(false);
+    // The warning is already acknowledged, so it isn't asked again
+    expect(at(complete(STEPS, open))).toBe("role");
+  });
+
+  it("starts a finished one over", () => {
+    const finished = STEPS.reduce((p) => complete(STEPS, p), START);
+    const again = resume(STEPS, finished);
+    expect(again).toEqual(START);
+    expect(at(complete(STEPS, again))).toBe("warning");
+  });
+});
+
+describe("what is remembered", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const storage = (): void => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+    });
+  };
+
+  it("is read back", () => {
+    storage();
+    store("one", complete(STEPS, START));
+    store("two", { ...START, closed: true });
+    expect(load("one", START).done).toEqual(["welcome"]);
+    expect(load("two", START).closed).toBe(true);
+    expect(load("three", START)).toBe(START);
+  });
+
+  it("ignores values of the wrong kind", () => {
+    storage();
+    store("one", { done: "welcome", closed: "yes", at: "role" });
+    expect(load("one", START)).toEqual({ ...START, at: "role" });
+  });
+
+  it("starts again without storage", () => {
+    store("one", START);
+    expect(load("one", START)).toBe(START);
+  });
+});

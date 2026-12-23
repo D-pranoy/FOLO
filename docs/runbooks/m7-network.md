@@ -67,7 +67,9 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
    - install-type detection from the packaging marker
    - checks every 24 h with jitter, and on demand, against GitHub Releases (`folo-update.json`)
    - stable and beta channels
-2. **Verification:** minisign signatures through `minisign-verify` against the public key built into FOLO, plus the SHA-256 from the manifest. There is no option to skip either.
+2. **Verification:** minisign signatures through `minisign-verify` against the public key built into FOLO, plus the SHA-256 from the manifest. There is no option to skip either. The manifest is signed too ([ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md)).
+
+   Steps 1 and 2 are decided by `crates/folo-update`, without network I/O. **Still to do:** the node fetches and schedules the checks, and the public key is built in once it exists.
 3. **Approvals:**
    - the controller's update table for every node
    - policy: manual by default, automatic patches, maintenance windows
