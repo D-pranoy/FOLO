@@ -98,7 +98,10 @@ fn owner_of(role: &str, secrets: &Value) -> String {
 /// The running node's status.
 #[must_use]
 pub fn of_running(node: &Node) -> Value {
-    let settings = node.settings();
+    // Every request looks at the settings: their lock isn't held over the
+    // file, nor over the locks below
+    let owner = owner_of(&node.role, &node.secrets.read());
+    let overrides = node.settings().overrides.clone();
     let providers = node.store.get(Doc::Providers);
     let sources = node.store.get(Doc::Sources);
     let state = |id: &str| json!(node.output.provider_status(id).state.api());
@@ -108,13 +111,13 @@ pub fn of_running(node: &Node) -> Value {
         role: &node.role,
         place: &node.place,
         listen: (node.listen.ip().to_string(), node.listen.port()),
-        overrides: &settings.overrides,
+        overrides: &overrides,
         providers: &providers,
         provider_state: Some(&state),
         sources: &sources,
         worker: Some(node.supervisor.status()),
         capture: Some(node.capture.status()),
-        owner: owner_of(&node.role, &node.secrets.read()),
+        owner,
     })
 }
 

@@ -1,6 +1,6 @@
 # Source link
 
-Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, and the Noise handshake with the `invite` and `connect` purposes) · Contract version: 1.4
+Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, the Noise handshake with the `invite` and `connect` purposes, and the messages between nodes but for the methods [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D5 leaves out) · Contract version: 1.5
 
 The connection between a source node and a controller. Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
 
@@ -89,6 +89,10 @@ Each message starts with one byte for its type:
 - `0x02`: surface frame (binary)
 - `0x03`: signal frame (binary)
 - `0x04`: screen frame (binary), on the loopback links only: the capture link and the node's local link to its engine, never inside Noise
+- `0x05`: a fragment of a longer message, inside Noise only: a byte that is 1 on the last fragment and 0 on the others, then the next part of the message, type byte included. A message is at most 16 MiB ([ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D1).
+- An empty message is the heartbeat.
+
+A source's node passes its engine's messages on, the newest of each at most 60 times a second, from the link's first `config.apply` on. While its engine isn't linked it sends `status` itself (ADR-0043 D3, D4).
 
 A source answers a method it doesn't implement with the JSON-RPC error `-32601` (method not found), and params it can't take with `-32602` (invalid params). It logs and drops messages it can't read, which have no id to answer.
 
