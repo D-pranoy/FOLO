@@ -418,6 +418,7 @@ class Operations(Transport):
     async def pair_hue_bridge(
         self,
         id: str,
+        body: models.HuePairRequest | None = None,
         *,
         timeout: float = 60,
     ) -> models.HuePairing:
@@ -431,6 +432,7 @@ class Operations(Transport):
                 'pair',
             ),
             timeout=timeout,
+            body=body,
         )
 
     async def get_sources(

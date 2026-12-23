@@ -271,6 +271,12 @@ class Health(TypedDict):
     status: Literal['ok']
 
 
+class HuePairRequest(TypedDict):
+    # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
+    # named it (SHA-256, hexadecimal).
+    certificate_sha256: NotRequired[str]
+
+
 # Progress of the link-button pairing.
 class HuePairing(TypedDict):
     state: Literal['waiting', 'paired', 'failed', 'timeout']
