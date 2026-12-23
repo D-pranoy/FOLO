@@ -3,7 +3,7 @@
   import ConfirmButton from "../components/ConfirmButton.svelte";
   import type { Session } from "../stores/session";
   import { toast } from "../stores/toasts";
-  import { backupName, MAX_RESTORE_BYTES, restoreError } from "./system";
+  import { backupName, MAX_RESTORE_BYTES, restoreFailure } from "./system";
 
   interface Props {
     session: Session;
@@ -45,18 +45,15 @@
     }
     busy = true;
     try {
-      // Unsaved edits are replaced with everything else, so none are sent first
-      await session.run(
-        (client) => client.post("/system/restore", { body: chosen, timeoutMs: 0 }),
-        ["zones", "show", "providers", "sources"],
-      );
+      // Unsaved edits are saved first, so a refused restore doesn't lose them
+      await session.run((client) => client.post("/system/restore", { body: chosen, timeoutMs: 0 }));
       done = "Restored";
       // Nothing stays chosen, so a second press can't restore it again
       file = null;
       if (picker) picker.value = "";
       toast("Restored from the backup");
     } catch (cause) {
-      failed = `Nothing was restored. ${restoreError(cause)}`;
+      failed = restoreFailure(cause);
     } finally {
       busy = false;
     }
