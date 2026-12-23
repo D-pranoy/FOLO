@@ -54,7 +54,7 @@ Going back: the owner controller releases the source, or someone at the machine 
 - **An answer proves nothing,** because anyone on the LAN can send one:
   - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
   - Its addresses are only places to dial, in the order of an invite: the `.local` name, then the IP addresses. The [source link](../specs/source-link.md#handshake)'s handshake proves the key.
-  - A source refreshes its controller's addresses by looking for the key it pinned, never by name. Several answers can claim that key, and it tries each until a handshake succeeds. It looks when the addresses it knows have failed twice in a row, again before each later try, and keeps only the address where the handshake succeeded, before the ones it knew.
+  - A source refreshes its controller's addresses by looking for the key it pinned, never by name. Several answers can claim that key, and it tries each until a handshake succeeds. It looks when the addresses it knows have failed twice in a row, again before each later try, and keeps only the address where the handshake succeeded, before the ones it knew. It dials what it found side by side, one address of each answer in turn, and for 10 s at most, so answers from others can't keep it from its controller. Someone who passes the connection on to the real controller can become the first address kept: they can't read or change anything, but can cut the link, and the source then falls back to the older ones.
 
 ## Pairing a source
 
@@ -109,8 +109,8 @@ Recovery: `folo pair reset` or the local UI. You must be at the machine; it can'
   Variables take `true`, `on`, `yes` or `1` and `false`, `off`, `no` or `0` for booleans, in any case. An override the node can't read is ignored with a warning, so the layer below it stands; one out of range is clamped.
 - List settings (hostnames, allowed origins) add up across sources instead of replacing each other, without duplicates, up to the setting's limit.
 - `folo reload` applies hot-reloadable changes and reports those that need a restart (ADR-0034 D7):
-  - applied while running: `log_level`, `remote_access.allowed_hosts`, `local_source.enabled`, `discovery.enabled` (for a source's searches; a controller starts or stops advertising at its next start) and the documents
-  - after a restart: `role`, `listen`, `data_dir` and `remote_access.enabled`
+  - applied while running: `log_level`, `remote_access.allowed_hosts`, `local_source.enabled`, `discovery.enabled` (on a source) and the documents
+  - after a restart: `role`, `listen`, `data_dir`, `remote_access.enabled` and, on a controller, `discovery.enabled`
   - Variables and flags stay as the node was started with them.
 
 ## Folders

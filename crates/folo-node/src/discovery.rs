@@ -30,13 +30,30 @@ pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String>
             return Vec::new();
         }
     };
+    let answers: Vec<Vec<String>> = found
+        .iter()
+        .map(folo_discovery::Controller::addresses)
+        .collect();
+    let mut addresses = in_turn(&answers, known);
+    // The operating system would look a `.local` name up on the LAN
+    addresses.retain(|address| !cfg!(test) || !address.contains(".local:"));
+    addresses
+}
+
+/// One address of each answer in turn, so an answer with many keeps no other
+/// out.
+fn in_turn(answers: &[Vec<String>], known: &[String]) -> Vec<String> {
     let mut addresses: Vec<String> = Vec::new();
-    for address in found.iter().flat_map(folo_discovery::Controller::addresses) {
-        if !known.contains(&address) && !addresses.contains(&address) {
-            addresses.push(address);
+    for turn in 0..answers.iter().map(Vec::len).max().unwrap_or(0) {
+        for address in answers.iter().filter_map(|answer| answer.get(turn)) {
+            if addresses.len() < MAX_FOUND
+                && !known.contains(address)
+                && !addresses.contains(address)
+            {
+                addresses.push(address.clone());
+            }
         }
     }
-    addresses.truncate(MAX_FOUND);
     addresses
 }
 
@@ -131,6 +148,16 @@ mod tests {
             }
             stop(node, dir).await;
         }
+    }
+
+    #[test]
+    fn answers_with_many_addresses_keep_no_other_out() {
+        let many = |host: &str| (0..17).map(|n| format!("{host}{n}")).collect::<Vec<_>>();
+        let real = vec!["real0".to_owned(), "real1".to_owned()];
+        let answers = [many("a"), many("b"), real];
+        let found = in_turn(&answers, &["a0".to_owned()]);
+        assert_eq!(found[..5], ["b0", "real0", "a1", "b1", "real1"]);
+        assert_eq!(found.len(), MAX_FOUND);
     }
 
     /// For real, on loopback alone: nothing reaches the LAN.

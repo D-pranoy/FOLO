@@ -21,7 +21,8 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Bytes, Message};
@@ -134,6 +135,15 @@ impl Target {
 
 /// The most addresses kept of the controller (secrets.json).
 const MAX_ADDRESSES: usize = 32;
+
+/// How long the addresses of one search are tried in all, before the known ones
+/// get their turn again.
+const FOUND_TIME: Duration = Duration::from_secs(10);
+/// Found addresses are dialled side by side, each this long after the one before.
+const FOUND_APART: Duration = Duration::from_millis(100);
+
+/// A connection on which the controller has proved its key.
+type Proven = (Socket, Channel);
 
 /// How one dial ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -303,7 +313,7 @@ impl Joiner {
             let controller = fingerprint(&target.id());
             let mut ended = None;
             for address in &target.addresses {
-                ended = self.reached(node, &target, address, join).await;
+                ended = self.reached(node, &target, address, join, None).await;
                 if ended.is_some() {
                     break;
                 }
@@ -339,8 +349,9 @@ impl Joiner {
         }
     }
 
-    /// Dials the addresses a search found, until one is the controller's. That
-    /// one is kept, before those known already, once the handshake has proved
+    /// Dials the addresses a search found, until one is the controller's. Those
+    /// who only answered the search can't hold up the others: all are dialled
+    /// side by side, and for a limited time. The controller's address is kept, before those known already, once the handshake has proved
     /// the pinned key there; what else was found isn't.
     async fn dial_found(
         &self,
@@ -349,7 +360,10 @@ impl Joiner {
         found: Vec<String>,
         join: u64,
     ) -> Option<Reached> {
-        for address in found {
+        let until = Instant::now() + FOUND_TIME;
+        let mut left = found;
+        while let Some((address, proven)) = first_proven(node, target.key, &left, until).await {
+            left.retain(|other| *other != address);
             let mut addresses = vec![address.clone()];
             addresses.extend(target.addresses.iter().cloned());
             addresses.truncate(MAX_ADDRESSES);
@@ -360,7 +374,9 @@ impl Joiner {
                 invite: target.invite.clone(),
                 moved: true,
             };
-            let ended = self.reached(node, &moved, &address, join).await;
+            let ended = self
+                .reached(node, &moved, &address, join, Some(proven))
+                .await;
             if ended.is_some() {
                 return ended;
             }
@@ -368,15 +384,17 @@ impl Joiner {
         None
     }
 
-    /// Dials one address; `None` when the controller isn't there.
+    /// Dials one address, unless it is `proven` already; `None` when the
+    /// controller isn't there.
     async fn reached(
         &self,
         node: &Arc<Node>,
         target: &Target,
         address: &str,
         join: u64,
+        proven: Option<Proven>,
     ) -> Option<Reached> {
-        match self.dial(node, target, address, join).await {
+        match self.dial(node, target, address, join, proven).await {
             Ended::Lost => Some(Reached::Linked),
             Ended::Rejected => Some(Reached::Refused),
             Ended::Unreachable(why) => {
@@ -390,15 +408,24 @@ impl Joiner {
     /// One address: with the invite while there is one, and then as a paired
     /// source should the controller refuse it, in case it had paired this node
     /// and its answer was lost (ADR-0040 D5).
-    async fn dial(&self, node: &Arc<Node>, target: &Target, address: &str, join: u64) -> Ended {
+    async fn dial(
+        &self,
+        node: &Arc<Node>,
+        target: &Target,
+        address: &str,
+        join: u64,
+        proven: Option<Proven>,
+    ) -> Ended {
         let Some((code, secret)) = &target.invite else {
-            return self.link(node, target, address, None, join).await;
+            return self.link(node, target, address, None, join, proven).await;
         };
-        let ended = self.link(node, target, address, Some(secret), join).await;
+        let ended = self
+            .link(node, target, address, Some(secret), join, proven)
+            .await;
         if ended != Ended::Rejected {
             return ended;
         }
-        let ended = self.link(node, target, address, None, join).await;
+        let ended = self.link(node, target, address, None, join, None).await;
         if ended == Ended::Rejected {
             let code = code.clone();
             self.store(move |secrets| forget_invite(secrets, &code))
@@ -415,10 +442,14 @@ impl Joiner {
         address: &str,
         invite: Option<&Secret>,
         join: u64,
+        proven: Option<Proven>,
     ) -> Ended {
-        let (mut socket, mut channel) = match self.connect(target, address).await {
-            Ok(connected) => connected,
-            Err(why) => return Ended::Unreachable(why),
+        let (mut socket, mut channel) = match proven {
+            Some(proven) => proven,
+            None => match self.connect(target, address).await {
+                Ok(connected) => connected,
+                Err(why) => return Ended::Unreachable(why),
+            },
         };
         let purpose = invite.map_or_else(
             || json!({"kind": "connect"}),
@@ -509,6 +540,49 @@ impl Joiner {
             "purpose": purpose,
         })
     }
+}
+
+/// Dials these addresses side by side: the first where the handshake proves the
+/// controller's key, with its connection. `None` when there is none by `until`.
+async fn first_proven(
+    node: &Arc<Node>,
+    key: [u8; 32],
+    addresses: &[String],
+    until: Instant,
+) -> Option<(String, Proven)> {
+    let mut dials = JoinSet::new();
+    let mut wait = Duration::ZERO;
+    for address in addresses {
+        let (node, address) = (Arc::clone(node), address.clone());
+        dials.spawn(async move {
+            tokio::time::sleep(wait).await;
+            let target = Target {
+                key,
+                name: String::new(),
+                addresses: Vec::new(),
+                invite: None,
+                moved: true,
+            };
+            match node.joiner.connect(&target, &address).await {
+                Ok(proven) => Some((address, proven)),
+                Err(why) => {
+                    log::info!("the controller isn't at {address}, which a search found: {why}");
+                    None
+                }
+            }
+        });
+        wait += FOUND_APART;
+    }
+    let first = async {
+        while let Some(dialled) = dials.join_next().await {
+            if let Ok(Some(proven)) = dialled {
+                return Some(proven);
+            }
+        }
+        None
+    };
+    // Dropping the set ends the dials that are left
+    timeout_at(until, first).await.ok().flatten()
 }
 
 /// Sets a key of the stored pairing.
@@ -907,6 +981,127 @@ mod tests {
         node.supervisor.shutdown().await;
         drop(node);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The limit of low finding 1 in the review of #174: those who accept a
+    /// connection and then say nothing hold up neither the controller nor the
+    /// next round with the known addresses.
+    #[tokio::test]
+    async fn silent_impostors_dont_delay_the_controller() {
+        let dir = std::env::temp_dir().join(format!("folo-silent-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let me = Identity::generate().unwrap();
+        let target = Target {
+            key: *me.public_key_bytes(),
+            name: "TV".into(),
+            addresses: Vec::new(),
+            invite: None,
+            moved: false,
+        };
+        // The operating system accepts for them, and nobody ever answers
+        let mut silent = Vec::new();
+        let mut found = Vec::new();
+        for _ in 0..12 {
+            let (door, address) = listen().await;
+            silent.push(door);
+            found.push(address);
+        }
+        let started = Instant::now();
+        let nobody = node.joiner.dial_found(&node, &target, found.clone(), 0);
+        assert_eq!(nobody.await, None);
+        // One by one they would take a minute
+        assert!(started.elapsed() < FOUND_TIME + Duration::from_secs(2));
+
+        let (door, real) = listen().await;
+        found.push(real);
+        let served = tokio::spawn(controller(door, me));
+        let started = Instant::now();
+        let linked = node.joiner.dial_found(&node, &target, found, 0).await;
+        assert_eq!(linked, Some(Reached::Linked));
+        // Behind all of them, and before the first of them is given up
+        assert!(
+            started.elapsed() < HANDSHAKE_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
+        served.await.unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The whole way, over mDNS on loopback: the known address is dead, and
+    /// someone else answers for the controller's key beside it. Returns the
+    /// addresses kept at the end, and the old, the forged and the real one.
+    async fn search(enabled: bool) -> (Value, [String; 3]) {
+        use folo_discovery::{Advert, Advertiser, Network};
+        let dir = std::env::temp_dir().join(format!("folo-search-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = format!("role = \"source\"\n[discovery]\nenabled = {enabled}\n");
+        let node = crate::node::for_tests(&dir, &toml);
+        let me = Identity::generate().unwrap();
+        let (dead, old) = listen().await;
+        drop(dead);
+        let owner = json!({
+            "id": me.node_id(), "name": "TV", "public_key": me.public_key(), "addresses": [old],
+        });
+        node.joiner
+            .store(move |secrets| secrets["pairing"] = json!({"owner": owner}))
+            .await;
+        let (silent, forged) = listen().await;
+        let (door, real) = listen().await;
+        let advertise = |address: &str, host: String| {
+            let port = address.rsplit(':').next().unwrap().parse().unwrap();
+            let advert = Advert {
+                public_key: *me.public_key_bytes(),
+                api: "1.5.0".into(),
+                name: "TV".into(),
+                host,
+                port,
+            };
+            Advertiser::start(Network::LOOPBACK, advert).unwrap()
+        };
+        let id = me.node_id();
+        let adverts = [
+            advertise(&forged, format!("folo-forged-{id}")),
+            advertise(&real, format!("folo-real-{id}")),
+        ];
+        let served = tokio::spawn(controller(door, me));
+        let (halt, halted) = watch::channel(false);
+        let run = tokio::spawn(Joiner::run(Arc::clone(&node), halted));
+        let kept = || {
+            let secrets = node.joiner.secrets.try_read().unwrap();
+            secrets["pairing"]["owner"]["addresses"].clone()
+        };
+        // Twice as long as it takes with the search
+        let limit = Duration::from_secs(if enabled { 60 } else { 25 });
+        let started = Instant::now();
+        while kept() == json!([old]) && started.elapsed() < limit {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        halt.send_replace(true);
+        run.await.unwrap();
+        let kept = kept();
+        served.abort();
+        for advert in adverts {
+            advert.stop().await;
+        }
+        drop(silent);
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+        (kept, [old, forged, real])
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_source_searches_once_its_controller_is_gone_unless_that_is_off() {
+        let ((found, [old, _, real]), (off, [before, ..])) =
+            tokio::join!(search(true), search(false));
+        assert_eq!(found, json!([real, old]));
+        assert_eq!(off, json!([before]), "it never searched");
     }
 
     #[test]
