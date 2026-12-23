@@ -23,6 +23,12 @@ Decided in [ADR-0024](../decisions/ADR-0024-testing-strategy-and-device-safety.m
 - fake providers
 - a seeded configuration
 
+**The effect engine's half** is `folo-source --demo`, which the node passes on. A synthetic player stands in for the audio capture and the media sessions, so nothing of the computer's own sound, apps or players is read, listed or controlled, and no sound plays:
+- three songs with known tempos (120, 92 and 140 BPM), one after another, with the same samples and packets on every run
+- each song has a title, an artist, an album and a cover with its own colours
+- play/pause, next and previous act on that player; while it is paused no audio comes, as from an output's loopback
+- the inputs listed are "Demo speakers", "Demo microphone" and the app "Demo Player"; another source is reported as `waiting`
+
 Demo mode is used for end-to-end tests, documentation screenshots and UI development.
 
 ## Live-device safety rules
