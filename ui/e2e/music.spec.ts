@@ -9,6 +9,7 @@ const state = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.me
 interface State {
   show: { revision: number; scenes: { layers_by_role: Record<string, { name: string }[]> }[] };
   zones: { revision: number; zones: Zone[] };
+  sources: object;
 }
 
 interface Zone {
@@ -17,6 +18,9 @@ interface Zone {
   active: boolean;
   ambient: { color: string };
   surfaces: { master: number }[];
+  beat_offset_ms: number;
+  album_colors: boolean;
+  flash_limiter: { enabled: boolean };
 }
 
 const items = (type: string, ids: string[]) =>
@@ -30,13 +34,31 @@ const library: Record<string, unknown> = {
   reactions: items("reactions", ["kick-punch", "bass-strobe", "slow-breathe", "vu-meter"]),
 };
 
+interface Saved {
+  id: string;
+  inputs: {
+    audio: { device: string; app: string; app_mode: string; gain: number; auto_level: boolean };
+    media: { enabled: boolean };
+    screens: never[];
+  };
+}
+
 /** A node that keeps the show document it is sent. */
 async function node(
   page: Page,
   tweak: (now: any) => void = () => undefined, // eslint-disable-line @typescript-eslint/no-explicit-any
-): Promise<{ names: () => string[]; zone: () => Zone | undefined }> {
+): Promise<{ names: () => string[]; zone: () => Zone | undefined; source: () => Saved }> {
   const now = structuredClone(state);
   tweak(now);
+  const played = (now.zones.zones[0]?.surfaces[0] as { sources?: string[] } | undefined)?.sources?.[0] ?? "local";
+  let saved: Saved = {
+    id: played,
+    inputs: {
+      audio: { device: "default", app: "", app_mode: "only", gain: 0, auto_level: false },
+      media: { enabled: true },
+      screens: [],
+    },
+  };
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (path === "/state") return route.fulfill({ json: now });
@@ -62,12 +84,34 @@ async function node(
       }
       return route.fulfill({ json: now.zones });
     }
+    if (path === `/sources/${played}/inputs`) {
+      return route.fulfill({
+        json: {
+          default_output: "Speakers",
+          // Two monitors of one model report one name
+          outputs: [{ name: "Speakers" }, { name: "Monitor" }, { name: "Monitor" }],
+          inputs: [{ name: "Microphone" }],
+          apps: [],
+          screens: [],
+          media: true,
+        },
+      });
+    }
+    if (path === `/sources/${played}`) {
+      if (route.request().method() === "PUT") {
+        saved = route.request().postDataJSON() as Saved;
+        return route.fulfill({ json: saved });
+      }
+      return route.fulfill({ json: saved });
+    }
+    if (path === "/sources") return route.fulfill({ json: { ...now.sources, sources: [saved] } });
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
   });
   await page.routeWebSocket("**/api/v1/live", () => undefined);
   return {
     names: () => now.show.scenes[0]?.layers_by_role["strip.main"]?.map((l) => l.name) ?? [],
     zone: () => now.zones.zones[0],
+    source: () => saved,
   };
 }
 
@@ -317,5 +361,47 @@ test("the zone's mode, brightness, output and ambient light are saved", async ({
 
   await page.waitForTimeout(500);
   await page.screenshot({ path: `screenshots/${info.project.name}-zone.png`, fullPage: true });
+  expect(problems).toEqual([]);
+});
+
+test("music, audio input and settings are saved", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  const server = await node(page);
+  await page.goto("/");
+
+  await page.getByRole("switch", { name: "Album colors" }).check({ force: true });
+  await expect.poll(() => server.zone()?.album_colors).toBe(true);
+  await page.getByLabel("Beat timing, ms").fill("40");
+  await page.getByLabel("Beat timing, ms").blur();
+  await expect.poll(() => server.zone()?.beat_offset_ms).toBe(40);
+  await page.getByRole("button", { name: "Reset beat timing" }).click();
+  await expect.poll(() => server.zone()?.beat_offset_ms).toBe(0);
+
+  await page.getByLabel("Listen to", { exact: false }).selectOption("in:Microphone");
+  await expect.poll(() => server.source().inputs.audio.device).toBe("in:Microphone");
+
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await expect(settings).toHaveAttribute("aria-expanded", "false");
+  await settings.click();
+  await expect(page.getByText("including in people with no history of epilepsy")).toBeVisible();
+  await page.getByRole("switch", { name: "Limit flashes in all zones" }).check({ force: true });
+  await expect.poll(() => server.zone()?.flash_limiter.enabled).toBe(true);
+
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-input.png`, fullPage: true });
+  expect(problems).toEqual([]);
+});
+
+test("the input panels are those of the source the strip plays", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  const server = await node(page, (now) => {
+    now.zones.zones[0].surfaces[0].sources = ["bbbbbbbb"];
+  });
+  await page.goto("/");
+  await page.getByLabel("Listen to", { exact: false }).selectOption("out:Monitor");
+  await expect.poll(() => server.source().inputs.audio.device).toBe("Monitor");
+  expect(server.source().id).toBe("bbbbbbbb");
   expect(problems).toEqual([]);
 });

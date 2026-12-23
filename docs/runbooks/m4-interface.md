@@ -1,6 +1,6 @@
 # M4 Interface
 
-Status: Accepted · Implementation: Partial (RB-11 steps 1 to 6; of step 7, the spectrum, LED, segment list, inspector, range colour, reactive preset, zone control and ambient light panels)
+Status: Accepted · Implementation: Partial (RB-11 steps 1 to 6; of step 7, the spectrum, LED, segment list, inspector, range colour, reactive preset, zone control, ambient light, music, audio input and settings panels)
 
 ## RB-11: User interface
 

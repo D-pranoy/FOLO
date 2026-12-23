@@ -14,7 +14,11 @@
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
   import AmbientLight from "../panels/AmbientLight.svelte";
+  import AudioInput from "../panels/AudioInput.svelte";
+  import Music from "../panels/Music.svelte";
+  import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
+  import type { Source } from "../stores/source";
   import { enforce } from "../logic/limits";
   import type { Reaction } from "../logic/reactions";
   import ColourRanges from "../panels/ColourRanges.svelte";
@@ -131,7 +135,20 @@
     }
   }
 
+  // svelte-ignore state_referenced_locally
+  const sources = session.sources;
+  // The source by id, for while the document doesn't list it (the local one)
+  let defaults = $state.raw<Source | undefined>(undefined);
+  $effect(() => {
+    void session.client
+      .get("/sources/{id}", { path: { id: sourceId } })
+      .then((source) => (defaults = source))
+      .catch(() => undefined);
+  });
+  const played = $derived($sources.doc?.sources.find((s) => s.id === sourceId) ?? defaults);
+
   let ambientCard = $state<HTMLElement>();
+  let musicCard = $state<HTMLElement>();
 
   /** Delete and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
@@ -266,6 +283,7 @@
   onreactive={setReactive}
   onoutput={() => void toggleOutput()}
   onambient={() => ambientCard?.scrollIntoView({ block: "start" })}
+  onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
 />
 
 {#if !scene}
@@ -364,6 +382,21 @@
     />
   </Card>
 </div>
+
+{#if played}
+  <div bind:this={musicCard}>
+    <Card title="Music" key="music">
+      <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
+    </Card>
+  </div>
+  <Card title="Audio input" key="audio-input">
+    <AudioInput {session} source={played} {startDrag} />
+  </Card>
+{/if}
+
+<Card title="Settings" key="settings" folded>
+  <Settings {session} {zone} {surface} onzone={writeZone} />
+</Card>
 
 <style>
   .actions {
