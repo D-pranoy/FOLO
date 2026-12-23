@@ -573,6 +573,9 @@ pub fn reset_command(location: &LocationArgs) -> u8 {
     // Nothing is made in a home or data folder that isn't there
     if !folders.home.is_dir() || !folders.data.join("secrets.json").is_file() {
         println!("not paired: no node has run on {}", folders.home.display());
+        if !location.service {
+            println!("(for a node that runs as a service, add --service)");
+        }
         return EXIT_OK;
     }
     let _lock = match lock::acquire(&folders.lock_file()) {
