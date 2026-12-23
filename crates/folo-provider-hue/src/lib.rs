@@ -25,6 +25,8 @@ pub mod rest;
 mod restore;
 mod stream;
 pub mod sync;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod trust;
 
 pub use provider::{HueKind, HueOptions, HueProvider};
