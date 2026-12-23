@@ -24,7 +24,7 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, import, join, live, lock, logs, output, pairing, providers, restore, server,
+    access, auth_api, import, join, live, lock, logs, output, pairing, providers, restore, server,
     source_links, zones,
 };
 
@@ -65,6 +65,8 @@ pub struct Node {
     pub sources: source_links::SourceLinks,
     /// Client keys, their scopes and the wrong ones (RB-15).
     pub access: access::Access,
+    /// The client keys waiting for an admin's approval (RB-15).
+    pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
 }
@@ -259,6 +261,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         started: SystemTime::now(),
         place,
         access: access::Access::in_dir(dir),
+        requests: auth_api::Requests::default(),
         id: "0123456789abcdef".into(),
         name: "test".into(),
         role: layered.json["role"].as_str().unwrap_or("controller").into(),
@@ -573,6 +576,7 @@ async fn start(
     let node = Arc::new(Node {
         started: SystemTime::now(),
         access: access::Access::in_dir(&place.folders.data),
+        requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         sources: source_links::SourceLinks::default(),
@@ -780,6 +784,7 @@ async fn serve_until(
     node.live.stop();
     node.pairings.stop();
     node.sources.stop();
+    node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;
     // The output stops stepping, then its senders release their targets while the engine stops

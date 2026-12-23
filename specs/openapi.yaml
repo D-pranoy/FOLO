@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.7.0
+  version: 1.8.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -839,6 +839,19 @@ paths:
         '204': {description: Logged out.}
         default: {$ref: '#/components/responses/Error'}
   /auth/requests:
+    get:
+      tags: [auth]
+      operationId: getClientKeyRequests
+      summary: The clients waiting for an admin's approval, oldest first (admin)
+      responses:
+        '200':
+          description: The waiting requests.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: 'schema/api.json#/$defs/ClientKeyRequest'}
+        default: {$ref: '#/components/responses/Error'}
     post:
       tags: [auth]
       operationId: requestClientKey
@@ -861,8 +874,20 @@ paths:
     post:
       tags: [auth]
       operationId: approveClientKeyRequest
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/ApproveRequest'}
       responses:
         '204': {description: Approved.}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/requests/{id}/reject:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      tags: [auth]
+      operationId: rejectClientKeyRequest
+      responses:
+        '204': {description: Rejected.}
         default: {$ref: '#/components/responses/Error'}
   /live:
     get:
