@@ -8,6 +8,9 @@ interface State {
 
 const read = (): State => JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
 
+// A browser that has not been through it
+test.use({ storageState: { cookies: [], origins: [] } });
+
 /** A simulated node whose zones don't limit flashes. */
 async function node(page: Page): Promise<State> {
   const state = read();
