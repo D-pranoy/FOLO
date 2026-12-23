@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from importlib import metadata
@@ -37,6 +38,7 @@ TOKEN = 's' * 43
 STUDIO = ROOT / 'tests' / 'golden' / 'migration' / 'default' / 'studio.json'
 CONFIG_APPLY = ROOT / 'specs' / 'fixtures' / 'config.apply.json'
 START_TIMEOUT = 60.0  # a first start on a CI runner can be slow
+SETTLE = 2.0  # seconds the inputs run before a --real-inputs engine is stopped
 
 
 def check(condition: bool, message: str) -> None:
@@ -103,9 +105,11 @@ def real_inputs(engine: Path, work: Path) -> None:
             return None if state == 'starting' else state
 
         state = node.wait_for(media_state, timeout=20.0)
-        print('media', node.notifications('media')[-1]['params'], flush=True)
-        print('status', node.notifications('status')[-1]['params'], flush=True)
         check(state != 'unavailable', 'the media input is unavailable: a module is missing')
+        # Let the inputs finish starting before the restart. One run on a Windows
+        # runner without a sound device crashed (0xC0000005) when it was stopped
+        # milliseconds after config.apply; the cause isn't known.
+        time.sleep(SETTLE)
 
 
 def main() -> None:

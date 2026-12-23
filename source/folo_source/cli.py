@@ -94,9 +94,6 @@ def run(seed: int | None, demo: bool = False) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    import faulthandler
-
-    faulthandler.enable()
     args = parser().parse_args(argv)
     logs.setup()
     if args.command == 'migrate-v1':
