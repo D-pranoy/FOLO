@@ -76,7 +76,13 @@ impl Setup {
             .uri(format!("/api/v1{path}"))
             .header(header::CONTENT_TYPE, "application/json");
         if !headers.iter().any(|(name, _)| *name == "host") {
-            request = request.header(header::HOST, "tv.local:8777");
+            let local = peer.ip().is_loopback();
+            let host = if local {
+                "localhost:8777"
+            } else {
+                "tv.local:8777"
+            };
+            request = request.header(header::HOST, host);
         }
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -147,7 +153,9 @@ async fn a_key_is_shown_once_works_and_can_be_revoked() {
     let code = issued.body["connect_code"].as_str().unwrap();
     assert_eq!(
         code,
-        format!("folo://connect?v=1&n=test&a=tv.local:8777&k={key}&f=0123456789abcdef")
+        format!(
+            "folo://connect?v=1&n=test&a=tv.local:8777,test.local:8777&k={key}&f=0123456789abcdef"
+        )
     );
 
     let state = setup.with_key(key, "GET", "/state", &NONE).await;

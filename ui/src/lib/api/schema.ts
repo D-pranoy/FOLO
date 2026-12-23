@@ -2994,6 +2994,8 @@ export interface components {
             /** @description Loopback only. */
             start_at_sign_in: boolean;
             service: components["schemas"]["ServiceStatus"];
+            /** @description Changed settings that wait for a restart, by their path in node.toml. Ignored in a request. */
+            restart_required?: string[];
         };
         /** @description Everything a UI needs to start, in one call. */
         State: {

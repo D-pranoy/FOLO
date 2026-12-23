@@ -10,7 +10,7 @@ The controller's API for clients: the UI, the desktop app, the Android app later
 - **Authentication:**
   - `Authorization: Bearer <client key>` for programs.
   - A session cookie (HttpOnly, SameSite=Strict) after browser login.
-  - Loopback requests need no key.
+  - Loopback requests need no key, when `Host`, and `Origin` if there is one, are loopback names.
   - Unauthenticated: `/api/v1/health`, static UI files and the pairing endpoints, which use their own proofs.
 - **Scopes:** `control` (everyday use) and `admin` (configuration, pairing, packs, updates): [which requests need which](#scopes).
 - **Errors:** `{"error": {"code": "<machine code>", "message": "<text>", "details": {...}}}` with an appropriate HTTP status. A method a path doesn't support gets 405 with an `Allow` header ([RFC 9110, section 15.5.6](https://www.rfc-editor.org/rfc/rfc9110#name-405-method-not-allowed)).
@@ -25,10 +25,10 @@ Every request goes through these checks in order. The first that fails answers:
 
 | Check | Fails with |
 |---|---|
-| The `Host` header names the node: a loopback name, or one of `remote_access.allowed_hosts` while remote access is on ([security](../architecture/security.md#rules)) | 403 `host_not_allowed` |
-| An `Origin` header, when the request has one, names the node the same way: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)) | 403 `origin_not_allowed` |
+| The `Host` header names the node: a loopback name or, while remote access is on, one of `remote_access.allowed_hosts`, the computer's name, that name with `.local`, or a private address ([security](../architecture/security.md#rules)) | 403 `host_not_allowed` |
+| An `Origin` header, when the request has one, names the node the same way, but a private address must be the request's own `Host`: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)) | 403 `origin_not_allowed` |
 | The client's address: loopback always; the private ranges only while remote access is on | 403 `client_not_allowed` |
-| Authentication: loopback clients and the unauthenticated endpoints need no key; every other request to `/api/` does. The live channel may send it [in its first message](#keys-and-sessions). | 401 `unauthorized`; 429 `too_many_attempts` |
+| Authentication: loopback clients that use a loopback name, and the unauthenticated endpoints, need no key; every other request to `/api/` does. The live channel may send it [in its first message](#keys-and-sessions). | 401 `unauthorized`; 429 `too_many_attempts` |
 | The key's [scope](#scopes) covers the request | 403 `insufficient_scope` |
 | The resource exists | 404 `not_found` |
 | The resource takes the method | 405 `method_not_allowed` |
@@ -55,7 +55,6 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 
 | Endpoints | Run book |
 |---|---|
-| `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
 | `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
 
@@ -65,7 +64,7 @@ Until then:
 
 ## Client access
 
-Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Its endpoints arrive with [RB-15](../runbooks/m7-network.md#rb-15-client-access); those still missing are listed [above](#before-their-run-books).
+Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built in [RB-15](../runbooks/m7-network.md#rb-15-client-access).
 
 ### Scopes
 
@@ -97,6 +96,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 
 `PUT /system` writes `remote_access` to `node.toml` and applies it as `folo reload` does, answering with the settings as they are now:
 - `restart_required` lists the settings that wait for a restart, `remote_access.enabled` among them. It is ignored in a request.
+- When `node.toml`, `secrets.json` or a document can't be read or written, it answers 422 `reload_failed` and changes nothing: `node.toml` is put back.
 - A value that a variable or a flag fixes gets 409 `overridden`, with the setting and what fixes it in `details`.
 - An allowed host must be a name or an address, without a scheme or port: 400 `bad_body`.
 - `start_at_sign_in` and `service` may differ from what `GET` gives only for loopback clients (403 `loopback_only`), and until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app) and [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer) a change to them gets 501 `not_implemented`.
@@ -239,7 +239,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 
 ### Source invites and joining
 
-- **`POST /sources/invites`** with `{uses, ttl_s}` (an empty body: one use, 600 s) answers 201 with `{id, code, expires}`. The `code` is a [source invite](pairing-and-connect.md#source-invite): treat it like a password. Errors: 400 `bad_body`; 409 `list_full` with 64 usable invites; 409 `no_address` while remote access is on and `remote_access.allowed_hosts` is empty; 409 `not_a_controller` on a source.
+- **`POST /sources/invites`** with `{uses, ttl_s}` (an empty body: one use, 600 s) answers 201 with `{id, code, expires}`. The `code` is a [source invite](pairing-and-connect.md#source-invite): treat it like a password. Errors: 400 `bad_body`; 409 `list_full` with 64 usable invites; 409 `no_address` while remote access is on and the computer has no name or address to give; 409 `not_a_controller` on a source.
 - **`GET /sources/invites`** lists the invites that can still be used, `{id, uses, expires}` each, with the uses left. It never repeats a code.
 - **`DELETE /sources/invites/{id}`** cancels one (204), or answers 404 `not_found`. Sources that used it already stay paired.
 - **`DELETE /sources/{id}`** unpairs a source (204): its key is forgotten and its link ends at once. It answers after `sources.json` is on disk. Should that fail, it answers 500 `internal`, with the source unpaired in the running node, and so does every repetition until it is saved. 404 `not_found` then means that the disk doesn't have it either; 409 `not_paired` for `local`. The source keeps its side and is refused until it gets a new invite. One it could still use lets it in again, so cancel that too.

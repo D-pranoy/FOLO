@@ -2082,6 +2082,13 @@ class SystemSettings(BaseModel):
     remote_access: RemoteAccess
     start_at_sign_in: Annotated[bool, Field(description='Loopback only.')]
     service: ServiceStatus
+    restart_required: Annotated[
+        list[RestartRequiredItem] | None,
+        Field(
+            description='Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.',
+            max_length=16,
+        ),
+    ] = None
 
 
 class Tag(RootModel[str]):

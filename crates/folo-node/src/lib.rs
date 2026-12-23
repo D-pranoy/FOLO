@@ -35,5 +35,6 @@ pub mod server;
 pub mod source_links;
 pub mod source_session;
 pub mod status;
+pub mod system_api;
 pub mod ui;
 pub mod zones;
