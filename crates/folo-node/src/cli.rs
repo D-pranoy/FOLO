@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
@@ -102,6 +103,11 @@ pub struct RunArgs {
     /// The local source: on or off.
     #[arg(long = "local-source", value_name = "ON|OFF")]
     pub local_source: Option<String>,
+    /// Not a flag: a listener already bound to `127.0.0.1` and [`port`](Self::port), served
+    /// instead of binding the port again. A test that picks a free port and lets go of it can
+    /// lose it to another process before the node binds it.
+    #[arg(skip)]
+    pub listener: Option<Arc<std::net::TcpListener>>,
 }
 
 impl RunArgs {
