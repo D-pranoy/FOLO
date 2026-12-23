@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, delete, get, post};
 use folo_pairing::noise::MAX_MESSAGE;
 use folo_supervisor::capture::{self, MAX_MESSAGE_BYTES};
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL};
@@ -20,7 +20,7 @@ use folo_supervisor::{LinkSocket, Message};
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use crate::access::{self, Caller, needs_admin};
+use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
     api, apply_api, auth_api, backup_api, clients_api, join, library_api, live, source_links,
@@ -142,6 +142,43 @@ fn access_routes() -> Router<Arc<Node>> {
         .route(&v1("/auth/requests/{id}/reject"), post(auth_api::reject))
 }
 
+/// The sources' paths, apart for `router`'s length.
+fn source_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/sources"), get(api::sources))
+        .route(
+            &v1("/sources/{id}"),
+            get(api::source)
+                .put(api::put_source)
+                .delete(source_links::unpair),
+        )
+        .route(&v1("/sources/{id}/inputs"), get(api::source_inputs))
+        .route(&v1("/sources/{id}/media"), get(api::source_media))
+        .route(&v1("/sources/{id}/media/art"), get(api::source_media_art))
+        .route(
+            &v1("/sources/{id}/media/control"),
+            post(api::source_media_control),
+        )
+        .route(
+            &v1("/sources/invites"),
+            get(source_links::invites).post(source_links::create_invite),
+        )
+        .route(
+            &v1("/sources/invites/{id}"),
+            delete(source_links::cancel_invite),
+        )
+        .route(&v1("/sources/join-requests"), later_get("RB-16"))
+        .route(
+            &v1("/sources/join-requests/{id}/approve"),
+            later_post("RB-16"),
+        )
+        .route(
+            &v1("/sources/join-requests/{id}/reject"),
+            later_post("RB-16"),
+        )
+}
+
 /// Every path of specs/openapi.yaml, with the methods it lists.
 pub fn router(node: Arc<Node>) -> Router {
     let v1 = |path: &str| format!("/api/v1{path}");
@@ -178,28 +215,7 @@ pub fn router(node: Arc<Node>) -> Router {
             get(api::get_provider_admin).post(api::post_provider_admin),
         )
         .route(&v1("/providers/{id}/hue/pair"), later_post("RB-13"))
-        .route(&v1("/sources"), get(api::sources))
-        .route(
-            &v1("/sources/{id}"),
-            get(api::source).put(api::put_source).delete(later("RB-16")),
-        )
-        .route(&v1("/sources/{id}/inputs"), get(api::source_inputs))
-        .route(&v1("/sources/{id}/media"), get(api::source_media))
-        .route(&v1("/sources/{id}/media/art"), get(api::source_media_art))
-        .route(
-            &v1("/sources/{id}/media/control"),
-            post(api::source_media_control),
-        )
-        .route(&v1("/sources/invites"), post(source_links::create_invite))
-        .route(&v1("/sources/join-requests"), later_get("RB-16"))
-        .route(
-            &v1("/sources/join-requests/{id}/approve"),
-            later_post("RB-16"),
-        )
-        .route(
-            &v1("/sources/join-requests/{id}/reject"),
-            later_post("RB-16"),
-        )
+        .merge(source_routes())
         .merge(library_routes())
         .merge(access_routes())
         .route(&v1("/updates"), later_get("RB-17"))
@@ -297,7 +313,7 @@ async fn guard(
         || WITHOUT_KEY
             .iter()
             .any(|(method, open)| method == request.method() && *open == path);
-    let caller = if loopback {
+    let caller = if loopback && by_loopback_names(request.headers()) {
         Caller::local()
     } else if open {
         return next.run(request).await;
@@ -320,18 +336,34 @@ async fn guard(
         request.extensions_mut().insert(caller);
         return next.run(request).await;
     }
-    let audited = !request.method().is_safe();
-    let (method, path) = (request.method().clone(), path.to_owned());
-    let response = if caller.admin {
-        request.extensions_mut().insert(caller.clone());
-        next.run(request).await
-    } else {
-        access::insufficient_scope()
-    };
-    if audited {
-        access::audit(caller.name(), &method, &path, response.status());
+    if request.method().is_safe() {
+        if !caller.admin {
+            return access::insufficient_scope();
+        }
+        request.extensions_mut().insert(caller);
+        return next.run(request).await;
     }
-    response
+    let mut line = AuditLine::new(&node, caller.name(), request.method(), path);
+    if !caller.admin {
+        let refused = access::insufficient_scope();
+        line.answered(refused.status());
+        return refused;
+    }
+    request.extensions_mut().insert(caller);
+    // On a task of its own: a client that hangs up drops this future, and a
+    // change that has begun must end, with its line in the log (ADR-0044 D7)
+    let answer = tokio::spawn(async move {
+        let response = next.run(request).await;
+        line.answered(response.status());
+        response
+    });
+    answer.await.unwrap_or_else(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the request failed",
+        )
+    })
 }
 
 /// The private ranges remote access serves (docs/architecture/security.md#rules):
@@ -388,6 +420,22 @@ fn other_site() -> Response {
         "origin_not_allowed",
         "requests from other sites aren't served",
     )
+}
+
+/// Whether a request names the node by a loopback name only, in its `Host` and
+/// in its `Origin` when it has one. A page can't have such a name from
+/// elsewhere, while a LAN name could be taken over on the LAN: a client on
+/// this machine that uses one needs a key like any other (ADR-0044 D9).
+fn by_loopback_names(headers: &HeaderMap) -> bool {
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    let loopback = |authority: &str| LOOPBACK_HOSTS.contains(&host_name(authority));
+    let origin = text(header::ORIGIN).and_then(|o| o.split_once("://"));
+    text(header::HOST).is_some_and(loopback)
+        && (!headers.contains_key(header::ORIGIN) || origin.is_some_and(|(_, o)| loopback(o)))
 }
 
 /// Whether an `Origin`, when there is one, is the node's own, port included:

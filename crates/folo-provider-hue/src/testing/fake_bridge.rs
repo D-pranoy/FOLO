@@ -2,16 +2,17 @@
 //! entertainment configuration CRUD, the event stream, and a DTLS endpoint for the stream.
 
 use std::convert::Infallible;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::endpoint::Endpoint;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use folo_provider_hue::endpoint::Endpoint;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::service::TowerToHyperService;
@@ -60,6 +61,8 @@ pub struct State_ {
     pub zones: Vec<Value>,
     /// What the bridge was asked: `METHOD path`, and the body.
     pub requests: Vec<(String, String, Value)>,
+    /// How many of them are kept, the newest: all until [`FakeBridge::keep_last`].
+    keep: usize,
     pub identified: Vec<String>,
     /// The next `start` actions answer 500 this many times.
     pub start_failures: u32,
@@ -217,6 +220,7 @@ impl FakeBridge {
                 "children": [rid("light-strip", "light")],
             })],
             requests: Vec::new(),
+            keep: usize::MAX,
             identified: Vec::new(),
             start_failures: 0,
             rate_limited: 0,
@@ -257,6 +261,12 @@ impl FakeBridge {
             .iter()
             .map(|(m, p, _)| format!("{m} {p}"))
             .collect()
+    }
+
+    /// Keeps only the newest `count` requests and datagrams, for a bridge that runs for long.
+    pub fn keep_last(&self, count: usize) {
+        self.state().keep = count;
+        self.dtls.keep.store(count, Ordering::SeqCst);
     }
 
     /// The area as the bridge has it.
@@ -347,6 +357,8 @@ fn record(state: &Shared, method: &str, path: &str, body: &Value) -> Option<Resp
     s.settle();
     s.requests
         .push((method.to_owned(), path.to_owned(), body.clone()));
+    let extra = s.requests.len().saturating_sub(s.keep);
+    s.requests.drain(..extra);
     if s.rate_limited > 0 {
         s.rate_limited -= 1;
         let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();

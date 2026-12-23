@@ -1,6 +1,6 @@
 # Pack format
 
-Status: Accepted · Implementation: Done for the library (the `folo-library` crate reads, installs, edits and exports packs; applying them is [RB-09](../runbooks/m3-controller-core.md#rb-09-content-library) code change 4)
+Status: Accepted · Implementation: Complete (the `folo-library` crate reads, installs, edits, exports and applies packs, [RB-09](../runbooks/m3-controller-core.md#rb-09-content-library))
 
 Decided in [ADR-0021](../decisions/ADR-0021-content-packs.md) and [ADR-0038](../decisions/ADR-0038-content-library.md). The model is in [content](../architecture/content.md), and the library's routes in the [client API](client-api.md#library).
 

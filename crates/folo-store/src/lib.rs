@@ -362,6 +362,24 @@ impl Store {
         write_dirty(&self.shared, &self.dir)
     }
 
+    /// Writes one document now, if it changed. The others wait for the writer:
+    /// one of them that can't be written doesn't matter here.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`]; the document is tried again later.
+    pub fn save(&self, doc: Doc) -> Result<(), StoreError> {
+        let _writing = locked(&self.shared.writing);
+        let value = {
+            let mut state = locked(&self.shared.state);
+            if !state.dirty.remove(&doc) {
+                return Ok(());
+            }
+            Arc::clone(&state.docs[index(doc)])
+        };
+        write_one(&self.shared, &self.dir, doc, &value)
+    }
+
     /// Reads the documents again from their files (`folo reload`), after
     /// writing pending changes. Documents whose content changed take a new
     /// revision. Returns those that changed.
@@ -502,18 +520,26 @@ fn write_pending(shared: &Shared, dir: &Path) -> Result<(), StoreError> {
     };
     let mut first_error = None;
     for (doc, value) in pending {
-        let path = dir.join(doc.file());
-        if let Err(error) = files::write_atomic(&path, &encode(&value), false) {
-            let mut state = locked(&shared.state);
-            state.dirty.insert(doc);
-            state
-                .due
-                .get_or_insert_with(|| Instant::now() + RETRY_DELAY);
-            shared.wake.notify_all();
-            first_error.get_or_insert(StoreError::Io { file: path, error });
+        if let Err(error) = write_one(shared, dir, doc, &value) {
+            first_error.get_or_insert(error);
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Writes a document taken from the changed ones; one that can't be written is
+/// changed still, and tried again later.
+fn write_one(shared: &Shared, dir: &Path, doc: Doc, value: &Value) -> Result<(), StoreError> {
+    let file = dir.join(doc.file());
+    files::write_atomic(&file, &encode(value), false).map_err(|error| {
+        let mut state = locked(&shared.state);
+        state.dirty.insert(doc);
+        state
+            .due
+            .get_or_insert_with(|| Instant::now() + RETRY_DELAY);
+        shared.wake.notify_all();
+        StoreError::Io { file, error }
+    })
 }
 
 /// `secrets.json` in `dir`, clamped; missing, its defaults. An existing file

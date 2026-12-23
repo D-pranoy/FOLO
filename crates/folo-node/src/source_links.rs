@@ -9,8 +9,8 @@ use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
@@ -20,6 +20,7 @@ use folo_pairing::invite::{Invite, Invites, IssueError, address};
 use folo_pairing::noise::{Channel, respond};
 use folo_protocol::clamp::clamp;
 use folo_store::{Doc, StoreError};
+use folo_supervisor::config::LOCAL_SOURCE;
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, VERSIONS};
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -43,6 +44,9 @@ const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
 pub struct SourceLinks {
     invites: Invites,
     links: Mutex<Links>,
+    /// Held while a source is paired or unpaired, disk included, and while a
+    /// restore replaces the documents: one at a time.
+    pairing: Mutex<()>,
     handshakes: Arc<Semaphore>,
     stopping: watch::Sender<bool>,
 }
@@ -59,6 +63,7 @@ impl Default for SourceLinks {
         Self {
             invites: Invites::default(),
             links: Mutex::default(),
+            pairing: Mutex::default(),
             handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
             stopping: watch::Sender::new(false),
         }
@@ -68,6 +73,12 @@ impl Default for SourceLinks {
 impl SourceLinks {
     fn lock(&self) -> MutexGuard<'_, Links> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps the pairings as they are until it is dropped. It is held over
+    /// file writes, so take it off the async threads.
+    pub fn pairing(&self) -> MutexGuard<'_, ()> {
+        self.pairing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the source `id` is linked now.
@@ -95,6 +106,11 @@ impl SourceLinks {
         let number = links.next;
         links.open.insert(id.to_owned(), (number, replace));
         (number, replaced)
+    }
+
+    /// Ends the link of a source that was unpaired, as its sender drops.
+    fn end(&self, id: &str) {
+        self.lock().open.remove(id);
     }
 
     fn close(&self, id: &str, number: u64) {
@@ -242,7 +258,64 @@ pub async fn create_invite(State(node): State<Arc<Node>>, body: api::Body) -> Re
     (StatusCode::CREATED, Json(body)).into_response()
 }
 
+/// `GET /sources/invites`: the invites that can still be used, without codes.
+pub async fn invites(State(node): State<Arc<Node>>) -> Json<Value> {
+    let outstanding = node.sources.invites.outstanding(Instant::now(), unix_now());
+    let list = outstanding
+        .iter()
+        .map(|i| json!({"id": i.id, "uses": i.uses, "expires": i.expires}));
+    Json(list.collect())
+}
+
+/// `DELETE /sources/invites/{id}`: cancels an invite.
+pub async fn cancel_invite(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Response {
+    let invites = &node.sources.invites;
+    if !invites.cancel(&id, Instant::now(), unix_now()) {
+        return Refused::NotFound.response();
+    }
+    log::info!("cancelled source invite {id}");
+    StatusCode::NO_CONTENT.into_response()
+}
+
 // ---------------------------------------------------------------- pairing
+
+/// `DELETE /sources/{id}`: unpairs a source. Its key is forgotten, on disk
+/// too before the answer, and its link ends at once. The node's own engine
+/// isn't a paired source.
+pub async fn unpair(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Response {
+    if id == LOCAL_SOURCE {
+        return error(
+            StatusCode::CONFLICT,
+            "not_paired",
+            "the local source isn't a paired one",
+        );
+    }
+    let done = tokio::task::spawn_blocking(move || unpair_now(&node, &id)).await;
+    done.unwrap_or_else(|_| {
+        let why = "the source can't be unpaired";
+        error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why)
+    })
+}
+
+fn unpair_now(node: &Node, id: &str) -> Response {
+    let _pairing = node.sources.pairing();
+    let answer = api::delete_item(node, SOURCES, id);
+    if answer.status() == StatusCode::NO_CONTENT {
+        node.sources.end(id);
+        log::info!("unpaired source {id}");
+    }
+    // Also when it is gone already: the disk may still have it, after an
+    // unpairing that couldn't be saved
+    if let Err(why) = node.store.save(Doc::Sources) {
+        log::error!("sources.json can't be written yet: {why}");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the source is unpaired, but this isn't saved yet: try again",
+        );
+    }
+    answer
+}
 
 /// Whether `sources.json` pins this key for the source `id`.
 fn paired(node: &Node, id: &str, key: &str) -> bool {
@@ -272,6 +345,16 @@ fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Pairs a source, on disk before it hears of it, so neither side forgets alone.
+fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
+    let _pairing = node.sources.pairing();
+    pin(node, id, key, name)?;
+    if let Err(why) = node.store.save(Doc::Sources) {
+        log::error!("the new source isn't saved yet: {why}");
+    }
+    Ok(())
+}
+
 /// A source's payload, checked: the link's version, or why it is refused.
 /// Refusals are for the log only and hold nothing the source sent but its id.
 async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'static str, String> {
@@ -298,16 +381,11 @@ async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'st
                 .redeem(proof, channel.handshake_hash(), Instant::now(), unix_now())
                 .ok_or("no usable invite has its proof")?;
             let name = hello["node"]["name"].as_str().unwrap_or_default();
-            if pin(node, &id, &key, name).is_err() {
+            let (pairing, own, name) = (Arc::clone(node), id.clone(), name.to_owned());
+            let paired = move || pair(&pairing, &own, &key, &name);
+            if !matches!(tokio::task::spawn_blocking(paired).await, Ok(Ok(()))) {
                 invites.give_back(&redeemed);
                 return Err("sources.json can't take another source".into());
-            }
-            // On disk before the source hears of it, so neither side forgets alone
-            let storing = Arc::clone(node);
-            match tokio::task::spawn_blocking(move || storing.store.flush()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(why)) => log::error!("the new source isn't saved yet: {why}"),
-                Err(_) => log::error!("the new source isn't saved yet"),
             }
             log::info!("paired source {} by invite", fingerprint(&id));
             Ok(version)
@@ -391,7 +469,7 @@ pub async fn serve(
         log::info!("source {} linked", fingerprint(&id));
         let why = tokio::select! {
             why = session(&node, &mut socket, channel, &id) => why,
-            _ = replaced => "it linked again",
+            _ = replaced => "it linked again or was unpaired",
             _ = stopping.wait_for(|stop| *stop) => "the node is stopping",
         };
         node.sources.close(&id, number);

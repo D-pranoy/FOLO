@@ -31,6 +31,8 @@ struct Change {
     /// `None` when a variable or a flag fixes it: the file keeps its own.
     enabled: Option<bool>,
     hosts: Vec<String>,
+    /// Those of `hosts` that a variable or a flag adds.
+    added: Vec<String>,
 }
 
 /// The change a request asks for, checked against the settings as they are.
@@ -56,7 +58,7 @@ fn change_of(node: &Node, loopback: bool, wanted: &Value) -> Result<Change, Refu
             .filter_map(|h| h.as_str().map(str::to_owned))
             .collect()
     };
-    let mut hosts = texts(&wanted["remote_access"]["allowed_hosts"]);
+    let hosts = texts(&wanted["remote_access"]["allowed_hosts"]);
     if let Some(bad) = hosts.iter().find(|host| address(host, 1).is_none()) {
         let why = format!("{bad:?} isn't a host name or an address without a port");
         return Err(Box::new(error(StatusCode::BAD_REQUEST, "bad_body", &why)));
@@ -71,7 +73,7 @@ fn change_of(node: &Node, loopback: bool, wanted: &Value) -> Result<Change, Refu
     if let Some(by) = fixed.filter(|by| by.value != enabled) {
         return Err(Box::new(overridden(by)));
     }
-    // An override adds its hosts to the file's: they stay, and aren't the file's
+    // An override adds its hosts to the file's, so they stay
     let mut added = Vec::new();
     for by in overrides("remote_access.allowed_hosts") {
         let theirs = texts(&by.value);
@@ -80,10 +82,10 @@ fn change_of(node: &Node, loopback: bool, wanted: &Value) -> Result<Change, Refu
         }
         added.extend(theirs);
     }
-    hosts.retain(|host| !added.contains(host));
     Ok(Change {
         enabled: fixed.is_none().then_some(enabled),
         hosts,
+        added,
     })
 }
 
@@ -114,7 +116,7 @@ pub async fn put(
     };
     let writer = Arc::clone(&node);
     let written = tokio::task::spawn_blocking(move || {
-        writer.set_remote_access(change.enabled, &change.hosts)
+        writer.set_remote_access(change.enabled, change.hosts, &change.added)
     });
     match written.await {
         Ok(Ok(())) => Json(api::system_of(&node)).into_response(),

@@ -163,7 +163,8 @@ impl Node {
     }
 
     /// Writes remote access to `node.toml` and applies it as
-    /// [`Node::reload`] does (ADR-0044 D8).
+    /// [`Node::reload`] does (ADR-0044 D8). Of the hosts, those `added` by a
+    /// variable or a flag go into the file only if it has them already.
     ///
     /// # Errors
     ///
@@ -171,7 +172,8 @@ impl Node {
     pub fn set_remote_access(
         &self,
         enabled: Option<bool>,
-        allowed_hosts: &[String],
+        mut allowed_hosts: Vec<String>,
+        added: &[String],
     ) -> Result<(), String> {
         let _turn = locked(&self.settings.file);
         let path = self.place.folders.settings_file();
@@ -181,7 +183,13 @@ impl Node {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(failed(error.to_string())),
         };
-        let text = folo_settings::with_remote_access(&file, enabled, allowed_hosts)
+        let own = folo_settings::layer(Some(&file), &|_| None, &[], Launch::Managed)
+            .map_err(|e| failed(e.to_string()))?;
+        let own = &own.settings.remote_access.allowed_hosts;
+        allowed_hosts.retain(|host| {
+            !added.contains(host) || own.iter().any(|theirs| theirs.as_str() == host)
+        });
+        let text = folo_settings::with_remote_access(&file, enabled, &allowed_hosts)
             .map_err(|e| failed(e.to_string()))?;
         if text != file {
             folo_store::files::write_atomic(&path, text.as_bytes(), false)
@@ -393,7 +401,8 @@ impl CaptureSink for CaptureLog {
 /// `folo run` from the command line: a Tokio runtime, stopped by signals.
 #[must_use]
 pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
-    if args.managed {
+    // The demo ignores them too: they may name a real node's folders
+    if args.managed || args.demo {
         drop_folo_variables();
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -407,6 +416,9 @@ pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
             return EXIT_FAILED;
         }
     };
+    if args.demo {
+        return runtime.block_on(crate::demo::run(location, args, stop_signal()));
+    }
     runtime.block_on(run(location, args, stop_signal()))
 }
 
@@ -470,7 +482,7 @@ pub async fn run_with_workers(
     run_inner(location, args, engine, capture, None, stop).await
 }
 
-async fn run_inner(
+pub(crate) async fn run_inner(
     location: &LocationArgs,
     args: &RunArgs,
     engine: Option<EngineCommand>,
@@ -490,7 +502,17 @@ async fn run_inner(
         eprintln!("--managed takes no other flags (ADR-0034 D2)");
         return EXIT_USAGE;
     }
-    match start(location, flags, launch, engine, registry, capture).await {
+    match start(
+        location,
+        flags,
+        launch,
+        engine,
+        registry,
+        capture,
+        args.listener.as_deref(),
+    )
+    .await
+    {
         Ok((node, listeners, _lock)) => serve_until(node, listeners, stop).await,
         Err(failure) => {
             if log::max_level() == log::LevelFilter::Off {
@@ -513,6 +535,7 @@ async fn start(
     engine: Option<EngineCommand>,
     registry: Option<Registry>,
     capture: Option<CaptureCommand>,
+    listener: Option<&std::net::TcpListener>,
 ) -> Result<(Arc<Node>, Vec<TcpListener>, lock::HomeLock), Failure> {
     let place = locate(location, &flags, launch)?;
     let folders = &place.folders;
@@ -559,7 +582,7 @@ async fn start(
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
     let role = role_of(&place.layered);
     access::ensure_master(&role, &place.folders.data);
-    let (listeners, listen) = bind(&place.layered).await?;
+    let (listeners, listen) = bind(&place.layered, listener).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
     let supervisor = Supervisor::start(engine, url, Arc::new(EngineLog), wanted);
@@ -689,10 +712,30 @@ fn ensure_secrets(store: &Store) -> Result<Value, Failure> {
     folo_store::read_secrets(store.dir()).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))
 }
 
+/// Serves a listener the caller has bound ([`RunArgs::listener`]).
+fn adopt(bound: &std::net::TcpListener) -> Result<(Vec<TcpListener>, SocketAddr), Failure> {
+    let adopted = || {
+        let listener = bound.try_clone()?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        Ok((vec![TcpListener::from_std(listener)?], address))
+    };
+    adopted().map_err(|e: std::io::Error| {
+        Failure::new(EXIT_FAILED, format!("can't use the given listener: {e}"))
+    })
+}
+
 /// Binds the node's port: loopback only while remote access is off
 /// (ADR-0034 D6); otherwise `listen.address`, plus `127.0.0.1` for the
 /// local link and the command line when that address doesn't take it.
-async fn bind(layered: &Layered) -> Result<(Vec<TcpListener>, SocketAddr), Failure> {
+/// `bound` is served instead when there is one ([`RunArgs::listener`]).
+async fn bind(
+    layered: &Layered,
+    bound: Option<&std::net::TcpListener>,
+) -> Result<(Vec<TcpListener>, SocketAddr), Failure> {
+    if let Some(bound) = bound {
+        return adopt(bound);
+    }
     let port = u16::try_from(layered.settings.listen.port.get()).unwrap_or(u16::MAX);
     // A source listens on loopback only, whatever remote access says (ADR-0040 D9)
     let source = layered.json["role"] == "source";

@@ -76,7 +76,13 @@ impl Setup {
             .uri(format!("/api/v1{path}"))
             .header(header::CONTENT_TYPE, "application/json");
         if !headers.iter().any(|(name, _)| *name == "host") {
-            request = request.header(header::HOST, "tv.local:8777");
+            let local = peer.ip().is_loopback();
+            let host = if local {
+                "localhost:8777"
+            } else {
+                "tv.local:8777"
+            };
+            request = request.header(header::HOST, host);
         }
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -342,4 +348,119 @@ async fn the_live_channel_takes_a_key_and_ends_with_it() {
     }
     server.abort();
     setup.stop().await;
+}
+
+/// The audit lines so far that mention `what`.
+fn lines(setup: &Setup, what: &str) -> Vec<String> {
+    let lines = setup.node.access.lines.lock().unwrap();
+    lines.iter().filter(|l| l.contains(what)).cloned().collect()
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_leaves_its_audit_line() {
+    let setup = Setup::new(REMOTE);
+    let (_, admin) = setup.issue("admin").await;
+    let bearer = format!("Bearer {admin}");
+    for (method, path, content) in [
+        ("POST", "/clients", "application/json"),
+        ("POST", "/library/packs", "application/zip"),
+        ("DELETE", "/library/packs/a%2Fb", "application/json"),
+        ("POST", "/system/restore", "application/zip"),
+        ("POST", "/providers/discover", "application/json"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"))
+            .header(header::HOST, "tv.local")
+            .header(header::AUTHORIZATION, &bearer)
+            .header(header::CONTENT_TYPE, content)
+            .body(Body::from(r#"{"name": "x"}"#))
+            .unwrap();
+        let peer: SocketAddr = LAN.parse().unwrap();
+        let app = router(Arc::clone(&setup.node)).layer(MockConnectInfo(peer));
+        // Dropped after its first poll, as the server does when a client hangs up
+        let mut answer = Box::pin(app.oneshot(request));
+        tokio::select! {
+            biased;
+            _ = &mut answer => {}
+            () = std::future::ready(()) => {}
+        }
+        drop(answer);
+        let what = format!("{method} /api/v1{path} ");
+        let mut found = Vec::new();
+        for _ in 0..1000 {
+            found = lines(&setup, &what);
+            if !found.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(found.len(), 1, "{what}: {found:?}");
+        // It ran to its end, rather than being cut off
+        assert!(!found[0].contains("unfinished"), "{found:?}");
+    }
+    let clients = setup.ask(LOCAL, "GET", "/clients", &[], &NONE).await;
+    assert_eq!(clients.body.as_array().unwrap().len(), 2);
+    assert_eq!(lines(&setup, &admin), Vec::<String>::new());
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn refused_and_unfinished_requests_leave_a_line_too() {
+    let setup = Setup::new(REMOTE);
+    let (id, control) = setup.issue("control").await;
+    setup.with_key(&control, "DELETE", "/zones/z1", &NONE).await;
+    let expected = format!("audit: {id} DELETE /api/v1/zones/z1 403");
+    assert_eq!(lines(&setup, "zones/z1"), [expected]);
+    // Reading and everyday use leave none
+    setup.with_key(&control, "GET", "/state", &NONE).await;
+    setup.with_key(&control, "PUT", "/show", &json!({})).await;
+    assert_eq!(lines(&setup, &id).len(), 1);
+    let method = axum::http::Method::PUT;
+    drop(crate::access::AuditLine::new(
+        &setup.node,
+        "master",
+        &method,
+        "/x",
+    ));
+    assert_eq!(lines(&setup, "/x"), ["audit: master PUT /x unfinished"]);
+    setup.stop().await;
+}
+
+#[cfg(unix)]
+#[test]
+fn a_widened_master_key_file_is_narrowed_at_the_next_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("folo-master-{}", folo_store::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ensure_master("controller", &dir);
+    let file = dir.join("master-key");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    ensure_master("controller", &dir);
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_widened_master_key_file_is_narrowed_at_the_next_start() {
+    let dir = std::env::temp_dir().join(format!("folo-master-{}", folo_store::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ensure_master("controller", &dir);
+    let file = dir.join("master-key");
+    let icacls = |args: &[&str]| {
+        let output = std::process::Command::new("icacls")
+            .arg(&file)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.lines().filter(|line| line.contains(":(")).count()
+    };
+    icacls(&["/grant", "*S-1-5-32-545:(R)", "/Q"]); // BUILTIN\Users
+    assert_eq!(icacls(&[]), 2);
+    ensure_master("controller", &dir);
+    assert_eq!(icacls(&[]), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

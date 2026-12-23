@@ -238,11 +238,29 @@ async fn remote_access_is_written_to_node_toml_and_waits_for_a_restart() {
 }
 
 #[tokio::test]
+async fn a_key_can_only_push_out_its_own_sessions() {
+    let setup = Setup::new(REMOTE);
+    let (_, admin) = setup.issue("admin").await;
+    let (_, control) = setup.issue("control").await;
+    let admins = log_in(&setup, &admin).await;
+    let first = log_in(&setup, &control).await;
+    for _ in 0..32 {
+        log_in(&setup, &control).await;
+    }
+    let state = with_cookie(&setup, &admins, "GET", "/state").await;
+    assert_eq!(state.status, StatusCode::OK);
+    let state = with_cookie(&setup, &first, "GET", "/state").await;
+    state.is(401, "unauthorized");
+    setup.stop().await;
+}
+
+#[tokio::test]
 async fn what_a_variable_or_a_flag_fixes_stays() {
     let setup = Setup::new(REMOTE);
     let file = setup.node.place.folders.settings_file();
     std::fs::write(&file, REMOTE).unwrap();
-    let wanted = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    let mut wanted = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    wanted["remote_access"]["allowed_hosts"] = json!(["tv.local", "flag"]);
     let by = |setting, name, value| folo_settings::Override {
         setting,
         source: folo_settings::Source::Flag,
@@ -254,7 +272,7 @@ async fn what_a_variable_or_a_flag_fixes_stays() {
         by(
             "remote_access.allowed_hosts",
             "--allowed-host",
-            json!(["tv.local"]),
+            json!(["tv.local", "flag"]),
         ),
     ];
     let mut off = wanted.clone();
@@ -268,12 +286,117 @@ async fn what_a_variable_or_a_flag_fixes_stays() {
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), REMOTE);
 
-    // Another host goes into the file, the flag's own doesn't
+    // Another host goes into the file, and the flag's only if it was there
     let mut more = wanted.clone();
-    more["remote_access"]["allowed_hosts"] = json!(["tv.local", "den"]);
+    more["remote_access"]["allowed_hosts"] = json!(["tv.local", "flag", "den"]);
     let answer = setup.ask(LOCAL, "PUT", "/system", &[], &more).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains(r#"allowed_hosts = ["den"]"#), "{text}");
+    assert!(
+        text.contains(r#"allowed_hosts = ["tv.local", "den"]"#),
+        "{text}"
+    );
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn one_ipv6_network_cant_take_every_place() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    let mut tasks = Vec::new();
+    for i in 1..=8 {
+        let setup = Arc::clone(&setup);
+        tasks.push(tokio::spawn(async move {
+            let peer = format!("[fd00::{i}]:5000");
+            let body = json!({"name": "x", "request_id": format!("many-{i}")});
+            setup.ask(&peer, "POST", "/auth/requests", &[], &body).await
+        }));
+    }
+    waiting(&setup, 8).await;
+    let body = json!({"name": "x", "request_id": "many-9"});
+    let ninth = setup
+        .ask("[fd00::9]:5000", "POST", "/auth/requests", &[], &body)
+        .await;
+    ninth.is(429, "too_many_requests");
+    // A client on IPv4 still gets its place
+    let real = ask_for_key(&setup, "real");
+    waiting(&setup, 9).await;
+    tasks.push(real);
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    Arc::into_inner(setup).unwrap().stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_who_hangs_up_while_approving_leaves_an_audit_line() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    let (admin, key) = setup.issue("admin").await;
+    let client = ask_for_key(&setup, "ABCD");
+    waiting(&setup, 1).await;
+    let body = json!({"scope": "admin"});
+    {
+        let approving = setup.with_key(&key, "POST", "/auth/requests/ABCD/approve", &body);
+        tokio::pin!(approving);
+        tokio::select! {
+            biased;
+            _ = &mut approving => {}
+            () = std::future::ready(()) => {}
+        }
+    }
+    let result = client.await.unwrap().body;
+    assert_eq!(result["state"], "approved");
+    let expected = format!("audit: {admin} POST /api/v1/auth/requests/ABCD/approve 204");
+    for _ in 0..500 {
+        if setup.node.access.lines.lock().unwrap().contains(&expected) {
+            Arc::into_inner(setup).unwrap().stop().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no audit line for the approval");
+}
+
+#[tokio::test]
+async fn logins_leave_audit_lines_without_the_key() {
+    let setup = Setup::new(REMOTE);
+    let (id, key) = setup.issue("control").await;
+    log_in(&setup, &key).await;
+    let wrong = json!({"key": "folo_c_wrong"});
+    setup.ask(LAN, "POST", "/auth/login", &[], &wrong).await;
+    let lines = setup.node.access.lines.lock().unwrap().clone();
+    let expected = [
+        format!("audit: {id} POST /api/v1/auth/login 204"),
+        "audit: nobody POST /api/v1/auth/login 401".to_owned(),
+    ];
+    assert_eq!(lines[lines.len() - 2..], expected);
+    assert!(!lines.iter().any(|line| line.contains("folo_c_")));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_lan_name_needs_a_key_on_this_machine_too() {
+    let setup = Setup::new(REMOTE);
+    let (_, key) = setup.issue("control").await;
+    let body = json!({"name": "x", "scope": "admin"});
+    for (host, origin) in [
+        ("test.local:8777", "http://test.local:8777"),
+        ("192.168.1.9:8777", "http://192.168.1.9:8777"),
+        ("localhost:8777", "http://test.local:8777"),
+        ("test:8777", "http://localhost:8777"),
+    ] {
+        let headers = [("host", host), ("origin", origin)];
+        let answer = setup.ask(LOCAL, "POST", "/clients", &headers, &body).await;
+        answer.is(401, "unauthorized");
+    }
+    let bearer = format!("Bearer {key}");
+    let headers = [("host", "test.local:8777"), ("authorization", &bearer)];
+    let answer = setup.ask(LOCAL, "GET", "/state", &headers, &NONE).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    for origin in ["http://localhost:5173", "http://127.0.0.1:8777"] {
+        let headers = [("host", "localhost:8777"), ("origin", origin)];
+        let answer = setup.ask(LOCAL, "GET", "/clients", &headers, &NONE).await;
+        assert_eq!(answer.status, StatusCode::OK, "{origin}");
+    }
     setup.stop().await;
 }
