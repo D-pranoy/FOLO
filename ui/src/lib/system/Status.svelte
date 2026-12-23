@@ -5,7 +5,7 @@
   import Row from "../components/Row.svelte";
   import type { Session } from "../stores/session";
   import { toast } from "../stores/toasts";
-  import type { NodeStatus } from "./system";
+  import { reloadMessage, type NodeStatus } from "./system";
 
   interface Props {
     session: Session;
@@ -38,7 +38,7 @@
     try {
       const result = await session.run((client) => client.post("/system/reload", { body: {} }));
       restart = result.restart_required;
-      toast(result.applied.length ? `Applied: ${result.applied.join(", ")}` : "Nothing had changed");
+      toast(reloadMessage(result.applied, result.restart_required));
       await read();
     } catch (cause) {
       toast(`Couldn't reload: ${(cause as Error).message}`);
