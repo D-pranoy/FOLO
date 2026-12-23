@@ -13,6 +13,7 @@
   let { session, source }: Props = $props();
 
   let found = $state.raw<readonly Screen[] | null>(null);
+  let failed = $state(false);
   const rows = $derived(screenRows(source.inputs.screens, found));
 
   // Read once when it is opened: the id is all it depends on
@@ -20,9 +21,12 @@
   $effect(() => {
     void session.client
       .get("/sources/{id}/inputs", { path: { id } })
-      .then((list) => (found = list.screens))
-      // Saved screens are still listed; the source's pill says it is offline
-      .catch(() => undefined);
+      .then((list) => {
+        found = list.screens;
+        failed = false;
+      })
+      // Saved screens are still listed
+      .catch(() => (failed = true));
   });
 
   const set = (input: ScreenInput): void =>
@@ -66,8 +70,13 @@
     {/if}
   </div>
 {:else}
-  <p class="note">No screen to capture.</p>
+  {#if found}<p class="note">No screen to capture.</p>{/if}
 {/each}
+{#if failed}
+  <p class="note" role="status">Couldn't list the screens.</p>
+{:else if !found}
+  <p class="note">Looking for screens…</p>
+{/if}
 
 <style>
   .screen {

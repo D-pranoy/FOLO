@@ -8,6 +8,7 @@
   import type { Reactive } from "../logic/ambient";
   import { percentFromScale, scaleFromPercent } from "../logic/brightness";
   import type { Session } from "../stores/session";
+  import { watchSource } from "../stores/topics";
 
   interface Props {
     session: Session;
@@ -36,6 +37,7 @@
     ["off", "Off", "Shows the ambient light and ignores the audio"],
   ] as const;
 
+  $effect(() => watchSource(session, sourceId, ["input", "beat", "media"]));
   const source = $derived($live.status?.sources[sourceId]);
   const input = $derived(source?.input);
   const beat = $derived(source?.beat);
