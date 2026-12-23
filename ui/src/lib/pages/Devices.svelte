@@ -1,6 +1,6 @@
-<!-- The Devices section. Its contents come with RB-11's later steps. -->
+<!-- The Devices section: providers, discovery and basic administration. -->
 <script lang="ts">
-  import Panel from "../components/Panel.svelte";
+  import DevicesPage from "../devices/DevicesPage.svelte";
   import type { Session } from "../stores/session";
 
   interface Props {
@@ -9,11 +9,15 @@
     advanced: boolean;
   }
 
-  // Declared for the contents to come
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  let _props: Props = $props();
+  // Nothing here is advanced yet
+  let { session }: Props = $props();
 </script>
 
-<Panel title="Devices">
-  <p>This section is still being built in this interface.</p>
-</Panel>
+<h2>Devices</h2>
+<DevicesPage {session} />
+
+<style>
+  h2 {
+    font-size: 16px;
+  }
+</style>

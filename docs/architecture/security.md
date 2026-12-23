@@ -29,6 +29,8 @@ Status: Accepted · Implementation: Partial (owner-only secrets, the local link'
 | Photosensitive harm | A per-zone flash limiter, off by default, and photosensitive epilepsy warnings on first run, in zone settings, in Settings and on fast-flashing effects ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md), [capabilities](capabilities.md#flash-limiter)) |
 | Privacy of captured media | Capture on demand only; visible indicator; raw audio never stored or sent. Raw screen frames travel only from the capture agent to its node and on to its engine, on loopback: never on the live channel, in an API answer, a log, a file FOLO writes or to another machine. The zone's low-resolution canvas, a picture of the screen, is published like any surface, so any client holding a key can watch it with a `surface:` or `target:` subscription, over plain HTTP on the LAN; it is the only screen picture that leaves the engine ([display capture](../integrations/display-capture.md#latency-and-privacy), [ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D9). |
 
+**Open weakness:** the 6-digit verification code of join requests, as specified, can be forced by someone between both machines ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), consequences). Join requests aren't built, and must not be until an accepted ADR fixes the code. Pairing by invite isn't affected.
+
 ## Rules
 
 - **Remote access is off by default.** When on, client IPs outside these ranges are rejected:

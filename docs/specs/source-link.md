@@ -75,10 +75,12 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
   - `result`: `ok`, `pending` (join request) or `rejected`
   - for join requests: `verification_code`
 - **Verification code:** both sides compute the first 6 decimal digits of `BLAKE2s(handshake_hash ‖ "folo-verify")` and show them for comparison.
+  > **Warning: not safe yet, and not built.** Someone between both machines can try keys until both screens show the same 6 digits, about a million tries ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), consequences). Join requests must not be implemented as written here; an accepted ADR has to fix the code first. Invites aren't affected.
+- **`ok`** to an invite means that the pairing is on the controller's disk. When it can't be written, the controller closes the link without an answer (ADR-0041 D3).
 - **After pairing,** a `connect` from a source whose static key isn't paired is rejected.
 - **Pinning:** the source accepts only the controller whose key it has from the invite. Another machine at the same address can't finish the handshake, and the source keeps trying.
 - **Refusals** carry no reason. The controller closes the link after `rejected`.
-- **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. The source sends a WebSocket ping every 5 s, and either end closes a link on which nothing arrived for 15 s. A paired source's new link replaces its old one.
+- **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. Each end sends a heartbeat, a Noise message with an empty plaintext, every 5 s, and closes a link on which no message decrypted for 15 s. WebSocket pings don't count ([ADR-0041](../decisions/ADR-0041-source-link-hardening.md) D1). A paired source's new link replaces its old one.
 
 ## Messages (inside the Noise channel)
 
