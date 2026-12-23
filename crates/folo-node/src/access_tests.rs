@@ -215,6 +215,18 @@ async fn control_keys_reach_everyday_use_only() {
     assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
     let refused = setup.with_key(&control, "GET", "/clients", &NONE).await;
     refused.is(403, "insufficient_scope");
+    // Join requests hold the codes that an admin compares (ADR-0045)
+    let requests = "/sources/join-requests";
+    let refused = setup.with_key(&control, "GET", requests, &NONE).await;
+    refused.is(403, "insufficient_scope");
+    let listed = setup.with_key(&admin, "GET", requests, &NONE).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let shown = json!({"verification_code": "123456"});
+    for answer in ["approve", "reject"] {
+        let path = format!("{requests}/x/{answer}");
+        let refused = setup.with_key(&control, "POST", &path, &shown).await;
+        refused.is(403, "insufficient_scope");
+    }
 
     // A zone's everyday settings, but not its devices nor its flash limiter
     let path = format!("/zones/{}", made.body["id"].as_str().unwrap());
