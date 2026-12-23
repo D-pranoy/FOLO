@@ -1,0 +1,321 @@
+import { readFileSync } from "node:fs";
+
+import { expect, type Page, test } from "@playwright/test";
+
+// The state of a node with one zone and a 60-LED strip, captured from the node
+// itself; no lights are behind it
+const state = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
+
+interface State {
+  show: { revision: number; scenes: { layers_by_role: Record<string, { name: string }[]> }[] };
+  zones: { revision: number; zones: Zone[] };
+}
+
+interface Zone {
+  id: string;
+  reactive: string;
+  active: boolean;
+  ambient: { color: string };
+  surfaces: { master: number }[];
+}
+
+const items = (type: string, ids: string[]) =>
+  ids.map((id) => ({
+    item: JSON.parse(
+      readFileSync(new URL(`../../packs/folo/core/${type}/${id}.json`, import.meta.url), "utf8"),
+    ) as object,
+  }));
+const library: Record<string, unknown> = {
+  palettes: items("palettes", ["deep-night", "ocean", "fire"]),
+  reactions: items("reactions", ["kick-punch", "bass-strobe", "slow-breathe", "vu-meter"]),
+};
+
+/** A node that keeps the show document it is sent. */
+async function node(
+  page: Page,
+  tweak: (now: any) => void = () => undefined, // eslint-disable-line @typescript-eslint/no-explicit-any
+): Promise<{ names: () => string[]; zone: () => Zone | undefined }> {
+  const now = structuredClone(state);
+  tweak(now);
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/state") return route.fulfill({ json: now });
+    if (path === "/library/items") {
+      return route.fulfill({ json: library[new URL(route.request().url()).searchParams.get("type") ?? ""] ?? [] });
+    }
+    if (path === "/show" && route.request().method() === "PUT") {
+      const sent = route.request().postDataJSON() as State["show"];
+      now.show = { ...sent, revision: now.show.revision + 1 };
+      return route.fulfill({ json: now.show });
+    }
+    if (path.startsWith("/zones")) {
+      const zone = now.zones.zones[0];
+      if (zone && route.request().method() === "PUT") {
+        Object.assign(zone, route.request().postDataJSON() as Zone);
+        now.zones.revision++;
+        return route.fulfill({ json: zone });
+      }
+      if (zone && path.endsWith("/deactivate")) {
+        zone.active = false;
+        now.zones.revision++;
+        return route.fulfill({ json: {} });
+      }
+      return route.fulfill({ json: now.zones });
+    }
+    return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  return {
+    names: () => now.show.scenes[0]?.layers_by_role["strip.main"]?.map((l) => l.name) ?? [],
+    zone: () => now.zones.zones[0],
+  };
+}
+
+test("segments are listed, edited, saved and brought back", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  const server = await node(page);
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows).toHaveCount(3);
+
+  await page.getByRole("button", { name: "Add segment" }).click();
+  await expect(rows).toHaveCount(4);
+  await expect.poll(() => server.names().length).toBe(4);
+  // The canvases redraw on the next frame, which a busy machine delays
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-music.png`, fullPage: true });
+
+  const clear = page.getByRole("button", { name: "Clear" });
+  await clear.click();
+  await page.getByRole("button", { name: "Confirm clear" }).click();
+  await expect(rows).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(4);
+  await expect.poll(() => server.names().length).toBe(4);
+  expect(problems).toEqual([]);
+});
+
+test("a folded card stays folded", async ({ page }) => {
+  await node(page);
+  await page.goto("/");
+  const title = page.getByRole("button", { name: "Segments", exact: true });
+  await title.click();
+  await expect(title).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await expect(title).toHaveAttribute("aria-expanded", "false");
+});
+
+test("an Undo goes back into the scene it came from", async ({ page }) => {
+  let now: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  await node(page, (made) => {
+    now = made;
+    const other = structuredClone(made.show.scenes[0]);
+    other.id = "bbbbbbbb";
+    other.layers_by_role["strip.main"] = [{ ...other.layers_by_role["strip.main"][0], id: "0000000b", name: "OnlyB" }];
+    made.show.scenes.push(other);
+  });
+  // The save that empties the scene is answered with another scene playing
+  let switched = false;
+  await page.route("**/api/v1/show", async (route) => {
+    const sent = route.request().postDataJSON();
+    if (!switched && sent.scenes[0].layers_by_role["strip.main"].length === 0) {
+      sent.active[Object.keys(sent.active)[0] ?? ""] = "bbbbbbbb";
+      switched = true;
+    }
+    sent.revision = now.show.revision + 1;
+    now.show = sent;
+    await route.fulfill({ json: sent });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Clear" }).click();
+  await page.getByRole("button", { name: "Confirm clear" }).click();
+  await expect(page.getByRole("button", { name: "Select OnlyB" })).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  const names = (i: number) => now.show.scenes[i].layers_by_role["strip.main"].map((l: { name: string }) => l.name);
+  await expect.poll(() => names(0)).toHaveLength(3);
+  expect(names(1)).toEqual(["OnlyB"]);
+});
+
+test("adding a kind keeps a pending Undo and offers its own", async ({ page }) => {
+  await node(page);
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await page.getByRole("button", { name: "Clear" }).click();
+  await page.getByRole("button", { name: "Confirm clear" }).click();
+  await page.getByRole("button", { name: "+ Lows" }).click();
+  await expect(rows).toHaveCount(1);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(3);
+});
+
+test("two zones of one name can both be picked", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await node(page, (now) => now.zones.zones.push({ ...structuredClone(now.zones.zones[0]), id: "cccccccc" }));
+  await page.goto("/");
+  const zones = page.getByRole("group", { name: "Zone" });
+  await zones.getByRole("button", { name: "Music 2" }).click();
+  await expect(zones.getByRole("button", { name: "Music 2" })).toHaveAttribute("aria-pressed", "true");
+  expect(problems).toEqual([]);
+});
+
+test("a second finger leaves the first drag its end", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "touch is driven through the Chrome protocol");
+  let now: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  await node(page, (made) => (now = made));
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  const track = page.getByLabel("Segment track");
+  await track.scrollIntoViewIfNeeded();
+  const box = await track.boundingBox();
+  if (!box) throw new Error("not shown");
+  const session = await page.context().newCDPSession(page);
+  const at = (f: number, id: number) => ({ x: box.x + box.width * f, y: box.y + 18, id });
+  const touch = (type: "touchStart" | "touchEnd", touchPoints: ReturnType<typeof at>[]) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints });
+  await touch("touchStart", [at(0.1, 1)]);
+  await touch("touchStart", [at(0.1, 1), at(0.8, 2)]);
+  await touch("touchEnd", [at(0.1, 1)]);
+  await touch("touchEnd", []);
+  // A change made elsewhere reaches the page: nothing is still dragging
+  await page.route("**/api/v1/show", async (route) => {
+    const sent = route.request().postDataJSON();
+    sent.scenes[0].layers_by_role["strip.main"][1].name = "FromNode";
+    sent.revision = 50;
+    now.show = sent;
+    await route.fulfill({ json: sent });
+  });
+  await page.getByRole("button", { name: "Add segment" }).click();
+  await expect(page.getByRole("button", { name: "Select FromNode" })).toBeVisible();
+});
+
+test("the inspector edits the selected segment", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  const server = await node(page);
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows).toHaveCount(3);
+
+  await page.getByLabel("Segment name").fill("Kick");
+  await expect.poll(() => server.names()[0]).toBe("Kick");
+  const triggers = page.getByRole("group", { name: "Trigger" });
+  await expect(page.getByRole("group", { name: "Flash every" })).toHaveCount(0);
+  await triggers.getByRole("button", { name: "Beat" }).click();
+  await expect(page.getByRole("group", { name: "Flash every" })).toBeVisible();
+  await triggers.getByRole("button", { name: "Hits" }).click();
+  await expect(page.getByLabel("Above avg, dB")).toHaveValue("4");
+  await page.getByRole("button", { name: "Ocean" }).click();
+  await expect(page.getByLabel("Color 4 of 4", { exact: true })).toHaveValue("#90e0ef");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-inspector.png`, fullPage: true });
+
+  await page.getByRole("button", { name: "Duplicate" }).click();
+  await expect(rows).toHaveCount(4);
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(rows).toHaveCount(3);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(4);
+  expect(problems).toEqual([]);
+});
+
+test("a cleared name can be typed anew, spaces and all", async ({ page }) => {
+  const server = await node(page);
+  await page.goto("/");
+  const name = page.getByLabel("Segment name");
+  await name.click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("Backspace");
+  await expect(name).toHaveValue("");
+  await page.keyboard.type("Big kick");
+  await expect(name).toHaveValue("Big kick");
+  await expect.poll(() => server.names()[0]).toBe("Big kick");
+  await name.fill("");
+  await name.blur();
+  await expect.poll(() => server.names()[0]).toBe("Segment");
+});
+
+test("presets and range colours change the segments", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await node(page);
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows).toHaveCount(3);
+
+  const strobe = page.getByRole("button", { name: /^.*Bass strobe/ });
+  await strobe.click();
+  await expect(strobe).toHaveAttribute("aria-pressed", "true");
+  await expect(rows.first()).toContainText("Pulse · Hits");
+
+  await page.getByLabel("All segments: use a palette").selectOption("Fire");
+  await expect(page.getByLabel("All segments: color 4 of 4")).toHaveValue("#fff1a0");
+  await expect(page.getByText("These segments have different colors")).toHaveCount(0);
+
+  await page.getByRole("group", { name: "Apply presets to" }).getByRole("button", { name: "As new segment" }).click();
+  await page.getByRole("button", { name: /Slow breathe/ }).click();
+  await expect(rows).toHaveCount(4);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-presets.png`, fullPage: true });
+  expect(problems).toEqual([]);
+});
+
+test("applying a preset offers Undo, and two of one name are both listed", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await node(page);
+  const reactions = library.reactions as object[];
+  await page.route("**/api/v1/library/items?type=reactions", (route) =>
+    route.fulfill({ json: [...reactions, reactions[1]] }),
+  );
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows.first()).toContainText("Fill");
+  await expect(page.getByRole("button", { name: /Bass strobe/ })).toHaveCount(2);
+  await page
+    .getByRole("button", { name: /Bass strobe/ })
+    .first()
+    .click();
+  await expect(rows.first()).toContainText("Pulse · Hits");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows.first()).toContainText("Fill");
+  await page.getByRole("group", { name: "Apply presets to" }).getByRole("button", { name: "As new segment" }).click();
+  await page.getByRole("button", { name: /Slow breathe/ }).click();
+  await expect(rows).toHaveCount(4);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(3);
+});
+
+test("the zone's mode, brightness, output and ambient light are saved", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  const server = await node(page);
+  await page.goto("/");
+
+  await page.getByRole("group", { name: "Audio reactive" }).getByRole("button", { name: "Auto" }).click();
+  await expect.poll(() => server.zone()?.reactive).toBe("auto");
+  await expect(page.getByLabel("Switch to ambient light after")).toBeVisible();
+
+  await page.getByRole("button", { name: "Pink" }).click();
+  await expect.poll(() => server.zone()?.ambient.color).toBe("#FF3399");
+
+  const percent = page.getByLabel("Brightness, %").first();
+  await expect(percent).toHaveValue("100");
+  await page.getByRole("heading", { name: "FOLO" }).click();
+  await page.keyboard.press("[");
+  await expect(percent).toHaveValue("95");
+  await expect.poll(() => server.zone()?.surfaces[0]?.master).toBeCloseTo(0.893, 2);
+
+  const output = page.getByRole("button", { name: "Output", exact: true });
+  await output.click();
+  await expect(output).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText("Output off")).toBeVisible();
+
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `screenshots/${info.project.name}-zone.png`, fullPage: true });
+  expect(problems).toEqual([]);
+});

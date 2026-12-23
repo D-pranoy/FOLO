@@ -41,7 +41,7 @@ test("the gallery is glass over glow, from this server alone", async ({ page, ba
   await expect(page.getByRole("heading", { name: "Component gallery" })).toBeVisible();
 
   // Panels blur, and nothing inside them does
-  expect(await filters(page)).toEqual({ count: 4, nested: 0 });
+  expect(await filters(page)).toEqual({ count: 7, nested: 0 });
   // Quiet at rest
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
