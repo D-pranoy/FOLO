@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::OwnedWriteHalf;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 /// As long as the legacy sender waits for a connection.
@@ -21,6 +21,10 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a request waits for its reply. The sender limits `connect` and `describe` as a
 /// whole; administration has no sender above it.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long [`Link::close`] waits for Hyperion to close its side: well within the sender's limit
+/// for a release (2 s).
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The longest reply line read. `serverinfo` of a big setup is some hundred kilobytes.
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
@@ -41,6 +45,8 @@ pub struct Link {
     /// writes to it again.
     broken: AtomicBool,
     reader: JoinHandle<()>,
+    /// Its sender is the reader's and goes with it.
+    reading: watch::Receiver<()>,
 }
 
 impl Drop for Link {
@@ -73,13 +79,19 @@ impl Link {
         let _ = stream.set_nodelay(true);
         let (read, write) = stream.into_split();
         let waiters = Arc::new(Mutex::new(Waiters::new()));
-        let reader = tokio::spawn(read_replies(read, Arc::clone(&waiters)));
+        let (until_read, reading) = watch::channel(());
+        let replies = read_replies(read, Arc::clone(&waiters));
+        let reader = tokio::spawn(async move {
+            replies.await;
+            drop(until_read);
+        });
         Ok(Self {
             writer: tokio::sync::Mutex::new(write),
             waiters,
             next_tan: AtomicU64::new(1),
             broken: AtomicBool::new(false),
             reader,
+            reading,
         })
     }
 
@@ -160,10 +172,18 @@ impl Link {
         }
     }
 
-    /// Closes the connection after what was written has gone out.
+    /// Closes the connection once Hyperion has read what was written: ends FOLO's side, then
+    /// reads the replies that are left until Hyperion closes its own, for at most
+    /// [`CLOSE_TIMEOUT`]. Letting go of the socket with replies unread or still to come would
+    /// reset the connection, and Hyperion would lose what it hasn't read, the `clear` included.
     pub async fn close(&self) {
-        let mut writer = self.writer.lock().await;
-        let _ = writer.shutdown().await;
+        let _ = self.writer.lock().await.shutdown().await;
+        let mut reading = self.reading.clone();
+        // Nothing is ever sent: it ends with an error when the reader does
+        let closed = tokio::time::timeout(CLOSE_TIMEOUT, reading.changed()).await;
+        if closed.is_err() {
+            log::debug!("Hyperion didn't close the connection in time");
+        }
     }
 }
 
@@ -214,4 +234,57 @@ async fn read_replies(read: tokio::net::tcp::OwnedReadHalf, waiters: Arc<Mutex<W
         }
     }
     lock(&waiters).clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// A Hyperion that is behind: it answers an earlier frame once FOLO has closed its side, and
+    /// only then reads on. The connection mustn't be reset under it, which would take the `clear`
+    /// it hasn't read yet.
+    #[tokio::test]
+    async fn a_line_written_before_the_close_arrives_at_a_busy_hyperion() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // The second line goes out only once the first was read, so no read takes both
+        let (got_first, first_read) = oneshot::channel();
+        let (written, all_written) = oneshot::channel();
+        let hyperion = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut lines = BufReader::new(read).lines();
+            let first = lines.next_line().await.unwrap().unwrap();
+            got_first.send(()).unwrap();
+            all_written.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            for _ in 0..2 {
+                let _ = write.write_all(b"{\"success\":true,\"tan\":0}\n").await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            (first, lines.next_line().await)
+        });
+        let link = Link::open("127.0.0.1", port).await.unwrap();
+        link.send_line(b"color\n").await.unwrap();
+        first_read.await.unwrap();
+        link.send_line(b"clear\n").await.unwrap();
+        written.send(()).unwrap();
+        link.close().await;
+        drop(link);
+        let (first, second) = hyperion.await.unwrap();
+        assert_eq!(first, "color");
+        assert_eq!(second.unwrap().as_deref(), Some("clear"));
+    }
+
+    #[tokio::test]
+    async fn closing_doesnt_wait_for_a_hyperion_that_never_closes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let link = Link::open("127.0.0.1", port).await.unwrap();
+        let _held = listener.accept().await.unwrap();
+        let closing = tokio::time::timeout(CLOSE_TIMEOUT * 3, link.close());
+        assert!(closing.await.is_ok());
+    }
 }
