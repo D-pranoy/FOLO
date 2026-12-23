@@ -248,6 +248,11 @@ async fn only_a_hue_instance_pairs_and_the_body_is_checked() {
         (status, &answer["error"]["code"]),
         (404, &json!("not_found"))
     );
+    // The limit is 95 characters, however many bytes they take
+    let wide = json!({"certificate_sha256": "é".repeat(95)});
+    assert_eq!(node.pair(Some(&wide)).await.0, 200);
+    let long = json!({"certificate_sha256": "0".repeat(96)});
+    assert_eq!(node.pair(Some(&long)).await.0, 400);
     let (status, answer) = node.pair(Some(&json!({"app_key": "x"}))).await;
     assert_eq!(
         (status, &answer["error"]["code"]),

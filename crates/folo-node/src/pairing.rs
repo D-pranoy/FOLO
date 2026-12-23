@@ -186,7 +186,8 @@ fn certificate_of(body: Body) -> Result<Option<String>, Box<Response>> {
         let text = value.map(Value::as_str);
         match (known, text) {
             (true, None) => Some(None),
-            (true, Some(Some(text))) if text.len() <= 95 => Some(Some(text.to_owned())),
+            // The contract counts characters, not bytes
+            (true, Some(Some(text))) if text.chars().count() <= 95 => Some(Some(text.to_owned())),
             _ => None,
         }
     });
