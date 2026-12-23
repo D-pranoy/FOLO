@@ -12,7 +12,7 @@ const RATE_HZ: u32 = 60;
 /// Canvases are published at most this size (docs/specs/source-link.md).
 const CANVAS_MAX: (u64, u64) = (128, 72);
 
-/// What live clients want from the local source besides its surfaces
+/// What live clients want from a source besides its surfaces
 /// (docs/specs/client-api.md#topics-and-delivery).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Wanted {
@@ -24,20 +24,32 @@ pub struct Wanted {
     pub levels: bool,
 }
 
-/// `config.apply`'s params for the local source, without `revision`, which
+/// [`source_config`] for the node's own engine.
+#[must_use]
+pub fn local_config(zones: &Value, show: &Value, sources: &Value, wanted: Wanted) -> Value {
+    source_config(zones, show, sources, LOCAL_SOURCE, wanted)
+}
+
+/// `config.apply`'s params for the source `id`, without `revision`, which
 /// the link adds when it sends them. Only zones whose `active` is not false
 /// have surfaces assigned (ADR-0036 D6). Each signal keeps its index whatever
 /// else is wanted (`beat` 0, `spectrum` 1), so a frame that arrives after
 /// the wanted signals change is never taken for another signal's.
 #[must_use]
-pub fn local_config(zones: &Value, show: &Value, sources: &Value, wanted: Wanted) -> Value {
-    let local = sources["sources"]
+pub fn source_config(
+    zones: &Value,
+    show: &Value,
+    sources: &Value,
+    id: &str,
+    wanted: Wanted,
+) -> Value {
+    let source = sources["sources"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|s| s["id"] == LOCAL_SOURCE);
-    let inputs = local.map_or_else(default_inputs, |s| s["inputs"].clone());
-    let surface_ids: Vec<&str> = local
+        .find(|s| s["id"] == id);
+    let inputs = source.map_or_else(default_inputs, |s| s["inputs"].clone());
+    let surface_ids: Vec<&str> = source
         .and_then(|s| s["surfaces"].as_array())
         .into_iter()
         .flatten()
@@ -164,36 +176,25 @@ const FRAME_BOX_MAX: (u64, u64) = (480, 270);
 /// 480 × 270, at the rate surfaces are published at.
 #[must_use]
 pub fn capture_request(zones: &Value, show: &Value, sources: &Value) -> Option<Value> {
-    let local = sources["sources"]
-        .as_array()?
-        .iter()
-        .find(|s| s["id"] == LOCAL_SOURCE)?;
-    let input = local["inputs"]["screens"]
+    capture_of(&local_config(zones, show, sources, Wanted::default()))
+}
+
+/// [`capture_request`] from a `config.apply`: what a node in the source role
+/// captures for its controller.
+#[must_use]
+pub fn capture_of(config: &Value) -> Option<Value> {
+    let input = config["inputs"]["screens"]
         .as_array()?
         .iter()
         .find(|s| s["enabled"] == true)?;
-    let mut widest = 0;
-    let mut tallest = 0;
-    let mut wanted = false;
-    for id in local["surfaces"]
-        .as_array()?
+    let surfaces = config["surfaces"].as_array()?;
+    let published = config["publish"]["surfaces"].as_array()?;
+    let sizes = surfaces
         .iter()
-        .filter_map(Value::as_str)
-    {
-        let Some((zone, surface)) = find_surface(zones, id) else {
-            continue;
-        };
-        if !has_screen_layer(show, zone, surface) {
-            continue;
-        }
-        let (width, height) = published_size(surface);
-        widest = widest.max(width);
-        tallest = tallest.max(height);
-        wanted = true;
-    }
-    if !wanted {
-        return None;
-    }
+        .filter(|assigned| has_screen_layer(config, assigned))
+        .filter_map(|assigned| published.iter().find(|p| p["index"] == assigned["index"]))
+        .filter_map(|p| Some((p["width"].as_u64()?, p["height"].as_u64()?)));
+    let (widest, tallest) = sizes.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))?;
     let black_bars = clamp("BlackBars", &input["black_bars"], &mut String::new)
         .unwrap_or_else(|_| json!({"preset": "auto", "mode": "default", "threshold": 0.05}));
     let profile = if input["profile"] == "game" {
@@ -211,26 +212,19 @@ pub fn capture_request(zones: &Value, show: &Value, sources: &Value) -> Option<V
     }))
 }
 
-/// Whether the zone's active scene has an enabled `screen` layer for the
-/// surface's role.
-fn has_screen_layer(show: &Value, zone: &Value, surface: &Value) -> bool {
-    let active = show["active"][zone["id"].as_str().unwrap_or_default()]
-        .as_str()
-        .unwrap_or_default();
-    let Some(scene) = show["scenes"]
-        .as_array()
-        .and_then(|scenes| scenes.iter().find(|s| s["id"] == active))
-    else {
-        return false;
-    };
-    let role = surface["role"].as_str().unwrap_or_default();
-    scene["layers_by_role"][role]
-        .as_array()
-        .is_some_and(|layers| {
-            layers
-                .iter()
-                .any(|l| l["effect"]["id"] == "screen" && l["enabled"] != false)
-        })
+/// Whether an assigned surface's scene has an enabled `screen` layer for its
+/// role.
+fn has_screen_layer(config: &Value, assigned: &Value) -> bool {
+    let scenes = config["scenes"].as_array().into_iter().flatten();
+    let mut scenes = scenes.filter(|scene| scene["id"] == assigned["scene"]);
+    let role = assigned["role"].as_str().unwrap_or_default();
+    scenes.next().is_some_and(|scene| {
+        let layers = scene["layers_by_role"][role].as_array();
+        layers
+            .into_iter()
+            .flatten()
+            .any(|l| l["effect"]["id"] == "screen" && l["enabled"] != false)
+    })
 }
 
 fn default_inputs() -> Value {
@@ -332,6 +326,21 @@ mod tests {
             region("current"),
             json!({"kind": "cells", "start": 50, "end": 99})
         );
+    }
+
+    #[test]
+    fn every_source_gets_its_own_surfaces_and_inputs() {
+        let (zones, show, _) = documents();
+        let sources = json!({"sources": [
+            {"id": "local", "surfaces": ["main"], "inputs": {"audio": {"gain": 6}}},
+            {"id": "attic", "surfaces": ["wall"], "inputs": {"audio": {"gain": 3}}},
+        ]});
+        let config = source_config(&zones, &show, &sources, "attic", Wanted::default());
+        assert_eq!(config["surfaces"].as_array().unwrap().len(), 1);
+        assert_eq!(config["surfaces"][0]["surface"]["id"], "wall");
+        assert_eq!(config["inputs"]["audio"]["gain"], 3);
+        let unknown = source_config(&zones, &show, &sources, "x", Wanted::default());
+        assert_eq!(unknown["surfaces"], json!([]));
     }
 
     #[test]

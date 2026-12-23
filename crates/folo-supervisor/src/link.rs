@@ -26,6 +26,13 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Silence after which the engine counts as hung (ADR-0032 D4).
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The same for another machine's source, and how often it gets a heartbeat,
+/// an empty message (ADR-0041 D1).
+pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const REMOTE_HEARTBEAT: Duration = Duration::from_secs(5);
+/// The source-link versions nodes speak with each other (ADR-0043).
+pub const REMOTE_VERSIONS: [&str; 1] = ["1.5"];
+
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const TYPE_RPC: u8 = 0x01;
 const TYPE_SURFACE: u8 = 0x02;
@@ -158,6 +165,44 @@ fn check_hello(shared: &Shared, first: &str, loopback: bool) -> Result<&'static 
     Ok(version)
 }
 
+/// Frees a link when its session ends, however it ends.
+struct Release<'a> {
+    shared: &'a Shared,
+    generation: u64,
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.shared.release(self.generation);
+    }
+}
+
+/// Serves a remote source's link, which its handshake has let in already. It
+/// takes the place of an older one, whose session ends.
+pub(crate) async fn serve_remote<S: LinkSocket>(shared: &Shared, mut socket: S) {
+    let mut generation = shared.generation.subscribe();
+    let current = {
+        let mut state = shared.lock();
+        shared.generation.send_modify(|g| *g += 1);
+        state.linked = true;
+        state.requests = None;
+        state.received = Received {
+            updates: state.received.updates,
+            ..Received::default()
+        };
+        // Until this link's own `config.apply` is answered, no frame counts
+        state.apply_pending = true;
+        state.apply_id = None;
+        *generation.borrow_and_update()
+    };
+    shared.link_changed();
+    let _release = Release {
+        shared,
+        generation: current,
+    };
+    session(shared, &mut socket, &mut generation, current).await;
+}
+
 /// The linked session: sends `config.apply` and requests, watches the
 /// heartbeat, and keeps what the engine sends. Returns why it ended.
 async fn session<S: LinkSocket>(
@@ -180,11 +225,17 @@ async fn session<S: LinkSocket>(
     let mut next_id: u64 = 1;
     let mut pending = Pending::new();
     config.mark_changed();
+    let silence = if shared.remote {
+        REMOTE_TIMEOUT
+    } else {
+        HEARTBEAT_TIMEOUT
+    };
+    let mut heartbeat = tokio::time::interval(REMOTE_HEARTBEAT);
     loop {
         tokio::select! {
             message = socket.recv() => {
                 let Some(message) = message else {
-                    log::info!("the effect engine closed the link");
+                    log::info!("{} closed the link", shared.peer);
                     return Event::Unlinked;
                 };
                 last_seen = Instant::now();
@@ -205,10 +256,10 @@ async fn session<S: LinkSocket>(
                         state.apply_id = Some(next_id);
                     }
                     next_id += 1;
-                    if let Some(ended) = send(socket, Message::Binary(request)).await {
+                    if let Some(ended) = send(shared, socket, Message::Binary(request)).await {
                         return ended;
                     }
-                    log::debug!("sent configuration {revision} to the effect engine");
+                    log::debug!("sent configuration {revision} to {}", shared.peer);
                 }
             }
             changed = screen.changed() => {
@@ -218,7 +269,7 @@ async fn session<S: LinkSocket>(
                 // Forwarded as it came (ADR-0037 D1); the engine checks it
                 let frame = screen.borrow_and_update().clone();
                 if let Some(frame) = frame
-                    && let Some(ended) = send(socket, Message::Binary(frame.to_vec())).await
+                    && let Some(ended) = send(shared, socket, Message::Binary(frame.to_vec())).await
                 {
                     return ended;
                 }
@@ -238,7 +289,7 @@ async fn session<S: LinkSocket>(
                     None => continue,
                 };
                 next_id += 1;
-                if let Some(ended) = send(socket, Message::Binary(message)).await {
+                if let Some(ended) = send(shared, socket, Message::Binary(message)).await {
                     return ended;
                 }
             }
@@ -246,11 +297,13 @@ async fn session<S: LinkSocket>(
                 // The supervisor is done with this engine.
                 return Event::Unlinked;
             }
-            () = sleep_until(last_seen + HEARTBEAT_TIMEOUT) => {
-                log::error!(
-                    "the effect engine sent nothing for {} s",
-                    HEARTBEAT_TIMEOUT.as_secs()
-                );
+            _ = heartbeat.tick(), if shared.remote => {
+                if let Some(ended) = send(shared, socket, Message::Binary(Vec::new())).await {
+                    return ended;
+                }
+            }
+            () = sleep_until(last_seen + silence) => {
+                log::error!("{} sent nothing for {} s", shared.peer, silence.as_secs());
                 return Event::Hung;
             }
         }
@@ -260,13 +313,14 @@ async fn session<S: LinkSocket>(
 /// Sends a message in the session: `None` once sent, or why the session
 /// ends. An engine that stops reading counts as hung, as one that stops
 /// sending does.
-async fn send<S: LinkSocket>(socket: &mut S, message: Message) -> Option<Event> {
+async fn send<S: LinkSocket>(shared: &Shared, socket: &mut S, message: Message) -> Option<Event> {
     match timeout(HEARTBEAT_TIMEOUT, socket.send(message)).await {
         Ok(true) => None,
         Ok(false) => Some(Event::Unlinked),
         Err(_) => {
             log::error!(
-                "the effect engine read nothing for {} s",
+                "{} read nothing for {} s",
+                shared.peer,
                 HEARTBEAT_TIMEOUT.as_secs()
             );
             Some(Event::Hung)
@@ -315,6 +369,8 @@ fn receive(shared: &Shared, message: &Message, pending: &mut Pending) {
                 }
             }
         }
+        // A remote source's heartbeat
+        None => {}
         other => log::debug!("ignored a message of type {other:?}"),
     }
 }
@@ -371,7 +427,8 @@ fn receive_rpc(shared: &Shared, mut rpc: Value, pending: &mut Pending) {
                 let _ = reply.send(Err(error));
             }
             None => log::warn!(
-                "the effect engine answered request {} with {} ({})",
+                "{} answered request {} with {} ({})",
+                shared.peer,
                 rpc["id"],
                 error.message,
                 error.code
@@ -744,6 +801,58 @@ mod tests {
             welcome_of(engine.incoming.recv().await)["result"],
             "rejected"
         );
+    }
+
+    /// The next request, past the heartbeats, which are empty.
+    async fn next_request(source: &mut Pipe) -> Value {
+        loop {
+            match source.incoming.recv().await {
+                Some(Message::Binary(bytes)) if bytes.is_empty() => {}
+                other => return rpc_of(other),
+            }
+        }
+    }
+
+    /// A remote source's link: its configuration, then its frames; a newer link
+    /// takes over, and the end of the older one doesn't disturb it.
+    #[tokio::test(start_paused = true)]
+    async fn a_remote_source_links_and_a_newer_link_replaces_it() {
+        let engine = Supervisor::shared_for_tests();
+        let arrivals = engine.arrivals.subscribe();
+        let link = crate::SourceLink { shared: engine }.for_remote("source x".into());
+        let config = json!({"inputs": {}, "surfaces": [], "scenes": [], "publish": {}});
+        link.set_config(Some(config));
+        let start = |link: &crate::SourceLink| {
+            let (ours, theirs) = pipe();
+            let link = link.clone();
+            (tokio::spawn(async move { link.serve(ours).await }), theirs)
+        };
+        let (first, mut source) = start(&link);
+        let apply = next_request(&mut source).await;
+        assert_eq!(apply["method"], "config.apply");
+        assert!(link.linked() && arrivals.has_changed().unwrap());
+        source.outgoing.send(surface_frame(0)).unwrap();
+        let answer = json!({"jsonrpc": "2.0", "id": apply["id"], "result": {}});
+        source.outgoing.send(from_engine(&answer)).unwrap();
+        source.outgoing.send(surface_frame(1)).unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let frames = link.received(|r| r.frames.keys().copied().collect::<Vec<_>>());
+        assert_eq!(frames, [(TYPE_SURFACE, 1)], "only after the answer");
+
+        let (second, mut newer) = start(&link);
+        assert_eq!(next_request(&mut newer).await["method"], "config.apply");
+        first.await.unwrap();
+        assert!(link.linked(), "the newer one");
+        assert!(link.received(|r| r.frames.is_empty()));
+        // Heartbeats alone keep it, silence ends it
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            newer.outgoing.send(Message::Binary(Vec::new())).unwrap();
+        }
+        assert!(link.linked());
+        tokio::time::sleep(REMOTE_TIMEOUT + Duration::from_millis(100)).await;
+        second.await.unwrap();
+        assert!(!link.linked());
     }
 
     #[tokio::test(start_paused = true)]

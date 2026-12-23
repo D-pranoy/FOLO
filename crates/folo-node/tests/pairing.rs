@@ -460,7 +460,7 @@ async fn noise(port: u16, me: &Identity, controller: &[u8; 32]) -> (Socket, Chan
 
 fn hello(id: &str, purpose: &Value) -> Vec<u8> {
     let node = json!({"id": id, "name": "Test", "version": "0", "platform": "test"});
-    let hello = json!({"version": ["1.3"], "node": node, "purpose": purpose});
+    let hello = json!({"version": ["1.5"], "node": node, "purpose": purpose});
     hello.to_string().into_bytes()
 }
 
@@ -562,8 +562,14 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
         newer.send(Message::Ping(vec![].into())).await.ok();
         match tokio::time::timeout(Duration::from_secs(1), next(&mut newer)).await {
             Ok(Some(message)) => {
-                assert_eq!(newer_channel.open(&message).unwrap(), b"");
-                heartbeats += 1;
+                // Its configuration comes first, then heartbeats
+                let message = newer_channel.open(&message).unwrap();
+                if message.is_empty() {
+                    heartbeats += 1;
+                } else {
+                    let request: Value = serde_json::from_slice(&message[1..]).unwrap();
+                    assert_eq!(request["method"], "config.apply");
+                }
             }
             Ok(None) => break,
             Err(_) => assert!(started.elapsed() < Duration::from_secs(25), "still open"),

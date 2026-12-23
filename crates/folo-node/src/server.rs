@@ -769,6 +769,37 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
+    /// The status reads `secrets.json`. A disk that takes its time must hold up
+    /// that request only, not the thread every link and timer runs on: this
+    /// test has just one.
+    #[tokio::test]
+    async fn a_slow_secrets_file_holds_up_nothing_but_the_status() {
+        let dir = Dir::new();
+        let node = crate::node::for_tests(&dir.0, "");
+        let secrets = Arc::clone(&node.secrets);
+        let (held, holding) = std::sync::mpsc::channel();
+        let slow = std::time::Duration::from_secs(2);
+        let writer = std::thread::spawn(move || {
+            secrets.update(|_| {
+                held.send(()).unwrap();
+                std::thread::sleep(slow);
+            })
+        });
+        holding.recv().unwrap();
+        let started = std::time::Instant::now();
+        let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let status = router(Arc::clone(&node))
+            .layer(MockConnectInfo(peer))
+            .oneshot(get("/api/v1/system/status", "localhost"));
+        let status = tokio::spawn(status);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(started.elapsed() < slow / 2, "the thread was held up");
+        assert_eq!(status.await.unwrap().unwrap().status(), StatusCode::OK);
+        writer.join().unwrap().unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+    }
+
     #[tokio::test]
     async fn later_subsystems_answer_501_with_their_run_book() {
         let request = Request::builder()
