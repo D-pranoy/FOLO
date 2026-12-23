@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.32", "hatch-vcs>=0.5"]
+build-backend = "hatchling.build"
+
+[project]
+name = "python-folo"
+dynamic = ["version"]
+description = "Async, typed client for the FOLO controller's API."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "FOLO contributors" }]
+requires-python = ">=3.13"
+# The only one: Home Assistant pins its own versions of shared packages (ADR-0042 D2)
+dependencies = ["aiohttp>=3.12"]
+classifiers = [
+  "Framework :: AsyncIO",
+  "Programming Language :: Python :: 3",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Source = "https://github.com/D-pranoy/FOLO"
+Documentation = "https://github.com/D-pranoy/FOLO/blob/HEAD/docs/specs/client-library.md"
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+root = "../.."
+# FOLO's own release tags only, as in the repository's pyproject.toml
+git_describe_command = [
+  "git", "describe", "--dirty", "--tags", "--long",
+  "--match", "v[0-9]*.[0-9]*.[0-9]*", "--exclude", "*-legacy",
+]
+fallback_version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/folo"]

@@ -1,6 +1,6 @@
 # Python client library
 
-Status: Draft · Implementation: Not started
+Status: Draft · Implementation: Partial (the package, types, methods, transport and errors; not the live channel or publishing)
 
 `python-folo`: an async, typed Python library for the [client API](client-api.md), made for the [Home Assistant](../integrations/home-assistant.md) integration and for scripts. Decided in [ADR-0042](../decisions/ADR-0042-python-client-library.md).
 
@@ -46,7 +46,7 @@ One method per operation of `specs/openapi.yaml`, named after its `operationId` 
 
 ### Types
 
-`folo.models` holds a `TypedDict` for every schema the client API and the live channel use ([ADR-0042](../decisions/ADR-0042-python-client-library.md) D3, D4). Unknown fields stay in the `dict`. A caller that changes a document reads it, changes it and writes the same object back, with `if_match` set to the revision it read.
+`folo.models` holds a `TypedDict` for every schema the client API and the live channel use ([ADR-0042](../decisions/ADR-0042-python-client-library.md) D3, D4). Unknown fields stay in the `dict`. `create_zone` and `create_provider` also take a `NewZone` or `NewProviderInstance`, where the item's own fields with a default may be left out. A caller that changes a document reads it, changes it and writes the same object back, with `if_match` set to the revision it read.
 
 ### Errors
 

@@ -262,6 +262,12 @@ jobs:
         run: |
           cargo build --locked -p folo-node
           uv run python scripts/conformance.py api --node target/debug/folo
+      - name: The Python client library against a node of its own, and its package (RB-18 step 2)
+        run: |
+          uv run pytest tests/test_client_library.py
+          uv build --package python-folo --out-dir "$RUNNER_TEMP/python-folo"
+        env:
+          FOLO_NODE: target/debug/folo
       - name: The node serves the UI it was built with (RB-11 step 1)
         run: |
           ./target/debug/folo --home "$RUNNER_TEMP/ui-node" --port 8790 &
