@@ -141,11 +141,14 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     let _alone = RESTORES.lock().unwrap_or_else(PoisonError::into_inner);
     let restored = backup::read(bytes)?;
     node.library.check_backup(&restored)?;
-    let documents = documents_of(&restored)?;
+    let mut documents = documents_of(&restored)?;
     let data = node.store.dir().to_path_buf();
     // Held until the moves are done, so no apply writes a base meanwhile
     let _writes = apply_api::show_writes();
     let _counts = output::led_counts_writes();
+    // And none is paired or unpaired
+    let _pairing = node.sources.pairing();
+    keep_pairings(node, &mut documents);
     let staging = data.join(RESTORE_DIR);
     let result = stage(&staging, &restored).and_then(|()| {
         node.store.restore(documents, |files| {
@@ -173,6 +176,31 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     node.refresh_engine();
     log::info!("restore: the documents, the library and the bases are the backup's");
     Ok(())
+}
+
+/// A backup gives sources their settings back, never their access: a key stays
+/// only where the same one is paired now. Otherwise a restore would let in
+/// again what has been unpaired since.
+fn keep_pairings(node: &Node, documents: &mut [(Doc, Value)]) {
+    let now = node.store.get(Doc::Sources);
+    let paired = |source: &Value| {
+        let sources = now["sources"].as_array().into_iter().flatten();
+        let mut same = sources.filter(|own| own["id"] == source["id"]);
+        same.any(|own| own["public_key"] == source["public_key"])
+    };
+    let restored = documents.iter_mut().filter(|(doc, _)| *doc == Doc::Sources);
+    for source in restored
+        .filter_map(|(_, value)| value["sources"].as_array_mut())
+        .flatten()
+    {
+        if source["public_key"] != "" && !paired(source) {
+            log::info!(
+                "restore: source {} isn't paired now and stays so",
+                source["id"]
+            );
+            source["public_key"] = "".into();
+        }
+    }
 }
 
 /// The backup's documents, clamped; a newer schema is `incompatible`.
@@ -240,17 +268,39 @@ fn sync_tree(dir: &Path) {
     files::sync_dir(dir);
 }
 
+/// Whether the document `saved` is newer than its `staged` copy. A restore gives
+/// each document the revision after the node's, so a higher one on disk was
+/// saved by the running node since.
+fn saved_since(saved: &Path, staged: &Path) -> bool {
+    let revision = |path: &Path| {
+        let document: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        document["revision"].as_u64()
+    };
+    revision(saved)
+        .zip(revision(staged))
+        .is_some_and(|(saved, staged)| saved > staged)
+}
+
 /// Moves what `restore/` holds into the data folder and removes the marker.
 /// It can run again after an interruption: what has moved is no longer there.
+/// Between a move that failed and the next start the node goes on, from the
+/// backup's state: documents it has saved since stay. A source unpaired in that
+/// time would be paired again otherwise.
 fn move_into_place(data: &Path) -> io::Result<()> {
     let staging = data.join(RESTORE_DIR);
     // The counts right after the zones they are about: a zones move that fails leaves both
     // staged, so a describe before the next start can't part them
     let [zones, others @ ..] = DOCUMENTS;
     for name in [zones, LED_COUNTS].into_iter().chain(others) {
-        let from = staging.join(name);
-        if from.is_file() {
-            fs::rename(&from, data.join(name))?;
+        let (from, to) = (staging.join(name), data.join(name));
+        if !from.is_file() {
+            continue;
+        }
+        if saved_since(&to, &from) {
+            log::info!("restore: {name} was changed since and stays as it is");
+            fs::remove_file(&from)?;
+        } else {
+            fs::rename(&from, &to)?;
         }
     }
     for name in [LIBRARY, APPLIED] {
@@ -295,6 +345,37 @@ pub fn recover(data: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documents_saved_since_a_failed_move_stay() {
+        let data = std::env::temp_dir().join(format!("folo-since-{}", folo_store::new_id()));
+        let staging = data.join(RESTORE_DIR);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(data.join(MARKER), "").unwrap();
+        let write = |dir: &Path, name: &str, revision: u64, what: &str| {
+            let document = serde_json::json!({"revision": revision, "what": what});
+            fs::write(dir.join(name), document.to_string()).unwrap();
+        };
+        // Changed since, not changed since, and one the node never had
+        write(&staging, "sources.json", 5, "restored");
+        write(&data, "sources.json", 6, "changed since");
+        write(&staging, "show.json", 5, "restored");
+        write(&data, "show.json", 4, "from before");
+        write(&staging, "zones.json", 1, "restored");
+        recover(&data).unwrap();
+        let what = |name: &str| {
+            let document: Value =
+                serde_json::from_slice(&fs::read(data.join(name)).unwrap()).unwrap();
+            document["what"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(what("sources.json"), "changed since");
+        assert_eq!(
+            (what("show.json"), what("zones.json")),
+            ("restored".into(), "restored".into())
+        );
+        assert!(!data.join(MARKER).exists() && !staging.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn a_failed_zones_move_leaves_the_counts_staged_with_them() {

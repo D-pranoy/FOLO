@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, delete, get, post};
 use folo_pairing::noise::MAX_MESSAGE;
 use folo_supervisor::capture::{self, MAX_MESSAGE_BYTES};
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL};
@@ -114,6 +114,43 @@ fn library_routes() -> Router<Arc<Node>> {
         .route(&v1("/library/items"), get(library_api::items))
 }
 
+/// The sources' paths, apart for `router`'s length.
+fn source_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/sources"), get(api::sources))
+        .route(
+            &v1("/sources/{id}"),
+            get(api::source)
+                .put(api::put_source)
+                .delete(source_links::unpair),
+        )
+        .route(&v1("/sources/{id}/inputs"), get(api::source_inputs))
+        .route(&v1("/sources/{id}/media"), get(api::source_media))
+        .route(&v1("/sources/{id}/media/art"), get(api::source_media_art))
+        .route(
+            &v1("/sources/{id}/media/control"),
+            post(api::source_media_control),
+        )
+        .route(
+            &v1("/sources/invites"),
+            get(source_links::invites).post(source_links::create_invite),
+        )
+        .route(
+            &v1("/sources/invites/{id}"),
+            delete(source_links::cancel_invite),
+        )
+        .route(&v1("/sources/join-requests"), later_get("RB-16"))
+        .route(
+            &v1("/sources/join-requests/{id}/approve"),
+            later_post("RB-16"),
+        )
+        .route(
+            &v1("/sources/join-requests/{id}/reject"),
+            later_post("RB-16"),
+        )
+}
+
 /// Every path of specs/openapi.yaml, with the methods it lists.
 pub fn router(node: Arc<Node>) -> Router {
     let v1 = |path: &str| format!("/api/v1{path}");
@@ -150,28 +187,7 @@ pub fn router(node: Arc<Node>) -> Router {
             get(api::get_provider_admin).post(api::post_provider_admin),
         )
         .route(&v1("/providers/{id}/hue/pair"), later_post("RB-13"))
-        .route(&v1("/sources"), get(api::sources))
-        .route(
-            &v1("/sources/{id}"),
-            get(api::source).put(api::put_source).delete(later("RB-16")),
-        )
-        .route(&v1("/sources/{id}/inputs"), get(api::source_inputs))
-        .route(&v1("/sources/{id}/media"), get(api::source_media))
-        .route(&v1("/sources/{id}/media/art"), get(api::source_media_art))
-        .route(
-            &v1("/sources/{id}/media/control"),
-            post(api::source_media_control),
-        )
-        .route(&v1("/sources/invites"), post(source_links::create_invite))
-        .route(&v1("/sources/join-requests"), later_get("RB-16"))
-        .route(
-            &v1("/sources/join-requests/{id}/approve"),
-            later_post("RB-16"),
-        )
-        .route(
-            &v1("/sources/join-requests/{id}/reject"),
-            later_post("RB-16"),
-        )
+        .merge(source_routes())
         .merge(library_routes())
         .route(&v1("/clients"), later_get("RB-15").post(later("RB-15")))
         .route(
@@ -434,7 +450,7 @@ async fn source_link(
     let mut turn = None;
     if !loopback {
         // Strangers may send little, and few of them at once (ADR-0040 D8)
-        turn = node.sources.handshake_turn();
+        turn = node.sources.handshake_turn(peer.ip());
         if turn.is_none() {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,

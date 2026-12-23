@@ -1,5 +1,7 @@
 <!-- One zone's strip: its spectrum, LEDs and segments, as the studio showed them. -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   import Analyzer from "../canvas/Analyzer.svelte";
   import { liveFeed } from "../canvas/feed";
   import Strip from "../canvas/Strip.svelte";
@@ -10,7 +12,22 @@
   import { segmentsOf, withSegments, type Layer } from "../logic/layers";
   import { settleLanes } from "../logic/lanes";
   import type { Segment } from "../logic/segment";
-  import { addKind, autoSplit, newSegment, type Kind } from "../logic/segments";
+  import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
+  import type { Reactive as Mode } from "../logic/ambient";
+  import type { ParamsSchema } from "../logic/params";
+  import AmbientLight from "../panels/AmbientLight.svelte";
+  import AudioInput from "../panels/AudioInput.svelte";
+  import Music from "../panels/Music.svelte";
+  import Settings from "../panels/Settings.svelte";
+  import ZoneBar from "../panels/ZoneBar.svelte";
+  import type { Source } from "../stores/source";
+  import { enforce } from "../logic/limits";
+  import type { Reaction } from "../logic/reactions";
+  import ColourRanges from "../panels/ColourRanges.svelte";
+  import { entrySegments, type Entry } from "../logic/library";
+  import Inspector from "../panels/Inspector.svelte";
+  import Library from "../panels/Library.svelte";
+  import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
@@ -21,9 +38,12 @@
     surface: Zone["surfaces"][number];
     /** The palettes of the installed packs, by name. */
     palettes: ReadonlyMap<string, readonly string[]>;
+    reactions: readonly Reaction[];
+    /** Which page of the zone: its controls, the scene gallery or the editor. */
+    view: "home" | "gallery" | "edit";
   }
 
-  let { session, zone, surface, palettes }: Props = $props();
+  let { session, zone, surface, palettes, reactions, view }: Props = $props();
 
   const NEW_PALETTES = ["Abyss", "Neon Pink", "Violet", "Synthwave", "Ocean", "Fire"];
   const KINDS: readonly Kind[] = ["Lows", "Mids", "Highs"];
@@ -32,7 +52,11 @@
   // svelte-ignore state_referenced_locally
   const show = session.show;
   // svelte-ignore state_referenced_locally
-  const feed = liveFeed(session, surface.id, surface.sources[0] ?? "local");
+  const app = session.app;
+  // svelte-ignore state_referenced_locally
+  const sourceId = surface.sources[0] ?? "local";
+  // svelte-ignore state_referenced_locally
+  const feed = liveFeed(session, surface.id, sourceId);
 
   const ledCount = $derived(surface.cells_width ?? surface.resolution.width);
   const sceneId = $derived($show.doc?.active[zone.id]);
@@ -45,6 +69,111 @@
     chosen === null || segments.some((s) => s.id === chosen) ? (chosen ?? null) : (segments[0]?.id ?? null),
   );
   let split = $state(6);
+  const current = $derived(segments.find((s) => s.id === selected));
+  const schema = $derived(
+    $app.effects.find((e) => e.id === "audio-visualizer")?.params_schema as ParamsSchema | undefined,
+  );
+
+  function duplicate(): void {
+    if (!current) return;
+    const copy = { ...current, id: newId(), name: uniqueName(segments, `${current.name} copy`), solo: false };
+    const next = [...segments, copy].map((s) => ({ ...s }));
+    // The copy takes a row of its own
+    settleLanes(next, copy.id);
+    write(next);
+    chosen = copy.id;
+  }
+
+  function remove(): void {
+    if (!current) return;
+    const index = segments.findIndex((s) => s.id === current.id);
+    const next = segments.filter((s) => s.id !== current.id);
+    chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
+    undoable(`Deleted ${current.name}`, next);
+  }
+
+  function react(reaction: Reaction, scope: Scope, keepRange: boolean): void {
+    if (scope === "new" || (scope === "selected" && !current)) {
+      const name = uniqueName(segments, reaction.name);
+      const before = structuredClone($state.snapshot(layers)) as Layer[];
+      const id = sceneId;
+      const role = surface.role;
+      add({ name, ...reaction.range, ...reaction.response });
+      undoToast(`Added ${name}`, () => writeLayers(() => before, id, role));
+      return;
+    }
+    if (scope === "all") {
+      if (!segments.length) {
+        toast("There are no segments yet");
+        return;
+      }
+      const next = segments.map((s) => ({ ...s, ...reaction.response }));
+      undoable(`${reaction.name} applied to all ${next.length} segments`, next);
+      return;
+    }
+    if (!current) return;
+    const next = { ...current, ...reaction.response, ...(keepRange ? {} : reaction.range) };
+    enforce(next, null, ledCount);
+    undoable(
+      `${reaction.name} applied to ${current.name}`,
+      segments.map((s) => (s.id === next.id ? next : s)),
+    );
+  }
+
+  function writeZone(change: (now: Zone) => void): void {
+    session.zones.edit(zone.id, (doc) => {
+      const target = doc.zones.find((z) => z.id === zone.id);
+      if (target) change(target);
+    });
+  }
+
+  const setReactive = (reactive: Mode): void => writeZone((z) => (z.reactive = reactive));
+
+  // Brightness is the zone's: every surface of it
+  const setBrightness = (master: number): void => writeZone((z) => z.surfaces.forEach((s) => (s.master = master)));
+
+  async function toggleOutput(): Promise<void> {
+    const path = zone.active ? "/zones/{id}/deactivate" : "/zones/{id}/activate";
+    try {
+      await session.run((client) => client.post(path, { path: { id: zone.id } }));
+    } catch (cause) {
+      toast(`Couldn't switch the output: ${(cause as Error).message}`);
+    }
+  }
+
+  // svelte-ignore state_referenced_locally
+  const sources = session.sources;
+  // The source by id, for while the document doesn't list it (the local one)
+  let defaults = $state.raw<Source | undefined>(undefined);
+  $effect(() => {
+    void session.client
+      .get("/sources/{id}", { path: { id: sourceId } })
+      .then((source) => (defaults = source))
+      .catch(() => undefined);
+  });
+  const played = $derived($sources.doc?.sources.find((s) => s.id === sourceId) ?? defaults);
+
+  let settingsCard = $state<ReturnType<typeof Card>>();
+
+  async function showWarning(): Promise<void> {
+    settingsCard?.open();
+    await tick();
+    document.getElementById("photosensitivity-warning")?.focus();
+  }
+
+  let ambientCard = $state<HTMLElement>();
+  let musicCard = $state<HTMLElement>();
+
+  /** Delete and Ctrl/⌘+D, except while typing. */
+  function shortcut(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement;
+    if (view !== "edit" || event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
+    if (event.key === "Escape") chosen = null;
+    else if (event.key === "Delete") remove();
+    else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
+    else return;
+    event.preventDefault();
+  }
 
   const startDrag = (): (() => void) => session.drag();
 
@@ -118,12 +247,17 @@
    * Puts back the scene this zone plays now, and its brightness and background,
    * after the controller changed them. Other zones' changes stay.
    */
-  function snapshot(): () => void {
+  function snapshot(): (replaced?: ShowDocument["scenes"]) => void {
     const before = scene && structuredClone(scene);
     const looks = zone.surfaces.map((s) => ({ id: s.id, master: s.master, background: s.background }));
     const zoneId = zone.id;
-    return () => {
+    return (replaced = []) => {
       show.edit(zoneId, (doc: ShowDocument) => {
+        for (const old of replaced) {
+          const i = doc.scenes.findIndex((s) => s.id === old.id);
+          if (i < 0) doc.scenes.push(structuredClone(old));
+          else doc.scenes[i] = structuredClone(old);
+        }
         if (!before) {
           doc.active = Object.fromEntries(Object.entries(doc.active).filter(([id]) => id !== zoneId));
           return;
@@ -142,6 +276,28 @@
     };
   }
 
+  /** Applying runs on the controller, which copies the scene into the show. */
+  async function apply(entry: Entry): Promise<void> {
+    if (!$show.doc) return;
+    const before = structuredClone($show.doc.scenes);
+    const undo = snapshot();
+    try {
+      await session.run((client) =>
+        client.post("/scenes/{ref}/apply", { path: { ref: entry.ref }, body: { zone: zone.id } }),
+      );
+    } catch (cause) {
+      toast(`Couldn't apply ${entry.name}: ${(cause as Error).message}`);
+      return;
+    }
+    // It may have replaced the zone's earlier copy of the scene, changes and all
+    const now = new Map($show.doc.scenes.map((s) => [s.id, JSON.stringify(s)]));
+    const replaced = before.filter((s) => JSON.stringify(s) !== now.get(s.id));
+    chosen = entrySegments(entry, ledCount)[0]?.id;
+    undoToast(`${entry.name} is on`, () => {
+      undo(replaced);
+    });
+  }
+
   /** Reset runs on the controller, so it works without this page too. */
   async function reset(): Promise<void> {
     if (!$show.doc) return;
@@ -157,7 +313,41 @@
   }
 </script>
 
-{#if !scene}
+<svelte:window onkeydown={shortcut} />
+
+{#if view === "home"}
+  <ZoneBar
+    {session}
+    {zone}
+    master={surface.master}
+    {sourceId}
+    {startDrag}
+    onbrightness={setBrightness}
+    onreactive={setReactive}
+    onoutput={() => void toggleOutput()}
+    onambient={() => ambientCard?.scrollIntoView({ block: "start" })}
+    onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
+  />
+{/if}
+
+{#if view === "gallery"}
+  <Card title="Effects" key="effects">
+    <Library
+      {session}
+      {segments}
+      {layers}
+      {ledCount}
+      {reactions}
+      {newId}
+      onapply={(entry) => void apply(entry)}
+      onwarning={() => void showWarning()}
+    />
+  </Card>
+{/if}
+
+{#if view !== "edit"}
+  <!-- The editor is under Scenes → Edit -->
+{:else if !scene}
   <Card title="Segments" key="segments">
     <p>{zone.name} plays no scene yet.</p>
     <button type="button" class="btn" onclick={() => void reset()}>Use the default segments</button>
@@ -214,7 +404,62 @@
     </div>
     <SegmentList {segments} {selected} {feed} onselect={(id) => (chosen = id)} onchange={change} />
   </Card>
+  <Card title="Colours by range" key="colors">
+    <ColourRanges {segments} {palettes} onchange={write} />
+  </Card>
+  <Card title="Reactive presets" key="reactive">
+    <Reactive segment={current} {reactions} onapply={react} />
+  </Card>
+  <Card title="Selected segment" key="inspector">
+    {#if current}
+      {#key current.id}
+        <Inspector
+          segment={current}
+          {ledCount}
+          {schema}
+          {palettes}
+          {feed}
+          {startDrag}
+          onchange={change}
+          onduplicate={duplicate}
+          ondelete={remove}
+        />
+      {/key}
+    {:else}
+      <p>Pick a segment from the list, or drag on the LED track or the spectrum to create one.</p>
+    {/if}
+  </Card>
 {/if}
+
+{#if view === "home"}
+  <div bind:this={ambientCard}>
+    <Card title="Ambient light" key="ambient">
+      <AmbientLight
+        {session}
+        {zone}
+        {sourceId}
+        {startDrag}
+        onreactive={setReactive}
+        onchange={(ambient) => writeZone((z) => (z.ambient = ambient))}
+      />
+    </Card>
+  </div>
+
+  {#if played}
+    <div bind:this={musicCard}>
+      <Card title="Music" key="music">
+        <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
+      </Card>
+    </div>
+    <Card title="Audio input" key="audio-input">
+      <AudioInput {session} source={played} {startDrag} />
+    </Card>
+  {/if}
+{/if}
+
+<Card bind:this={settingsCard} title="Settings" key="settings" folded>
+  <Settings {session} {zone} {surface} onzone={writeZone} />
+</Card>
 
 <style>
   .actions {

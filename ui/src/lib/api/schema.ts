@@ -360,7 +360,7 @@ export interface paths {
         /** Inputs, assignments, priorities (clamped) */
         put: operations["putSource"];
         post?: never;
-        /** Unpair a source */
+        /** Unpair a source; its link ends at once */
         delete: operations["deleteSource"];
         options?: never;
         head?: never;
@@ -450,11 +450,31 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** The invites that can still be used, without their codes (admin) */
+        get: operations["getInvites"];
         put?: never;
         /** Create a source invite (admin) */
         post: operations["createInvite"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sources/invites/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel an invite (admin) */
+        delete: operations["cancelInvite"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3058,6 +3078,13 @@ export interface components {
             /** @enum {unknown} */
             action: "play_pause" | "next" | "previous";
         };
+        InviteInfo: {
+            id: string;
+            /** @description How many more sources may use it. */
+            uses: number;
+            /** @description Unix seconds. */
+            expires: number;
+        };
         InviteRequest: {
             /**
              * @description More than 1 only for handover invites.
@@ -4466,6 +4493,27 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getInvites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The outstanding invites, oldest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteInfo"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     createInvite: {
         parameters: {
             query?: never;
@@ -4487,6 +4535,27 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Invite"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    cancelInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

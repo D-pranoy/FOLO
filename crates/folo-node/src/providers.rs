@@ -81,10 +81,23 @@ impl SecretsFile {
         receive
     }
 
-    /// The document as stored.
+    /// The document as stored; null when it can't be read.
     #[must_use]
     pub fn read(&self) -> Value {
-        folo_store::read_secrets(&self.dir).unwrap_or_default()
+        self.try_read().unwrap_or_default()
+    }
+
+    /// The document as stored, for a reader to whom "can't be read" and
+    /// "holds nothing" differ. It waits for a write in progress.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the file can't be read.
+    pub fn try_read(&self) -> Result<Value, StoreError> {
+        let _turn = self
+            .one_at_a_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        folo_store::read_secrets(&self.dir)
     }
 
     /// Removes an instance's credentials, when it is deleted.
