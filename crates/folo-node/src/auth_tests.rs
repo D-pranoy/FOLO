@@ -440,3 +440,35 @@ async fn a_session_in_use_gets_its_cookie_again() {
     assert!(cookies[0].to_str().unwrap().contains("Max-Age=0"));
     setup.stop().await;
 }
+
+#[tokio::test]
+async fn a_change_that_cant_be_applied_leaves_node_toml_as_it_was() {
+    for before in [Some(format!("# mine\n{REMOTE}")), None] {
+        let setup = Setup::new(REMOTE);
+        let file = setup.node.place.folders.settings_file();
+        let data = setup.node.place.folders.data.clone();
+        if let Some(text) = &before {
+            std::fs::write(&file, text).unwrap();
+        }
+        let now = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+        let mut wanted = now.clone();
+        wanted["remote_access"]["allowed_hosts"] = json!(["tv.local", "den"]);
+        // The reload reads both of these
+        for broken in ["secrets.json", "zones.json"] {
+            let broken = data.join(broken);
+            std::fs::write(&broken, "[]").unwrap();
+            let answer = setup.ask(LOCAL, "PUT", "/system", &[], &wanted).await;
+            answer.is(422, "reload_failed");
+            assert_eq!(std::fs::read_to_string(&file).ok(), before);
+            let still = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await;
+            assert_eq!(still.body, now);
+            std::fs::remove_file(&broken).unwrap();
+        }
+        // Once they can be read, the same change goes through
+        let answer = setup.ask(LOCAL, "PUT", "/system", &[], &wanted).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        assert_eq!(answer.body, wanted);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("den"));
+        setup.stop().await;
+    }
+}

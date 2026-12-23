@@ -97,6 +97,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 
 `PUT /system` writes `remote_access` to `node.toml` and applies it as `folo reload` does, answering with the settings as they are now:
 - `restart_required` lists the settings that wait for a restart, `remote_access.enabled` among them. It is ignored in a request.
+- When `node.toml`, `secrets.json` or a document can't be read or written, it answers 422 `reload_failed` and changes nothing: `node.toml` is put back.
 - A value that a variable or a flag fixes gets 409 `overridden`, with the setting and what fixes it in `details`.
 - An allowed host must be a name or an address, without a scheme or port: 400 `bad_body`.
 - `start_at_sign_in` and `service` may differ from what `GET` gives only for loopback clients (403 `loopback_only`), and until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app) and [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer) a change to them gets 501 `not_implemented`.

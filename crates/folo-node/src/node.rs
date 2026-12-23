@@ -199,7 +199,8 @@ impl Node {
     ///
     /// # Errors
     ///
-    /// When `node.toml` can't be read or written, or the reload fails.
+    /// When `node.toml` can't be read or written, or the reload fails; the
+    /// file is then as it was.
     pub fn set_remote_access(
         &self,
         enabled: Option<bool>,
@@ -210,23 +211,41 @@ impl Node {
         let path = self.place.folders.settings_file();
         let failed = |why: String| format!("{}: {why}", path.display());
         let file = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(failed(error.to_string())),
         };
-        let own = folo_settings::layer(Some(&file), &|_| None, &[], Launch::Managed)
+        let before = file.as_deref().unwrap_or_default();
+        let own = folo_settings::layer(Some(before), &|_| None, &[], Launch::Managed)
             .map_err(|e| failed(e.to_string()))?;
         let own = &own.settings.remote_access.allowed_hosts;
         allowed_hosts.retain(|host| {
             !added.contains(host) || own.iter().any(|theirs| theirs.as_str() == host)
         });
-        let text = folo_settings::with_remote_access(&file, enabled, &allowed_hosts)
+        let text = folo_settings::with_remote_access(before, enabled, &allowed_hosts)
             .map_err(|e| failed(e.to_string()))?;
-        if text != file {
-            folo_store::files::write_atomic(&path, text.as_bytes(), false)
-                .map_err(|e| failed(e.to_string()))?;
+        if text == before {
+            return self.reload().map(drop);
         }
-        self.reload().map(drop)
+        folo_store::files::write_atomic(&path, text.as_bytes(), false)
+            .map_err(|e| failed(e.to_string()))?;
+        let Err(why) = self.reload() else {
+            return Ok(());
+        };
+        // The reload reads the secrets and the documents too. When one can't be
+        // read nothing was applied, so the file mustn't keep the change either:
+        // the next start would take it
+        let back = match &file {
+            Some(text) => folo_store::files::write_atomic(&path, text.as_bytes(), false),
+            None => std::fs::remove_file(&path),
+        };
+        match back {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!(
+                "{why}; and {} keeps the change: {error}",
+                path.display()
+            )),
+        }
     }
 
     /// `folo reload` (ADR-0034 D7): reads `node.toml` and the documents
