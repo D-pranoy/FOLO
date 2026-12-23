@@ -271,14 +271,21 @@ fn sync_tree(dir: &Path) {
 /// Whether the document `saved` is newer than its `staged` copy. A restore gives
 /// each document the revision after the node's, so a higher one on disk was
 /// saved by the running node since.
-fn saved_since(saved: &Path, staged: &Path) -> bool {
-    let revision = |path: &Path| {
-        let document: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        document["revision"].as_u64()
+///
+/// # Errors
+///
+/// When either is there but can't be read: which one is newer isn't known then,
+/// so neither may replace the other.
+fn saved_since(saved: &Path, staged: &Path) -> io::Result<bool> {
+    let revision = |path: &Path| match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|document| document["revision"].as_u64())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     };
-    revision(saved)
-        .zip(revision(staged))
-        .is_some_and(|(saved, staged)| saved > staged)
+    let revisions = revision(saved)?.zip(revision(staged)?);
+    Ok(revisions.is_some_and(|(saved, staged)| saved > staged))
 }
 
 /// Moves what `restore/` holds into the data folder and removes the marker.
@@ -296,7 +303,7 @@ fn move_into_place(data: &Path) -> io::Result<()> {
         if !from.is_file() {
             continue;
         }
-        if saved_since(&to, &from) {
+        if saved_since(&to, &from)? {
             log::info!("restore: {name} was changed since and stays as it is");
             fs::remove_file(&from)?;
         } else {
@@ -373,6 +380,35 @@ mod tests {
             (what("show.json"), what("zones.json")),
             ("restored".into(), "restored".into())
         );
+        assert!(!data.join(MARKER).exists() && !staging.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// Open elsewhere without read sharing: which one is newer isn't known.
+    #[cfg(windows)]
+    #[test]
+    fn a_document_that_cant_be_read_is_never_replaced() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_DELETE: u32 = 4;
+        let data = std::env::temp_dir().join(format!("folo-held-{}", folo_store::new_id()));
+        let staging = data.join(RESTORE_DIR);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(data.join(MARKER), "").unwrap();
+        let saved = data.join("sources.json");
+        fs::write(staging.join("sources.json"), r#"{"revision": 5}"#).unwrap();
+        fs::write(&saved, r#"{"revision": 6}"#).unwrap();
+        let mut sharing = fs::OpenOptions::new();
+        sharing.read(true).share_mode(FILE_SHARE_DELETE);
+
+        let held = sharing.open(&saved).unwrap();
+        assert!(recover(&data).is_err());
+        drop(held);
+        assert_eq!(fs::read(&saved).unwrap(), br#"{"revision": 6}"#);
+        assert!(data.join(MARKER).exists() && staging.join("sources.json").is_file());
+
+        // The next start, with the file free
+        recover(&data).unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), br#"{"revision": 6}"#);
         assert!(!data.join(MARKER).exists() && !staging.exists());
         fs::remove_dir_all(&data).unwrap();
     }
