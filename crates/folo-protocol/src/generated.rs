@@ -6422,6 +6422,68 @@ impl<'de> ::serde::Deserialize<'de> for HelloVersionItem {
             })
     }
 }
+///`HuePairRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct HuePairRequest {
+    ///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub certificate_sha256: ::std::option::Option<HuePairRequestCertificateSha256>,
+}
+///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HuePairRequestCertificateSha256(::std::string::String);
+impl ::std::ops::Deref for HuePairRequestCertificateSha256 {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HuePairRequestCertificateSha256> for ::std::string::String {
+    fn from(value: HuePairRequestCertificateSha256) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HuePairRequestCertificateSha256 {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 95usize {
+            return Err("longer than 95 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HuePairRequestCertificateSha256 {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HuePairRequestCertificateSha256 {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HuePairRequestCertificateSha256 {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///Progress of the link-button pairing.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]

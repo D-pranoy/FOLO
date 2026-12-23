@@ -746,6 +746,7 @@ mod tests {
             ("DELETE", "zones/z1"),
             ("PUT", "providers/hue"),
             ("POST", "providers/discover"),
+            ("POST", "providers/hue/hue/pair"),
             ("PUT", "sources/local"),
             ("POST", "sources/invites"),
             ("POST", "library/packs"),
