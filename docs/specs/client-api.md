@@ -56,7 +56,7 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 | Endpoints | Run book |
 |---|---|
 | `/providers/{id}/hue/pair` | [RB-13](../runbooks/m5-devices.md#rb-13-hue-provider-and-zone-sync) |
-| `/auth/...`; `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
+| `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
 | `/sources/join-requests/...`; `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
 
@@ -83,14 +83,14 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 
 - **`POST /clients`** with `{name, scope}` answers 201 with the client, its key and its [connect code](pairing-and-connect.md#client-connect-code), shown this once. Errors: 400 `bad_body`; 409 `list_full` with 256 clients; 409 `no_address`, as for [invites](#source-invites-and-joining); 409 `not_a_controller` on a source.
 - **`DELETE /clients/{id}`** revokes the key at once: its sessions end, and its live connections close within a second.
-- **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204, also when there is none. Sessions end with their key, after 30 days without use, and when the node restarts.
+- **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204. Sessions end with their key, after 30 days without use, and when the node restarts. An answer to a session in use sets its cookie again, once a day.
 - **A request that relies on a session** and has an `Origin` must come from the node's own origin, port included: 403 `origin_not_allowed`.
 - **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s.
 - **The live channel** takes a key in its first message, `{"auth": {"key": ...}}`, when the request had neither a key nor a session. Without it within 5 s, or with a wrong key, the connection closes with status 1008. While 16 connections haven't sent theirs yet, another gets 503 `busy`.
 
 ### Approval requests
 
-- **`POST /auth/requests`** with `{name, request_id}` waits for an admin and answers 200 with `{state, key}`: `approved` with the key, `rejected`, or `expired` after 3 minutes. Errors: 400 `bad_body`; 409 `request_pending` for an id that is waiting already; 429 `too_many_requests` with 16 waiting, or 2 from the same address.
+- **`POST /auth/requests`** with `{name, request_id}` waits for an admin and answers 200 with `{state, key}`: `approved` with the key, `rejected`, or `expired` after 3 minutes. Errors: 400 `bad_body`; 409 `request_pending` for an id that is waiting already; 429 `too_many_requests` with 16 waiting, 2 from the same address, or 8 over IPv6.
 - **`GET /auth/requests`** lists the waiting ones, oldest first: `{id, name, address, expires}`.
 - **`POST /auth/requests/{id}/approve`** with `{scope}` (an empty body: `control`) and **`/reject`** answer 204, or 404 `not_found` when no such request waits. Approving answers 409 `list_full` with 256 clients.
 
@@ -142,7 +142,8 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/system/logs` | GET | Log viewer |
 | `/system/backup`, `/restore` | GET, POST | Backup and restore |
 | `/auth/login`, `/auth/logout` | POST | Browser sessions |
-| `/auth/requests`, `/auth/requests/{id}/approve` | POST | Approval-based client pairing (used by Home Assistant) |
+| `/auth/requests` | GET, POST | [Approval-based client pairing](#approval-requests) (used by Home Assistant) |
+| `/auth/requests/{id}/approve`, `/auth/requests/{id}/reject` | POST | Decide on a waiting request |
 
 - **`/info`:** `name` is the computer's host name. `contracts` holds the client API's version, the newest source-link version the node speaks and the configuration's `schema_version`. `capabilities` lists the optional features the node has.
 - **`/effects`:** the built-in effects as the contract lists them (`x-folo-effects` in the show schema), each `params_schema` with its references resolved so it stands alone ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D3).
