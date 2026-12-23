@@ -1,6 +1,6 @@
 # Source link
 
-Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, and the Noise handshake with the `invite` and `connect` purposes) · Contract version: 1.4
+Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, the Noise handshake with the `invite` and `connect` purposes, and the messages between nodes but for the methods [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D5 leaves out) · Contract version: 1.5
 
 The connection between a source node and a controller. Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
 
@@ -75,10 +75,12 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
   - `result`: `ok`, `pending` (join request) or `rejected`
   - for join requests: `verification_code`
 - **Verification code:** both sides compute the first 6 decimal digits of `BLAKE2s(handshake_hash ‖ "folo-verify")` and show them for comparison.
+  > **Warning: not safe yet, and not built.** Someone between both machines can try keys until both screens show the same 6 digits, about a million tries ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), consequences). Join requests must not be implemented as written here; an accepted ADR has to fix the code first. Invites aren't affected.
+- **`ok`** to an invite means that the pairing is on the controller's disk. When it can't be written, the controller closes the link without an answer (ADR-0041 D3).
 - **After pairing,** a `connect` from a source whose static key isn't paired is rejected.
 - **Pinning:** the source accepts only the controller whose key it has from the invite. Another machine at the same address can't finish the handshake, and the source keeps trying.
 - **Refusals** carry no reason. The controller closes the link after `rejected`.
-- **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. The source sends a WebSocket ping every 5 s, and either end closes a link on which nothing arrived for 15 s. A paired source's new link replaces its old one.
+- **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. Each end sends a heartbeat, a Noise message with an empty plaintext, every 5 s, and closes a link on which no message decrypted for 15 s. WebSocket pings don't count ([ADR-0041](../decisions/ADR-0041-source-link-hardening.md) D1). A paired source's new link replaces its old one.
 
 ## Messages (inside the Noise channel)
 
@@ -87,6 +89,10 @@ Each message starts with one byte for its type:
 - `0x02`: surface frame (binary)
 - `0x03`: signal frame (binary)
 - `0x04`: screen frame (binary), on the loopback links only: the capture link and the node's local link to its engine, never inside Noise
+- `0x05`: a fragment of a longer message, inside Noise only: a byte that is 1 on the last fragment and 0 on the others, then the next part of the message, type byte included. A message is at most 16 MiB ([ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D1).
+- An empty message is the heartbeat.
+
+A source's node passes its engine's messages on, the newest of each at most 60 times a second, from the link's first `config.apply` on. While its engine isn't linked it sends `status` itself (ADR-0043 D3, D4).
 
 A source answers a method it doesn't implement with the JSON-RPC error `-32601` (method not found), and params it can't take with `-32602` (invalid params). It logs and drops messages it can't read, which have no id to answer.
 

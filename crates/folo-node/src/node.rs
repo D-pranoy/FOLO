@@ -14,8 +14,8 @@ use folo_provider::Registry;
 use folo_settings::{Launch, Layered, changes};
 use folo_store::{Doc, Store};
 use folo_supervisor::capture::{CaptureCommand, CaptureSink, CaptureSupervisor};
-use folo_supervisor::config::{capture_request, local_config};
-use folo_supervisor::{EngineCommand, LogSink, Supervisor};
+use folo_supervisor::config::{LOCAL_SOURCE, capture_of, capture_request, local_config};
+use folo_supervisor::{EngineCommand, LogSink, SourceLink, Supervisor};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -95,7 +95,7 @@ impl Node {
                 &zones::with_effective(&self.store.get(Doc::Zones)),
                 &self.store.get(Doc::Show),
                 &self.store.get(Doc::Sources),
-                self.live.wanted(),
+                self.live.wanted(LOCAL_SOURCE),
             )
         })
     }
@@ -110,18 +110,49 @@ impl Node {
 
     /// Sends the engine its configuration again when it changed: after a
     /// document it comes from changed, or what live clients watch.
+    /// So does every paired source. In the source role the controller's
+    /// configuration stays.
     pub fn refresh_engine(&self) {
-        self.supervisor.set_config(self.engine_config());
+        if self.role == "controller" {
+            self.supervisor.set_config(self.engine_config());
+            self.sources.configure(self);
+        }
         self.capture.set_wanted(self.capture_wanted());
+    }
+
+    /// Takes the configuration this source's controller sent (ADR-0043 D3).
+    pub fn take_config(&self, config: Value) {
+        self.supervisor.set_config(Some(config));
+        self.capture.set_wanted(self.capture_wanted());
+    }
+
+    /// The node's end of a source's link: its own engine's, while it runs one,
+    /// or a paired source's.
+    pub fn source_link(&self, id: &str) -> Option<SourceLink> {
+        if id == LOCAL_SOURCE {
+            return self.engine_runs().then(|| (*self.supervisor).clone());
+        }
+        self.sources.link(id)
+    }
+
+    /// Every source's link: the engine's, then the paired ones in the order of
+    /// `sources.json`.
+    pub fn source_links(&self) -> Vec<(String, SourceLink)> {
+        let mut links = vec![(LOCAL_SOURCE.to_owned(), (*self.supervisor).clone())];
+        links.extend(self.sources.links());
+        links
     }
 
     /// What the capture agent should capture (ADR-0037 D3): something only
     /// while the node's own engine runs, which draws the Screen effect from
-    /// the agent's frames, in the controller role (a source gets its
-    /// configuration from its controller with RB-16).
+    /// the agent's frames. A source captures what its controller's
+    /// configuration asks for.
     fn capture_wanted(&self) -> Option<Value> {
-        if self.role != "controller" || !self.engine_runs() {
+        if !self.engine_runs() {
             return None;
+        }
+        if self.role != "controller" {
+            return self.supervisor.with_config(|config| capture_of(config?));
         }
         capture_request(
             &self.store.get(Doc::Zones),

@@ -18,7 +18,7 @@ Issued by a controller (`POST /api/v1/sources/invites`). Single use, valid for 1
 folo://join?v=1&c=<controller id>&pk=<controller public key, base64url>&a=<addr>[,<addr>…]&s=<secret, base64url, 16 bytes>&e=<expiry, unix seconds>&n=<controller name, url-encoded>
 ```
 
-- Accepted as a QR scan or paste in the source's UI, by `folo join <code>`, or through `FOLO_JOIN=<code>`.
+- Accepted as a QR scan or paste in the source's UI, by `folo join <code>`, or through `FOLO_JOIN=<code>`. `folo join` without a code reads it from standard input, which keeps it out of the process list and the shell's history.
 - **Proof:** the source proves possession of `s` in the handshake, over the finished Noise handshake's hash ([source link](source-link.md#handshake)). `s` itself never goes over the wire.
 - **Addresses:** `a` holds `host:port` entries, IPv6 addresses in brackets, in the order to try them: the names the controller's Host check accepts ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D4).
 - **Reading a code:** every field above must be there once, `c` must be the node id of `pk`, and a code is at most 2,048 characters. Unknown fields are ignored.
@@ -26,6 +26,8 @@ folo://join?v=1&c=<controller id>&pk=<controller public key, base64url>&a=<addr>
 - **Treat invites like passwords.** They are shown only to admins.
 
 ## Join request
+
+> **Warning: not safe yet, and not built.** Someone between both machines can try keys until both screens show the same 6 digits, about a million tries ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), consequences). Join requests must not be implemented as written here; an accepted ADR has to fix the code first. Invites aren't affected.
 
 - A source that found a controller through mDNS (whose TXT record includes `pk`) sends `purpose: join_request`.
 - The controller lists the request under Sources → Requests. **Both screens show the same 6-digit verification code.**
@@ -41,12 +43,13 @@ folo://connect?v=1&n=<controller name>&a=<addr>[,<addr>…]&k=<client key>&f=<co
 
 - The client stores the host entry: name, addresses, key and controller id.
 - The client key is sent as a bearer token over LAN HTTP. The controller id is kept so the connection can be upgraded to encrypted transport later.
-- **Client keys:** 32 random bytes, base64url encoded, prefixed with `folo_c_`. Stored hashed on the controller. Revocable per client. Scopes: `control` and `admin`.
-- **Master admin key:** shown on first start in the logs and the local UI, and by `folo token show`. Rotated with `folo token rotate`. Meant for the CLI and recovery.
+- **Addresses:** `a` holds `host:port` entries, as in a [source invite](#source-invite): the allowed hosts, then the computer's names on the LAN ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D10). A code is at most 2,048 characters.
+- **Client keys:** 32 random bytes, base64url encoded, prefixed with `folo_c_`. The controller stores the SHA-256 of the whole key, in hexadecimal. Revocable per client. Scopes: `control` and `admin` ([which requests need which](client-api.md#scopes)).
+- **Master admin key:** in the format of a client key, with the `admin` scope, made on a controller's first start and kept in the owner-only file `master-key` in the data folder. `folo token show` prints it and `folo token rotate` replaces it; it is never logged (ADR-0044 D2). Meant for recovery.
 
 ## Approval-based client pairing
 
 For clients that can't scan a code, such as the Home Assistant integration:
-1. The client calls `POST /api/v1/auth/requests` with its name and a random request id, and shows the id to its user.
-2. An admin approves the matching request in FOLO's UI.
-3. The client's pending call returns its key. Requests expire after 3 minutes.
+1. The client calls `POST /api/v1/auth/requests` with its name and a random request id (4 to 64 characters out of `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_`), and shows the id to its user.
+2. An admin approves or rejects the matching request in FOLO's UI, and chooses the key's scope: `control` unless they say otherwise.
+3. The client's pending call returns the outcome, with the key when it was approved. Requests expire after 3 minutes, and end when the client hangs up ([client API](client-api.md#approval-requests)).

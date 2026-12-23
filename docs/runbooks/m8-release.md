@@ -113,7 +113,7 @@ Status: Accepted · Implementation: Not started
    5. `tauri build` (Windows: NSIS; Linux: deb, rpm, AppImage) with updater artifacts.
    6. Assemble the Windows portable zip and the headless archives.
    7. Write install-type markers and SHA-256 checksums; upload artifacts.
-2. **Signing:** update signatures with the update signing key from secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). `folo-update.json` lists every artifact by install type and architecture.
+2. **Signing:** update signatures with the update signing key from secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). `folo-update.json` lists every artifact by install type and architecture ([specification](../specs/update-manifest.md)). It is signed last, as `folo-update.json.sig`.
 3. **`release.yml`** (on `v*` tags):
    1. Run the clean-room rewrite gate, `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py`; a failure stops the release ([ADR-0038](../decisions/ADR-0038-content-library.md) D24).
    2. Call build.

@@ -12,7 +12,7 @@ The controller's API for clients: the UI, the desktop app, the Android app later
   - A session cookie (HttpOnly, SameSite=Strict) after browser login.
   - Loopback requests need no key.
   - Unauthenticated: `/api/v1/health`, static UI files and the pairing endpoints, which use their own proofs.
-- **Scopes:** `control` (everyday use) and `admin` (configuration, pairing, packs, updates).
+- **Scopes:** `control` (everyday use) and `admin` (configuration, pairing, packs, updates): [which requests need which](#scopes).
 - **Errors:** `{"error": {"code": "<machine code>", "message": "<text>", "details": {...}}}` with an appropriate HTTP status. A method a path doesn't support gets 405 with an `Allow` header ([RFC 9110, section 15.5.6](https://www.rfc-editor.org/rfc/rfc9110#name-405-method-not-allowed)).
 - **Ids in paths:** a path parameter (`{id}`, `{node}`, `{action}`) is 1–64 characters. (Ids in documents are different: an empty one, `.` or `..` gets a new id, so no item has one. A client that sends `.` or `..` in a path without removing it gets the answer for an id that isn't there, except that an item write refuses it as a bad body.) An empty one names no resource: an empty segment anywhere in a path (`/zones//identify`) gets 404 `not_found`, like any id that isn't there. A client that leaves the segment out sends a different path (`/zones/identify` is the zone `identify`, and `POST` to it is a 405).
 - **Concurrency:** documents carry `revision` and `server_id`. Writers may send `If-Match: <revision>`; without it, the last writer wins, as today.
@@ -60,8 +60,45 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 
 Until then:
 - `GET /system` reports `start_at_sign_in` as `false` (until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app)), and the service's `installed` and `running` as whether this node was launched with `--service` (until [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer)).
-- Paired sources other than `local` report `connected` or `offline` on the live channel. They send nothing yet, and requests to them get 503 `source_offline` (until RB-16 step 5).
 - The node registers the Hyperion, WLED and Hue kinds. An instance of a kind that isn't registered (a node built for a test) reports `off` with "arrives with RB-NN", and its administration answers 501. A malformed administration body is `400 bad_body`; a device that refuses or doesn't answer is `502 provider_error`.
+
+## Client access
+
+Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). It arrives with [RB-15](../runbooks/m7-network.md#rb-15-client-access); until then the endpoints answer as [above](#before-their-run-books).
+
+### Scopes
+
+Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
+- every `GET`, except `/clients...`, `/auth/requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`
+- `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
+- `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
+- `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
+- `POST /sources/{id}/media/control`
+- `PUT` and `DELETE` of items in local packs
+- `POST /auth/logout`
+
+### Keys and sessions
+
+- **`POST /clients`** with `{name, scope}` answers 201 with the client, its key and its [connect code](pairing-and-connect.md#client-connect-code), shown this once. Errors: 400 `bad_body`; 409 `list_full` with 256 clients; 409 `no_address`, as for [invites](#source-invites-and-joining); 409 `not_a_controller` on a source.
+- **`DELETE /clients/{id}`** revokes the key at once: its sessions end and its live connections close.
+- **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204, also when there is none. Sessions end with their key, after 30 days without use, and when the node restarts.
+- **A request that relies on a session** and has an `Origin` must come from the node's own origin, port included: 403 `origin_not_allowed`.
+- **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s.
+- **The live channel** takes a key in its first message, `{"auth": {"key": ...}}`, when the request had neither a key nor a session. Without it within 5 s, or with a wrong key, the connection closes with status 1008.
+
+### Approval requests
+
+- **`POST /auth/requests`** with `{name, request_id}` waits for an admin and answers 200 with `{state, key}`: `approved` with the key, `rejected`, or `expired` after 3 minutes. Errors: 400 `bad_body`; 409 `request_pending` for an id that is waiting already; 429 `too_many_requests` with 16 waiting, or 2 from the same address.
+- **`GET /auth/requests`** lists the waiting ones, oldest first: `{id, name, address, expires}`.
+- **`POST /auth/requests/{id}/approve`** with `{scope}` (an empty body: `control`) and **`/reject`** answer 204, or 404 `not_found` when no such request waits. Approving answers 409 `list_full` with 256 clients.
+
+### Changing the system settings
+
+`PUT /system` writes `remote_access` to `node.toml` and applies it as `folo reload` does, answering with the settings as they are now:
+- `restart_required` lists the settings that wait for a restart, `remote_access.enabled` among them. It is ignored in a request.
+- A value that a variable or a flag fixes gets 409 `overridden`, with the setting and what fixes it in `details`.
+- An allowed host must be a name or an address, without a scheme or port: 400 `bad_body`.
+- `start_at_sign_in` and `service` may differ from what `GET` gives only for loopback clients (403 `loopback_only`), and until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app) and [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer) a change to them gets 501 `not_implemented`.
 
 ## Resources
 
@@ -172,7 +209,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D21.
 ### Backup and restore
 
 Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both need `admin` from RB-15.
-- **Sources in a backup:** a restore brings their settings back, not their access. A source keeps its key only when the same key is paired at that moment; any other comes back unpaired, with an empty `public_key`, until it gets a new invite. Sources paired since the backup was made aren't in it, and are unpaired.
+- **Sources in a backup:** a restore brings their settings back, not their access. A source keeps its key only when the same key is paired at that moment; any other comes back unpaired, with an empty `public_key`, until it gets a new invite. Sources paired since the backup was made aren't in it, and are unpaired. A restore whose files couldn't all be moved is finished at the node's next start; documents changed in between stay as they are, so an unpairing lasts, and with them the LED counts and the bases of scenes applied in between. Packs become the backup's. The node doesn't start while one of them can't be read.
 - **`GET /system/backup`** answers a zip archive (`folo-backup-<UTC date and time>.zip`): `folo-backup.json` (a `BackupManifest`), `zones.json`, `show.json`, `providers.json`, `sources.json`, the installed and local packs under `library/` in their canonical form, the bases of applied scenes under `applied/`, and `led-counts.json` when the node has one ([ADR-0039](../decisions/ADR-0039-following-a-changed-led-count.md) D5). `secrets.json`, `clients.json`, `node.toml` and the built-in packs are never in it.
 - **`POST /system/restore`** (`application/zip`, at most 256 MB) checks the whole archive first: at most 10,000 entries and 512 MB uncompressed, only the paths a backup holds, the manifest and its hashes, every document, and every pack as an install checks it, in the folder its `id` names ([ADR-0038](../decisions/ADR-0038-content-library.md) D27). A failure gets 422 `structural_error` (`details`: `path`, `reason`), or 422 `incompatible` for a newer `format` or `schema_version`, and changes nothing. Then the four documents, the installed and local packs, the bases and the LED counts (empty when the backup has none) become exactly the backup's, each document with its next revision and this node's `server_id`; secrets, clients and `node.toml` stay. The answer is 204, after `config_changed` for each document and `event {kind: library, state: restored}`.
 
@@ -210,6 +247,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 
 The node answers `/sources/{id}/inputs`, `/media/art` and `/media/control` through the source's link, with `inputs.list`, `media.art` and `media.control` ([source link](source-link.md#controller--source-json-rpc-methods)). It answers `/media` from the source's latest `media` notification.
 - The source `local` is the node's own effect engine while the node runs it. When `sources.json` doesn't list it, `GET /sources/local` gives its defaults and `PUT /sources/local` adds it.
+- A paired source answers through its own link. Its screens come from its own capture agent.
 - Any other id that `sources.json` doesn't list gets 404 `not_found`.
 - A source that isn't linked gets 503 `source_offline`, as does `/media` before the source's first `media` notification. A source that doesn't answer within 5 s gets 504 `source_timeout`.
 - When the source has no such art any more, `/media/art` gets 404 `not_available`; when no player took the action, `/media/control` gets 409 `not_available`.
@@ -245,6 +283,7 @@ Decided in [ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D4 and D5
 - **A `status` message** holds what its client subscribed to, among the topics sent as `status` messages. A client subscribed to none of them gets no `status` messages. A source's `state` is `connected` while it is linked, `connecting` while it starts or links again, `offline` otherwise, and `pending` while its join request waits (RB-16).
 - **`levels` messages** name their surface, so layers with the same id on two surfaces stay apart.
 - **`config_changed` and `event`** go to every client, subscribed or not.
+- **Several sources for one surface:** `surface:<id>` shows the first linked source that sends it, the node's own engine first, then the order of `sources.json` ([ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D6).
 - **Names that don't exist yet:** a topic may name a source, zone, surface or target that doesn't exist. It is acknowledged, and its data flows once there is some. `surface:<id>` names the first surface with that id in `zones.json`'s order.
 - **Updates:** each client gets at most 30 updates a second. Each update carries what changed since the last one: one `status` message, one `levels` message per surface and one frame per binary topic, each with the newest data. `config_changed` carries each document's newest revision, and `event` each job's newest state, so nothing queues up for a slow client.
 - **Frames** go to clients as their source sent them, with the index their topic has on that connection and without LZ4.
@@ -266,4 +305,4 @@ The node serves the UI's files outside `/api/`, with no key ([ADR-0035](../decis
 |---|---|
 | `GET /api/v1/ingest/surfaces` (WebSocket) | Third parties stream surface frames to the controller using a scoped ingest token. Framing as in the [source link](source-link.md#surface-frames). Appears as a source in the compositor. |
 | `GET /api/v1/capture-link` (WebSocket) | The node's own capture agent, on loopback only, with its launch token in the handshake ([source link](source-link.md#the-capture-link)). No key; the Host, Origin and client-address checks apply before the upgrade, and other machines get 403 `loopback_only`. Served by the node from [RB-14](../runbooks/m6-screen.md) step 6. |
-| `GET /api/v1/source-link` (WebSocket) | Source nodes ([source link](source-link.md)). The `local` purpose is taken from loopback clients only; other machines come in with the Noise handshake, on a controller with remote access on. On a source they get 403 `not_a_controller`, and 503 `busy` while 16 others are in the handshake. |
+| `GET /api/v1/source-link` (WebSocket) | Source nodes ([source link](source-link.md)). The `local` purpose is taken from loopback clients only; other machines come in with the Noise handshake, on a controller with remote access on. On a source they get 403 `not_a_controller`, and 503 `busy` while 16 others, or 4 from the same address, are in the handshake. |

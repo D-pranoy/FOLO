@@ -1,10 +1,11 @@
 //! The controller's side of remote sources (RB-16 steps 1 and 3, ADR-0040):
 //! it issues invites, answers the Noise handshake, pins a source's key when
-//! its invite's proof is right, and keeps the links of paired sources. What
-//! goes over a link comes with RB-16 step 5. No code, secret or proof is ever
+//! its invite's proof is right, and keeps the links of paired sources, whose
+//! messages `folo-supervisor` handles as it does the engine's. No code, secret or proof is ever
 //! logged.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,26 +16,34 @@ use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use folo_identity::{fingerprint, node_id};
+use folo_pairing::fragment::{Assembler, split};
 use folo_pairing::invite::{Invite, Invites, IssueError, address};
 use folo_pairing::noise::{Channel, respond};
 use folo_protocol::clamp::clamp;
 use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
-use folo_supervisor::link::{HANDSHAKE_TIMEOUT, VERSIONS};
+use folo_supervisor::config::source_config;
+use folo_supervisor::link::{HANDSHAKE_TIMEOUT, REMOTE_VERSIONS as VERSIONS};
+use folo_supervisor::{LinkReader, LinkWriter, SourceLink, SplitSocket};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use crate::api::{self, Refused, SOURCES};
 use crate::node::Node;
 use crate::server::error;
+use crate::zones;
 
-/// A link on which nothing arrived for this long is closed (ADR-0040 D7).
-pub const LINK_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often a link checks its source is still paired.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Other machines' connections in the handshake at once (ADR-0040 D8).
 const HANDSHAKES: usize = 16;
+/// How many of them one address may have, and one IPv6 /64 network, whose
+/// addresses one machine can use as it likes (ADR-0041 D2).
+const HANDSHAKES_PER_ADDRESS: usize = 4;
+const HANDSHAKES_PER_NETWORK: usize = 12;
 /// `InviteRequest` in specs/schema/api.json: the default, least and most.
 const USES: (u64, u64, u64) = (1, 1, 64);
 const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
@@ -43,10 +52,16 @@ const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
 pub struct SourceLinks {
     invites: Invites,
     links: Mutex<Links>,
+    /// The paired sources' links in the order of `sources.json`, linked or not.
+    /// The output step reads them 60 times a second: held for a moment only.
+    remotes: Mutex<Vec<(String, SourceLink)>>,
+    /// Held while the configurations are made, so an older one can't win.
+    configuring: Mutex<()>,
+    /// Addresses with connections in the handshake, and how many each has.
+    handshakes: Arc<Mutex<HashMap<IpAddr, usize>>>,
     /// Held while a source is paired or unpaired, disk included, and while a
     /// restore replaces the documents: one at a time.
     pairing: Mutex<()>,
-    handshakes: Arc<Semaphore>,
     stopping: watch::Sender<bool>,
 }
 
@@ -62,8 +77,10 @@ impl Default for SourceLinks {
         Self {
             invites: Invites::default(),
             links: Mutex::default(),
+            remotes: Mutex::default(),
+            configuring: Mutex::default(),
+            handshakes: Arc::default(),
             pairing: Mutex::default(),
-            handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
             stopping: watch::Sender::new(false),
         }
     }
@@ -72,6 +89,57 @@ impl Default for SourceLinks {
 impl SourceLinks {
     fn lock(&self) -> MutexGuard<'_, Links> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn remotes(&self) -> MutexGuard<'_, Vec<(String, SourceLink)>> {
+        self.remotes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The paired sources' links.
+    #[must_use]
+    pub fn links(&self) -> Vec<(String, SourceLink)> {
+        self.remotes().clone()
+    }
+
+    /// A paired source's link.
+    #[must_use]
+    pub fn link(&self, id: &str) -> Option<SourceLink> {
+        let remotes = self.remotes();
+        let found = remotes.iter().find(|(own, _)| own == id);
+        found.map(|(_, link)| link.clone())
+    }
+
+    /// Gives every paired source its configuration from the documents, and
+    /// forgets those that aren't paired any more.
+    pub fn configure(&self, node: &Node) {
+        let _order = self
+            .configuring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let zones = zones::with_effective(&node.store.get(Doc::Zones));
+        let show = node.store.get(Doc::Show);
+        let sources = node.store.get(Doc::Sources);
+        let mut before = self.links();
+        let mut remotes = Vec::new();
+        for source in api::list(&sources, SOURCES) {
+            let id = source["id"].as_str().unwrap_or_default();
+            let key = source["public_key"].as_str().unwrap_or_default();
+            if id == LOCAL_SOURCE || key.is_empty() {
+                continue;
+            }
+            let known = before.iter().position(|(own, _)| own == id);
+            let link = known.map_or_else(
+                || {
+                    let peer = format!("source {}", fingerprint(id));
+                    node.supervisor.for_remote(peer)
+                },
+                |at| before.swap_remove(at).1,
+            );
+            let wanted = node.live.wanted(id);
+            link.set_config(Some(source_config(&zones, &show, &sources, id, wanted)));
+            remotes.push((id.to_owned(), link));
+        }
+        *self.remotes() = remotes;
     }
 
     /// Keeps the pairings as they are until it is dropped. It is held over
@@ -86,10 +154,24 @@ impl SourceLinks {
         self.lock().open.contains_key(id)
     }
 
-    /// A place among the handshakes of other machines, while there is one.
+    /// A place among the handshakes of other machines for one at `address`,
+    /// while there is one and the address doesn't have its share already.
     #[must_use]
-    pub fn handshake_turn(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.handshakes).try_acquire_owned().ok()
+    pub fn handshake_turn(&self, address: IpAddr) -> Option<Turn> {
+        let address = address.to_canonical();
+        let mut taken = lock_turns(&self.handshakes);
+        let own = taken.get(&address).copied().unwrap_or(0);
+        let all: usize = taken.values().sum();
+        let near = taken.iter().filter(|(a, _)| same_network(**a, address));
+        let near: usize = near.map(|(_, count)| count).sum();
+        if own >= HANDSHAKES_PER_ADDRESS || near >= HANDSHAKES_PER_NETWORK || all >= HANDSHAKES {
+            return None;
+        }
+        taken.insert(address, own + 1);
+        Some(Turn {
+            address,
+            taken: Arc::clone(&self.handshakes),
+        })
     }
 
     /// Ends every link, when the node stops.
@@ -117,6 +199,36 @@ impl SourceLinks {
         if links.open.get(id).is_some_and(|(open, _)| *open == number) {
             links.open.remove(id);
         }
+    }
+}
+
+/// A place among the handshakes, free again when dropped.
+pub struct Turn {
+    address: IpAddr,
+    taken: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut taken = lock_turns(&self.taken);
+        match taken.get_mut(&self.address) {
+            Some(own) if *own > 1 => *own -= 1,
+            _ => {
+                taken.remove(&self.address);
+            }
+        }
+    }
+}
+
+fn lock_turns(taken: &Mutex<HashMap<IpAddr, usize>>) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+    taken.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether two addresses are in one IPv6 /64 network.
+fn same_network(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V6(a), IpAddr::V6(b)) => u128::from(a) >> 64 == u128::from(b) >> 64,
+        _ => false,
     }
 }
 
@@ -292,11 +404,14 @@ fn paired(node: &Node, id: &str, key: &str) -> bool {
     api::find(&document, SOURCES, id).is_some_and(|source| source["public_key"] == key)
 }
 
-/// Pins a source's key: a new source, or the one with its id.
-fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
+/// Pins a source's key: a new source, or the one with its id. Returns the
+/// key that one had.
+fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<Option<Value>, Refused> {
+    let mut before = None;
     node.store.update(Doc::Sources, |document| {
         let mut all = api::list(document, SOURCES).to_vec();
         if let Some(known) = all.iter_mut().find(|source| source["id"] == id) {
+            before = Some(known["public_key"].clone());
             known["public_key"] = json!(key);
         } else if all.len() >= api::room(SOURCES) {
             return Err(Refused::Full);
@@ -311,22 +426,60 @@ fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
         Ok(api::with_list(document, SOURCES, all))
     })?;
     api::written(node, Doc::Sources);
-    Ok(())
+    Ok(before)
 }
 
-/// Pairs a source, on disk before it hears of it, so neither side forgets alone.
-fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refused> {
-    let _pairing = node.sources.pairing();
-    pin(node, id, key, name)?;
-    if let Err(why) = node.store.save(Doc::Sources) {
-        log::error!("the new source isn't saved yet: {why}");
+/// Takes a pin back that couldn't be saved: the source has the key it had, or
+/// is gone.
+fn unpin(node: &Node, id: &str, before: Option<&Value>) {
+    let undone = node.store.update(Doc::Sources, |document| {
+        let mut all = api::list(document, SOURCES).to_vec();
+        match before {
+            Some(key) => {
+                for source in all.iter_mut().filter(|source| source["id"] == id) {
+                    source["public_key"] = key.clone();
+                }
+            }
+            None => all.retain(|source| source["id"] != id),
+        }
+        Ok::<_, StoreError>(api::with_list(document, SOURCES, all))
+    });
+    if let Err(why) = undone {
+        log::error!("the unsaved pairing can't be taken back: {why}");
     }
-    Ok(())
+    api::written(node, Doc::Sources);
+}
+
+/// Why a source isn't let in. The reasons are for the log only and hold
+/// nothing the source sent.
+enum Refusal {
+    /// It is told `rejected`, and gives an invite up.
+    Rejected(String),
+    /// It gets no answer, and tries again (ADR-0041 D3).
+    Later(String),
+}
+
+impl From<&str> for Refusal {
+    fn from(why: &str) -> Self {
+        Self::Rejected(why.to_owned())
+    }
+}
+
+/// Pairs a source, on disk before it hears of it, so neither side forgets
+/// alone; what can't be saved is taken back. One at a time, so taking one
+/// pairing back never touches another of the same source.
+fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refusal> {
+    let _pairing = node.sources.pairing();
+    let before = pin(node, id, key, name)
+        .map_err(|_| Refusal::from("sources.json can't take another source"))?;
+    node.store.save(Doc::Sources).map_err(|why| {
+        unpin(node, id, before.as_ref());
+        Refusal::Later(format!("the pairing can't be saved: {why}"))
+    })
 }
 
 /// A source's payload, checked: the link's version, or why it is refused.
-/// Refusals are for the log only and hold nothing the source sent but its id.
-async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'static str, String> {
+async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'static str, Refusal> {
     let hello: Value = serde_json::from_slice(hello).map_err(|_| "its hello isn't JSON")?;
     let offered = hello["version"].as_array().into_iter().flatten();
     let offered: Vec<&str> = offered.filter_map(Value::as_str).collect();
@@ -352,9 +505,12 @@ async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'st
             let name = hello["node"]["name"].as_str().unwrap_or_default();
             let (pairing, own, name) = (Arc::clone(node), id.clone(), name.to_owned());
             let paired = move || pair(&pairing, &own, &key, &name);
-            if !matches!(tokio::task::spawn_blocking(paired).await, Ok(Ok(()))) {
+            let done = tokio::task::spawn_blocking(paired).await;
+            if let Err(refusal) =
+                done.unwrap_or_else(|_| Err(Refusal::Later("the pairing failed".into())))
+            {
                 invites.give_back(&redeemed);
-                return Err("sources.json can't take another source".into());
+                return Err(refusal);
             }
             log::info!("paired source {} by invite", fingerprint(&id));
             Ok(version)
@@ -406,9 +562,13 @@ async fn handshake(
     let admitted = admit(node, &channel, &hello).await;
     let welcome = match &admitted {
         Ok(version) => json!({"version": version, "result": "ok"}),
-        Err(why) => {
+        Err(Refusal::Rejected(why)) => {
             log::warn!("refused source {}: {why}", fingerprint(&id));
             json!({"version": VERSIONS[0], "result": "rejected"})
+        }
+        Err(Refusal::Later(why)) => {
+            log::error!("source {} has to try again: {why}", fingerprint(&id));
+            return None;
         }
     };
     let welcome = channel.seal(welcome.to_string().as_bytes()).ok()?;
@@ -417,12 +577,7 @@ async fn handshake(
 }
 
 /// Serves a source's connection, whose first message was `first`.
-pub async fn serve(
-    node: Arc<Node>,
-    mut socket: WebSocket,
-    first: &[u8],
-    turn: Option<OwnedSemaphorePermit>,
-) {
+pub async fn serve(node: Arc<Node>, mut socket: WebSocket, first: &[u8], turn: Option<Turn>) {
     if node.role != "controller" {
         log::warn!("refused a source: this node is a source itself");
         return;
@@ -436,8 +591,10 @@ pub async fn serve(
     if let Some((channel, id)) = done {
         let (number, replaced) = node.sources.open(&id);
         log::info!("source {} linked", fingerprint(&id));
+        let key = URL_SAFE_NO_PAD.encode(channel.remote_key());
         let why = tokio::select! {
             why = session(&node, &mut socket, channel, &id) => why,
+            () = until_unpaired(&node, &id, &key) => "it isn't paired any more",
             _ = replaced => "it linked again or was unpaired",
             _ = stopping.wait_for(|stop| *stop) => "the node is stopping",
         };
@@ -447,42 +604,113 @@ pub async fn serve(
     let _ = timeout(CHECK_EVERY, socket.send(Message::Close(None))).await;
 }
 
-/// A linked source, until the link ends; returns why it did.
-async fn session(
-    node: &Node,
-    socket: &mut WebSocket,
-    mut channel: Channel,
-    id: &str,
-) -> &'static str {
-    let key = URL_SAFE_NO_PAD.encode(channel.remote_key());
-    let mut last_seen = tokio::time::Instant::now();
+/// Completes once `sources.json` doesn't pin this key for the source any more.
+async fn until_unpaired(node: &Node, id: &str, key: &str) {
     let mut check = tokio::time::interval(CHECK_EVERY);
     loop {
-        tokio::select! {
-            message = socket.recv() => {
-                let Some(Ok(message)) = message else {
-                    return "the connection ended";
-                };
-                last_seen = tokio::time::Instant::now();
-                match message {
-                    // Its messages are used from RB-16 step 5 on
-                    Message::Binary(bytes) => if channel.open(&bytes).is_err() {
-                        return "a message didn't decrypt";
-                    },
-                    Message::Ping(_) | Message::Pong(_) => {}
-                    Message::Text(_) => return "it sent text",
-                    Message::Close(_) => return "it closed the link",
+        check.tick().await;
+        if !paired(node, id, key) {
+            return;
+        }
+    }
+}
+
+/// A linked source, until the link ends; returns why it did.
+async fn session(node: &Node, socket: &mut WebSocket, channel: Channel, id: &str) -> &'static str {
+    let Some(link) = node.sources.link(id) else {
+        return "it isn't paired any more";
+    };
+    link.serve(Encrypted { socket, channel }).await;
+    "the connection ended"
+}
+
+/// A source's connection as the link sees it: whole messages, decrypted.
+struct Encrypted<'a> {
+    socket: &'a mut WebSocket,
+    channel: Channel,
+}
+
+/// Both halves use the channel, each for a moment at a time.
+type SharedChannel = Arc<Mutex<Channel>>;
+
+fn channel_of(shared: &SharedChannel) -> MutexGuard<'_, Channel> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct EncryptedReader<'a> {
+    stream: SplitStream<&'a mut WebSocket>,
+    channel: SharedChannel,
+    assembler: Assembler,
+}
+
+struct EncryptedWriter<'a> {
+    sink: SplitSink<&'a mut WebSocket, Message>,
+    channel: SharedChannel,
+}
+
+impl<'a> SplitSocket for Encrypted<'a> {
+    type Reader = EncryptedReader<'a>;
+    type Writer = EncryptedWriter<'a>;
+
+    fn split(self) -> (Self::Reader, Self::Writer) {
+        let (sink, stream) = self.socket.split();
+        let channel = Arc::new(Mutex::new(self.channel));
+        let reader = EncryptedReader {
+            stream,
+            channel: Arc::clone(&channel),
+            assembler: Assembler::default(),
+        };
+        (reader, EncryptedWriter { sink, channel })
+    }
+}
+
+impl LinkReader for EncryptedReader<'_> {
+    /// The next message. A heartbeat comes as an empty one, and so does a
+    /// fragment with more to follow: both show that the source is there.
+    /// WebSocket pings don't (ADR-0041 D1).
+    async fn recv(&mut self) -> Option<folo_supervisor::Message> {
+        loop {
+            match self.stream.next().await?.ok()? {
+                Message::Binary(bytes) => {
+                    let opened = channel_of(&self.channel).open(&bytes);
+                    let Ok(plaintext) = opened else {
+                        log::warn!("closing a source's link: a message didn't decrypt");
+                        return None;
+                    };
+                    let Ok(message) = self.assembler.push(plaintext) else {
+                        log::warn!("closing a source's link: its fragments don't fit together");
+                        return None;
+                    };
+                    let message = message.unwrap_or_default();
+                    return Some(folo_supervisor::Message::Binary(message));
                 }
-            }
-            _ = check.tick() => {
-                if !paired(node, id, &key) {
-                    return "it isn't paired any more";
-                }
-                if last_seen.elapsed() > LINK_TIMEOUT {
-                    return "it sent nothing for too long";
-                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                Message::Text(_) | Message::Close(_) => return None,
             }
         }
+    }
+}
+
+impl LinkWriter for EncryptedWriter<'_> {
+    async fn send(&mut self, message: folo_supervisor::Message) -> bool {
+        let folo_supervisor::Message::Binary(message) = message else {
+            return false;
+        };
+        let Some(parts) = split(&message) else {
+            log::error!("a message to a source is longer than the link takes");
+            return false;
+        };
+        for part in parts {
+            let sealed = channel_of(&self.channel).seal(&part);
+            let Ok(sealed) = sealed else {
+                return false;
+            };
+            let sending = self.sink.send(Message::Binary(sealed.into()));
+            if !matches!(timeout(HANDSHAKE_TIMEOUT, sending).await, Ok(Ok(()))) {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -531,10 +759,26 @@ mod tests {
     #[test]
     fn strangers_get_a_limited_number_of_handshakes() {
         let links = SourceLinks::default();
-        let mut turns: Vec<_> = (0..HANDSHAKES).map(|_| links.handshake_turn()).collect();
-        assert!(turns.iter().all(Option::is_some));
-        assert!(links.handshake_turn().is_none());
-        turns.pop();
-        assert!(links.handshake_turn().is_some());
+        let turn = |address: &str| links.handshake_turn(address.parse().unwrap());
+        // One address gets its share only, however it is written
+        let mut own: Vec<_> = (0..HANDSHAKES_PER_ADDRESS)
+            .map(|_| turn("10.0.0.1").unwrap())
+            .collect();
+        assert!(turn("10.0.0.1").is_none() && turn("::ffff:10.0.0.1").is_none());
+        own.pop();
+        own.push(turn("10.0.0.1").unwrap());
+        // Neighbours in an IPv6 network have shares of their own, but one
+        // machine that takes many addresses can't have every place
+        for host in 0..HANDSHAKES_PER_NETWORK / HANDSHAKES_PER_ADDRESS {
+            let address = format!("fd00::{}", host + 1);
+            own.extend((0..HANDSHAKES_PER_ADDRESS).map(|_| turn(&address).unwrap()));
+            assert!(turn(&address).is_none());
+        }
+        assert!(turn("fd00::ffff").is_none());
+        // And all together no more than there are
+        assert_eq!(own.len(), HANDSHAKES);
+        assert!(turn("10.0.2.1").is_none());
+        own.clear();
+        assert!(lock_turns(&links.handshakes).is_empty());
     }
 }

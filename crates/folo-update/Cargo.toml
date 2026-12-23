@@ -1,0 +1,25 @@
+[package]
+name = "folo-update"
+description = "The update core: release versions and channels, the signed update manifest, signature and checksum checks (RB-17 steps 1 and 2, ADR-0047)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+minisign-verify = "0.3"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+# Signs in the tests, with keys made for each run and never stored
+minisign = "0.11"

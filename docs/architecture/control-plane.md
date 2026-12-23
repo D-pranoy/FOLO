@@ -43,7 +43,18 @@ Going back: the owner controller releases the source, or someone at the machine 
   - `pk`: its static public key
   - `api`: the API version
   - `name`
+- **The records** (`crates/folo-discovery`):
+  - The instance name is the controller id, so it is unique and stays when the controller is renamed.
+  - `pk` is in base64url, as in an invite. `api` is the client API's full version. `name` is cut to 64 characters and 250 bytes.
+  - The host is the computer's own name with `.local`, which the Host check accepts. It is shared with the operating system's mDNS and other nodes on the computer, so FOLO doesn't probe for it: a conflict would rename it.
+  - A node that stops withdraws its records, the computer's address among them. A search that is under way may then miss another node on that computer; the next search finds it.
+  - The addresses are the computer's, and follow its changes. Loopback isn't advertised.
+- **A controller advertises only while remote access is on.** Before that, no other machine could connect.
 - **Sources may browse** for controllers to offer join requests. It can be turned off; invites carry addresses.
+- **An answer proves nothing,** because anyone on the LAN can send one:
+  - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
+  - Its addresses are only places to dial, in the order of an invite: the `.local` name, then the IP addresses. The [source link](../specs/source-link.md#handshake)'s handshake proves the key.
+  - A source refreshes its controller's addresses by looking for the key it pinned, never by name. Several answers can claim that key, and it tries each until a handshake succeeds.
 
 ## Pairing a source
 
@@ -127,8 +138,8 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo status [--json]` | The [status](#status-and-health), from the running node or, when none runs, from the home's files | 0 while a node runs; 1 when it doesn't answer; 3 when none runs |
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |
-| `folo token show\|rotate` | The master admin key ([RB-15](../runbooks/m7-network.md#rb-15-client-access)) | |
-| `folo join <code>` | Gives the running source an invite, and says how it went (ADR-0040 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
+| `folo token show\|rotate` | Prints the master admin key, or replaces it and prints the new one ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D2), whether or not the node runs. Arrives with [RB-15](../runbooks/m7-network.md#rb-15-client-access) | 0 when printed; 1 on a failure, or when there is no key yet |
+| `folo join [<code>]` | Gives the running source an invite, from standard input without a code or with `-`, and says how it went (ADR-0040 D6, ADR-0041 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
 | `folo pair reset` | Pairing recovery ([RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) step 9) | |
 
 A usage error exits with status 2. Until their run books land, `token` and `pair` say so and exit with status 1.
