@@ -9,16 +9,23 @@
     title: string;
     /** The key it is remembered by, the studio's. */
     key: string;
+    /** Folded until it is opened. */
+    folded?: boolean;
     children: Snippet;
   }
 
-  let { title, key, children }: Props = $props();
+  let { title, key, folded = false, children }: Props = $props();
   // svelte-ignore state_referenced_locally
-  let collapsed = $state(isCollapsed(key));
+  let collapsed = $state(isCollapsed(key, folded));
 
   function toggle(): void {
     collapsed = !collapsed;
     setCollapsed(key, collapsed);
+  }
+
+  /** Opens a folded card, for a link into it. */
+  export function open(): void {
+    if (collapsed) toggle();
   }
 </script>
 

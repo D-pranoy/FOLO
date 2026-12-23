@@ -26,8 +26,9 @@ folo-library = { path = "../folo-library" }
 folo-pairing = { path = "../folo-pairing" }
 folo-protocol = { path = "../folo-protocol" }
 folo-provider = { path = "../folo-provider" }
-folo-provider-hue = { path = "../folo-provider-hue" }
-folo-provider-hyperion = { path = "../folo-provider-hyperion" }
+# `testing`: the fake devices of `folo run --demo`
+folo-provider-hue = { path = "../folo-provider-hue", features = ["testing"] }
+folo-provider-hyperion = { path = "../folo-provider-hyperion", features = ["testing"] }
 folo-provider-wled = { path = "../folo-provider-wled" }
 folo-settings = { path = "../folo-settings" }
 folo-store = { path = "../folo-store" }

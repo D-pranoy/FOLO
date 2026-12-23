@@ -123,6 +123,7 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | Command | What it does | Exit status |
 |---|---|---|
 | `folo run [flags]` | Runs the node until it is stopped | 0 after a clean stop; 1 on a failure; 3 when another node holds the home |
+| `folo run --demo [--port <port>] [--log-level <level>]` | Runs the node in [demo mode](../process/testing-policy.md#demo-mode) until it is stopped: a temporary home, synthetic inputs and fake devices | as `folo run`; 2 with any other flag |
 | `folo status [--json]` | The [status](#status-and-health), from the running node or, when none runs, from the home's files | 0 while a node runs; 1 when it doesn't answer; 3 when none runs |
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |

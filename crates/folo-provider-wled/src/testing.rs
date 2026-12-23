@@ -5,6 +5,7 @@
 //! Nothing here touches the network beyond loopback.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -75,6 +76,8 @@ struct Inner {
     unlocked: bool,
     rebooted: bool,
     requests: Vec<Recorded>,
+    /// How many requests are kept, the newest.
+    keep: usize,
 }
 
 /// A device's JSON API in memory: it answers `/json/info`, `/json/state` and `/json/cfg`, and
@@ -112,6 +115,7 @@ impl FakeDevice {
                 unlocked: false,
                 rebooted: false,
                 requests: Vec::new(),
+                keep: usize::MAX,
             }),
         }
     }
@@ -149,6 +153,11 @@ impl FakeDevice {
             info, state, cfg, ..
         } = &mut *inner;
         change(info, state, cfg);
+    }
+
+    /// Keeps only the newest `count` requests, for a device that runs for long.
+    pub fn keep_last(&self, count: usize) {
+        self.lock().keep = count;
     }
 
     #[must_use]
@@ -197,6 +206,8 @@ impl FakeDevice {
             path: path.to_owned(),
             body: body.clone(),
         });
+        let extra = inner.requests.len().saturating_sub(inner.keep);
+        inner.requests.drain(..extra);
         match method {
             "GET" => Self::get(&inner, path),
             "POST" => Self::post(&mut inner, path, &body.unwrap_or(Value::Null)),
@@ -573,6 +584,8 @@ impl DdpFrames {
 pub struct FakeUdpReceiver {
     addr: SocketAddr,
     datagrams: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// How many datagrams are kept, the newest.
+    keep: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -594,17 +607,23 @@ impl FakeUdpReceiver {
         let addr = socket.local_addr().expect("bound");
         let datagrams = Arc::new(Mutex::new(Vec::new()));
         let kept = datagrams.clone();
+        let keep = Arc::new(AtomicUsize::new(usize::MAX));
+        let limit = Arc::clone(&keep);
         let task = tokio::spawn(async move {
             let mut buffer = vec![0u8; 2048];
             while let Ok(n) = socket.recv(&mut buffer).await {
-                kept.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(buffer[..n].to_vec());
+                let mut kept = kept
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                kept.push(buffer[..n].to_vec());
+                let extra = kept.len().saturating_sub(limit.load(Ordering::Relaxed));
+                kept.drain(..extra);
             }
         });
         Self {
             addr,
             datagrams,
+            keep,
             task,
         }
     }
@@ -612,6 +631,11 @@ impl FakeUdpReceiver {
     #[must_use]
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+
+    /// Keeps only the newest `count` datagrams, for a receiver that runs for long.
+    pub fn keep_last(&self, count: usize) {
+        self.keep.store(count, Ordering::Relaxed);
     }
 
     /// Every datagram so far.
