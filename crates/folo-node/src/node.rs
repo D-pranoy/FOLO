@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use folo_discovery::Network;
 use folo_identity::{Identity, fingerprint};
 use folo_library::Library;
 use folo_provider::Registry;
@@ -24,8 +25,8 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, auth_api, hue_sync, import, join, live, lock, logs, output, pairing, providers,
-    restore, server, source_links, zones,
+    access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
+    providers, restore, server, source_links, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -858,6 +859,7 @@ async fn serve_until(
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
     let mut servers = tokio::task::JoinSet::new();
+    let advertiser = discovery::advertise(&node, Network::LAN);
     for listener in listeners {
         let mut halted = halted.clone();
         servers.spawn(server::serve(listener, Arc::clone(&node), async move {
@@ -871,6 +873,9 @@ async fn serve_until(
             log::error!("the server stopped: {ended:?}");
             status = EXIT_FAILED;
         }
+    }
+    if let Some(advertiser) = advertiser {
+        advertiser.stop().await;
     }
     node.live.stop();
     node.pairings.stop();
