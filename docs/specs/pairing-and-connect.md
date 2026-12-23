@@ -1,6 +1,6 @@
 # Pairing and connect codes
 
-Status: Draft · Implementation: Partial (the node's identity; source invites and client connect codes, without the UI)
+Status: Draft · Implementation: Partial (the node's identity; source invites, client connect codes and approval requests, without the UI)
 
 Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md) and [ADR-0009](../decisions/ADR-0009-client-access.md). Every code here works as a link, as a QR code, or as pasted text.
 

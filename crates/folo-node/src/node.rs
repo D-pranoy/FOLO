@@ -24,7 +24,8 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, import, join, live, lock, logs, output, providers, restore, server, source_links, zones,
+    access, auth_api, hue_sync, import, join, live, lock, logs, output, pairing, providers,
+    restore, server, source_links, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -56,12 +57,18 @@ pub struct Node {
     pub output: output::Output,
     /// What the node keeps of the providers' credentials (`secrets.json`).
     pub secrets: Arc<providers::SecretsFile>,
+    /// Hue zone sync (RB-13).
+    pub hue_sync: hue_sync::HueSync,
+    /// The pairings under way (RB-13).
+    pub pairings: pairing::Pairings,
     /// The node's static key, for the source link's Noise handshake.
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
     pub sources: source_links::SourceLinks,
     /// Client keys, their scopes and the wrong ones (RB-15).
     pub access: access::Access,
+    /// The client keys waiting for an admin's approval (RB-15).
+    pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
 }
@@ -256,6 +263,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         started: SystemTime::now(),
         place,
         access: access::Access::in_dir(dir),
+        requests: auth_api::Requests::default(),
         id: "0123456789abcdef".into(),
         name: "test".into(),
         role: layered.json["role"].as_str().unwrap_or("controller").into(),
@@ -272,6 +280,8 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
+        hue_sync: hue_sync::HueSync::default(),
+        pairings: pairing::Pairings::default(),
     })
 }
 
@@ -490,6 +500,7 @@ pub(crate) async fn run_inner(
 
 /// Everything up to serving: the lock, the settings, the log, the first
 /// run, the documents, the identity, the listeners and the supervisor.
+#[allow(clippy::too_many_lines)] // the node is put together here, part by part
 async fn start(
     location: &LocationArgs,
     flags: Vec<(&'static str, String)>,
@@ -568,6 +579,7 @@ async fn start(
     let node = Arc::new(Node {
         started: SystemTime::now(),
         access: access::Access::in_dir(&place.folders.data),
+        requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         sources: source_links::SourceLinks::default(),
@@ -588,6 +600,8 @@ async fn start(
         live: live::Hub::default(),
         output: output::Output::new(registry),
         secrets,
+        hue_sync: hue_sync::HueSync::default(),
+        pairings: pairing::Pairings::default(),
     });
     node.check_zones();
     node.refresh_engine();
@@ -753,6 +767,7 @@ async fn serve_until(
 ) -> u8 {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
+    let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
     let output_task = tokio::spawn(output::Output::run(Arc::clone(&node), output_halted));
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
@@ -772,12 +787,15 @@ async fn serve_until(
         }
     }
     node.live.stop();
+    node.pairings.stop();
     node.sources.stop();
+    node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;
     // The output stops stepping, then its senders release their targets while the engine stops
     let _ = output_halt.send(true);
     let _ = output_task.await;
+    let _ = sync_task.await;
     // The agent first: no frames are left to forward to a stopping engine
     node.capture.shutdown().await;
     tokio::join!(node.supervisor.shutdown(), node.output.shutdown());

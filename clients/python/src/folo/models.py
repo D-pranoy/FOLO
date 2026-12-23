@@ -38,6 +38,11 @@ class ApplyResult(TypedDict):
     skipped: list[str]
 
 
+class ApproveRequest(TypedDict):
+    # The new key's scope.
+    scope: NotRequired[Literal['control', 'admin']]
+
+
 class AudioApp(TypedDict):
     exe: str
     name: str
@@ -169,6 +174,17 @@ class ClientInfo(TypedDict):
     last_used: int
 
 
+# A client waiting for an admin's approval.
+class ClientKeyRequest(TypedDict):
+    # The request id its user sees.
+    id: str
+    name: str
+    # Where the request came from.
+    address: str
+    # Unix seconds.
+    expires: int
+
+
 class ClientRequest(TypedDict):
     name: str
     scope: NotRequired[Literal['control', 'admin']]
@@ -269,6 +285,12 @@ class GridGeometry(TypedDict):
 # Liveness only: no configuration.
 class Health(TypedDict):
     status: Literal['ok']
+
+
+class HuePairRequest(TypedDict):
+    # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
+    # named it (SHA-256, hexadecimal).
+    certificate_sha256: NotRequired[str]
 
 
 # Progress of the link-button pairing.
