@@ -12,13 +12,22 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535) {
   throw new Error(`FOLO_E2E_PORT is not a port: ${process.env.FOLO_E2E_PORT}`);
 }
 
+// The tests are about the page behind the first run; first-run.spec.ts starts without this
+const setUp = {
+  name: "folo.wizards",
+  value: JSON.stringify({ controller: { closed: true }, source: { closed: true } }),
+};
+
 export default defineConfig({
   testDir: "e2e",
   outputDir: "test-results",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI ? "github" : "list",
-  use: { baseURL: `http://127.0.0.1:${port}` },
+  use: {
+    baseURL: `http://127.0.0.1:${port}`,
+    storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${port}`, localStorage: [setUp] }] },
+  },
   // The production build, served with the node's Content Security Policy
   webServer: {
     command: `npm run build && npx vite preview --host 127.0.0.1 --port ${port} --strictPort`,
