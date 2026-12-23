@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::access::{self, SESSION_COOKIE, SESSION_UNUSED, unix_now};
+use crate::access::{self, AuditLine, SESSION_COOKIE, SESSION_UNUSED, unix_now};
 use crate::api::{self, Refusal, Refused};
 use crate::node::Node;
 use crate::server::error;
@@ -26,6 +26,8 @@ const TTL: Duration = Duration::from_secs(180);
 /// Requests waiting at once, and those from one address (ADR-0044 D6).
 const MAX_WAITING: usize = 16;
 const MAX_PER_ADDRESS: usize = 2;
+/// And those from one IPv6 /64, where a machine can take any address.
+const MAX_PER_NETWORK: usize = 8;
 
 fn bad_body(what: &str) -> Response {
     error(
@@ -73,12 +75,7 @@ pub async fn login(
         }
         Err(denied) => ("nobody".to_owned(), denied.response()),
     };
-    access::audit(
-        &name,
-        &Method::POST,
-        "/api/v1/auth/login",
-        response.status(),
-    );
+    AuditLine::new(&node, &name, &Method::POST, "/api/v1/auth/login").answered(response.status());
     response
 }
 
@@ -131,6 +128,17 @@ impl Default for Requests {
     }
 }
 
+/// An IPv6 address's /64.
+fn network(ip: IpAddr) -> Option<[u16; 4]> {
+    match ip {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.segments();
+            Some([a, b, c, d])
+        }
+    }
+}
+
 /// A request's place in the list, given up when its client hangs up.
 struct Place<'a>(&'a Requests, u64);
 
@@ -165,8 +173,16 @@ impl Requests {
                 "a request with this id is waiting already",
             )));
         }
-        let from_here = list.waiting.iter().filter(|w| w.ip == ip).count();
-        if list.waiting.len() >= MAX_WAITING || from_here >= MAX_PER_ADDRESS {
+        let count = |same: &dyn Fn(IpAddr) -> bool| {
+            let all = list.waiting.iter();
+            all.filter(|w| same(w.ip)).count()
+        };
+        let network = network(ip);
+        if list.waiting.len() >= MAX_WAITING
+            || count(&|other| other == ip) >= MAX_PER_ADDRESS
+            || (network.is_some()
+                && count(&|other| self::network(other) == network) >= MAX_PER_NETWORK)
+        {
             return Err(Box::new(error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_requests",

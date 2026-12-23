@@ -27,7 +27,7 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
 **Goal:** remote sources joining by invite or join request, over Noise-encrypted links, managed centrally.
 **Depends on:** RB-06, RB-07, RB-08.
 **Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
-**Status:** steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
+**Status:** steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled, and a source unpaired (`DELETE /sources/{id}`, the controller's half of step 7's release). Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
 
 1. **Invites:** `POST /sources/invites` issues one-time codes ([format](../specs/pairing-and-connect.md#source-invite)); multi-use handover invites; expiry.
 2. **Source side:**

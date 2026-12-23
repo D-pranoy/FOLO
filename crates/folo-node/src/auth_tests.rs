@@ -183,3 +183,95 @@ async fn requests_end_unanswered_or_when_the_client_hangs_up() {
     let _ = gone.await;
     Arc::into_inner(setup).unwrap().stop().await;
 }
+
+#[tokio::test]
+async fn a_key_can_only_push_out_its_own_sessions() {
+    let setup = Setup::new(REMOTE);
+    let (_, admin) = setup.issue("admin").await;
+    let (_, control) = setup.issue("control").await;
+    let admins = log_in(&setup, &admin).await;
+    let first = log_in(&setup, &control).await;
+    for _ in 0..32 {
+        log_in(&setup, &control).await;
+    }
+    let state = with_cookie(&setup, &admins, "GET", "/state").await;
+    assert_eq!(state.status, StatusCode::OK);
+    let state = with_cookie(&setup, &first, "GET", "/state").await;
+    state.is(401, "unauthorized");
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn one_ipv6_network_cant_take_every_place() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    let mut tasks = Vec::new();
+    for i in 1..=8 {
+        let setup = Arc::clone(&setup);
+        tasks.push(tokio::spawn(async move {
+            let peer = format!("[fd00::{i}]:5000");
+            let body = json!({"name": "x", "request_id": format!("many-{i}")});
+            setup.ask(&peer, "POST", "/auth/requests", &[], &body).await
+        }));
+    }
+    waiting(&setup, 8).await;
+    let body = json!({"name": "x", "request_id": "many-9"});
+    let ninth = setup
+        .ask("[fd00::9]:5000", "POST", "/auth/requests", &[], &body)
+        .await;
+    ninth.is(429, "too_many_requests");
+    // A client on IPv4 still gets its place
+    let real = ask_for_key(&setup, "real");
+    waiting(&setup, 9).await;
+    tasks.push(real);
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    Arc::into_inner(setup).unwrap().stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_who_hangs_up_while_approving_leaves_an_audit_line() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    let (admin, key) = setup.issue("admin").await;
+    let client = ask_for_key(&setup, "ABCD");
+    waiting(&setup, 1).await;
+    let body = json!({"scope": "admin"});
+    {
+        let approving = setup.with_key(&key, "POST", "/auth/requests/ABCD/approve", &body);
+        tokio::pin!(approving);
+        tokio::select! {
+            biased;
+            _ = &mut approving => {}
+            () = std::future::ready(()) => {}
+        }
+    }
+    let result = client.await.unwrap().body;
+    assert_eq!(result["state"], "approved");
+    let expected = format!("audit: {admin} POST /api/v1/auth/requests/ABCD/approve 204");
+    for _ in 0..500 {
+        if setup.node.access.lines.lock().unwrap().contains(&expected) {
+            Arc::into_inner(setup).unwrap().stop().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no audit line for the approval");
+}
+
+#[tokio::test]
+async fn logins_leave_audit_lines_without_the_key() {
+    let setup = Setup::new(REMOTE);
+    let (id, key) = setup.issue("control").await;
+    log_in(&setup, &key).await;
+    let wrong = json!({"key": "folo_c_wrong"});
+    setup.ask(LAN, "POST", "/auth/login", &[], &wrong).await;
+    let lines = setup.node.access.lines.lock().unwrap().clone();
+    let expected = [
+        format!("audit: {id} POST /api/v1/auth/login 204"),
+        "audit: nobody POST /api/v1/auth/login 401".to_owned(),
+    ];
+    assert_eq!(lines[lines.len() - 2..], expected);
+    assert!(!lines.iter().any(|line| line.contains("folo_c_")));
+    setup.stop().await;
+}

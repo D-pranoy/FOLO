@@ -210,6 +210,12 @@ pub async fn system_logs(
 
 // ---------------------------------------------------------------- documents
 
+/// Whether the request has no body, where one may be left out. Only spaces are a body, and one
+/// that isn't JSON.
+fn no_body(body: &Body) -> bool {
+    matches!(body, Ok(bytes) if bytes.is_empty())
+}
+
 /// A body as JSON, or the answer refusing it.
 pub(crate) fn read_json(body: Body) -> Result<Value, Refusal> {
     let bytes = body.map_err(|rejection| {
@@ -595,9 +601,7 @@ fn activation_of(zone: &str, active: bool, conflicts: &[String]) -> Value {
 /// `take_over` from the body of `POST /zones/{id}/activate`, which may be
 /// empty (`ActivateRequest`: only `take_over`, a boolean).
 fn take_over_of(body: Body) -> Result<bool, Refusal> {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     if empty {
         return Ok(false);
     }
@@ -690,9 +694,7 @@ fn test_request_of(body: Body) -> Result<(Pattern, String, f64), Refusal> {
             "the body isn't a TestRequest",
         ))
     };
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty { json!({}) } else { read_json(body)? };
     let fields = request.as_object().ok_or_else(refused)?;
     let known = ["pattern", "target", "seconds"];
@@ -833,9 +835,7 @@ pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Res
 /// `POST /providers/discover`: every registered kind among the request's `kinds` (all of them
 /// by default); empty until a provider arrives. It changes no configuration.
 pub async fn discover_providers(State(node): Shared, body: Body) -> Response {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty {
         Ok(DiscoverRequest::default())
     } else {
@@ -943,9 +943,7 @@ pub async fn post_provider_admin(
     Path((id, action)): Path<(String, String)>,
     body: Body,
 ) -> Response {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty {
         json!({})
     } else {
