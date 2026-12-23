@@ -24,7 +24,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-pub use link::{LinkSocket, Message, Request, RpcError};
+pub use link::{LinkReader, LinkSocket, LinkWriter, Message, Request, RpcError, SplitSocket};
 
 /// The engine's environment variables for the link (ADR-0032 D2).
 pub const ENV_URL: &str = "FOLO_SOURCE_LINK";
@@ -338,7 +338,7 @@ pub struct LinkEndpoint {
 impl LinkEndpoint {
     /// Serves one connection to `/api/v1/source-link` until it ends. Only a
     /// `loopback` client may link as the local engine (ADR-0035 D1).
-    pub async fn serve<S: LinkSocket>(&self, socket: S, loopback: bool) {
+    pub async fn serve<S: LinkSocket + SplitSocket>(&self, socket: S, loopback: bool) {
         link::serve(&self.shared, socket, loopback).await;
     }
 }
@@ -451,7 +451,7 @@ impl SourceLink {
 
     /// Serves the encrypted connection of a source that has been let in, until
     /// it ends or a newer one takes its place.
-    pub async fn serve<S: LinkSocket>(&self, socket: S) {
+    pub async fn serve<S: SplitSocket>(&self, socket: S) {
         link::serve_remote(&self.shared, socket).await;
     }
 

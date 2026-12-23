@@ -3,6 +3,7 @@
 //! answers the controller's requests, and passes on the newest of what the
 //! engine sent.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,18 +12,21 @@ use folo_pairing::noise::Channel;
 use folo_protocol::clamp::clamp;
 use folo_supervisor::link::{REMOTE_HEARTBEAT, REMOTE_TIMEOUT};
 use folo_supervisor::{RequestError, RpcError, WORKER, WorkerState};
-use futures_util::StreamExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
-use tokio::time::{Instant, MissedTickBehavior, interval};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::api::with_screens;
-use crate::join::{Socket, send};
 use crate::node::Node;
 
 /// What the engine sent is passed on at most this often.
 const PASS_ON_EVERY: Duration = Duration::from_micros(16_667);
+/// How long the controller has to take a part of a message.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the node sends `status` while its engine isn't linked.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
@@ -33,63 +37,117 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const NOT_AVAILABLE: i64 = -32000;
 
-/// The link, until it ends; returns why it did.
-pub(crate) async fn session(
+/// The link, until it ends; returns why it did. It reads while it sends: with
+/// the controller sending a large configuration and this end its frames, both
+/// would wait for the other to read otherwise.
+pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
     node: &Arc<Node>,
-    socket: &mut Socket,
+    socket: &mut WebSocketStream<T>,
     channel: &mut Channel,
 ) -> &'static str {
+    let (mut writer, mut reader) = socket.split();
     let (answers, mut answered) = mpsc::unbounded_channel::<Vec<u8>>();
-    let mut assembler = Assembler::default();
-    let mut newest = Newest::default();
-    let mut last_seen = Instant::now();
+    let mut link = Link {
+        node,
+        channel,
+        assembler: Assembler::default(),
+        answers,
+        newest: Newest::default(),
+        queue: VecDeque::new(),
+        last_seen: Instant::now(),
+    };
     let mut heartbeat = interval(REMOTE_HEARTBEAT);
     let mut status = interval(STATUS_EVERY);
     let mut pass_on = interval(PASS_ON_EVERY);
     pass_on.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let messages = tokio::select! {
-            message = socket.next() => {
-                let bytes = match message {
-                    Some(Ok(Message::Binary(bytes))) => bytes,
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    _ => return "the controller closed it",
-                };
-                let Ok(plaintext) = channel.open(&bytes) else {
-                    return "a message didn't decrypt";
-                };
-                // Only this shows that the controller is there (ADR-0041 D1)
-                last_seen = Instant::now();
-                match assembler.push(plaintext) {
-                    Ok(Some(message)) => receive(node, &message, &answers, &mut newest),
-                    Ok(None) => continue,
-                    Err(_) => return "its fragments don't fit together",
-                }
-            }
-            Some(answer) = answered.recv() => vec![answer],
-            _ = pass_on.tick() => newest.take(node),
-            _ = status.tick() => own_status(node).into_iter().collect(),
-            _ = heartbeat.tick() => {
-                if last_seen.elapsed() > REMOTE_TIMEOUT {
-                    return "nothing arrived for too long";
-                }
-                vec![Vec::new()]
-            }
-        };
-        for message in messages {
-            let Some(parts) = split(&message) else {
-                log::error!("dropped a message longer than the source link takes");
-                continue;
+        // What waits goes out first, in order: frames under one numbering
+        // never pass the answer that ends it
+        if let Some(part) = link.queue.pop_front() {
+            let Ok(sealed) = link.channel.seal(&part) else {
+                return "a message can't be encrypted";
             };
-            for part in parts {
-                let Ok(sealed) = channel.seal(&part) else {
-                    return "a message can't be encrypted";
-                };
-                if send(socket, sealed).await.is_err() {
-                    return "the connection ended";
+            let sending = timeout(SEND_TIMEOUT, writer.send(Message::binary(sealed)));
+            tokio::pin!(sending);
+            loop {
+                tokio::select! {
+                    sent = &mut sending => {
+                        if matches!(sent, Ok(Ok(()))) {
+                            break;
+                        }
+                        return "the connection ended";
+                    }
+                    message = reader.next() => if let Err(why) = link.take(message) {
+                        return why;
+                    }
                 }
+            }
+            continue;
+        }
+        tokio::select! {
+            message = reader.next() => if let Err(why) = link.take(message) {
+                return why;
+            },
+            Some(answer) = answered.recv() => link.queue(&answer),
+            _ = pass_on.tick() => {
+                for message in link.newest.take(node) {
+                    link.queue(&message);
+                }
+            }
+            _ = status.tick() => if let Some(status) = own_status(node) {
+                link.queue(&status);
+            },
+            _ = heartbeat.tick() => link.queue(&[]),
+            () = sleep_until(link.last_seen + REMOTE_TIMEOUT) => {
+                return "nothing arrived for too long";
             }
         }
+    }
+}
+
+/// What a session keeps between messages.
+struct Link<'a> {
+    node: &'a Arc<Node>,
+    channel: &'a mut Channel,
+    assembler: Assembler,
+    /// Where the engine's answers come back.
+    answers: mpsc::UnboundedSender<Vec<u8>>,
+    newest: Newest,
+    /// Plaintexts on their way to the controller.
+    queue: VecDeque<Vec<u8>>,
+    last_seen: Instant,
+}
+
+impl Link<'_> {
+    fn queue(&mut self, message: &[u8]) {
+        match split(message) {
+            Some(parts) => self.queue.extend(parts),
+            None => log::error!("dropped a message longer than the source link takes"),
+        }
+    }
+
+    /// Takes what arrived; an error is why the link ends.
+    fn take(
+        &mut self,
+        message: Option<Result<Message, tungstenite::Error>>,
+    ) -> Result<(), &'static str> {
+        let bytes = match message {
+            Some(Ok(Message::Binary(bytes))) => bytes,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => return Ok(()),
+            _ => return Err("the controller closed it"),
+        };
+        let opened = self.channel.open(&bytes);
+        let plaintext = opened.map_err(|_| "a message didn't decrypt")?;
+        // Only this shows that the controller is there (ADR-0041 D1)
+        self.last_seen = Instant::now();
+        let whole = self.assembler.push(plaintext);
+        if let Some(message) = whole.map_err(|_| "its fragments don't fit together")? {
+            let answer = receive(self.node, &message, &self.answers, &mut self.newest);
+            if let Some(answer) = answer {
+                self.queue(&answer);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -123,16 +181,16 @@ fn receive(
     message: &[u8],
     answers: &mpsc::UnboundedSender<Vec<u8>>,
     newest: &mut Newest,
-) -> Vec<Vec<u8>> {
-    let Some((&TYPE_RPC, body)) = message.split_first() else {
-        return Vec::new();
+) -> Option<Vec<u8>> {
+    let (&TYPE_RPC, body) = message.split_first()? else {
+        return None;
     };
     let Ok(mut request) = serde_json::from_slice::<Value>(body) else {
         log::warn!("ignored a message of the controller that isn't JSON");
-        return Vec::new();
+        return None;
     };
     let (Some(method), Some(id)) = (request["method"].as_str(), request.get("id")) else {
-        return Vec::new();
+        return None;
     };
     let (method, id) = (method.to_owned(), id.clone());
     let params = request["params"].take();
@@ -146,14 +204,14 @@ fn receive(
             newest.configured = true;
             json!({})
         });
-        return vec![answer(&id, result)];
+        return Some(answer(&id, result));
     }
     let (node, answers) = (Arc::clone(node), answers.clone());
     tokio::spawn(async move {
         let result = call(&node, &method, params).await;
         let _ = answers.send(answer(&id, result));
     });
-    Vec::new()
+    None
 }
 
 /// `config.apply`'s params as the engine gets them: clamped, without the
@@ -278,6 +336,53 @@ mod tests {
         let config = config_of(&params).unwrap();
         assert!(config.get("revision").is_none());
         assert_eq!(config["surfaces"], json!([]));
+    }
+
+    /// The controller sends a large message and reads nothing until it is out,
+    /// over a connection that holds a few bytes: this end has to read while its
+    /// own `status` is stuck.
+    #[tokio::test]
+    async fn a_session_reads_while_it_sends() {
+        use folo_identity::Identity;
+        use folo_pairing::noise::{Initiator, respond};
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let dir = std::env::temp_dir().join(format!("folo-duplex-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let controller = Identity::generate().unwrap();
+        let (initiator, first) =
+            Initiator::start(node.identity.secret_key(), controller.public_key_bytes()).unwrap();
+        let (mut theirs, answer) = respond(controller.secret_key(), &first).unwrap();
+        let mut ours = initiator.finish(&answer).unwrap();
+        let (near, far) = tokio::io::duplex(64);
+        let mut near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let mut far = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+        let request = json!({"jsonrpc": "2.0", "id": 9, "method": "packs.install",
+            "params": {"inline": "x".repeat(300_000)}});
+        let peer = async {
+            for part in split(&rpc(&request)).unwrap() {
+                let sealed = theirs.seal(&part).unwrap();
+                far.send(Message::binary(sealed)).await.unwrap();
+            }
+            loop {
+                let Some(Ok(Message::Binary(bytes))) = far.next().await else {
+                    panic!("the link ended");
+                };
+                let message = theirs.open(&bytes).unwrap();
+                if message.windows(6).any(|w| w == b"-32601") {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            why = session(&node, &mut near, &mut ours) => panic!("{why}"),
+            done = timeout(Duration::from_secs(4), peer) => done.expect("the answer"),
+        }
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

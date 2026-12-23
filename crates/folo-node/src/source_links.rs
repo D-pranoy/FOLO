@@ -24,7 +24,9 @@ use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
 use folo_supervisor::config::source_config;
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, REMOTE_VERSIONS as VERSIONS};
-use folo_supervisor::{LinkSocket, SourceLink};
+use folo_supervisor::{LinkReader, LinkWriter, SourceLink, SplitSocket};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
@@ -51,7 +53,10 @@ pub struct SourceLinks {
     invites: Invites,
     links: Mutex<Links>,
     /// The paired sources' links in the order of `sources.json`, linked or not.
+    /// The output step reads them 60 times a second: held for a moment only.
     remotes: Mutex<Vec<(String, SourceLink)>>,
+    /// Held while the configurations are made, so an older one can't win.
+    configuring: Mutex<()>,
     /// Addresses with connections in the handshake, and how many each has.
     handshakes: Arc<Mutex<HashMap<IpAddr, usize>>>,
     /// Held while a source is paired or unpaired, disk included, and while a
@@ -73,6 +78,7 @@ impl Default for SourceLinks {
             invites: Invites::default(),
             links: Mutex::default(),
             remotes: Mutex::default(),
+            configuring: Mutex::default(),
             handshakes: Arc::default(),
             pairing: Mutex::default(),
             stopping: watch::Sender::new(false),
@@ -106,12 +112,15 @@ impl SourceLinks {
     /// Gives every paired source its configuration from the documents, and
     /// forgets those that aren't paired any more.
     pub fn configure(&self, node: &Node) {
+        let _order = self
+            .configuring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let zones = zones::with_effective(&node.store.get(Doc::Zones));
         let show = node.store.get(Doc::Show);
-        // The lock spans the reading, so an older document can't win
-        let mut remotes = self.remotes();
         let sources = node.store.get(Doc::Sources);
-        let mut before = std::mem::take(&mut *remotes);
+        let mut before = self.links();
+        let mut remotes = Vec::new();
         for source in api::list(&sources, SOURCES) {
             let id = source["id"].as_str().unwrap_or_default();
             let key = source["public_key"].as_str().unwrap_or_default();
@@ -130,6 +139,7 @@ impl SourceLinks {
             link.set_config(Some(source_config(&zones, &show, &sources, id, wanted)));
             remotes.push((id.to_owned(), link));
         }
+        *self.remotes() = remotes;
     }
 
     /// Keeps the pairings as they are until it is dropped. It is held over
@@ -610,12 +620,7 @@ async fn session(node: &Node, socket: &mut WebSocket, channel: Channel, id: &str
     let Some(link) = node.sources.link(id) else {
         return "it isn't paired any more";
     };
-    let socket = Encrypted {
-        socket,
-        channel,
-        assembler: Assembler::default(),
-    };
-    link.serve(socket).await;
+    link.serve(Encrypted { socket, channel }).await;
     "the connection ended"
 }
 
@@ -623,18 +628,52 @@ async fn session(node: &Node, socket: &mut WebSocket, channel: Channel, id: &str
 struct Encrypted<'a> {
     socket: &'a mut WebSocket,
     channel: Channel,
+}
+
+/// Both halves use the channel, each for a moment at a time.
+type SharedChannel = Arc<Mutex<Channel>>;
+
+fn channel_of(shared: &SharedChannel) -> MutexGuard<'_, Channel> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct EncryptedReader<'a> {
+    stream: SplitStream<&'a mut WebSocket>,
+    channel: SharedChannel,
     assembler: Assembler,
 }
 
-impl LinkSocket for Encrypted<'_> {
+struct EncryptedWriter<'a> {
+    sink: SplitSink<&'a mut WebSocket, Message>,
+    channel: SharedChannel,
+}
+
+impl<'a> SplitSocket for Encrypted<'a> {
+    type Reader = EncryptedReader<'a>;
+    type Writer = EncryptedWriter<'a>;
+
+    fn split(self) -> (Self::Reader, Self::Writer) {
+        let (sink, stream) = self.socket.split();
+        let channel = Arc::new(Mutex::new(self.channel));
+        let reader = EncryptedReader {
+            stream,
+            channel: Arc::clone(&channel),
+            assembler: Assembler::default(),
+        };
+        (reader, EncryptedWriter { sink, channel })
+    }
+}
+
+impl LinkReader for EncryptedReader<'_> {
     /// The next message. A heartbeat comes as an empty one, and so does a
     /// fragment with more to follow: both show that the source is there.
     /// WebSocket pings don't (ADR-0041 D1).
     async fn recv(&mut self) -> Option<folo_supervisor::Message> {
         loop {
-            match self.socket.recv().await?.ok()? {
+            match self.stream.next().await?.ok()? {
                 Message::Binary(bytes) => {
-                    let Ok(plaintext) = self.channel.open(&bytes) else {
+                    let opened = channel_of(&self.channel).open(&bytes);
+                    let Ok(plaintext) = opened else {
                         log::warn!("closing a source's link: a message didn't decrypt");
                         return None;
                     };
@@ -650,7 +689,9 @@ impl LinkSocket for Encrypted<'_> {
             }
         }
     }
+}
 
+impl LinkWriter for EncryptedWriter<'_> {
     async fn send(&mut self, message: folo_supervisor::Message) -> bool {
         let folo_supervisor::Message::Binary(message) = message else {
             return false;
@@ -660,15 +701,12 @@ impl LinkSocket for Encrypted<'_> {
             return false;
         };
         for part in parts {
-            let Ok(sealed) = self.channel.seal(&part) else {
+            let sealed = channel_of(&self.channel).seal(&part);
+            let Ok(sealed) = sealed else {
                 return false;
             };
-            if self
-                .socket
-                .send(Message::Binary(sealed.into()))
-                .await
-                .is_err()
-            {
+            let sending = self.sink.send(Message::Binary(sealed.into()));
+            if !matches!(timeout(HANDSHAKE_TIMEOUT, sending).await, Ok(Ok(()))) {
                 return false;
             }
         }
