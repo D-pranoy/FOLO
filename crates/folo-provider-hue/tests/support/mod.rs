@@ -1,13 +1,10 @@
 //! The test doubles of the Hue tests: a bridge on loopback and its DTLS endpoint.
-#![allow(dead_code)]
-
-pub mod certs;
-pub mod dtls_server;
-pub mod fake_bridge;
+#![allow(dead_code, unused_imports)]
 
 use std::sync::{Mutex, Once};
 
 use folo_provider_hue::bridge::Probe;
+pub use folo_provider_hue::testing::{certs, dtls_server, fake_bridge};
 use folo_provider_hue::trust::Anchors;
 use folo_provider_hue::{HueKind, HueOptions};
 use serde_json::json;
