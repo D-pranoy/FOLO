@@ -10,8 +10,14 @@
   }
 
   // Nothing here is advanced yet
-  // eslint-disable-next-line svelte/no-unused-props
   let { session }: Props = $props();
 </script>
 
+<h2>Devices</h2>
 <DevicesPage {session} />
+
+<style>
+  h2 {
+    font-size: 16px;
+  }
+</style>

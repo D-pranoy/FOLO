@@ -77,7 +77,7 @@
 
 <div class="page">
   {#if !providers.length}
-    <Panel title="No devices yet"><p>Search the network, or add a device by its address.</p></Panel>
+    <Panel title="Nothing added yet"><p>Search the network, or add a device by its address.</p></Panel>
   {/if}
 
   {#each providers as provider (provider.id)}
@@ -121,7 +121,7 @@
     </Panel>
   {/each}
 
-  <Panel title="Find devices">
+  <Panel title="Search">
     <div class="row">
       <button type="button" class="btn" disabled={searching} onclick={() => void search()}>
         {searching ? "Searching…" : "Search the network"}
