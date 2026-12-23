@@ -1,6 +1,6 @@
-<!-- The System section. Its contents come with RB-11's later steps. -->
+<!-- The System section: src/lib/system/. -->
 <script lang="ts">
-  import Panel from "../components/Panel.svelte";
+  import SystemPage from "../system/SystemPage.svelte";
   import type { Session } from "../stores/session";
 
   interface Props {
@@ -9,11 +9,8 @@
     advanced: boolean;
   }
 
-  // Declared for the contents to come
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  let _props: Props = $props();
+  let { session }: Props = $props();
 </script>
 
-<Panel title="System">
-  <p>This section is still being built in this interface.</p>
-</Panel>
+<h2 class="section-label">System</h2>
+<SystemPage {session} />
