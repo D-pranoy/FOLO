@@ -41,12 +41,13 @@ export function backupName(at: Date): string {
 
 /**
  * What a failed restore says, naming the file in the archive when the node
- * does. Without an answer, the node may have restored all the same.
+ * does. Without an answer, or with a server error, the node may have restored
+ * all the same, or finish doing so when it next starts.
  */
 export function restoreFailure(error: unknown): string {
   if (!(error instanceof ApiError)) return `Nothing was restored. ${String(error)}`;
-  if (error.code === "network") {
-    return `No answer came back, so the backup may or may not have been restored. Check before trying again. (${error.message})`;
+  if (error.code === "network" || error.status >= 500) {
+    return `The restore wasn't confirmed: the backup may or may not be restored, now or when FOLO next starts. Check before trying again. (${error.message})`;
   }
   const { path, reason } = error.details;
   const why =

@@ -12,7 +12,7 @@ The controller's API for clients: the UI, the desktop app, the Android app later
   - A session cookie (HttpOnly, SameSite=Strict) after browser login.
   - Loopback requests need no key.
   - Unauthenticated: `/api/v1/health`, static UI files and the pairing endpoints, which use their own proofs.
-- **Scopes:** `control` (everyday use) and `admin` (configuration, pairing, packs, updates).
+- **Scopes:** `control` (everyday use) and `admin` (configuration, pairing, packs, updates): [which requests need which](#scopes).
 - **Errors:** `{"error": {"code": "<machine code>", "message": "<text>", "details": {...}}}` with an appropriate HTTP status. A method a path doesn't support gets 405 with an `Allow` header ([RFC 9110, section 15.5.6](https://www.rfc-editor.org/rfc/rfc9110#name-405-method-not-allowed)).
 - **Ids in paths:** a path parameter (`{id}`, `{node}`, `{action}`) is 1–64 characters. (Ids in documents are different: an empty one, `.` or `..` gets a new id, so no item has one. A client that sends `.` or `..` in a path without removing it gets the answer for an id that isn't there, except that an item write refuses it as a bad body.) An empty one names no resource: an empty segment anywhere in a path (`/zones//identify`) gets 404 `not_found`, like any id that isn't there. A client that leaves the segment out sends a different path (`/zones/identify` is the zone `identify`, and `POST` to it is a 405).
 - **Concurrency:** documents carry `revision` and `server_id`. Writers may send `If-Match: <revision>`; without it, the last writer wins, as today.
@@ -62,6 +62,44 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 Until then:
 - `GET /system` reports `start_at_sign_in` as `false` (until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app)), and the service's `installed` and `running` as whether this node was launched with `--service` (until [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer)).
 - The node registers the Hyperion, WLED and Hue kinds. An instance of a kind that isn't registered (a node built for a test) reports `off` with "arrives with RB-NN", and its administration answers 501. A malformed administration body is `400 bad_body`; a device that refuses or doesn't answer is `502 provider_error`.
+
+## Client access
+
+Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). It arrives with [RB-15](../runbooks/m7-network.md#rb-15-client-access); until then the endpoints answer as [above](#before-their-run-books).
+
+### Scopes
+
+Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
+- every `GET`, except `/clients...`, `/auth/requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`
+- `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
+- `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
+- `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
+- `POST /sources/{id}/media/control`
+- `PUT` and `DELETE` of items in local packs
+- `POST /auth/logout`
+
+### Keys and sessions
+
+- **`POST /clients`** with `{name, scope}` answers 201 with the client, its key and its [connect code](pairing-and-connect.md#client-connect-code), shown this once. Errors: 400 `bad_body`; 409 `list_full` with 256 clients; 409 `no_address`, as for [invites](#source-invites-and-joining); 409 `not_a_controller` on a source.
+- **`DELETE /clients/{id}`** revokes the key at once: its sessions end and its live connections close.
+- **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204, also when there is none. Sessions end with their key, after 30 days without use, and when the node restarts.
+- **A request that relies on a session** and has an `Origin` must come from the node's own origin, port included: 403 `origin_not_allowed`.
+- **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s.
+- **The live channel** takes a key in its first message, `{"auth": {"key": ...}}`, when the request had neither a key nor a session. Without it within 5 s, or with a wrong key, the connection closes with status 1008.
+
+### Approval requests
+
+- **`POST /auth/requests`** with `{name, request_id}` waits for an admin and answers 200 with `{state, key}`: `approved` with the key, `rejected`, or `expired` after 3 minutes. Errors: 400 `bad_body`; 409 `request_pending` for an id that is waiting already; 429 `too_many_requests` with 16 waiting, or 2 from the same address.
+- **`GET /auth/requests`** lists the waiting ones, oldest first: `{id, name, address, expires}`.
+- **`POST /auth/requests/{id}/approve`** with `{scope}` (an empty body: `control`) and **`/reject`** answer 204, or 404 `not_found` when no such request waits. Approving answers 409 `list_full` with 256 clients.
+
+### Changing the system settings
+
+`PUT /system` writes `remote_access` to `node.toml` and applies it as `folo reload` does, answering with the settings as they are now:
+- `restart_required` lists the settings that wait for a restart, `remote_access.enabled` among them. It is ignored in a request.
+- A value that a variable or a flag fixes gets 409 `overridden`, with the setting and what fixes it in `details`.
+- An allowed host must be a name or an address, without a scheme or port: 400 `bad_body`.
+- `start_at_sign_in` and `service` may differ from what `GET` gives only for loopback clients (403 `loopback_only`), and until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app) and [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer) a change to them gets 501 `not_implemented`.
 
 ## Resources
 
@@ -161,7 +199,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D21.
 ### Backup and restore
 
 Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both need `admin` from RB-15.
-- **Sources in a backup:** a restore brings their settings back, not their access. A source keeps its key only when the same key is paired at that moment; any other comes back unpaired, with an empty `public_key`, until it gets a new invite. Sources paired since the backup was made aren't in it, and are unpaired. A restore whose files couldn't all be moved is finished at the node's next start; documents changed since then stay as they are, so an unpairing lasts.
+- **Sources in a backup:** a restore brings their settings back, not their access. A source keeps its key only when the same key is paired at that moment; any other comes back unpaired, with an empty `public_key`, until it gets a new invite. Sources paired since the backup was made aren't in it, and are unpaired. A restore whose files couldn't all be moved is finished at the node's next start; documents changed in between stay as they are, so an unpairing lasts, and with them the LED counts and the bases of scenes applied in between. Packs become the backup's. The node doesn't start while one of them can't be read.
 - **`GET /system/backup`** answers a zip archive (`folo-backup-<UTC date and time>.zip`): `folo-backup.json` (a `BackupManifest`), `zones.json`, `show.json`, `providers.json`, `sources.json`, the installed and local packs under `library/` in their canonical form, the bases of applied scenes under `applied/`, and `led-counts.json` when the node has one ([ADR-0039](../decisions/ADR-0039-following-a-changed-led-count.md) D5). `secrets.json`, `clients.json`, `node.toml` and the built-in packs are never in it.
 - **`POST /system/restore`** (`application/zip`, at most 256 MB) checks the whole archive first: at most 10,000 entries and 512 MB uncompressed, only the paths a backup holds, the manifest and its hashes, every document, and every pack as an install checks it, in the folder its `id` names ([ADR-0038](../decisions/ADR-0038-content-library.md) D27). A failure gets 422 `structural_error` (`details`: `path`, `reason`), or 422 `incompatible` for a newer `format` or `schema_version`, and changes nothing. Then the four documents, the installed and local packs, the bases and the LED counts (empty when the backup has none) become exactly the backup's, each document with its next revision and this node's `server_id`; secrets, clients and `node.toml` stay. The answer is 204, after `config_changed` for each document and `event {kind: library, state: restored}`.
 

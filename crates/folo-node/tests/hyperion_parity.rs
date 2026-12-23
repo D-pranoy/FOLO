@@ -278,13 +278,16 @@ async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
     // At the deadline the caller's assertions report what is missing
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut allowed = 0;
+    let mut named = Vec::new();
     loop {
-        let arrived = compared(&hyperion, lines).len();
+        let arrived = compared(&hyperion, lines, &named).len();
         if arrived >= lines.len() || Instant::now() >= deadline {
             break;
         }
         if arrived + 1 > allowed {
             allowed = arrived + 1;
+            // Taken before the engine can see it, so no frame of this number was sent earlier
+            named.push((allowed, tokio::time::Instant::now()));
             std::fs::write(Path::new(SCRATCH).join(GO), allowed.to_string()).unwrap();
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -293,33 +296,41 @@ async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
     let _ = stop.send(());
     assert_eq!(node.await.unwrap(), 0);
     let _ = std::fs::remove_file(Path::new(SCRATCH).join(GO));
-    compared(&hyperion, lines)
+    compared(&hyperion, lines, &named)
 }
 
-/// Shorter than the half second after which the node takes the engine's last frame for stale,
-/// by what a line may take to arrive.
-const STALLED: Duration = Duration::from_millis(400);
+/// The node takes the engine's last frame for stale after this long (`folo_compositor::STALE_US`).
+const STALE: Duration = Duration::from_millis(500);
 
 /// The `color` lines the fake Hyperion got that are compared with `expected`. Left out are:
 /// - consecutive repeats: keepalives, which the legacy sender also writes
 /// - the idle black the node sends before the engine's first frame, as the studio's sender does
 ///   for silence
-/// - a black that isn't expected and comes [`STALLED`] or longer after the line before it: the
-///   machine stalled, and the node rightly went dark. One that comes sooner is an error and stays
-fn compared(hyperion: &FakeHyperion, expected: &[String]) -> Vec<String> {
+/// - a black that isn't expected and comes [`STALE`] or longer after the engine was told to send
+///   the frame before it: the machine stalled, and the node rightly went dark. One that comes
+///   sooner is an error and stays
+///
+/// `named` is when each number of frames was allowed. A stale black is at least [`STALE`] after
+/// that, however late the fake reads. The time between two reads is no measure: after a stall,
+/// lines sent half a second apart can be read together.
+fn compared(
+    hyperion: &FakeHyperion,
+    expected: &[String],
+    named: &[(usize, tokio::time::Instant)],
+) -> Vec<String> {
     let dark = |line: &String| levels_of(line).iter().all(|v| *v == 0);
     let mut out: Vec<String> = Vec::new();
-    let mut changed_at: Option<tokio::time::Instant> = None;
     for received in hyperion.color_frames() {
         if out.last() == Some(&received.line) {
             continue;
         }
-        let idle = changed_at.is_none_or(|at| received.at.duration_since(at) >= STALLED);
+        // Before the first frame is allowed, any black is the node's idle one
+        let allowed_at = named.iter().rev().find(|(frames, _)| *frames <= out.len());
+        let idle = allowed_at.is_none_or(|(_, at)| received.at.duration_since(*at) >= STALE);
         let wanted = expected.get(out.len()).is_some_and(dark);
         if idle && !wanted && dark(&received.line) {
             continue;
         }
-        changed_at = Some(received.at);
         out.push(received.line);
     }
     out

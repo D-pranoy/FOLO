@@ -59,7 +59,8 @@ test("the meters, tempo and now playing are asked for, as the node sends only th
   await expect(page.getByText("Speakers", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: /A song · A band/ })).toBeVisible();
   await expect(page.getByText("124").first()).toBeVisible();
-  // The audio input panel
+  // The audio input panel, which is under Sources
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Sources" }).click();
   await expect(page.getByText(/48 kHz · 2 ch/)).toBeVisible();
   await expect(page.getByText("-6 dB")).toBeVisible();
   expect(problems).toEqual([]);
