@@ -409,8 +409,13 @@ test("music, audio input and settings are saved", async ({ page }, info) => {
   await page.getByRole("button", { name: "Reset beat timing" }).click();
   await expect.poll(() => server.zone()?.beat_offset_ms).toBe(0);
 
+  // The audio input is the source's, under Sources
+  await expect(page.getByLabel("Listen to", { exact: false })).toHaveCount(0);
+  const sections = page.getByRole("navigation", { name: "Sections" });
+  await sections.getByRole("link", { name: "Sources" }).click();
   await page.getByLabel("Listen to", { exact: false }).selectOption("in:Microphone");
   await expect.poll(() => server.source().inputs.audio.device).toBe("in:Microphone");
+  await sections.getByRole("link", { name: "Home" }).click();
 
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await expect(settings).toHaveAttribute("aria-expanded", "false");
@@ -424,15 +429,15 @@ test("music, audio input and settings are saved", async ({ page }, info) => {
   expect(problems).toEqual([]);
 });
 
-test("the input panels are those of the source the strip plays", async ({ page }) => {
+test("the music panel is that of the source the strip plays", async ({ page }) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
   const server = await node(page, (now) => {
     now.zones.zones[0].surfaces[0].sources = ["bbbbbbbb"];
   });
   await page.goto("/");
-  await page.getByLabel("Listen to", { exact: false }).selectOption("out:Monitor");
-  await expect.poll(() => server.source().inputs.audio.device).toBe("Monitor");
+  await page.getByRole("switch", { name: "Read media players" }).uncheck({ force: true });
+  await expect.poll(() => server.source().inputs.media.enabled).toBe(false);
   expect(server.source().id).toBe("bbbbbbbb");
   expect(problems).toEqual([]);
 });
