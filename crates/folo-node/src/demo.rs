@@ -490,6 +490,29 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn it_pairs_with_its_own_bridge_only() {
+        let demo = Demo::start().await.unwrap();
+        // A second bridge stands for a real one on the network
+        let elsewhere = FakeBridge::start().await;
+        let other = instance(&json!({
+            "kind": "hue", "bridge_id": BRIDGE_ID,
+            "address": format!("127.0.0.1:{}", elsewhere.endpoint.https_port),
+        }));
+        let registry = demo.registry();
+        let request = folo_provider::PairRequest {
+            device_name: "demo".into(),
+            certificate_sha256: None,
+        };
+        let (waiting, _told) = tokio::sync::mpsc::channel(1);
+        let refused = registry.pair(&other, request, waiting).unwrap().await;
+        let Err(folo_provider::PairFailure::Failed(why)) = refused else {
+            panic!("pairing elsewhere wasn't refused");
+        };
+        assert!(why.contains("simulated"), "{why}");
+        assert_eq!(elsewhere.requests(), Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn it_reaches_and_finds_only_its_fakes_and_cleans_up() {
         let demo = Demo::start().await.unwrap();
         let registry = demo.registry();

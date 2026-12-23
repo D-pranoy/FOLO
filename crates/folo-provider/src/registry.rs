@@ -174,9 +174,14 @@ impl Registry {
         request: PairRequest,
         waiting: mpsc::Sender<String>,
     ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
-        self.kinds
-            .get(&instance.kind)?
-            .pair(instance, request, waiting)
+        let provider = self.kinds.get(&instance.kind)?;
+        // As in `create`: nothing may reach for a device the guard refuses
+        if let Some(guard) = &self.guard
+            && let Err(why) = guard(instance)
+        {
+            return Some(Box::pin(std::future::ready(Err(PairFailure::Failed(why)))));
+        }
+        provider.pair(instance, request, waiting)
     }
 
     /// Makes the provider of an instance.
