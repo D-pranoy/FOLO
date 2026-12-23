@@ -40,7 +40,7 @@ Status: Accepted · Implementation: Partial (owner-only secrets, the local link'
   - unique-local IPv6: fc00::/7
 - **The Host check** accepts the loopback names and, while remote access is on, `remote_access.allowed_hosts`, the computer's name, that name with `.local`, and private addresses: DNS rebinding needs a name the attacker controls ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D9).
 - **Loopback clients need no key** while they use a loopback name; by the computer's LAN names they need one. The Host check still applies.
-- **The Origin check:** a request whose `Origin` header names anything but the node, by the names the Host check allows, is refused (a private address counts only when it is the request's own `Host`), so a page on another site can't reach the API or the live channel through the browser of someone on the node's machine.
+- **The Origin check:** a request whose `Origin` header names anything but the node, by the names the Host check allows, is refused (a private address counts only when it is the request's own `Host`), so a page on another site can't reach the API or the live channel through the browser of someone on the node's machine. The one exception is the FOLO app's own pages ([CORS](#cors)).
 - **Static UI files load without a key; every API and WebSocket call requires one.** The exceptions are `/api/v1/health` and the pairing endpoints, which use their own proofs.
 - **The UI's Content Security Policy:** `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. Inline styles are allowed because Svelte's transitions write them ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D7).
 - **Secrets** live in a separate file with owner-only permissions. It holds the node's identity, a source's pairing and waiting invite, the providers' credentials and the Hue certificates people confirmed. Secrets are excluded from every API response, log and export. The capture agent's Linux restore token is one: the node removes it before it shows the agent's status.
@@ -50,3 +50,17 @@ Status: Accepted · Implementation: Partial (owner-only secrets, the local link'
 - **Client key scopes:** `control` (everyday use) and `admin` (configuration, pairing, updates, packs). Updates and pairing need `admin`; the [client API](../specs/client-api.md#scopes) lists what `control` may do, and a request it doesn't list needs `admin` ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D3).
 - **The master admin key** is in a file of its own, `master-key`, with the permissions of `secrets.json` (ADR-0044 D2).
 - **Audit:** requests that need `admin` and change something, logins and decisions on pairing requests leave an `audit:` line in the node's log, without bodies or keys (ADR-0044 D7).
+
+## CORS
+
+The desktop app and the future Android app carry a few pages of their own, such as the Hosts screen, which call controllers directly ([ADR-0009](../decisions/ADR-0009-client-access.md) D6). Their origins are the ones [Tauri 2](https://v2.tauri.app/reference/config/#usehttpsscheme) gives an app's pages, and the API admits these two exactly:
+
+| Origin | Where |
+|---|---|
+| `http://tauri.localhost` | Windows, Android |
+| `tauri://localhost` | Linux, macOS |
+
+- **Such a request always needs a key,** on the node's own machine too. Every Tauri app has the same origins, so the origin says nothing about who asks: it only lets the page read the answer. `tauri://localhost` isn't a loopback name.
+- **No session:** a cookie counts for the node's own pages only. The answers don't carry `Access-Control-Allow-Credentials`.
+- **Only the API:** the UI's files get no CORS headers. The app opens a controller's UI as a page, with the controller's own origin.
+- **The apps keep Tauri's default scheme.** With `useHttpsScheme` their pages would be at `https://tauri.localhost`, from which a browser engine refuses plain HTTP controllers, so that origin isn't admitted.

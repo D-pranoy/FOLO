@@ -25,7 +25,7 @@ use tokio::net::TcpListener;
 use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
-    api, apply_api, auth_api, backup_api, clients_api, join, library_api, live, pairing,
+    api, apply_api, auth_api, backup_api, clients_api, cors, join, library_api, live, pairing,
     source_links, system_api, ui,
 };
 
@@ -289,8 +289,12 @@ async fn guard(
     next: Next,
 ) -> Response {
     let headers = request.headers().clone();
+    let app = cors::app_origin(&request);
     let mut by_session = false;
-    let mut response = checked(&node, peer, request, next, &mut by_session).await;
+    let mut response = checked(&node, peer, request, next, app, &mut by_session).await;
+    if let Some(origin) = app {
+        cors::let_read(origin, response.headers_mut());
+    }
     // Logging out sets the cookie itself
     if by_session
         && !response.headers().contains_key(header::SET_COOKIE)
@@ -302,13 +306,15 @@ async fn guard(
 }
 
 /// The Host and Origin checks, the client's address and authentication, in that order
-/// (docs/specs/client-api.md#request-checks). `by_session` tells whether the
-/// request relied on its session.
+/// (docs/specs/client-api.md#request-checks). `app` is the app's origin the
+/// request came from, if it did; `by_session` tells whether the request relied
+/// on its session.
 async fn checked(
     node: &Arc<Node>,
     peer: SocketAddr,
     mut request: Request,
     next: Next,
+    app: Option<&'static str>,
     by_session: &mut bool,
 ) -> Response {
     let remote_access = node.settings().settings.remote_access.enabled;
@@ -319,7 +325,7 @@ async fn checked(
             "the Host header isn't allowed",
         );
     }
-    if !origin_allowed(node, request.headers()) {
+    if app.is_none() && !origin_allowed(node, request.headers()) {
         return other_site();
     }
     // A dual-stack listener sees 127.0.0.1 as ::ffff:127.0.0.1
@@ -333,12 +339,17 @@ async fn checked(
             "this client's address isn't served",
         );
     }
+    if app.is_some() && cors::is_preflight(&request) {
+        return cors::preflight();
+    }
     let path = request.uri().path();
     let open = !path.starts_with("/api/")
         || WITHOUT_KEY
             .iter()
             .any(|(method, open)| method == request.method() && *open == path);
-    let caller = if loopback && by_loopback_names(request.headers()) {
+    // An app always needs its key: `tauri://localhost` only looks like a loopback
+    // name, and its cookies aren't this site's
+    let caller = if loopback && app.is_none() && by_loopback_names(request.headers()) {
         Caller::local()
     } else if open {
         return next.run(request).await;
@@ -347,7 +358,9 @@ async fn checked(
             Ok(caller) => caller,
             Err(denied) => return denied.response(),
         }
-    } else if let Some(caller) = node.access.session(node, request.headers()) {
+    } else if app.is_none()
+        && let Some(caller) = node.access.session(node, request.headers())
+    {
         if !own_origin(request.headers()) {
             return other_site();
         }
