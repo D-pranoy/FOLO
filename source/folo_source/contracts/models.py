@@ -569,6 +569,19 @@ class Health(BaseModel):
     status: Literal['ok']
 
 
+class HuePairRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).",
+            max_length=95,
+        ),
+    ] = None
+
+
 class HuePairing(BaseModel):
     """
     Progress of the link-button pairing.

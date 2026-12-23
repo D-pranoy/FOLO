@@ -54,7 +54,6 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 
 | Endpoints | Run book |
 |---|---|
-| `/providers/{id}/hue/pair` | [RB-13](../runbooks/m5-devices.md#rb-13-hue-provider-and-zone-sync) |
 | `/clients/...`; `/auth/...`; `PUT /system` | [RB-15](../runbooks/m7-network.md#rb-15-client-access) |
 | `DELETE /sources/{id}`; `/sources/join-requests/...`; `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
@@ -81,7 +80,7 @@ Until then:
 | `/providers`, `/providers/{id}` | GET, POST, PUT, DELETE | Provider instances |
 | `/providers/discover` | POST | Run discovery (mDNS, Hue discovery) |
 | `/providers/{id}/admin/...` | GET, POST | Basic device administration ([ADR-0014](../decisions/ADR-0014-device-administration-scope.md)) |
-| `/providers/{id}/hue/pair` | POST | The link-button pairing flow, with progress |
+| `/providers/{id}/hue/pair` | POST | The link-button pairing flow, with progress ([Hue pairing](#hue-pairing)) |
 | `/sources`, `/sources/{id}` | GET, PUT, DELETE | Sources, inputs, assignments, priorities |
 | `/sources/{id}/inputs` | GET | Available inputs: outputs, inputs, apps currently playing audio, screens (listed by the source's capture agent; on Linux the one entry `portal`, of unknown size). The UI refreshes it every 5 s while the input editor is open. |
 | `/sources/{id}/media` | GET | Now-playing state: off, unavailable, error, none, playing, paused or stopped; app, title, artist, album, art id, colours |
@@ -109,6 +108,17 @@ Until then:
 - **`/info`:** `name` is the computer's host name. `contracts` holds the client API's version, the newest source-link version the node speaks and the configuration's `schema_version`. `capabilities` lists the optional features the node has.
 - **`/effects`:** the built-in effects as the contract lists them (`x-folo-effects` in the show schema), each `params_schema` with its references resolved so it stands alone ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D3).
 - **`/system/logs`:** the newest `lines` records of the node's log (`folo.log` and its rotated files), oldest first. `source` is `folo-source` for the effect engine's records and `node` for the node's own; the levels `warning` and `critical` read `warn` and `error`.
+
+### Hue pairing
+
+`POST /providers/{id}/hue/pair` pairs the Hue instance `{id}` with the bridge in its settings. The answer is a `HuePairing`: `state` (`waiting`, `paired`, `failed` or `timeout`) and a `message` for the person.
+
+- The first request starts the pairing and the next ones follow it, so a client repeats the request (once a second is enough) while the state is `waiting`. The link button is waited for 30 s. An instance has one pairing at a time.
+- A result is kept for 10 s, so that every client following the pairing gets it. In that time a request without `certificate_sha256` is answered with it; after it, a request starts a new pairing.
+- Deleting the instance, or changing its settings, ends its pairing. A pairing is also given up after 90 s.
+- A bridge whose certificate Signify didn't sign (older firmware, diyHue) is `failed` at first, with the certificate's SHA-256 fingerprint in the message. After the person confirms it, the request is sent with `{"certificate_sha256": "..."}`; the fingerprint is pinned and pairing starts.
+- The keys go to `secrets.json` and the instance connects with them. No answer and no log holds them.
+- An unknown instance, or one of another kind, is `404`. In the source role it is `409 provider_disabled`. A body that isn't a `HuePairRequest` is `400 bad_body`.
 
 ### Zone activation
 

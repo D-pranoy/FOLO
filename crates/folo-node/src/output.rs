@@ -553,6 +553,17 @@ impl Output {
             .map_err(|_| TestRefused::UnknownZone)
     }
 
+    /// Makes an instance's provider again, after its credentials changed: nothing in the
+    /// documents did, so [`configure`](Self::configure) alone would keep the one it has.
+    pub(crate) fn renew(&self, node: &Node, id: &str) {
+        let mut core = locked(&self.core);
+        if let Some(InstanceState::Running(running)) = locked(&self.instances).remove(id) {
+            self.retire(id, running.sender);
+        }
+        locked(&self.configured).providers = None;
+        self.configure(node, &mut core);
+    }
+
     /// The provider of a running instance, for administration; or why there is none. The
     /// output applies the documents first, so an instance written a moment ago has its provider.
     pub(crate) fn provider(

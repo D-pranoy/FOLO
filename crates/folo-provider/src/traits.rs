@@ -6,6 +6,7 @@ use folo_protocol::generated::{
     DiscoveredDevice, ProviderInstance, ProviderInstanceKind, ProviderSecrets,
 };
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 use crate::error::{AdminError, ProviderError};
 use crate::types::{BoxFuture, DeliveryPolicy, DescribedTarget, ElementFrame, TargetOutput};
@@ -27,6 +28,38 @@ pub trait ProviderKind: Send + Sync {
         instance: &ProviderInstance,
         secrets: Option<&ProviderSecrets>,
     ) -> Result<Arc<dyn Provider>, ProviderError>;
+
+    /// Pairs with an instance's device through its button, for a kind that does (Hue's link
+    /// button); `None` for one that doesn't. `waiting` is told what to do while the button is
+    /// waited for. The credentials are the caller's to keep; they are never logged.
+    fn pair<'a>(
+        &'a self,
+        instance: &'a ProviderInstance,
+        request: PairRequest,
+        waiting: mpsc::Sender<String>,
+    ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
+        let _ = (instance, request, waiting);
+        None
+    }
+}
+
+/// What a pairing is asked for.
+#[derive(Clone, Debug, Default)]
+pub struct PairRequest {
+    /// This computer's name, for the device's list of applications.
+    pub device_name: String,
+    /// The fingerprint of a certificate a person confirmed (SHA-256, hex), for a device whose
+    /// certificate no known authority signed.
+    pub certificate_sha256: Option<String>,
+}
+
+/// Why a pairing gave no credentials.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PairFailure {
+    /// Nobody pressed the device's button in time.
+    TimedOut,
+    /// What to tell the person. It names no secret.
+    Failed(String),
 }
 
 /// Whether an administration request reads or changes.

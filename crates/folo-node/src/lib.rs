@@ -17,6 +17,7 @@ pub mod lock;
 pub mod logs;
 pub mod node;
 pub mod output;
+pub mod pairing;
 pub mod providers;
 pub mod restore;
 pub mod server;

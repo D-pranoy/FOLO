@@ -213,7 +213,7 @@ fn unreachable(e: &RestError) -> PairingError {
 pub async fn pair(
     client: &BridgeClient,
     settings: &PairingSettings,
-    progress: &mut dyn FnMut(PairingProgress),
+    progress: &mut (dyn FnMut(PairingProgress) + Send),
 ) -> Result<Credentials, PairingError> {
     let device_type = settings.device_type();
     let started = tokio::time::Instant::now();

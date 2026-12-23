@@ -30,7 +30,9 @@ pub use registry::{
     CreateError, DISCOVER_TIMEOUT, Registry, instance_of, not_implemented_message, runbook,
 };
 pub use sender::{Backoff, SenderConfig, SenderHandle, SenderTarget, spawn_sender};
-pub use traits::{AdminMethod, ElementOutput, Provider, ProviderKind, RasterOutput};
+pub use traits::{
+    AdminMethod, ElementOutput, PairFailure, PairRequest, Provider, ProviderKind, RasterOutput,
+};
 pub use types::{
     BoxFuture, BucketSpec, Cct, Delivery, DeliveryPolicy, DescribedLayout, DescribedTarget,
     ElementColors, ElementFrame, ProviderState, ProviderStatus, RgbCct, TargetOutput, Xy,

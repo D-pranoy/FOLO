@@ -21,7 +21,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::node::Node;
-use crate::{api, apply_api, backup_api, join, library_api, live, source_links, ui};
+use crate::{api, apply_api, backup_api, join, library_api, live, pairing, source_links, ui};
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -149,7 +149,7 @@ pub fn router(node: Arc<Node>) -> Router {
             &v1("/providers/{id}/admin/{action}"),
             get(api::get_provider_admin).post(api::post_provider_admin),
         )
-        .route(&v1("/providers/{id}/hue/pair"), later_post("RB-13"))
+        .route(&v1("/providers/{id}/hue/pair"), post(pairing::hue_pair))
         .route(&v1("/sources"), get(api::sources))
         .route(
             &v1("/sources/{id}"),

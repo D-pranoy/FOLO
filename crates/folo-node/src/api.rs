@@ -30,7 +30,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.5.0";
+pub const CLIENT_API_VERSION: &str = "1.6.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -374,7 +374,7 @@ pub(crate) const ZONES: Items = Items {
     definition: "Zone",
     defaults: Some(defaults::apply),
 };
-const PROVIDERS: Items = Items {
+pub(crate) const PROVIDERS: Items = Items {
     doc: Doc::Providers,
     key: "providers",
     definition: "ProviderInstance",
@@ -806,10 +806,12 @@ pub async fn put_provider(
 }
 
 pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Response {
+    let _saving = node.pairings.saving();
     let answer = delete_item(&node, PROVIDERS, &id);
     if answer.status() == StatusCode::NO_CONTENT {
         // A later instance with the same id must not inherit the credentials
         node.secrets.forget_provider(&id);
+        node.pairings.end(&id);
     }
     answer
 }
