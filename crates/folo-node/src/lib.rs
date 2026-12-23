@@ -17,6 +17,7 @@ pub mod client;
 pub mod clients_api;
 pub mod defaults;
 pub mod demo;
+pub mod hue_sync;
 pub mod import;
 pub mod join;
 pub mod library_api;

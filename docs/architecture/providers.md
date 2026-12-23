@@ -26,6 +26,7 @@ Every instance offers these operations. All of them are asynchronous, and none o
 | **release** | Gives one target's lights back: clears the priority (Hyperion), ends realtime (WLED), closes the stream (Hue). It takes the target; releasing all of an instance's targets is the instance's release. |
 | **status** | The instance's state, and a message when there is something to say. The instance's sender keeps it, from how the other calls end; a provider doesn't report it. |
 | **secrets** | Optional. The credentials the provider holds now, when an administration action changed them (Hyperion's token after a login that worked). After each `POST` administration action the node keeps them in `secrets.json`. |
+| **watch changes** | Optional. Tells the node when something it keeps in step with changed on the device (Hue's entertainment areas, for [zone sync](../integrations/hue.md#zone-sync)). |
 | **admin** | The basic administration of [ADR-0014](../decisions/ADR-0014-device-administration-scope.md), by action name. |
 
 - **`ElementOutput`** is the interface of `send`. A frame holds, per target, one colour per element **in the target's colour model**: on/off, dimmer, CCT, RGB, RGBW, RGB+CCT or xy ([capabilities](capabilities.md)). RGB values are on the effect engine's 0–255 scale and the provider truncates them to the bytes its device takes, which is what keeps [parity](pipeline.md#parity-mode) byte-exact.

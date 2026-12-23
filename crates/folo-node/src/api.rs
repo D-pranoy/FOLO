@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
 use crate::defaults;
+use crate::hue_sync::{self, SyncError};
 use crate::node::Node;
 use crate::output::{ProviderAbsent, TestRefused};
 use crate::providers;
@@ -912,7 +913,46 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
             return error(StatusCode::NOT_FOUND, "not_found", "no such provider");
         }
     };
-    match provider.admin(action, method, body).await {
+    // `zone_sync` of a stored zone, by `zone_id`: the node fills in the request and keeps the answer
+    let result = match body.get("zone_id") {
+        Some(zone) if action == "zone_sync" && method == AdminMethod::Change => {
+            let known = ["zone_id", "resolutions", "dry_run"];
+            let alone = body
+                .as_object()
+                .is_some_and(|b| b.keys().all(|k| known.contains(&k.as_str())));
+            let (Some(zone), true) = (zone.as_str(), alone) else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "bad_body",
+                    "with zone_id, the body takes only resolutions and dry_run",
+                );
+            };
+            let resolutions = body["resolutions"].clone();
+            let dry_run = match body.get("dry_run") {
+                None => false,
+                Some(Value::Bool(dry_run)) => *dry_run,
+                Some(_) => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "bad_body",
+                        "dry_run is true or false",
+                    );
+                }
+            };
+            match hue_sync::sync_zone(node, &*provider, id, zone, resolutions, dry_run).await {
+                Ok(answer) => Ok(answer),
+                Err(SyncError::Admin(failure)) => Err(failure),
+                Err(SyncError::Unkept(why)) => {
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &why);
+                }
+                Err(SyncError::NoZone) => {
+                    return error(StatusCode::NOT_FOUND, "not_found", "no such zone");
+                }
+            }
+        }
+        _ => provider.admin(action, method, body).await,
+    };
+    match result {
         Ok(answer) => {
             // A login that worked is kept: the next start reads it from secrets.json
             if method == AdminMethod::Change

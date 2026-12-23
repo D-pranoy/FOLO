@@ -16,6 +16,7 @@ use folo_provider::{
     AdminError, AdminMethod, BoxFuture, DeliveryPolicy, DescribedTarget, ElementOutput,
     PairFailure, PairRequest, Provider, ProviderError, ProviderKind,
 };
+use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -442,6 +443,23 @@ impl Provider for HueProvider {
     ) -> BoxFuture<'_, Result<Value, AdminError>> {
         let action = action.to_owned();
         Box::pin(async move { self.administer(&action, method, body).await })
+    }
+
+    fn watch_changes(
+        &self,
+        changed: mpsc::Sender<Vec<String>>,
+    ) -> Option<BoxFuture<'_, Result<(), ProviderError>>> {
+        Some(Box::pin(async move {
+            let mut events = std::pin::pin!(self.area_changes().await?);
+            let mut ids = Vec::new();
+            while changed.send(ids).await.is_ok() {
+                match events.next().await {
+                    Some(next) => ids = next?,
+                    None => break,
+                }
+            }
+            Ok(())
+        }))
     }
 
     fn delivery_policy(&self) -> DeliveryPolicy {
