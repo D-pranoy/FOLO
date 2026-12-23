@@ -24,7 +24,7 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    import, join, live, lock, logs, output, providers, restore, server, source_links, zones,
+    access, import, join, live, lock, logs, output, providers, restore, server, source_links, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -60,6 +60,8 @@ pub struct Node {
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
     pub sources: source_links::SourceLinks,
+    /// Client keys, their scopes and the wrong ones (RB-15).
+    pub access: access::Access,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
 }
@@ -253,6 +255,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
     Arc::new(Node {
         started: SystemTime::now(),
         place,
+        access: access::Access::in_dir(dir),
         id: "0123456789abcdef".into(),
         name: "test".into(),
         role: layered.json["role"].as_str().unwrap_or("controller").into(),
@@ -539,10 +542,8 @@ async fn start(
     let identity = Arc::new(ensure_identity(&store)?);
     let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    let role = place.layered.json["role"]
-        .as_str()
-        .unwrap_or("controller")
-        .to_owned();
+    let role = role_of(&place.layered);
+    access::ensure_master(&role, &place.folders.data);
     let (listeners, listen) = bind(&place.layered, listener).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
@@ -566,6 +567,7 @@ async fn start(
     );
     let node = Arc::new(Node {
         started: SystemTime::now(),
+        access: access::Access::in_dir(&place.folders.data),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         sources: source_links::SourceLinks::default(),
@@ -596,6 +598,12 @@ async fn start(
         node.role
     );
     Ok((node, listeners, home_lock))
+}
+
+/// The role the settings give the node.
+fn role_of(layered: &Layered) -> String {
+    let role = layered.json["role"].as_str();
+    role.unwrap_or("controller").to_owned()
 }
 
 /// The computer's host name, which is the node's name (ADR-0035 D9).
