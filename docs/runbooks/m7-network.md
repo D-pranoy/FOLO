@@ -7,7 +7,7 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
 **Goal:** LAN-only remote access with per-client keys, connect codes and several controllers per client.
 **Depends on:** RB-07, RB-11.
 **Decided in:** [ADR-0009](../decisions/ADR-0009-client-access.md), with [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md).
-**Status:** step 2 is done in `folo-node` (`access`, `clients_api`), with the connect code of step 3 (`folo-pairing`), the API of step 4 and step 5 (`auth_api`), and their tests from step 8. Still missing: step 1, the UI of steps 3 and 4 and its login form, and steps 6 and 7.
+**Status:** steps 1 (`system_api`) and 2 are done in `folo-node` (`access`, `clients_api`), with the connect code of step 3 (`folo-pairing`), the API of step 4 and step 5 (`auth_api`), and their tests from step 8. Still missing: the UI of steps 3 and 4 and its login form, and steps 6 and 7.
 
 1. **Remote access setting:** off by default. When on, bind the configured interface, allow private client ranges only (loopback, RFC 1918, link-local, fc00::/7) and extend the Host allowlist with LAN names.
 2. **Client keys** per [pairing and connect](../specs/pairing-and-connect.md#client-connect-code):
