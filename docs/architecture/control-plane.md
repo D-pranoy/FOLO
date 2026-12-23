@@ -54,7 +54,7 @@ Going back: the owner controller releases the source, or someone at the machine 
 - **An answer proves nothing,** because anyone on the LAN can send one:
   - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
   - Its addresses are only places to dial, in the order of an invite: the `.local` name, then the IP addresses. The [source link](../specs/source-link.md#handshake)'s handshake proves the key.
-  - A source refreshes its controller's addresses by looking for the key it pinned, never by name.
+  - A source refreshes its controller's addresses by looking for the key it pinned, never by name. Several answers can claim that key, and it tries each until a handshake succeeds.
 
 ## Pairing a source
 

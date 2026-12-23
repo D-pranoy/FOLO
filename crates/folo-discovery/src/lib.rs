@@ -1,7 +1,7 @@
 //! Finding controllers on the LAN over mDNS (RB-15 step 6, RB-16 steps 2 and 4,
 //! docs/architecture/control-plane.md#discovery): a controller advertises
 //! `_folo._tcp` with an [`Advertiser`]; a source lists the controllers with
-//! [`browse`], or asks for the one it is paired with by [`find`].
+//! [`browse`], or looks for the one it is paired with by [`find`].
 //!
 //! mDNS proves nothing: anyone on the LAN can answer. What is found is a place
 //! to dial, and the source link's handshake then proves the controller's key.
