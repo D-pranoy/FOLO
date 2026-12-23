@@ -1,6 +1,7 @@
 <!-- The Zones section: setting up zones and testing their lights. -->
 <script lang="ts">
   import ZonesPage from "../zones/ZonesPage.svelte";
+  import { subrouteOf } from "../logic/routes";
   import type { Session } from "../stores/session";
 
   interface Props {
@@ -14,7 +15,8 @@
 </script>
 
 <h2>Zones</h2>
-<ZonesPage {session} />
+<!-- #/zones/<id> opens that zone: Home links to it -->
+<ZonesPage {session} initial={subrouteOf(location.hash)} />
 
 <style>
   h2 {

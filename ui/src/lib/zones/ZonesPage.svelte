@@ -12,8 +12,15 @@
   import { layOut, type Candidate } from "./lights";
   import Placement from "./Placement.svelte";
   import TestPatterns from "./TestPatterns.svelte";
+  import ZoneLight from "./ZoneLight.svelte";
 
-  let { session }: { session: Session } = $props();
+  interface Props {
+    session: Session;
+    /** A zone to open straight away, by id. */
+    initial?: string;
+  }
+
+  let { session, initial = "" }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const zones = session.zones;
@@ -22,11 +29,13 @@
 
   type Step = "list" | "type" | "lights" | "place";
 
-  let step = $state<Step>("list");
+  // svelte-ignore state_referenced_locally
+  let step = $state<Step>(initial ? "place" : "list");
   let type = $state<ZoneType>("music");
   let name = $state("");
   let chosen = $state.raw<Candidate[]>([]);
-  let editing = $state("");
+  // svelte-ignore state_referenced_locally
+  let editing = $state(initial);
   let creating = $state(false);
   let conflicts = $state.raw<string[]>([]);
 
@@ -98,7 +107,7 @@
           {item.targets.length} light{item.targets.length === 1 ? "" : "s"} · {item.active ? "On" : "Off"}
         </p>
         <div class="row">
-          <button type="button" class="btn" onclick={() => open(item.id)}>Place and test</button>
+          <button type="button" class="btn" onclick={() => open(item.id)}>Edit</button>
           <ConfirmButton label="Delete" confirm="Delete zone" onconfirm={() => void remove(item)} />
         </div>
       </Panel>
@@ -140,6 +149,11 @@
     <Panel title={`Place the lights of ${zone.name}`}>
       {#key zone.id}
         <Placement {session} {zone} />
+      {/key}
+    </Panel>
+    <Panel title="Ambient light">
+      {#key zone.id}
+        <ZoneLight {session} {zone} />
       {/key}
     </Panel>
     <Panel title="Test">
