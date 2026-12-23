@@ -362,7 +362,16 @@ jobs:
       - name: TEMPORARY diagnosis, the unfrozen engine
         if: always() && runner.os == 'Windows'
         run: |
-          for i in 1 2 3 4 5 6; do uv run python scripts/smoke_frozen_source.py .venv/Scripts/folo-source --real-inputs || true; done
+          for engine in dist/folo-source/folo-source .venv/Scripts/folo-source; do
+            failed=0
+            for i in $(seq 40); do
+              if ! uv run python scripts/smoke_frozen_source.py "$engine" --real-inputs > run.log 2>&1; then
+                failed=$((failed + 1))
+                if [ "$failed" -le 2 ]; then grep -v '"wrote' run.log | tail -60; fi
+              fi
+            done
+            echo "RESULT $engine: $failed of 40 failed"
+          done
 
   package-node:
     name: folo binary (${{ matrix.os }})
