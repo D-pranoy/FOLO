@@ -6,7 +6,7 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the par
 
 **Goal:** LAN-only remote access with per-client keys, connect codes and several controllers per client.
 **Depends on:** RB-07, RB-11.
-**Decided in:** [ADR-0009](../decisions/ADR-0009-client-access.md), with [ADR-0041](../decisions/ADR-0041-client-access-in-detail.md).
+**Decided in:** [ADR-0009](../decisions/ADR-0009-client-access.md), with [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md).
 
 1. **Remote access setting:** off by default. When on, bind the configured interface, allow private client ranges only (loopback, RFC 1918, link-local, fc00::/7) and extend the Host allowlist with LAN names.
 2. **Client keys** per [pairing and connect](../specs/pairing-and-connect.md#client-connect-code):

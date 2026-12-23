@@ -1,4 +1,4 @@
-# ADR-0041: Client access, in detail
+# ADR-0044: Client access, in detail
 
 Status: Accepted
 Date: 2026-12-23

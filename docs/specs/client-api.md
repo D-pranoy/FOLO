@@ -66,7 +66,7 @@ Until then:
 
 ## Client access
 
-Decided in [ADR-0041](../decisions/ADR-0041-client-access-in-detail.md). It arrives with [RB-15](../runbooks/m7-network.md#rb-15-client-access); until then the endpoints answer as [above](#before-their-run-books).
+Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). It arrives with [RB-15](../runbooks/m7-network.md#rb-15-client-access); until then the endpoints answer as [above](#before-their-run-books).
 
 ### Scopes
 

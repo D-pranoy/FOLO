@@ -45,6 +45,6 @@ Status: Accepted · Implementation: Partial (owner-only secrets, the local link'
 - **Device certificates:**
   - Hue bridges are verified against the bundled Signify root certificates, with CN = bridge id.
   - Non-Signify bridges (for example diyHue) use trust-on-first-use pinning after the user confirms.
-- **Client key scopes:** `control` (everyday use) and `admin` (configuration, pairing, updates, packs). Updates and pairing need `admin`; the [client API](../specs/client-api.md#scopes) lists what `control` may do, and a request it doesn't list needs `admin` ([ADR-0041](../decisions/ADR-0041-client-access-in-detail.md) D3).
-- **The master admin key** is in a file of its own, `master-key`, with the permissions of `secrets.json` (ADR-0041 D2).
-- **Audit:** requests that need `admin` and change something, logins and decisions on pairing requests leave an `audit:` line in the node's log, without bodies or keys (ADR-0041 D7).
+- **Client key scopes:** `control` (everyday use) and `admin` (configuration, pairing, updates, packs). Updates and pairing need `admin`; the [client API](../specs/client-api.md#scopes) lists what `control` may do, and a request it doesn't list needs `admin` ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D3).
+- **The master admin key** is in a file of its own, `master-key`, with the permissions of `secrets.json` (ADR-0044 D2).
+- **Audit:** requests that need `admin` and change something, logins and decisions on pairing requests leave an `audit:` line in the node's log, without bodies or keys (ADR-0044 D7).
