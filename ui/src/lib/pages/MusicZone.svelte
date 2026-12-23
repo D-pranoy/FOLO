@@ -10,7 +10,9 @@
   import { segmentsOf, withSegments, type Layer } from "../logic/layers";
   import { settleLanes } from "../logic/lanes";
   import type { Segment } from "../logic/segment";
-  import { addKind, autoSplit, newSegment, type Kind } from "../logic/segments";
+  import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
+  import type { ParamsSchema } from "../logic/params";
+  import Inspector from "../panels/Inspector.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
@@ -32,6 +34,8 @@
   // svelte-ignore state_referenced_locally
   const show = session.show;
   // svelte-ignore state_referenced_locally
+  const app = session.app;
+  // svelte-ignore state_referenced_locally
   const feed = liveFeed(session, surface.id, surface.sources[0] ?? "local");
 
   const ledCount = $derived(surface.cells_width ?? surface.resolution.width);
@@ -45,6 +49,38 @@
     chosen === null || segments.some((s) => s.id === chosen) ? (chosen ?? null) : (segments[0]?.id ?? null),
   );
   let split = $state(6);
+  const current = $derived(segments.find((s) => s.id === selected));
+  const schema = $derived(
+    $app.effects.find((e) => e.id === "audio-visualizer")?.params_schema as ParamsSchema | undefined,
+  );
+
+  function duplicate(): void {
+    if (!current) return;
+    const copy = { ...current, id: newId(), name: uniqueName(segments, `${current.name} copy`), solo: false };
+    const next = [...segments, copy].map((s) => ({ ...s }));
+    // The copy takes a row of its own
+    settleLanes(next, copy.id);
+    write(next);
+    chosen = copy.id;
+  }
+
+  function remove(): void {
+    if (!current) return;
+    const index = segments.findIndex((s) => s.id === current.id);
+    const next = segments.filter((s) => s.id !== current.id);
+    chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
+    undoable(`Deleted ${current.name}`, next);
+  }
+
+  /** Delete and Ctrl/⌘+D, except while typing. */
+  function shortcut(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement;
+    if (event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
+    if (event.key === "Delete") remove();
+    else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
+    else return;
+    event.preventDefault();
+  }
 
   const startDrag = (): (() => void) => session.drag();
 
@@ -157,6 +193,8 @@
   }
 </script>
 
+<svelte:window onkeydown={shortcut} />
+
 {#if !scene}
   <Card title="Segments" key="segments">
     <p>{zone.name} plays no scene yet.</p>
@@ -213,6 +251,25 @@
       />
     </div>
     <SegmentList {segments} {selected} {feed} onselect={(id) => (chosen = id)} onchange={change} />
+  </Card>
+  <Card title="Selected segment" key="inspector">
+    {#if current}
+      {#key current.id}
+        <Inspector
+          segment={current}
+          {ledCount}
+          {schema}
+          {palettes}
+          {feed}
+          {startDrag}
+          onchange={change}
+          onduplicate={duplicate}
+          ondelete={remove}
+        />
+      {/key}
+    {:else}
+      <p>Pick a segment from the list, or drag on the LED track or the spectrum to create one.</p>
+    {/if}
   </Card>
 {/if}
 
