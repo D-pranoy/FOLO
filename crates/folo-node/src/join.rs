@@ -32,7 +32,7 @@ use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
 use crate::node::Node;
 use crate::providers::SecretsFile;
 use crate::server::error;
-use crate::{api, client, lock, source_session, status};
+use crate::{api, client, discovery, lock, source_session, status};
 
 /// Reconnecting (docs/specs/source-link.md#transport): the first delay, which
 /// doubles up to the longest; each is cut by up to a quarter at random.
@@ -84,6 +84,8 @@ pub(crate) struct Target {
     pub addresses: Vec<String>,
     /// The waiting invite's code and secret; without one, the node is paired.
     pub invite: Option<(String, Secret)>,
+    /// The first address was found by a search, and isn't stored yet.
+    pub moved: bool,
 }
 
 impl Target {
@@ -98,6 +100,7 @@ impl Target {
                 name: invite.name,
                 addresses: invite.addresses,
                 invite: Some((code.to_owned(), invite.secret)),
+                moved: false,
             });
         }
         let owner = &pairing["owner"];
@@ -111,6 +114,7 @@ impl Target {
             name: owner["name"].as_str().unwrap_or_default().to_owned(),
             addresses: addresses.map(str::to_owned).collect(),
             invite: None,
+            moved: false,
         })
     }
 
@@ -128,6 +132,9 @@ impl Target {
     }
 }
 
+/// The most addresses kept of the controller (secrets.json).
+const MAX_ADDRESSES: usize = 32;
+
 /// How one dial ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
@@ -137,6 +144,14 @@ enum Ended {
     Rejected,
     /// A link was made, and lost.
     Lost,
+}
+
+/// How a round of dials ended that reached the controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// It was linked, and the link was lost.
+    Linked,
+    Refused,
 }
 
 /// The source's link to its controller.
@@ -286,35 +301,89 @@ impl Joiner {
                 self.state.send_replace((join, LinkState::Connecting));
             }
             let controller = fingerprint(&target.id());
+            let mut ended = None;
             for address in &target.addresses {
-                match self.dial(node, &target, address, join).await {
-                    Ended::Lost => {
-                        log::info!("the link to controller {controller} ended");
-                        attempt = 0;
-                        break;
-                    }
-                    Ended::Rejected => {
-                        if target.invite.is_some() {
-                            log::error!(
-                                "controller {controller} refused the invite: it was used, has expired or isn't known"
-                            );
-                        } else {
-                            log::warn!(
-                                "controller {controller} refused this source: it isn't paired there any more"
-                            );
-                        }
-                        self.state.send_replace((join, LinkState::Rejected));
-                        break;
-                    }
-                    Ended::Unreachable(why) => {
-                        log::warn!("controller {controller} at {address}: {why}");
-                    }
+                ended = self.reached(node, &target, address, join).await;
+                if ended.is_some() {
+                    break;
                 }
+            }
+            // It may have another address now. Not at once: most often it only restarts
+            if ended.is_none() && attempt > 0 && node.settings().settings.discovery.enabled {
+                let found = discovery::addresses_of(target.key, &target.addresses).await;
+                ended = self.dial_found(node, &target, found, join).await;
+            }
+            match ended {
+                Some(Reached::Linked) => {
+                    log::info!("the link to controller {controller} ended");
+                    attempt = 0;
+                }
+                Some(Reached::Refused) => {
+                    if target.invite.is_some() {
+                        log::error!(
+                            "controller {controller} refused the invite: it was used, has expired or isn't known"
+                        );
+                    } else {
+                        log::warn!(
+                            "controller {controller} refused this source: it isn't paired there any more"
+                        );
+                    }
+                    self.state.send_replace((join, LinkState::Rejected));
+                }
+                None => {}
             }
             let delay = delay(attempt);
             attempt += 1;
             log::debug!("linking again in {:.1} s", delay.as_secs_f64());
             tokio::time::sleep(delay).await;
+        }
+    }
+
+    /// Dials the addresses a search found, until one is the controller's. That
+    /// one is kept, before those known already, once the handshake has proved
+    /// the pinned key there; what else was found isn't.
+    async fn dial_found(
+        &self,
+        node: &Arc<Node>,
+        target: &Target,
+        found: Vec<String>,
+        join: u64,
+    ) -> Option<Reached> {
+        for address in found {
+            let mut addresses = vec![address.clone()];
+            addresses.extend(target.addresses.iter().cloned());
+            addresses.truncate(MAX_ADDRESSES);
+            let moved = Target {
+                key: target.key,
+                name: target.name.clone(),
+                addresses,
+                invite: target.invite.clone(),
+                moved: true,
+            };
+            let ended = self.reached(node, &moved, &address, join).await;
+            if ended.is_some() {
+                return ended;
+            }
+        }
+        None
+    }
+
+    /// Dials one address; `None` when the controller isn't there.
+    async fn reached(
+        &self,
+        node: &Arc<Node>,
+        target: &Target,
+        address: &str,
+        join: u64,
+    ) -> Option<Reached> {
+        match self.dial(node, target, address, join).await {
+            Ended::Lost => Some(Reached::Linked),
+            Ended::Rejected => Some(Reached::Refused),
+            Ended::Unreachable(why) => {
+                let controller = fingerprint(&target.id());
+                log::warn!("controller {controller} at {address}: {why}");
+                None
+            }
         }
     }
 
@@ -371,6 +440,17 @@ impl Joiner {
             self.store(move |secrets| {
                 set(secrets, "owner", owner);
                 forget_invite(secrets, &code);
+            })
+            .await;
+        } else if target.moved {
+            let (id, addresses) = (target.id(), target.addresses.clone());
+            self.store(move |secrets| {
+                // Unless it has been released, or has another owner, meanwhile
+                if let Some(owner) = secrets.pointer_mut("/pairing/owner")
+                    && owner["id"] == id
+                {
+                    owner["addresses"] = json!(addresses);
+                }
             })
             .await;
         }
@@ -670,6 +750,102 @@ mod tests {
             () = joiner.keep_link(&node, 0) => {}
             _ = async { joiner.state.subscribe().wait_for(|s| s.1 == LinkState::Connecting).await.map(|_| ()) } => {}
         }
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Accepts one source as the owner of `me`, takes it and waits for the end.
+    async fn controller(listener: tokio::net::TcpListener, me: Identity) {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        let (stream, _) = listener.accept().await.unwrap();
+        #[allow(clippy::result_large_err)] // the callback's own type
+        let agree = |_: &Request, mut response: Response| {
+            let headers = response.headers_mut();
+            headers.insert("Sec-WebSocket-Protocol", SUBPROTOCOL.parse().unwrap());
+            Ok(response)
+        };
+        let mut socket = tokio_tungstenite::accept_hdr_async(stream, agree)
+            .await
+            .unwrap();
+        let first = socket.next().await.unwrap().unwrap().into_data();
+        // A source that pinned another key is noticed here, or by the source
+        let Ok((mut channel, answer)) = folo_pairing::noise::respond(me.secret_key(), &first)
+        else {
+            return;
+        };
+        socket.send(Message::binary(answer)).await.unwrap();
+        let Some(Ok(hello)) = socket.next().await else {
+            return;
+        };
+        channel.open(&hello.into_data()).unwrap();
+        let welcome = json!({"version": VERSIONS[0], "result": "ok"}).to_string();
+        let sealed = channel.seal(welcome.as_bytes()).unwrap();
+        socket.send(Message::binary(sealed)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    async fn listen() -> (tokio::net::TcpListener, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        (listener, address)
+    }
+
+    /// Anyone can answer a search: only what the handshake proves is kept.
+    #[tokio::test]
+    async fn a_found_address_is_kept_once_the_controller_has_proved_its_key() {
+        let dir = std::env::temp_dir().join(format!("folo-moved-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let joiner = &node.joiner;
+        let me = Identity::generate().unwrap();
+        let again = Identity::from_stored(&me.private_key(), &me.public_key()).unwrap();
+        let old = "192.0.2.1:8777";
+        let owner = json!({
+            "id": me.node_id(), "name": "TV", "public_key": me.public_key(), "addresses": [old],
+        });
+        joiner
+            .store(move |secrets| secrets["pairing"] = json!({"owner": owner}))
+            .await;
+        let stored = || joiner.secrets.try_read().unwrap()["pairing"]["owner"].clone();
+        let target = joiner.target().await.unwrap().unwrap();
+
+        // Someone else who answers for that key
+        let (door, forged) = listen().await;
+        let someone_else = tokio::spawn(controller(door, Identity::generate().unwrap()));
+        let ended = joiner
+            .dial_found(&node, &target, vec![forged.clone()], 0)
+            .await;
+        assert_eq!(ended, None);
+        assert_eq!(stored()["addresses"], json!([old]), "nothing is kept");
+        someone_else.await.unwrap();
+
+        // The forged answer first, then the real one
+        let (door, forged) = listen().await;
+        let someone_else = tokio::spawn(controller(door, Identity::generate().unwrap()));
+        let (door, moved) = listen().await;
+        let key = me.public_key();
+        let real = tokio::spawn(controller(door, me));
+        let found = vec![forged, moved.clone(), "192.0.2.2:8777".into()];
+        let ended = joiner.dial_found(&node, &target, found, 0).await;
+        assert_eq!(ended, Some(Reached::Linked));
+        assert_eq!(stored()["addresses"], json!([moved, old]));
+        assert_eq!(
+            (&stored()["public_key"], &stored()["name"]),
+            (&json!(key), &json!("TV"))
+        );
+        someone_else.await.unwrap();
+        real.await.unwrap();
+
+        // Released while it was dialled: nothing comes back
+        joiner.store(|secrets| secrets["pairing"] = json!({})).await;
+        let (door, late) = listen().await;
+        let real = tokio::spawn(controller(door, again));
+        joiner.dial_found(&node, &target, vec![late], 0).await;
+        assert_eq!(joiner.secrets.try_read().unwrap()["pairing"], json!({}));
+        real.await.unwrap();
+
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
         drop(node);

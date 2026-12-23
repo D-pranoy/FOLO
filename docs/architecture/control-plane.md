@@ -50,11 +50,11 @@ Going back: the owner controller releases the source, or someone at the machine 
   - A node that stops withdraws its records, the computer's address among them. A search that is under way may then miss another node on that computer; the next search finds it.
   - The addresses are the computer's, and follow its changes. Loopback isn't advertised.
 - **A controller advertises only while remote access is on** and it listens for other machines (`crates/folo-node/src/discovery.rs`). Before that, none could connect. When mDNS fails, the node logs it and runs on: invites hold addresses.
-- **Sources may browse** for controllers to offer join requests. It can be turned off; invites carry addresses.
+- **Sources may browse** for controllers to offer join requests. `discovery.enabled` turns off every search a source makes; invites carry addresses.
 - **An answer proves nothing,** because anyone on the LAN can send one:
   - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
   - Its addresses are only places to dial, in the order of an invite: the `.local` name, then the IP addresses. The [source link](../specs/source-link.md#handshake)'s handshake proves the key.
-  - A source refreshes its controller's addresses by looking for the key it pinned, never by name. Several answers can claim that key, and it tries each until a handshake succeeds.
+  - A source refreshes its controller's addresses by looking for the key it pinned, never by name. Several answers can claim that key, and it tries each until a handshake succeeds. It looks when the addresses it knows have failed twice in a row, again before each later try, and keeps only the address where the handshake succeeded, before the ones it knew.
 
 ## Pairing a source
 
@@ -104,11 +104,12 @@ Recovery: `folo pair reset` or the local UI. You must be at the machine; it can'
   | `remote_access.allowed_hosts` | `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS`, comma-separated | `--allowed-host <host>`, repeated |
   | `log_level` | `FOLO_LOG_LEVEL` | `--log-level <level>` |
   | `local_source.enabled` | `FOLO_LOCAL_SOURCE_ENABLED` | `--local-source on\|off` |
+  | `discovery.enabled` | `FOLO_DISCOVERY_ENABLED` | `--discovery on\|off` |
 
   Variables take `true`, `on`, `yes` or `1` and `false`, `off`, `no` or `0` for booleans, in any case. An override the node can't read is ignored with a warning, so the layer below it stands; one out of range is clamped.
 - List settings (hostnames, allowed origins) add up across sources instead of replacing each other, without duplicates, up to the setting's limit.
 - `folo reload` applies hot-reloadable changes and reports those that need a restart (ADR-0034 D7):
-  - applied while running: `log_level`, `remote_access.allowed_hosts`, `local_source.enabled` and the documents
+  - applied while running: `log_level`, `remote_access.allowed_hosts`, `local_source.enabled`, `discovery.enabled` and the documents
   - after a restart: `role`, `listen`, `data_dir` and `remote_access.enabled`
   - Variables and flags stay as the node was started with them.
 

@@ -346,6 +346,7 @@ fn target_of(body: &Value) -> Option<Target> {
         name: name.to_owned(),
         addresses: vec![address.to_owned()],
         invite: None,
+        moved: false,
     })
 }
 

@@ -1603,6 +1603,17 @@
    ],
    "additionalProperties": false
   },
+  "Discovery": {
+   "type": "object",
+   "properties": {
+    "enabled": {
+     "description": "In the source role: look for controllers on the LAN over mDNS.",
+     "type": "boolean",
+     "default": true
+    }
+   },
+   "additionalProperties": false
+  },
   "DisplayGeometry": {
    "description": "Reserved for projection mapping: validated but never executed in v1 (docs/architecture/projection-mapping-groundwork.md).",
    "type": "object",
@@ -3509,6 +3520,12 @@
     },
     "local_source": {
      "$ref": "#/$defs/LocalSource",
+     "default": {
+      "enabled": true
+     }
+    },
+    "discovery": {
+     "$ref": "#/$defs/Discovery",
      "default": {
       "enabled": true
      }

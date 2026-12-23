@@ -1,10 +1,41 @@
 //! Being found on the LAN (RB-15 step 6, docs/architecture/control-plane.md#discovery):
-//! a controller advertises itself over mDNS while other machines can reach it.
+//! a controller advertises itself over mDNS while other machines can reach it,
+//! and a source looks for its controller when that has moved.
 
-use folo_discovery::{Advert, Advertiser, Network};
+use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, Network, find};
 
 use crate::api::CLIENT_API_VERSION;
 use crate::node::Node;
+
+/// The most addresses tried after one search. Anyone on the LAN can answer it.
+const MAX_FOUND: usize = 32;
+
+/// Where mDNS runs: this crate's own tests stay off the LAN.
+pub const NETWORK: Network = if cfg!(test) {
+    Network::LOOPBACK
+} else {
+    Network::LAN
+};
+
+/// Where the controller with this key may be, besides the `known` addresses.
+/// Only a handshake proves which of them is right.
+pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String> {
+    let found = match find(NETWORK, public_key, BROWSE_WINDOW).await {
+        Ok(found) => found,
+        Err(why) => {
+            log::warn!("the controller can't be looked for: {why}");
+            return Vec::new();
+        }
+    };
+    let mut addresses: Vec<String> = Vec::new();
+    for address in found.iter().flat_map(folo_discovery::Controller::addresses) {
+        if !known.contains(&address) && !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    addresses.truncate(MAX_FOUND);
+    addresses
+}
 
 /// What this node advertises; `None` unless it is a controller that listens
 /// for other machines. Both wait for a restart to change, so once is enough.
@@ -22,8 +53,8 @@ fn advert(node: &Node) -> Option<Advert> {
 
 /// Advertises this node, if it is to be found. A failure is only logged:
 /// invites hold addresses, so nothing depends on it.
-pub fn advertise(node: &Node, network: Network) -> Option<Advertiser> {
-    match Advertiser::start(network, advert(node)?) {
+pub fn advertise(node: &Node) -> Option<Advertiser> {
+    match Advertiser::start(NETWORK, advert(node)?) {
         Ok(advertiser) => Some(advertiser),
         Err(why) => {
             log::warn!("sources can't find this controller by themselves: {why}");
@@ -38,8 +69,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-
-    use folo_discovery::find;
 
     use super::*;
 
@@ -90,12 +119,12 @@ mod tests {
     #[tokio::test]
     async fn a_source_finds_the_controller_until_it_stops() {
         let (node, dir) = node(REMOTE, "0.0.0.0:8777");
-        let advertiser = advertise(&node, Network::LOOPBACK).expect("it is advertised");
+        let advertiser = advertise(&node).expect("it is advertised");
         let key = *node.identity.public_key_bytes();
         let started = Instant::now();
         let found = loop {
             let window = Duration::from_secs(2);
-            let found = find(Network::LOOPBACK, key, window).await.unwrap();
+            let found = find(NETWORK, key, window).await.unwrap();
             if let Some(controller) = found.into_iter().next() {
                 break controller;
             }
@@ -103,7 +132,14 @@ mod tests {
         };
         assert_eq!(found.id(), node.identity.node_id());
         assert_eq!(found.name, node.name);
-        assert_eq!(found.addresses()[0], format!("{}.local:8777", node.name));
+        let known = [format!("{}.local:8777", node.name)];
+        assert_eq!(found.addresses()[0], known[0]);
+        // Looking for its address again: only what isn't known yet
+        let mut new = Vec::new();
+        while new.is_empty() && started.elapsed() < Duration::from_secs(40) {
+            new = addresses_of(key, &known).await;
+        }
+        assert_eq!(new, ["127.0.0.1:8777"]);
         advertiser.stop().await;
         stop(node, dir).await;
     }

@@ -81,7 +81,7 @@ pub struct Setting {
 }
 
 /// Every setting that can be overridden (docs/architecture/control-plane.md#settings-layering).
-pub const SETTINGS: [Setting; 8] = [
+pub const SETTINGS: [Setting; 9] = [
     Setting {
         path: "role",
         variable: "FOLO_ROLE",
@@ -130,13 +130,20 @@ pub const SETTINGS: [Setting; 8] = [
         flag: "--local-source",
         kind: Kind::Boolean,
     },
+    Setting {
+        path: "discovery.enabled",
+        variable: "FOLO_DISCOVERY_ENABLED",
+        flag: "--discovery",
+        kind: Kind::Boolean,
+    },
 ];
 
 /// Settings applied while the node runs; the others need a restart (ADR-0034 D7).
-const HOT: [&str; 3] = [
+const HOT: [&str; 4] = [
     "log_level",
     "remote_access.allowed_hosts",
     "local_source.enabled",
+    "discovery.enabled",
 ];
 
 /// The setting with that path.

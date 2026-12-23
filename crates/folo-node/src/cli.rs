@@ -103,6 +103,9 @@ pub struct RunArgs {
     /// The local source: on or off.
     #[arg(long = "local-source", value_name = "ON|OFF")]
     pub local_source: Option<String>,
+    /// Looking for controllers on the LAN, as a source: on or off.
+    #[arg(long, value_name = "ON|OFF")]
+    pub discovery: Option<String>,
     /// Not a flag: a listener already bound to `127.0.0.1` and [`port`](Self::port), served
     /// instead of binding the port again. A test that picks a free port and lets go of it can
     /// lose it to another process before the node binds it.
@@ -133,6 +136,7 @@ impl RunArgs {
         one("remote_access.enabled", &self.remote_access);
         one("log_level", &self.log_level);
         one("local_source.enabled", &self.local_source);
+        one("discovery.enabled", &self.discovery);
         for host in &self.allowed_host {
             out.push(("remote_access.allowed_hosts", host.clone()));
         }

@@ -8,7 +8,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use folo_discovery::Network;
 use folo_identity::{Identity, fingerprint};
 use folo_library::Library;
 use folo_provider::Registry;
@@ -773,7 +772,7 @@ async fn serve_until(
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
     let mut servers = tokio::task::JoinSet::new();
-    let advertiser = discovery::advertise(&node, Network::LAN);
+    let advertiser = discovery::advertise(&node);
     for listener in listeners {
         let mut halted = halted.clone();
         servers.spawn(server::serve(listener, Arc::clone(&node), async move {

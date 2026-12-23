@@ -579,6 +579,18 @@ class DiscoveredDevice(BaseModel):
     address: Annotated[str, Field(max_length=255)]
 
 
+class Discovery(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    enabled: Annotated[
+        bool,
+        Field(
+            description='In the source role: look for controllers on the LAN over mDNS.'
+        ),
+    ] = True
+
+
 class DisplayResolution(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2838,6 +2850,7 @@ class NodeSettings(BaseModel):
     local_source: Annotated[LocalSource, Field(validate_default=True)] = {
         'enabled': True
     }
+    discovery: Annotated[Discovery, Field(validate_default=True)] = {'enabled': True}
 
 
 class NodeStatus(BaseModel):

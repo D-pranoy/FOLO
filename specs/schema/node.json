@@ -9,7 +9,8 @@
     "data_dir": {"description": "Empty for the platform default (ADR-0010).", "type": "string", "maxLength": 1024, "default": ""},
     "remote_access": {"$ref": "#/$defs/RemoteAccess", "default": {}},
     "log_level": {"enum": ["error", "warn", "info", "debug", "trace"], "default": "info"},
-    "local_source": {"$ref": "#/$defs/LocalSource", "default": {}}
+    "local_source": {"$ref": "#/$defs/LocalSource", "default": {}},
+    "discovery": {"$ref": "#/$defs/Discovery", "default": {}}
   },
   "additionalProperties": false,
   "$defs": {
@@ -39,6 +40,13 @@
       "type": "object",
       "properties": {
         "enabled": {"description": "Run a local source alongside the controller (off in Docker).", "type": "boolean", "default": true}
+      },
+      "additionalProperties": false
+    },
+    "Discovery": {
+      "type": "object",
+      "properties": {
+        "enabled": {"description": "In the source role: look for controllers on the LAN over mDNS.", "type": "boolean", "default": true}
       },
       "additionalProperties": false
     }
