@@ -38,8 +38,9 @@ Status: Accepted · Implementation: Partial (owner-only secrets, the local link'
   - private IPv4: 10/8, 172.16/12, 192.168/16
   - link-local
   - unique-local IPv6: fc00::/7
-- **Loopback clients need no key.** The Host check still applies.
-- **The Origin check:** a request whose `Origin` header names anything but the node, by the names the Host check allows, is refused, so a page on another site can't reach the API or the live channel through the browser of someone on the node's machine.
+- **The Host check** accepts the loopback names and, while remote access is on, `remote_access.allowed_hosts`, the computer's name, that name with `.local`, and private addresses: DNS rebinding needs a name the attacker controls ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D9).
+- **Loopback clients need no key** while they use a loopback name; by the computer's LAN names they need one. The Host check still applies.
+- **The Origin check:** a request whose `Origin` header names anything but the node, by the names the Host check allows, is refused (a private address counts only when it is the request's own `Host`), so a page on another site can't reach the API or the live channel through the browser of someone on the node's machine.
 - **Static UI files load without a key; every API and WebSocket call requires one.** The exceptions are `/api/v1/health` and the pairing endpoints, which use their own proofs.
 - **The UI's Content Security Policy:** `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. Inline styles are allowed because Svelte's transitions write them ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D7).
 - **Secrets** live in a separate file with owner-only permissions. It holds the node's identity, a source's pairing and waiting invite, the providers' credentials and the Hue certificates people confirmed. Secrets are excluded from every API response, log and export. The capture agent's Linux restore token is one: the node removes it before it shows the agent's status.

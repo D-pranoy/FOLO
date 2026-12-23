@@ -32,6 +32,30 @@ use crate::{
 /// How long the server has to finish its connections when the node stops.
 const SERVER_STOP: Duration = Duration::from_secs(3);
 
+/// The node's settings while it runs.
+struct Settings {
+    /// What it runs with.
+    running: Mutex<Layered>,
+    /// Changed settings that wait for a restart.
+    waiting: Mutex<Vec<&'static str>>,
+    /// Held while `node.toml` is read, changed and written.
+    file: Mutex<()>,
+}
+
+impl Settings {
+    fn new(layered: Layered) -> Self {
+        Self {
+            running: Mutex::new(layered),
+            waiting: Mutex::default(),
+            file: Mutex::default(),
+        }
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The running node, as the server's routes see it.
 pub struct Node {
     pub started: SystemTime,
@@ -45,7 +69,7 @@ pub struct Node {
     pub role: String,
     pub listen: SocketAddr,
     flags: Vec<(&'static str, String)>,
-    settings: Mutex<Layered>,
+    settings: Settings,
     pub store: Store,
     pub supervisor: Supervisor,
     /// The display capture agent (RB-14, ADR-0037).
@@ -77,7 +101,7 @@ pub struct Node {
 impl Node {
     /// The settings as last read.
     pub fn settings(&self) -> MutexGuard<'_, Layered> {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.settings.running)
     }
 
     /// Whether the engine should run: always in the source role, while the
@@ -168,6 +192,67 @@ impl Node {
         )
     }
 
+    /// The changed settings that wait for a restart.
+    #[must_use]
+    pub fn restart_required(&self) -> Vec<&'static str> {
+        locked(&self.settings.waiting).clone()
+    }
+
+    /// Writes remote access to `node.toml` and applies it as
+    /// [`Node::reload`] does (ADR-0044 D8). Of the hosts, those `added` by a
+    /// variable or a flag go into the file only if it has them already.
+    ///
+    /// # Errors
+    ///
+    /// When `node.toml` can't be read or written, or the reload fails; the
+    /// file is then as it was.
+    pub fn set_remote_access(
+        &self,
+        enabled: Option<bool>,
+        mut allowed_hosts: Vec<String>,
+        added: &[String],
+    ) -> Result<(), String> {
+        let _turn = locked(&self.settings.file);
+        let path = self.place.folders.settings_file();
+        let failed = |why: String| format!("{}: {why}", path.display());
+        let file = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(failed(error.to_string())),
+        };
+        let before = file.as_deref().unwrap_or_default();
+        let own = folo_settings::layer(Some(before), &|_| None, &[], Launch::Managed)
+            .map_err(|e| failed(e.to_string()))?;
+        let own = &own.settings.remote_access.allowed_hosts;
+        allowed_hosts.retain(|host| {
+            !added.contains(host) || own.iter().any(|theirs| theirs.as_str() == host)
+        });
+        let text = folo_settings::with_remote_access(before, enabled, &allowed_hosts)
+            .map_err(|e| failed(e.to_string()))?;
+        if text == before {
+            return self.reload().map(drop);
+        }
+        folo_store::files::write_atomic(&path, text.as_bytes(), false)
+            .map_err(|e| failed(e.to_string()))?;
+        let Err(why) = self.reload() else {
+            return Ok(());
+        };
+        // The reload reads the secrets and the documents too. When one can't be
+        // read nothing was applied, so the file mustn't keep the change either:
+        // the next start would take it
+        let back = match &file {
+            Some(text) => folo_store::files::write_atomic(&path, text.as_bytes(), false),
+            None => std::fs::remove_file(&path),
+        };
+        match back {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!(
+                "{why}; and {} keeps the change: {error}",
+                path.display()
+            )),
+        }
+    }
+
     /// `folo reload` (ADR-0034 D7): reads `node.toml` and the documents
     /// again, applies what can change while running, and reports the rest.
     ///
@@ -199,6 +284,7 @@ impl Node {
             *settings = kept;
             found
         };
+        locked(&self.settings.waiting).clone_from(&found.restart_required);
         for warning in &fresh.warnings {
             log::warn!("{warning}");
         }
@@ -270,7 +356,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         role: layered.json["role"].as_str().unwrap_or("controller").into(),
         listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8777),
         flags: Vec::new(),
-        settings: Mutex::new(layered),
+        settings: Settings::new(layered),
         store: Store::open(dir).expect("the test's data folder opens"),
         supervisor,
         capture,
@@ -589,7 +675,7 @@ async fn start(
         role,
         listen,
         flags,
-        settings: Mutex::new(place.layered.clone()),
+        settings: Settings::new(place.layered.clone()),
         library: Arc::new(Library::open(
             place.folders.data.join("library"),
             library_version(),

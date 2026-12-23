@@ -26,7 +26,6 @@ include-operation-id = [
   "applyScene", "resetShow", "getPacks", "getPack", "removePack", "exportPack",
   "getPackItem", "putPackItem", "deletePackItem", "getPackPreview", "getLibraryItems",
   "getBackup",
-  "putSystem",
   "getJoinRequests", "approveJoinRequest", "rejectJoinRequest",
   "ingestSurfaces",
   "getUpdates", "approveUpdate", "skipUpdate", "getUpdatePolicy", "putUpdatePolicy",
@@ -56,6 +55,15 @@ checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", 
 [[operations]]
 include-operation-id = ["createZone", "putZone", "putShow", "createProvider", "putProvider", "putSource"]
 checks.negative_data_rejection.enabled = false
+
+# 501 for the parts of /system that later run books build, and 400 for a host
+# that isn't one, which the settings' schema doesn't say
+# (docs/specs/client-api.md#changing-the-system-settings)
+[[operations]]
+include-operation-id = ["putSystem"]
+checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429", "501"]
+checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", "405", "406", "409", "412", "415", "422", "428", "429", "501"]
 
 # The call waits up to 3 minutes for an admin, whom the harness doesn't have:
 # crates/folo-node/src/auth_tests.rs covers it

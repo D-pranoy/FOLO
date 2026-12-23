@@ -43,6 +43,10 @@ pub fn logged() -> Vec<String> {
     LOGGED.lock().unwrap().clone()
 }
 
+/// An mDNS service no device announces. A test that searched for `_hue._tcp` would find the
+/// real bridges of the network it runs on.
+pub const NO_SUCH_SERVICE: &str = "_folo-test-none._tcp.local.";
+
 /// Options that reach the fake bridge: its authority is the only root, retransmits are quick,
 /// and nothing goes to the internet.
 pub fn options(bridge: &FakeBridge) -> HueOptions {
@@ -58,6 +62,7 @@ pub fn options(bridge: &FakeBridge) -> HueOptions {
     };
     options.rest.backoff = std::time::Duration::from_millis(10);
     options.discovery.cloud_url = None;
+    NO_SUCH_SERVICE.clone_into(&mut options.discovery.mdns_service);
     options.discovery.mdns_timeout = std::time::Duration::from_millis(50);
     options
 }

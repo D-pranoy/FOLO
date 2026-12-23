@@ -161,13 +161,14 @@ async fn an_instance_connects_to_a_self_signed_bridge_after_the_pin_is_stored() 
 async fn discovery_asks_the_injected_service_only_and_only_when_mdns_finds_nothing() {
     let bridge = FakeBridge::start().await;
     let mut config = DiscoveryConfig {
+        mdns_service: support::NO_SUCH_SERVICE.to_owned(),
         mdns_timeout: std::time::Duration::from_millis(50),
         cloud_url: Some(format!("{}/discovery", bridge.endpoint.base_url())),
         cloud_roots: vec![bridge.authority_der.clone()],
         ..DiscoveryConfig::default()
     };
     let found = discover(&config).await;
-    // mDNS may or may not find real bridges on the machine running the tests; there are none
+    // mDNS finds nothing, so the injected service is asked
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].bridge_id, BRIDGE_ID);
     assert!(
