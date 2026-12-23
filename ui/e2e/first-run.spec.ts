@@ -63,3 +63,34 @@ test("setup resumes after a reload, and reopens at what was skipped", async ({ p
   await button(page, "Open setup").click();
   await expect(page.getByRole("heading", { name: "Add a source" })).toBeVisible();
 });
+
+/** A browser that had the limiter turned on for every zone, which were switched off again since. */
+async function limitedBefore(page: Page, state: State): Promise<void> {
+  const limiter = { on: true, zones: state.zones.zones.map((z) => z.id) };
+  await page.addInitScript((value) => localStorage.setItem("folo.wizards", value), JSON.stringify({ limiter }));
+}
+
+const limiters = (state: State): boolean[] => state.zones.zones.map((z) => z.flash_limiter.enabled);
+
+test("the limiter button covers zones it had limited once", async ({ page }) => {
+  const state = await node(page);
+  await limitedBefore(page, state);
+  await page.goto("/");
+  await button(page, "Start").click();
+  // On its own it leaves a zone that was switched off
+  expect(limiters(state)).toEqual(limiters(state).map(() => false));
+  await button(page, "Turn on the flash limiter for all zones").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  expect(limiters(state)).toEqual(limiters(state).map(() => true));
+});
+
+test("continuing without the limiter takes an earlier choice back", async ({ page }) => {
+  const state = await node(page);
+  await limitedBefore(page, state);
+  await page.goto("/");
+  await button(page, "Start").click();
+  await button(page, "Continue without it").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  const saved = await page.evaluate(() => localStorage.getItem("folo.wizards") ?? "{}");
+  expect((JSON.parse(saved) as { limiter: object }).limiter).toEqual({ on: false, zones: [] });
+});
