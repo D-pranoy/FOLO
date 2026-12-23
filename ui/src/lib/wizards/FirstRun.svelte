@@ -11,7 +11,7 @@
   import type { ConnectCode } from "../codes/link";
   import type { Session } from "../stores/session";
   import { FLOWS, type Flow, type StepId } from "./flows";
-  import { limitZones, owed } from "./limiter";
+  import { limitAll, limitZones, NO_CHOICE, noted, owed, present, type Choice } from "./limiter";
   import { WARNING_TEXT, WARNING_TITLE } from "./warning";
   import Wizard from "./Wizard.svelte";
   import * as wizard from "./wizard";
@@ -80,18 +80,27 @@
   }
 
   // The flash limiter choice, kept by this browser
-  let choice = $state.raw(wizard.load("limiter", { on: false, zones: [] as string[] }));
+  let choice = $state.raw(wizard.load("limiter", NO_CHOICE));
   const doc = $derived($zones.doc);
-  const waiting = $derived(choice.on && doc ? owed(doc.zones, choice.zones) : []);
+  const waiting = $derived(doc ? owed(doc.zones, choice) : []);
   let limiting = false;
 
-  async function limit(ids: string[]): Promise<boolean> {
+  function keep(next: Choice): void {
+    choice = next;
+    wizard.store("limiter", next);
+  }
+
+  $effect(() => {
+    if (doc) {
+      const kept = present(choice, doc.zones);
+      if (kept !== choice) keep(kept);
+    }
+  });
+
+  async function limit(ids: string[]): Promise<void> {
     limiting = true;
     try {
-      if (!(await limitZones(zones, ids))) return false;
-      choice = { on: true, zones: [...choice.zones, ...ids] };
-      wizard.store("limiter", choice);
-      return true;
+      if (await limitZones(zones, ids)) keep(noted(choice, ids));
     } finally {
       limiting = false;
     }
@@ -104,13 +113,18 @@
 
   function turnOn(): void {
     void attempt(async () => {
-      choice = { on: true, zones: choice.zones };
-      wizard.store("limiter", choice);
-      if (!(await limit(owed(doc?.zones ?? [], choice.zones)))) {
-        throw new Error("The flash limiter couldn't be saved. Try again.");
-      }
+      keep({ on: true, zones: choice.zones });
+      const ids = await limitAll(zones);
+      if (!ids) throw new Error("The flash limiter couldn't be saved. Try again.");
+      keep(noted(choice, ids));
       forward();
     });
+  }
+
+  // Takes an earlier choice back, so zones made later keep their default
+  function without(): void {
+    keep(NO_CHOICE);
+    forward();
   }
 
   let invite = $state("");
@@ -152,7 +166,9 @@
   });
 
   const secondary = $derived(
-    step?.id === "warning" && which === "controller" ? { label: "Continue without it", onclick: forward } : undefined,
+    step?.id === "warning" && which === "controller"
+      ? { label: "Continue without it", onclick: without, disabled: busy }
+      : undefined,
   );
   const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
 </script>
