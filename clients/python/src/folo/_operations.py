@@ -489,7 +489,7 @@ class Operations(Transport):
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        """Unpair a source."""
+        """Unpair a source; its link ends at once."""
         await self._send(
             'DELETE',
             (
@@ -571,6 +571,21 @@ class Operations(Transport):
             body=body,
         )
 
+    async def get_invites(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> list[models.InviteInfo]:
+        """The invites that can still be used, without their codes (admin)."""
+        return await self._fetch_json(
+            'GET',
+            (
+                'sources',
+                'invites',
+            ),
+            timeout=timeout,
+        )
+
     async def create_invite(
         self,
         body: models.InviteRequest | None = None,
@@ -586,6 +601,23 @@ class Operations(Transport):
             ),
             timeout=timeout,
             body=body,
+        )
+
+    async def cancel_invite(
+        self,
+        id: str,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Cancel an invite (admin)."""
+        await self._send(
+            'DELETE',
+            (
+                'sources',
+                'invites',
+                id,
+            ),
+            timeout=timeout,
         )
 
     async def get_join_requests(

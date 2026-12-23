@@ -224,11 +224,10 @@ fn any_sequence_of_events_keeps_the_output_in_range_and_settles() {
     }
 }
 
-/// A source that drops out in the middle
-/// of a fade leaves the other with part of its weight, shown at full. The next
-/// change of winner then fades over only that part of the time.
+/// A source that drops out in the middle of a fade leaves the other with part
+/// of its weight, shown at full; the next change of winner fades from there
+/// over the whole time.
 #[test]
-#[ignore = "known defect: a fade after a dropout mid-fade is shorter than CROSSFADE_US"]
 fn a_fade_takes_its_full_time_after_a_source_dropped_out_mid_fade() {
     let mut c = Compositor::new();
     c.configure(vec![settings(&[0, 1], false)]);

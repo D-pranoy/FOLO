@@ -710,6 +710,17 @@ class Invite(BaseModel):
     expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
 
 
+class InviteInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    uses: Annotated[
+        int, Field(description='How many more sources may use it.', ge=1, le=64)
+    ]
+    expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
+
+
 class InviteRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',

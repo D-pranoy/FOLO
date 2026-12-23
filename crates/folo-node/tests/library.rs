@@ -10,14 +10,15 @@
     clippy::cast_possible_truncation
 )]
 
+mod support;
+
 use std::io::{Read as _, Write as _};
-use std::net::TcpListener as StdListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use folo_library::archive::{self, Entries};
 use folo_library::canonical::hex;
-use folo_node::cli::{LocationArgs, RunArgs};
+use folo_node::cli::LocationArgs;
 use folo_protocol::generated::{LibraryItem, LiveEventMessage, PackInfo, PackManifest};
 use futures_util::StreamExt as _;
 use serde_json::{Value, json};
@@ -144,32 +145,20 @@ fn dechunk(mut body: &[u8]) -> Vec<u8> {
 
 impl Node {
     async fn start(home: &Home) -> Self {
-        let port = StdListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let args = RunArgs {
-            port: Some(port.to_string()),
-            local_source: Some("off".to_owned()),
-            ..RunArgs::default()
-        };
+        let (mut args, port) = support::on_a_port_of_its_own();
+        args.local_source = Some("off".to_owned());
         let location = LocationArgs {
             home: Some(home.0.clone()),
             service: false,
         };
         let (stop, stopped) = oneshot::channel::<()>();
-        let done = tokio::spawn(async move {
+        let mut done = tokio::spawn(async move {
             folo_node::node::run_with(&location, &args, None, async {
                 let _ = stopped.await;
             })
             .await
         });
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(Instant::now() < deadline, "the node never listened");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        support::answers(port, &mut done).await;
         Self {
             port,
             stop: Some(stop),

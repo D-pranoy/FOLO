@@ -357,6 +357,14 @@ class Invite(TypedDict):
     expires: int
 
 
+class InviteInfo(TypedDict):
+    id: str
+    # How many more sources may use it.
+    uses: int
+    # Unix seconds.
+    expires: int
+
+
 class InviteRequest(TypedDict):
     # More than 1 only for handover invites.
     uses: NotRequired[int]

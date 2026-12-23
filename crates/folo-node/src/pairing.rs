@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::api::{Body, PROVIDERS, find, read_json};
+use crate::api::{Body, PROVIDERS, find, no_body, read_json};
 use crate::node::Node;
 use crate::server::error;
 
@@ -176,10 +176,7 @@ async fn pair(
 
 /// The certificate a `HuePairRequest` confirms; the body may be empty.
 fn certificate_of(body: Body) -> Result<Option<String>, Box<Response>> {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
-    if empty {
+    if no_body(&body) {
         return Ok(None);
     }
     let request = read_json(body)?;
