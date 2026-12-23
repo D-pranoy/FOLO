@@ -6,13 +6,14 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 5, but for the par
 
 **Goal:** LAN-only remote access with per-client keys, connect codes and several controllers per client.
 **Depends on:** RB-07, RB-11.
+**Decided in:** [ADR-0009](../decisions/ADR-0009-client-access.md), with [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md).
 
 1. **Remote access setting:** off by default. When on, bind the configured interface, allow private client ranges only (loopback, RFC 1918, link-local, fc00::/7) and extend the Host allowlist with LAN names.
 2. **Client keys** per [pairing and connect](../specs/pairing-and-connect.md#client-connect-code):
    - `folo_c_` prefix, stored hashed, `control` and `admin` scopes, revocation
    - the master admin key (`folo token show|rotate`)
 3. **Connect codes:** "Add a device" issues a key and shows the QR code and the link.
-4. **Approval-based pairing:** `POST /auth/requests` with a request id; admin approval in the UI; expiry after 3 minutes.
+4. **Approval-based pairing:** `POST /auth/requests` with a request id; listing, approving and rejecting; admin approval in the UI; expiry after 3 minutes.
 5. **Browser sessions:** login form → HttpOnly, SameSite=Strict cookie; Origin checks; failed-login backoff; an audit log of admin actions.
 6. **mDNS:** advertise `_folo._tcp` with `id`, `pk`, `api` and `name`.
 7. **CORS** rules admitting the desktop app's and the future Android app's origins.
@@ -65,7 +66,9 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 5, but for the par
    - install-type detection from the packaging marker
    - checks every 24 h with jitter, and on demand, against GitHub Releases (`folo-update.json`)
    - stable and beta channels
-2. **Verification:** minisign signatures through `minisign-verify` against the public key built into FOLO, plus the SHA-256 from the manifest. There is no option to skip either.
+2. **Verification:** minisign signatures through `minisign-verify` against the public key built into FOLO, plus the SHA-256 from the manifest. There is no option to skip either. The manifest is signed too ([ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md)).
+
+   Steps 1 and 2 are decided by `crates/folo-update`, without network I/O. **Still to do:** the node fetches and schedules the checks, and the public key is built in once it exists.
 3. **Approvals:**
    - the controller's update table for every node
    - policy: manual by default, automatic patches, maintenance windows

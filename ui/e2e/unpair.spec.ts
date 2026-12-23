@@ -16,7 +16,11 @@ test("an open invite is cancelled and a source unpaired, each after a second cli
     screens: [],
   };
   now.sources.sources = [{ id: "desk", name: "Desk PC", role: "owner", public_key: "", surfaces: [], inputs }];
-  let invites = [{ id: "open", uses: 1, expires: Math.floor(Date.now() / 1000) + 600 }];
+  const expires = Math.floor(Date.now() / 1000) + 600;
+  let invites = [
+    { id: "kept", uses: 1, expires },
+    { id: "open", uses: 1, expires },
+  ];
   const deleted: string[] = [];
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
@@ -28,7 +32,7 @@ test("an open invite is cancelled and a source unpaired, each after a second cli
     if (path === "/sources/invites" && method === "GET") return route.fulfill({ json: invites });
     if (method === "DELETE") {
       deleted.push(path);
-      if (path === "/sources/invites/open") invites = [];
+      if (path === "/sources/invites/open") invites = invites.filter((i) => i.id !== "open");
       if (path === "/sources/desk") now.sources = { ...now.sources, revision: now.sources.revision + 1, sources: [] };
       return route.fulfill({ status: 204 });
     }
@@ -37,10 +41,12 @@ test("an open invite is cancelled and a source unpaired, each after a second cli
   await page.routeWebSocket("**/api/v1/live", () => undefined);
   await page.goto("/#/sources");
 
-  await page.getByRole("button", { name: "Cancel invite" }).click();
+  // Two alike are told apart by their number
+  const cancel = page.getByRole("button", { name: /^Cancel invite/ });
+  await page.getByRole("button", { name: "Cancel invite 2", exact: true }).click();
   expect(deleted).toEqual([]);
-  await page.getByRole("button", { name: "Cancel it?" }).click();
-  await expect(page.getByRole("button", { name: "Cancel invite" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel it? 2", exact: true }).click();
+  await expect(cancel).toHaveCount(1);
 
   await page.getByRole("button", { name: "Desk PC", exact: true }).click();
   await page.getByRole("button", { name: "Unpair" }).click();

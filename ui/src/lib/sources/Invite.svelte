@@ -4,8 +4,8 @@
 -->
 <script lang="ts">
   import type { components } from "../api/schema";
+  import CodeCard from "../codes/CodeCard.svelte";
   import type { Session } from "../stores/session";
-  import { toast } from "../stores/toasts";
   import InviteList from "./InviteList.svelte";
 
   interface Props {
@@ -44,16 +44,6 @@
     const timer = setTimeout(() => (invite = null), Math.max(0, invite.expires * 1000 - Date.now()));
     return () => clearTimeout(timer);
   });
-
-  async function copy(code: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(code);
-      toast("Copied");
-    } catch {
-      // No clipboard over plain HTTP from another computer
-      toast("Couldn't copy: select the code and copy it");
-    }
-  }
 </script>
 
 <div class="controls">
@@ -84,14 +74,11 @@
 
 {#if invite}
   <p class="note">
-    Paste this on the computer that should join. Treat it like a password. Valid until
+    Paste this on the computer that should join. Valid until
     {new Date(invite.expires * 1000).toLocaleString()}.
   </p>
-  <textarea readonly rows="4" aria-label="Invite code" onfocus={(event) => event.currentTarget.select()}
-    >{invite.code}</textarea
-  >
+  <CodeCard label="Invite code" code={invite.code} />
   <div class="controls">
-    <button type="button" class="btn" onclick={() => invite && void copy(invite.code)}>Copy</button>
     <button type="button" class="btn" onclick={() => (invite = null)}>Hide</button>
   </div>
 {/if}
@@ -123,8 +110,7 @@
   }
 
   input,
-  select,
-  textarea {
+  select {
     padding: 4px 8px;
     background: var(--glass-solid);
     border: 1px solid var(--line-2);
@@ -140,12 +126,5 @@
 
   input {
     width: 72px;
-  }
-
-  textarea {
-    width: 100%;
-    font: 12px var(--mono);
-    word-break: break-all;
-    resize: vertical;
   }
 </style>

@@ -51,12 +51,19 @@
 
 {#if invites.length}
   <h3 class="section-label">Open invites</h3>
-  {#each invites as invite (invite.id)}
+  {#each invites as invite, i (invite.id)}
     <Row>
       <span class="grow">
-        {invite.uses} use{invite.uses === 1 ? "" : "s"} left, until {new Date(invite.expires * 1000).toLocaleString()}
+        Invite {i + 1}: {invite.uses} use{invite.uses === 1 ? "" : "s"} left, until {new Date(
+          invite.expires * 1000,
+        ).toLocaleString()}
       </span>
-      <ConfirmButton label="Cancel invite" confirm="Cancel it?" onconfirm={() => void cancel(invite.id)} />
+      <ConfirmButton
+        label="Cancel invite"
+        confirm="Cancel it?"
+        about={String(i + 1)}
+        onconfirm={() => void cancel(invite.id)}
+      />
     </Row>
   {/each}
 {/if}

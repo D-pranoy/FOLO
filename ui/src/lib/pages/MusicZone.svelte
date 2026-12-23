@@ -16,7 +16,6 @@
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
   import AmbientLight from "../panels/AmbientLight.svelte";
-  import AudioInput from "../panels/AudioInput.svelte";
   import Music from "../panels/Music.svelte";
   import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
@@ -451,9 +450,6 @@
         <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
       </Card>
     </div>
-    <Card title="Audio input" key="audio-input">
-      <AudioInput {session} source={played} {startDrag} />
-    </Card>
   {/if}
 {/if}
 
