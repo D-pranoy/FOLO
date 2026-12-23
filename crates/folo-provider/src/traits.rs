@@ -112,6 +112,18 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Watches what changes on the device itself, for a kind that can tell (Hue's entertainment
+    /// areas); `None` for one that can't. The future sends an empty list once it watches, then
+    /// the changed things' ids, the device's own, and ends when the device's stream does or the
+    /// receiver is gone.
+    fn watch_changes(
+        &self,
+        changed: mpsc::Sender<Vec<String>>,
+    ) -> Option<BoxFuture<'_, Result<(), ProviderError>>> {
+        let _ = changed;
+        None
+    }
+
     /// What the sender needs to know of this kind: keepalive and the state bucket.
     fn delivery_policy(&self) -> DeliveryPolicy;
 

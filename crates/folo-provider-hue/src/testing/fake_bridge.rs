@@ -66,6 +66,10 @@ pub struct State_ {
     pub identified: Vec<String>,
     /// The next `start` actions answer 500 this many times.
     pub start_failures: u32,
+    /// The next areas created are made, and the answer is lost (503) this many times.
+    pub lost_creations: u32,
+    /// The next areas created are made, and the answer names none, this many times.
+    pub unnamed_creations: u32,
     /// The `Retry-After` of those answers, in seconds.
     pub retry_after: u64,
     /// When set, `POST /api` answers a redirect there.
@@ -227,6 +231,8 @@ impl FakeBridge {
             keep: usize::MAX,
             identified: Vec::new(),
             start_failures: 0,
+            lost_creations: 0,
+            unnamed_creations: 0,
             rate_limited: 0,
             retry_after: 0,
             redirect_to: None,
@@ -567,6 +573,14 @@ async fn create(
         "configuration_type": body["configuration_type"], "status": "inactive", "channels": channels,
         "locations": body["locations"],
     }));
+    if s.lost_creations > 0 {
+        s.lost_creations -= 1;
+        return error(StatusCode::SERVICE_UNAVAILABLE, "the answer is lost");
+    }
+    if s.unnamed_creations > 0 {
+        s.unnamed_creations -= 1;
+        return data(&[]);
+    }
     data(&[rid(&id, "entertainment_configuration")])
 }
 

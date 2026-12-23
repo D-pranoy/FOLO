@@ -633,7 +633,10 @@ impl HueProvider {
                     .and_then(|c| c["rid"].as_str())
                     .map(str::to_owned);
             }
-            self.refresh_targets(&connection.client).await?;
+            // The area is written: failing here would lose the id of one just created
+            if let Err(error) = self.refresh_targets(&connection.client).await {
+                log::warn!("the bridge's lights can't be read again: {error}");
+            }
         }
         Ok(json!({
             "applied": conflicts.is_empty() && !dry_run,
