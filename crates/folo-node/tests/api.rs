@@ -1376,6 +1376,50 @@ async fn the_engines_frames_drive_a_provider_end_to_end() {
     assert_eq!(events.last(), Some(&Event::Disconnect));
 }
 
+/// Two devices that name a target alike (every WLED strip is `strip`), each in a zone of its own:
+/// both zones run, and each device is started and gets its colours.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_with_the_same_target_id_run_side_by_side() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let kind = std::sync::Arc::new(RecordingKind::new(
+        ProviderInstanceKind::Hyperion,
+        Vec::new(),
+    ));
+    let mut registry = Registry::new();
+    registry.register(kind.clone());
+    let node = Running::start_with(&home, true, registry).await;
+    assign_lamp(&node).await;
+    let second = json!({"id": "rec2", "name": "Second", "kind": "hyperion", "settings": {"kind": "hyperion"}});
+    let made = node.send_json("POST", "/api/v1/providers", &second).await;
+    assert_eq!(made.status, 201);
+    let zone = json!({
+        "name": "Shelf", "reactive": "on",
+        "targets": [{
+            "id": "lamp", "kind": "line", "geometry": {"kind": "line", "count": 10},
+            "provider": {"instance": "rec2", "address": {"start": 0, "count": 10}},
+        }],
+    });
+    let shelf = add_zone(&node, &zone).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while kind.created().len() < 2 {
+        assert!(Instant::now() < deadline, "no second provider made");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for provider in kind.created() {
+        recorded(&provider, "the start and a frame", |events| {
+            events.contains(&Event::Start("lamp".into()))
+                && events.iter().any(|e| lamp_bytes(e).is_some())
+        })
+        .await;
+    }
+    // and one of them can be tested while the other runs
+    let path = format!("/api/v1/zones/{shelf}/test");
+    let test = json!({"pattern": "identify", "target": "lamp"});
+    assert_eq!(node.send_json("POST", &path, &test).await.status, 202);
+    assert_eq!(node.stop().await, 0);
+}
+
 /// Test patterns run on a zone's targets, go through the adapters to the provider, and are
 /// refused with 409 `target_busy` on a target another active zone drives.
 #[tokio::test(flavor = "multi_thread")]

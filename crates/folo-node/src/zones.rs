@@ -257,12 +257,26 @@ mod tests {
     }
 
     #[test]
-    fn the_same_id_is_shared_whatever_the_address() {
+    fn the_same_id_on_one_instance_is_shared_whatever_the_address() {
         let zones = doc(vec![
             zone("a", true, vec![leds("t", "p", 0, 10)]),
-            zone("b", true, vec![leds("t", "q", 50, 10)]),
+            zone("b", true, vec![leds("t", "p", 50, 10)]),
         ]);
         assert_eq!(check(&zones).active, ["a"]);
+    }
+
+    /// Every WLED device calls its strip `strip`.
+    #[test]
+    fn the_same_id_on_two_instances_is_two_targets() {
+        let zones = doc(vec![
+            zone("a", true, vec![leds("strip", "p", 0, 10)]),
+            zone("b", true, vec![leds("strip", "q", 0, 10)]),
+        ]);
+        let found = check(&zones);
+        assert_eq!(found.active, ["a", "b"]);
+        assert_eq!(found.suppressed.len(), 0);
+        assert_eq!(conflicts(&zones, "b").len(), 0);
+        assert!(!busy(&zones, "b", "strip"));
     }
 
     #[test]
