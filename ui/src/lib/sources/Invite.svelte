@@ -78,6 +78,9 @@
     Create invite
   </button>
 </div>
+{#if uses > 1}
+  <p class="note">Several uses are meant for a handover: keep the time short.</p>
+{/if}
 
 {#if invite}
   <p class="note">

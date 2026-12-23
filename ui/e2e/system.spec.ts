@@ -75,7 +75,7 @@ test("status, logs, backup and restore", async ({ page }, info) => {
 
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download backup" }).click();
-  expect((await download).suggestedFilename()).toMatch(/^folo-backup-\d{8}-\d{6}\.zip$/);
+  expect((await download).suggestedFilename()).toMatch(/^folo-backup-\d{8}T\d{6}Z\.zip$/);
 
   const picker = page.locator('input[type="file"]');
   const restore = page.getByRole("button", { name: "Restore", exact: true });
