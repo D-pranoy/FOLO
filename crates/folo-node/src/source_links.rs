@@ -38,8 +38,10 @@ pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Other machines' connections in the handshake at once (ADR-0040 D8).
 const HANDSHAKES: usize = 16;
-/// How many of them one address may have (ADR-0041 D2).
+/// How many of them one address may have, and one IPv6 /64 network, whose
+/// addresses one machine can use as it likes (ADR-0041 D2).
 const HANDSHAKES_PER_ADDRESS: usize = 4;
+const HANDSHAKES_PER_NETWORK: usize = 12;
 /// `InviteRequest` in specs/schema/api.json: the default, least and most.
 const USES: (u64, u64, u64) = (1, 1, 64);
 const TTL_S: (u64, u64, u64) = (600, 60, 86_400);
@@ -96,10 +98,13 @@ impl SourceLinks {
     /// while there is one and the address doesn't have its share already.
     #[must_use]
     pub fn handshake_turn(&self, address: IpAddr) -> Option<Turn> {
-        let address = network(address);
+        let address = address.to_canonical();
         let mut taken = lock_turns(&self.handshakes);
         let own = taken.get(&address).copied().unwrap_or(0);
-        if own >= HANDSHAKES_PER_ADDRESS || taken.values().sum::<usize>() >= HANDSHAKES {
+        let all: usize = taken.values().sum();
+        let near = taken.iter().filter(|(a, _)| same_network(**a, address));
+        let near: usize = near.map(|(_, count)| count).sum();
+        if own >= HANDSHAKES_PER_ADDRESS || near >= HANDSHAKES_PER_NETWORK || all >= HANDSHAKES {
             return None;
         }
         taken.insert(address, own + 1);
@@ -159,12 +164,11 @@ fn lock_turns(taken: &Mutex<HashMap<IpAddr, usize>>) -> MutexGuard<'_, HashMap<I
     taken.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What counts as one address: IPv4 whole, of IPv6 the /64 network, since a
-/// machine can use any address in its own.
-fn network(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) >> 64 << 64).into()),
-        v4 @ IpAddr::V4(_) => v4,
+/// Whether two addresses are in one IPv6 /64 network.
+fn same_network(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V6(a), IpAddr::V6(b)) => u128::from(a) >> 64 == u128::from(b) >> 64,
+        _ => false,
     }
 }
 
@@ -641,15 +645,16 @@ mod tests {
         assert!(turn("10.0.0.1").is_none() && turn("::ffff:10.0.0.1").is_none());
         own.pop();
         own.push(turn("10.0.0.1").unwrap());
-        // So does one IPv6 network
-        for host in 1..=HANDSHAKES_PER_ADDRESS {
-            own.push(turn(&format!("fd00::{host}")).unwrap());
+        // Neighbours in an IPv6 network have shares of their own, but one
+        // machine that takes many addresses can't have every place
+        for host in 0..HANDSHAKES_PER_NETWORK / HANDSHAKES_PER_ADDRESS {
+            let address = format!("fd00::{}", host + 1);
+            own.extend((0..HANDSHAKES_PER_ADDRESS).map(|_| turn(&address).unwrap()));
+            assert!(turn(&address).is_none());
         }
         assert!(turn("fd00::ffff").is_none());
         // And all together no more than there are
-        for host in own.len()..HANDSHAKES {
-            own.push(turn(&format!("10.0.1.{host}")).unwrap());
-        }
+        assert_eq!(own.len(), HANDSHAKES);
         assert!(turn("10.0.2.1").is_none());
         own.clear();
         assert!(lock_turns(&links.handshakes).is_empty());

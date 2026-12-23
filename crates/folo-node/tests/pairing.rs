@@ -310,6 +310,15 @@ fn a_pairing_that_cant_be_saved_is_not_promised() {
     assert_eq!(links(&controller_home), 0);
     assert_eq!(source_home.secrets()["pairing"]["invite"], code.as_str());
 
+    // Only that document matters: another one that can't be written doesn't
+    let other = controller_home.0.join("zones.json");
+    let _ = std::fs::remove_file(&other);
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("full"), "").unwrap();
+    assert_eq!(
+        controller.call("POST", "/zones", &json!({"name": "A"})).0,
+        201
+    );
     std::fs::remove_dir_all(&document).unwrap();
     until("the source pairs with the same invite", || {
         controller.sources().len() == 1 && links(&controller_home) == 1

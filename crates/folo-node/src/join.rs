@@ -492,10 +492,10 @@ async fn session(socket: &mut Socket, channel: &mut Channel) -> &'static str {
     loop {
         let message = tokio::select! {
             message = socket.next() => message,
+            () = tokio::time::sleep_until(last_seen + LINK_TIMEOUT) => {
+                return "nothing arrived for too long";
+            }
             _ = heartbeat.tick() => {
-                if last_seen.elapsed() > LINK_TIMEOUT {
-                    return "nothing arrived for too long";
-                }
                 let Ok(sealed) = channel.seal(&[]) else {
                     return "a heartbeat can't be encrypted";
                 };
