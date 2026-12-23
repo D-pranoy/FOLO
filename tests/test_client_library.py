@@ -28,7 +28,7 @@ import aiohttp
 import pytest
 import yaml
 
-from folo import FoloApiError, FoloClient, models
+from folo import FoloApiError, FoloClient, SignalFrame, SurfaceFrame, models
 from scripts import client_library, conformance, contracts
 
 NODE = os.environ.get('FOLO_NODE')
@@ -146,5 +146,30 @@ def test_a_node_answers_as_the_types_say() -> None:
         with pytest.raises(FoloApiError) as missing:
             await client.get_zone('a/b ü')
         assert missing.value.code == 'not_found'
+
+    with_node(use)
+
+
+@pytest.mark.skipif(NODE is None, reason='FOLO_NODE names no folo binary')
+def test_a_nodes_live_channel() -> None:
+    async def use(client: FoloClient) -> None:
+        async with asyncio.timeout(20), client.live(['status', 'surface:none']) as live:
+            status = await anext(live)
+            assert not isinstance(status, SurfaceFrame | SignalFrame)
+            assert status['type'] == 'status'
+            assert problems(status, models.LiveStatusMessage) == []
+
+            blank: Any = {'name': 'Library test', 'active': False}
+            zone = await client.create_zone(blank)
+            seen: set[str] = set()
+            while not {'config_changed', 'status'} <= seen:
+                message = await anext(live)
+                assert not isinstance(message, SurfaceFrame | SignalFrame)
+                assert problems(message, models.LiveServerMessage) == []
+                if message['type'] == 'config_changed':
+                    assert message['data']['document'] == 'zones'
+                elif message['type'] == 'status' and zone['id'] not in message['data']['zones']:
+                    continue
+                seen.add(message['type'])
 
     with_node(use)
