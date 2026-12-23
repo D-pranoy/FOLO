@@ -411,7 +411,7 @@ fn child_writes_with_no_room() {
         .map(|i| (format!("p{i}"), json!({"app_key": key})))
         .collect();
     let result = write_secrets(&dir, &json!({"providers": providers}), "abcd1234");
-    assert!(matches!(result, Err(StoreError::Io { .. })), "{result:?}");
+    assert!(matches!(result, Err(StoreError::Io { .. })));
 
     assert_eq!(fs::read(dir.join("zones.json")).unwrap(), zones);
     assert_eq!(fs::read(dir.join("secrets.json")).unwrap(), secrets);
