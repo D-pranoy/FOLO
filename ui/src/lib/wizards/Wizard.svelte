@@ -1,0 +1,117 @@
+<!--
+  The frame of a wizard (docs/architecture/ui.md#wizards): one decision per
+  screen, with a large primary button. What is left out isn't offered.
+-->
+<script lang="ts">
+  import type { Snippet } from "svelte";
+
+  import Panel from "../components/Panel.svelte";
+
+  interface Action {
+    label: string;
+    onclick: () => void;
+    disabled?: boolean;
+  }
+
+  interface Props {
+    title: string;
+    /** This step's number, from 1, and how many there are. */
+    step: number;
+    steps: number;
+    primary?: Action;
+    secondary?: Action;
+    onback?: () => void;
+    /** Leaves this decision for later. */
+    onskip?: () => void;
+    /** Leaves the whole wizard for later. */
+    onskipall?: () => void;
+    children: Snippet;
+  }
+
+  let { title, step, steps, primary, secondary, onback, onskip, onskipall, children }: Props = $props();
+  let heading = $state<HTMLHeadingElement>();
+
+  // Each new step starts at its title, for keyboards and screen readers
+  $effect(() => {
+    void title;
+    heading?.focus();
+  });
+</script>
+
+<div class="wizard">
+  <Panel>
+    <p class="section-label">Step {step} of {steps}</p>
+    <h2 bind:this={heading} tabindex="-1">{title}</h2>
+    <div class="body">
+      {@render children()}
+    </div>
+    <div class="answers">
+      {#if primary}
+        <button type="button" class="btn primary" disabled={primary.disabled} onclick={primary.onclick}>
+          {primary.label}
+        </button>
+      {/if}
+      {#if secondary}
+        <button type="button" class="btn" disabled={secondary.disabled} onclick={secondary.onclick}>
+          {secondary.label}
+        </button>
+      {/if}
+    </div>
+    {#if onback || onskip || onskipall}
+      <div class="ways">
+        {#if onback}<button type="button" class="btn" onclick={onback}>Back</button>{/if}
+        <span></span>
+        {#if onskip}<button type="button" class="btn" onclick={onskip}>Skip this step</button>{/if}
+        {#if onskipall}<button type="button" class="btn" onclick={onskipall}>Skip setup</button>{/if}
+      </div>
+    {/if}
+  </Panel>
+</div>
+
+<style>
+  .wizard {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 480px;
+    margin: 0 auto;
+  }
+
+  h2 {
+    font-size: 20px;
+    font-weight: 650;
+  }
+
+  .body,
+  .answers {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .body {
+    margin: 12px 0 16px;
+  }
+
+  .answers .btn {
+    min-height: 48px;
+    font-size: 14px;
+  }
+
+  .primary {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    border-color: var(--accent);
+    font-weight: 650;
+  }
+
+  .ways {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .ways span {
+    flex: 1;
+  }
+</style>
