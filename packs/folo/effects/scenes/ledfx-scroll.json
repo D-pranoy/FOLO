@@ -1,19 +1,15 @@
 {
   "id": "ledfx-scroll",
   "schema_version": 2,
-  "description": "LedFx-inspired. Lows, mids and highs stream out from the middle as colored trails that fade on the way.",
+  "description": "LedFx-inspired. Color streams from the middle to both ends and fades, a shade per band.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-scroll",
     "name": "Scroll",
     "tags": [
-      "LedFx",
-      "EDM",
-      "House",
-      "Hip-hop"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
