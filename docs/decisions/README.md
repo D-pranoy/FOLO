@@ -56,3 +56,4 @@ Architecture decision records (ADRs) are the highest authority in the [documenta
 | [0040](ADR-0040-pairing-by-invite.md) | Pairing by invite, in detail | Accepted |
 | [0041](ADR-0041-source-link-hardening.md) | Hardening the source link | Accepted |
 | [0042](ADR-0042-python-client-library.md) | The Python client library | Accepted |
+| [0047](ADR-0047-update-manifest-and-verification.md) | The update manifest and its verification | Accepted |
