@@ -52,7 +52,7 @@ Formats are in [pairing and connect](../specs/pairing-and-connect.md).
 | Method | Flow |
 |---|---|
 | **Invite** (primary) | The controller shows a QR code and link holding its addresses, its static public key, a one-time 128-bit secret and an expiry (10 minutes). The source uses it via scan or paste in its UI, `folo join`, or `FOLO_JOIN`. |
-| **Join request** | The source finds a controller over mDNS and sends a join request. Both screens show a 6-digit verification code derived from the handshake. An admin approves on the controller. |
+| **Join request** | The source finds a controller over mDNS and sends a join request. Both screens show a 6-digit code. An admin approves on the controller, and a person confirms the code on the source. |
 
 A source has exactly one **owner** controller, which holds admin rights, and optionally **consumer** controllers that only receive surfaces. Only the owner can:
 - change the source's configuration

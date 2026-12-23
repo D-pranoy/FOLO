@@ -32,6 +32,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use crate::api::{self, Refused, SOURCES};
+use crate::join_requests;
 use crate::node::Node;
 use crate::server::error;
 use crate::zones;
@@ -63,6 +64,8 @@ pub struct SourceLinks {
     /// restore replaces the documents: one at a time.
     pairing: Mutex<()>,
     stopping: watch::Sender<bool>,
+    /// The join requests that wait for approval (ADR-0045).
+    pub requests: join_requests::JoinRequests,
 }
 
 #[derive(Default)]
@@ -82,6 +85,7 @@ impl Default for SourceLinks {
             handshakes: Arc::default(),
             pairing: Mutex::default(),
             stopping: watch::Sender::new(false),
+            requests: join_requests::JoinRequests::default(),
         }
     }
 }
@@ -232,7 +236,7 @@ fn same_network(a: IpAddr, b: IpAddr) -> bool {
     }
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -452,7 +456,7 @@ fn unpin(node: &Node, id: &str, before: Option<&Value>) {
 
 /// Why a source isn't let in. The reasons are for the log only and hold
 /// nothing the source sent.
-enum Refusal {
+pub(crate) enum Refusal {
     /// It is told `rejected`, and gives an invite up.
     Rejected(String),
     /// It gets no answer, and tries again (ADR-0041 D3).
@@ -468,7 +472,7 @@ impl From<&str> for Refusal {
 /// Pairs a source, on disk before it hears of it, so neither side forgets
 /// alone; what can't be saved is taken back. One at a time, so taking one
 /// pairing back never touches another of the same source.
-fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refusal> {
+pub(crate) fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refusal> {
     let _pairing = node.sources.pairing();
     let before = pin(node, id, key, name)
         .map_err(|_| Refusal::from("sources.json can't take another source"))?;
@@ -515,7 +519,7 @@ async fn admit(node: &Arc<Node>, channel: &Channel, hello: &[u8]) -> Result<&'st
             log::info!("paired source {} by invite", fingerprint(&id));
             Ok(version)
         }
-        _ => Err("only the purposes connect and invite are served".into()),
+        _ => Err("an unknown purpose".into()),
     }
 }
 
@@ -534,7 +538,7 @@ async fn next(socket: &mut WebSocket) -> Option<Vec<u8>> {
     .ok()?
 }
 
-async fn send(socket: &mut WebSocket, bytes: Vec<u8>) -> bool {
+pub(crate) async fn send(socket: &mut WebSocket, bytes: Vec<u8>) -> bool {
     let sending = socket.send(Message::Binary(bytes.into()));
     matches!(timeout(HANDSHAKE_TIMEOUT, sending).await, Ok(Ok(())))
 }
@@ -544,6 +548,8 @@ async fn handshake(
     node: &Arc<Node>,
     socket: &mut WebSocket,
     first: &[u8],
+    address: IpAddr,
+    turn: &mut Option<Turn>,
 ) -> Option<(Channel, String)> {
     let Ok((mut channel, answer)) = respond(node.identity.secret_key(), first) else {
         log::warn!("refused a source: its handshake isn't for this controller's key");
@@ -558,6 +564,10 @@ async fn handshake(
         log::warn!("refused a source: its hello doesn't decrypt");
         return None;
     };
+    let said: Value = serde_json::from_slice(&hello).unwrap_or_default();
+    if said["purpose"]["kind"] == "join_request" {
+        return join_requests::serve(node, socket, channel, &said, address, turn).await;
+    }
     let id = node_id(channel.remote_key());
     let admitted = admit(node, &channel, &hello).await;
     let welcome = match &admitted {
@@ -577,14 +587,20 @@ async fn handshake(
 }
 
 /// Serves a source's connection, whose first message was `first`.
-pub async fn serve(node: Arc<Node>, mut socket: WebSocket, first: &[u8], turn: Option<Turn>) {
+pub async fn serve(
+    node: Arc<Node>,
+    mut socket: WebSocket,
+    first: &[u8],
+    address: IpAddr,
+    mut turn: Option<Turn>,
+) {
     if node.role != "controller" {
         log::warn!("refused a source: this node is a source itself");
         return;
     }
     let mut stopping = node.sources.stopping.subscribe();
     let done = tokio::select! {
-        done = handshake(&node, &mut socket, first) => done,
+        done = handshake(&node, &mut socket, first, address, &mut turn) => done,
         _ = stopping.wait_for(|stop| *stop) => None,
     };
     drop(turn);

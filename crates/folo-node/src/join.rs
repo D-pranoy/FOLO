@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::asking::Asking;
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
 use crate::node::Node;
 use crate::providers::SecretsFile;
@@ -40,7 +41,7 @@ const JITTER: f64 = 0.25;
 /// How long `POST /system/join` waits for the outcome.
 const JOIN_WAIT: Duration = Duration::from_secs(10);
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// How the link to the controller is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,12 +78,12 @@ impl std::fmt::Display for JoinError {
 }
 
 /// The controller to dial, and how to introduce ourselves.
-struct Target {
-    key: [u8; 32],
-    name: String,
-    addresses: Vec<String>,
+pub(crate) struct Target {
+    pub key: [u8; 32],
+    pub name: String,
+    pub addresses: Vec<String>,
     /// The waiting invite's code and secret; without one, the node is paired.
-    invite: Option<(String, Secret)>,
+    pub invite: Option<(String, Secret)>,
 }
 
 impl Target {
@@ -113,11 +114,11 @@ impl Target {
         })
     }
 
-    fn id(&self) -> String {
+    pub fn id(&self) -> String {
         node_id(&self.key)
     }
 
-    fn as_owner(&self) -> Value {
+    pub fn as_owner(&self) -> Value {
         json!({
             "id": self.id(),
             "name": self.name,
@@ -147,6 +148,8 @@ pub struct Joiner {
     joins: watch::Sender<u64>,
     /// The state, and the invite count it is about.
     state: watch::Sender<(u64, LinkState)>,
+    /// The request to join without an invite (ADR-0045).
+    pub(crate) asking: Asking,
 }
 
 impl Joiner {
@@ -158,6 +161,7 @@ impl Joiner {
             name: name.chars().take(MAX_NAME).collect(),
             joins: watch::Sender::new(0),
             state: watch::Sender::new((0, LinkState::Idle)),
+            asking: Asking::default(),
         }
     }
 
@@ -199,6 +203,11 @@ impl Joiner {
             return Ok(false);
         }
         self.join(code).map(|_| true)
+    }
+
+    /// Reads the pairing again and links by it.
+    pub(crate) fn start_over(&self) {
+        self.joins.send_modify(|count| *count += 1);
     }
 
     /// Waits for the outcome of the invite numbered `join`.
@@ -342,7 +351,11 @@ impl Joiner {
             Ok(connected) => connected,
             Err(why) => return Ended::Unreachable(why),
         };
-        let hello = self.hello(invite.map(|secret| secret.proof(channel.handshake_hash())));
+        let purpose = invite.map_or_else(
+            || json!({"kind": "connect"}),
+            |secret| json!({"kind": "invite", "proof": secret.proof(channel.handshake_hash())}),
+        );
+        let hello = self.hello(&purpose);
         let welcome = match exchange(&mut socket, &mut channel, &hello).await {
             Ok(welcome) => welcome,
             Err(why) => return Ended::Unreachable(why),
@@ -374,7 +387,11 @@ impl Joiner {
 
     /// Dials `address` and finishes the Noise handshake, which only the holder
     /// of the pinned key can.
-    async fn connect(&self, target: &Target, address: &str) -> Result<(Socket, Channel), String> {
+    pub(crate) async fn connect(
+        &self,
+        target: &Target,
+        address: &str,
+    ) -> Result<(Socket, Channel), String> {
         let mut request = format!("ws://{address}/api/v1/source-link")
             .into_client_request()
             .map_err(|_| "it isn't an address")?;
@@ -400,11 +417,7 @@ impl Joiner {
     }
 
     /// The source's handshake payload.
-    fn hello(&self, proof: Option<String>) -> Value {
-        let purpose = proof.map_or_else(
-            || json!({"kind": "connect"}),
-            |proof| json!({"kind": "invite", "proof": proof}),
-        );
+    pub(crate) fn hello(&self, purpose: &Value) -> Value {
         json!({
             "version": VERSIONS,
             "node": {
@@ -446,7 +459,7 @@ fn delay(attempt: u32) -> Duration {
     full.mul_f64(1.0 - JITTER * random)
 }
 
-async fn send(socket: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
+pub(crate) async fn send(socket: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
     match timeout(HANDSHAKE_TIMEOUT, socket.send(Message::binary(bytes))).await {
         Ok(Ok(())) => Ok(()),
         _ => Err("the connection ended".into()),
@@ -469,7 +482,7 @@ async fn next(socket: &mut Socket) -> Result<Bytes, String> {
 }
 
 /// Sends the hello and reads the controller's payload, both in the channel.
-async fn exchange(
+pub(crate) async fn exchange(
     socket: &mut Socket,
     channel: &mut Channel,
     hello: &Value,
@@ -668,8 +681,13 @@ mod tests {
         let secrets = SecretsFile::in_dir(&std::env::temp_dir(), "abcd1234");
         let identity = Arc::new(Identity::generate().unwrap());
         let joiner = Joiner::new(secrets, identity, &"n".repeat(100));
-        for proof in [None, Some("q".repeat(43))] {
-            serde_json::from_value::<Hello>(joiner.hello(proof)).unwrap();
+        let text = "q".repeat(43);
+        for purpose in [
+            json!({"kind": "connect"}),
+            json!({"kind": "invite", "proof": text}),
+            json!({"kind": "join_request", "commitment": text}),
+        ] {
+            serde_json::from_value::<Hello>(joiner.hello(&purpose)).unwrap();
         }
     }
 }

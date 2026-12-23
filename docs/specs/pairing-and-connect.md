@@ -1,6 +1,6 @@
 # Pairing and connect codes
 
-Status: Draft · Implementation: Partial (the node's identity; source invites, without the UI)
+Status: Draft · Implementation: Partial (the node's identity; source invites and join requests, without the UI and discovery)
 
 Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md) and [ADR-0009](../decisions/ADR-0009-client-access.md). Every code here works as a link, as a QR code, or as pasted text.
 
@@ -27,11 +27,13 @@ folo://join?v=1&c=<controller id>&pk=<controller public key, base64url>&a=<addr>
 
 ## Join request
 
-> **Warning: not safe yet, and not built.** Someone between both machines can try keys until both screens show the same 6 digits, about a million tries ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), consequences). Join requests must not be implemented as written here; an accepted ADR has to fix the code first. Invites aren't affected.
+For a source without an invite ([ADR-0045](../decisions/ADR-0045-join-request-verification.md)):
 
-- A source that found a controller through mDNS (whose TXT record includes `pk`) sends `purpose: join_request`.
-- The controller lists the request under Sources → Requests. **Both screens show the same 6-digit verification code.**
-- An admin approves or rejects. Requests expire after 10 minutes.
+1. The source finds a controller through mDNS, whose TXT record includes `pk`, and sends a join request when a person asks for it.
+2. **Both screens show the same 6-digit code.** Neither side, nor anyone in between, can choose it ([source link](source-link.md#join-requests)). Different codes mean that someone is in between: don't confirm.
+3. An admin approves the request on the controller (Sources → Requests), **and** a person at the source confirms the code there. Only then does either side keep the other's key.
+
+A request expires after 10 minutes. A controller takes at most 10 an hour, over all sources; invites always work.
 
 ## Client connect code
 

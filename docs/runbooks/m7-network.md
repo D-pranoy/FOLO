@@ -1,6 +1,6 @@
 # M7 Network
 
-Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3 and 5, but for the parts noted there; RB-18 step 2)
+Status: Accepted · Implementation: Partial (RB-16 steps 1 to 5, but for the parts noted there; RB-18 step 2)
 
 ## RB-15: Client access
 
@@ -25,7 +25,7 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3 and 5, but for t
 **Goal:** remote sources joining by invite or join request, over Noise-encrypted links, managed centrally.
 **Depends on:** RB-06, RB-07, RB-08.
 **Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), [ADR-0041](../decisions/ADR-0041-source-link-hardening.md) and [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
-**Status:** step 5 is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`). Of step 6, each source gets its own configuration; keeping it over a restart, packs and consumer controllers remain. Steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled, and a source unpaired (`DELETE /sources/{id}`, the controller's half of step 7's release). Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
+**Status:** step 4 is done but for what needs mDNS: browsing, its setting, and picking a controller from a list or a command ([ADR-0045](../decisions/ADR-0045-join-request-verification.md); `folo-pairing`'s `request`, `folo-node`'s `join_requests` and `asking`). The UI for both sides remains (RB-11). Step 5 is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`). Of step 6, each source gets its own configuration; keeping it over a restart, packs and consumer controllers remain. Steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled, and a source unpaired (`DELETE /sources/{id}`, the controller's half of step 7's release). Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
 
 1. **Invites:** `POST /sources/invites` issues one-time codes ([format](../specs/pairing-and-connect.md#source-invite)); multi-use handover invites; expiry.
 2. **Source side:**
@@ -33,7 +33,7 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3 and 5, but for t
    - `role=source` binds the local API to loopback only
    - reconnect with backoff; addresses refreshed from mDNS
 3. **Handshake:** `Noise_IK_25519_ChaChaPoly_BLAKE2s` through `snow` over the WebSocket. The invite proof is `HMAC(secret, handshake_hash)`. Payloads carry versions and node information ([source link](../specs/source-link.md#handshake)).
-4. **Join requests:** first settle how the verification code resists forcing (ADR-0040, consequences); source-side mDNS browsing (can be turned off); a pending list on the controller; a 6-digit verification code on both screens; approve or reject; expiry.
+4. **Join requests:** the exchange and limits of ADR-0045; source-side mDNS browsing (can be turned off); a pending list on the controller; a 6-digit verification code on both screens; approve or reject; expiry.
 5. **Messages:**
    - JSON-RPC methods and notifications per the spec
    - surface frames: newest wins, staleness timeout

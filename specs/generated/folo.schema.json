@@ -141,6 +141,86 @@
    ],
    "additionalProperties": false
   },
+  "AskController": {
+   "description": "A controller to ask, as it advertises itself.",
+   "type": "object",
+   "properties": {
+    "address": {
+     "description": "host:port.",
+     "type": "string",
+     "maxLength": 264
+    },
+    "public_key": {
+     "description": "Its static X25519 key, base64url.",
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "name": {
+     "type": "string",
+     "maxLength": 64
+    }
+   },
+   "required": [
+    "address",
+    "public_key"
+   ],
+   "additionalProperties": false
+  },
+  "AskedController": {
+   "description": "This source's join request.",
+   "type": "object",
+   "properties": {
+    "controller": {
+     "type": "object",
+     "properties": {
+      "id": {
+       "type": "string",
+       "maxLength": 64
+      },
+      "name": {
+       "type": "string",
+       "maxLength": 64
+      }
+     },
+     "required": [
+      "id",
+      "name"
+     ],
+     "additionalProperties": false
+    },
+    "state": {
+     "description": "pending: compare the codes. confirmed: confirmed here, waiting for the controller.",
+     "enum": [
+      "connecting",
+      "pending",
+      "confirmed",
+      "connected",
+      "rejected",
+      "failed"
+     ]
+    },
+    "verification_code": {
+     "description": "While pending or confirmed: 6 digits, also shown on the controller.",
+     "type": "string",
+     "pattern": "^[0-9]{6}$"
+    },
+    "expires": {
+     "description": "Unix seconds, with the code.",
+     "type": "integer",
+     "minimum": 0
+    },
+    "message": {
+     "description": "Why it failed.",
+     "type": "string",
+     "maxLength": 500
+    }
+   },
+   "required": [
+    "controller",
+    "state"
+   ],
+   "additionalProperties": false
+  },
   "AssignedSurface": {
    "type": "object",
    "properties": {
@@ -1326,6 +1406,20 @@
    "pattern": "^#[0-9A-Fa-f]{6}$",
    "x-folo-color": true
   },
+  "ComparedCode": {
+   "type": "object",
+   "properties": {
+    "verification_code": {
+     "description": "The code a person has compared on both screens.",
+     "type": "string",
+     "pattern": "^[0-9]{6}$"
+    }
+   },
+   "required": [
+    "verification_code"
+   ],
+   "additionalProperties": false
+  },
   "ConfigApplyParams": {
    "type": "object",
    "properties": {
@@ -2220,6 +2314,19 @@
     "zone-templates"
    ]
   },
+  "JoinConfirmed": {
+   "description": "The person at the source has confirmed that the codes match (ADR-0045 D6).",
+   "type": "object",
+   "properties": {
+    "confirmed": {
+     "const": true
+    }
+   },
+   "required": [
+    "confirmed"
+   ],
+   "additionalProperties": false
+  },
   "JoinController": {
    "type": "object",
    "properties": {
@@ -2250,15 +2357,47 @@
      "pattern": "^[0-9]{6}$"
     },
     "expires": {
+     "description": "Unix seconds.",
      "type": "integer",
      "minimum": 0
+    },
+    "confirmed": {
+     "description": "The person at the source has confirmed the code.",
+     "type": "boolean"
+    },
+    "approved": {
+     "description": "An admin has approved it here.",
+     "type": "boolean"
     }
    },
    "required": [
     "id",
     "node",
     "verification_code",
-    "expires"
+    "expires",
+    "confirmed",
+    "approved"
+   ],
+   "additionalProperties": false
+  },
+  "JoinRequests": {
+   "type": "object",
+   "properties": {
+    "requests": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/JoinRequest"
+     },
+     "maxItems": 8
+    },
+    "limited_until": {
+     "description": "Unix seconds: no new request is taken before. Absent while one may come; invites always work.",
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "requests"
    ],
    "additionalProperties": false
   },
@@ -2295,6 +2434,21 @@
    "required": [
     "controller",
     "state"
+   ],
+   "additionalProperties": false
+  },
+  "JoinReveal": {
+   "description": "The source's nonce, once the controller has sent its own (ADR-0045 D1).",
+   "type": "object",
+   "properties": {
+    "nonce": {
+     "description": "32 random bytes, base64url; they fit the commitment.",
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{43}$"
+    }
+   },
+   "required": [
+    "nonce"
    ],
    "additionalProperties": false
   },
@@ -4445,10 +4599,16 @@
      "properties": {
       "kind": {
        "const": "join_request"
+      },
+      "commitment": {
+       "description": "BLAKE2s(folo-commit, handshake hash, source nonce), base64url (ADR-0045 D1).",
+       "type": "string",
+       "pattern": "^[A-Za-z0-9_-]{43}$"
       }
      },
      "required": [
-      "kind"
+      "kind",
+      "commitment"
      ],
      "additionalProperties": false
     },
@@ -6784,10 +6944,10 @@
       "rejected"
      ]
     },
-    "verification_code": {
-     "description": "For join requests: 6 digits shown on both sides.",
+    "nonce": {
+     "description": "With pending, for join requests: the controller's 32 random bytes, base64url.",
      "type": "string",
-     "pattern": "^[0-9]{6}$"
+     "pattern": "^[A-Za-z0-9_-]{43}$"
     }
    },
    "required": [

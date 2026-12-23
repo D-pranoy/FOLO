@@ -5,12 +5,14 @@
 
 pub mod api;
 pub mod apply_api;
+pub mod asking;
 pub mod backup_api;
 pub mod cli;
 pub mod client;
 pub mod defaults;
 pub mod import;
 pub mod join;
+pub mod join_requests;
 pub mod library_api;
 pub mod live;
 pub mod lock;

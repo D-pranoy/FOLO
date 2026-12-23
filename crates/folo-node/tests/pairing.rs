@@ -600,7 +600,6 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
     for purpose in [
         json!({"kind": "invite"}),
         json!({"kind": "connect"}),
-        json!({"kind": "join_request"}),
         json!({"kind": "local", "token": ""}),
         json!(null),
     ] {

@@ -23,7 +23,9 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::node::Node;
-use crate::{api, apply_api, backup_api, join, library_api, live, source_links, ui};
+use crate::{
+    api, apply_api, asking, backup_api, join, join_requests, library_api, live, source_links, ui,
+};
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -142,14 +144,14 @@ fn source_routes() -> Router<Arc<Node>> {
             &v1("/sources/invites/{id}"),
             delete(source_links::cancel_invite),
         )
-        .route(&v1("/sources/join-requests"), later_get("RB-16"))
+        .route(&v1("/sources/join-requests"), get(join_requests::list))
         .route(
             &v1("/sources/join-requests/{id}/approve"),
-            later_post("RB-16"),
+            post(join_requests::approve),
         )
         .route(
             &v1("/sources/join-requests/{id}/reject"),
-            later_post("RB-16"),
+            post(join_requests::reject),
         )
 }
 
@@ -207,6 +209,13 @@ pub fn router(node: Arc<Node>) -> Router {
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
         .route(&v1("/system/join"), post(join::join))
+        .route(
+            &v1("/system/join-request"),
+            get(asking::state)
+                .post(asking::start)
+                .delete(asking::cancel),
+        )
+        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
         .route(&v1("/system/logs"), get(api::system_logs))
         .route(&v1("/system/backup"), get(backup_api::backup))
         .route(
@@ -470,7 +479,7 @@ async fn source_link(
             let mut socket = Socket::new(socket);
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()).await {
                 Ok(Some(Message::Binary(first))) => {
-                    source_links::serve(node, socket.socket, &first, turn).await;
+                    source_links::serve(node, socket.socket, &first, peer.ip(), turn).await;
                 }
                 Ok(Some(first)) => {
                     socket.first = Some(first);
