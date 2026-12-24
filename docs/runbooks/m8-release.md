@@ -115,13 +115,13 @@ Status: Accepted · Implementation: Not started
    7. Write install-type markers and SHA-256 checksums; upload artifacts.
 2. **Signing:** update signatures with the update signing key from secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). `folo-update.json` lists every artifact by install type and architecture ([specification](../specs/update-manifest.md)). It is signed last, as `folo-update.json.sig`.
 3. **`release.yml`** (on `v*` tags):
-   1. Run the clean-room rewrite gate, `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py`; a failure stops the release ([ADR-0038](../decisions/ADR-0038-content-library.md) D24).
+   1. Run the clean-room rewrite gate, `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py`; a failure stops the release ([ADR-0038](../decisions/ADR-0038-content-library.md) D24). So does a failure of `scripts/notices.py check --release`: every licence text is there and every licence is decided ([RB-24](#rb-24-documentation-completion) step 5).
    2. Call build.
    3. Create a draft release with notes from release-please.
    4. Upload artifacts, `SHA256SUMS`, `latest.json`, `folo-update.json` and signatures.
    5. Attest build provenance for every artifact.
    6. Publish after the `release` environment's approval.
-4. **`docker.yml`:** multi-arch push to `ghcr.io/d-pranoy/folo` with tags `X.Y.Z`, `X.Y`, `latest` (stable) and `edge` (the default branch, `v1` during the rebuild); provenance (max mode), SBOM, attestations. It runs the clean-room rewrite gate with `FOLO_RELEASE_GATE=1` before any push, `edge` included, so no image is published until the gate is closed ([ADR-0038](../decisions/ADR-0038-content-library.md) D24).
+4. **`docker.yml`:** multi-arch push to `ghcr.io/d-pranoy/folo` with tags `X.Y.Z`, `X.Y`, `latest` (stable) and `edge` (the default branch, `v1` during the rebuild); provenance (max mode), SBOM, attestations. It runs the clean-room rewrite gate with `FOLO_RELEASE_GATE=1` and `scripts/notices.py check --release` before any push, `edge` included, so no image is published until both pass ([ADR-0038](../decisions/ADR-0038-content-library.md) D24, [RB-24](#rb-24-documentation-completion) step 5).
 5. **`release-please.yml`:** the release PR and changelog; versions kept in sync across `package.json`, `Cargo.toml` and `tauri.conf.json`.
    - Pull requests and tags made with the default `GITHUB_TOKEN` don't trigger workflows: release PRs would get no CI, and its tags wouldn't start `release.yml`.
    - So the workflow uses a GitHub App installation token (for example through `actions/create-github-app-token`, pinned to a SHA). The repository owner creates a small FOLO release App and stores its app id and private key as secrets ([governance](../process/governance.md#key-custody)).
@@ -144,6 +144,10 @@ Status: Accepted · Implementation: Not started
 3. **User guides:** troubleshooting (for example the Hue stream being in use, Wayland re-prompts, protected content, a dark strip with everything else working).
 4. **Operator run books:** releasing, rotating the update key and client keys, recovering a source, migrating from `studio.json`.
 5. **`THIRD_PARTY_NOTICES`:** dependencies, the source of the bundled Hue root certificates, any copied code with its notices.
+   - The file ships with every program, package and image. Copied code and the certificates are written by hand; `scripts/notices.py generate` writes the rest: every dependency per system, with the full licence texts.
+   - **CI:** `scripts/notices.py check` fails when the file is out of date, when a dependency has no licence text, and when a licence isn't accepted (`deny.toml`, [`packaging/notices.toml`](../../packaging/notices.toml)). `scripts/notices.py engine` compares each frozen engine with it.
+   - **Known gaps and open decisions** are in `packaging/notices.toml`, each with its reason. They pass in CI, but `check --release` fails until there are none.
+   - **To close a gap in a wheel,** install the engine's packages for the other system into a folder (`uv pip install --target <folder> --python-platform …`) and give that folder to `generate` with `--wheels`.
 6. Optional: publish the docs as a site (mkdocs-material on GitHub Pages) from the default branch.
 
 **Done when:** a fresh install on every Tier 1 platform can be completed from the documentation alone.

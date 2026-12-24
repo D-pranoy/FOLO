@@ -244,6 +244,10 @@ jobs:
         working-directory: ui
       - name: Validate the schemas, OpenAPI and AsyncAPI; fail on drift of generated code
         run: uv run python scripts/contracts.py check
+      - name: The third-party notices list what the programs, the engine and the UI are built with (RB-24 step 5)
+        run: |
+          (cd ui && npx vite build --sourcemap --outDir "$RUNNER_TEMP/ui-maps")
+          uv run python scripts/notices.py check --ui-maps "$RUNNER_TEMP/ui-maps"
       - name: The generated TypeScript types build (strict tsc)
         run: npm run check:types
         working-directory: ui
@@ -353,6 +357,8 @@ jobs:
       - run: uv sync --locked --group packaging
       - name: PyInstaller one-dir build
         run: uv run pyinstaller --noconfirm packaging/folo-source.spec
+      - name: The notices cover what was frozen (RB-24 step 5)
+        run: uv run python scripts/notices.py engine build/folo-source
       - name: A session D-Bus for the media input
         if: runner.os == 'Linux'
         run: |
