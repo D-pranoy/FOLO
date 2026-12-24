@@ -851,15 +851,16 @@ async fn the_log_has_no_token_and_no_pixels() {
     assert!(log.contains("text messages aren't taken"), "{log}");
     let hash = setup.node.store.get(Doc::Clients)["ingest_tokens"][0]["key_hash"].clone();
     let hash = hash.as_str().unwrap();
-    for secret in [
-        &token[7..],
-        hash,
-        "SecretGame",
-        "PRIVATE-TEXT",
-        "171, 171",
-        "abab",
+    // Named, not shown: a failure would print the secret itself
+    for (what, secret) in [
+        ("the token", &token[7..]),
+        ("the token's hash", hash),
+        ("the program's name", "SecretGame"),
+        ("the text it sent", "PRIVATE-TEXT"),
+        ("a pixel", "171, 171"),
+        ("a pixel in hex", "abab"),
     ] {
-        assert!(!log.contains(secret), "{secret} is in the log");
+        assert!(!log.contains(secret), "{what} is in the log");
     }
     server.abort();
     setup.stop().await;
