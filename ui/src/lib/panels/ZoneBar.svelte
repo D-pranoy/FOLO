@@ -1,8 +1,10 @@
 <!-- A zone's global controls and status (parity checklist §1). -->
 <script lang="ts">
+  import { brightnessKey } from "../a11y/shortcuts";
   import type { Zone } from "../api/types";
   import type { StartDrag } from "../canvas/pointer";
   import Choice from "../components/Choice.svelte";
+  import Live from "../components/Live.svelte";
   import Pill from "../components/Pill.svelte";
   import RangeField from "../components/RangeField.svelte";
   import type { Reactive } from "../logic/ambient";
@@ -68,11 +70,10 @@
   const percent = $derived(percentFromScale(master));
 
   function keys(event: KeyboardEvent): void {
-    const target = event.target as HTMLElement;
-    if (event.defaultPrevented || target.closest("input, textarea, select")) return;
-    if (event.key !== "[" && event.key !== "]") return;
+    const by = brightnessKey(event);
+    if (!by) return;
     event.preventDefault();
-    onbrightness(scaleFromPercent(percent + (event.key === "]" ? 5 : -5)));
+    onbrightness(scaleFromPercent(percent + 5 * by));
   }
 </script>
 
@@ -82,9 +83,14 @@
   <div class="pills">
     <Pill label={audio.label} status={audio.status} />
     <Pill label={output.label} status={output.status} />
+    <Live text={`${audio.label}. ${output.label}`} delay={1500} />
     {#if media && (media.state === "playing" || media.state === "paused")}
       <button type="button" class={["btn", "playing", { paused: media.state === "paused" }]} onclick={onmusic}>
-        ♪ <span>{[media.title, media.artist].filter(Boolean).join(" · ") || "Unknown title"}</span>
+        <span class="sign" aria-hidden="true">{media.state === "paused" ? "⏸" : "♪"}</span>
+        <span>
+          {media.state === "paused" ? "Paused: " : ""}{[media.title, media.artist].filter(Boolean).join(" · ") ||
+            "Unknown title"}
+        </span>
       </button>
     {/if}
     {#if beat && beat.bpm > 0}
@@ -161,8 +167,12 @@
     white-space: nowrap;
   }
 
+  .playing .sign {
+    flex: none;
+  }
+
   .paused {
-    opacity: 0.55;
+    border-style: dashed;
   }
 
   .tempo {

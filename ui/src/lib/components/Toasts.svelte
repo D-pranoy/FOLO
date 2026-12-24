@@ -1,14 +1,46 @@
 <!-- The message at the foot of the page; level 2 glass, so it doesn't blur. -->
 <script lang="ts">
-  import { act, toasts } from "../stores/toasts";
+  import { rescueFocus } from "../a11y/focus";
+  import { undoKey } from "../a11y/shortcuts";
+  import { act, hold, letGo, toasts, undo } from "../stores/toasts";
+
+  // What had focus before the message, which takes its button away once used
+  let before: HTMLElement | null = null;
+  let place: HTMLElement;
+
+  function used(): void {
+    act();
+    void rescueFocus(() => before);
+  }
+
+  function key(event: KeyboardEvent): void {
+    if (undoKey(event) && undo()) {
+      event.preventDefault();
+      void rescueFocus(() => before);
+    }
+  }
 </script>
 
-<div class="place" role="status">
+<svelte:window onkeydown={key} />
+
+<div class="place" role="status" bind:this={place}>
   {#if $toasts}
-    <div class="toast">
+    <!-- Reading it or reaching for its button stops its clock -->
+    <div
+      class="toast"
+      role="group"
+      onpointerenter={hold}
+      onpointerleave={() => place.contains(document.activeElement) || letGo()}
+      onfocusin={(event) => {
+        const from = event.relatedTarget;
+        if (from instanceof HTMLElement && !place.contains(from)) before = from;
+        hold();
+      }}
+      onfocusout={(event) => event.currentTarget.matches(":hover") || letGo()}
+    >
       <span>{$toasts.message}</span>
       {#if $toasts.action}
-        <button type="button" class="btn" onclick={act}>{$toasts.action.label}</button>
+        <button type="button" class="btn" onclick={used}>{$toasts.action.label}</button>
       {/if}
     </div>
   {/if}
