@@ -69,6 +69,8 @@ interface Fake {
   sync: (body: Body) => unknown;
   /** The write is made and its answer lost, or the node can't be asked. */
   unreachable?: boolean;
+  /** A write gets no answer, and the node hasn't got to it yet. */
+  late?: boolean;
 }
 
 /** The steps of one zone against a node that answers `sync` for everything but reading the area. */
@@ -82,6 +84,7 @@ function setup(first: Zone, sync: Fake["sync"], others: Zone[] = [], bridges = [
     routes[`POST /providers/${id}/admin/zone_sync`] = (sent) => {
       const body = sent.body as Body;
       if (body.mode === "import" && !body.zone) return answer({ zone: fake.hue });
+      if (fake.late && !body.dry_run) throw new TypeError("offline");
       // As the node: what decides the write is seen, and a write names what it was shown
       const { link, if_seen } = body;
       const would = fake.sync({ ...(body.resolutions ? { resolutions: body.resolutions } : {}), dry_run: true });
@@ -420,7 +423,8 @@ describe("turning sync on", () => {
     await lost.steps.begin("two_way");
     lost.steps.area("a1");
     await lost.steps.preview();
-    lost.fake.unreachable = true;
+    // Still off when the zone is read, which says nothing of what the node goes on to do
+    lost.fake.late = true;
     await lost.steps.apply();
     expect(lost.state()).toMatchObject({ stage: "idle", error: "It isn't known whether sync is on: offline" });
   });

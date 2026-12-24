@@ -159,7 +159,7 @@ test("a bridge from an earlier build says to pair it again, next to the button f
   const message = "Pair this bridge again: press Pair, then the button on the bridge";
   await page.routeWebSocket("**/api/v1/live", (ws) => {
     const status = { sources: {}, zones: {}, providers: { h1: { state: "error", message } } };
-    ws.onMessage(() => ws.send(JSON.stringify({ status })));
+    ws.onMessage(() => ws.send(JSON.stringify({ type: "status", data: status })));
   });
   await page.goto("/#/devices");
   await expect(page.getByText(message)).toBeVisible();

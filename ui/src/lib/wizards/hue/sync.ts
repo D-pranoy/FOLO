@@ -498,8 +498,11 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
             throw cause;
           }
           // The bridge may have failed after the zone was linked, or only the answer was lost
-          const on = await isOn();
-          if (on === false) throw cause;
+          const answered = !(cause instanceof ApiError && cause.code === "network");
+          const now = await isOn();
+          if (now === false && answered) throw cause;
+          // Without an answer the node may still be at it: "off" is only how it was
+          const on = now || (answered ? now : null);
           linked = true;
           set({ stage: "idle", answer: null, changes: null, failed: true });
           const state_ = on ? "Sync is on, but it didn't work" : "It isn't known whether sync is on";
