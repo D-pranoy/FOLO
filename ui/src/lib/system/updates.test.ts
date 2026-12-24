@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { approvable, busy, byHand, forAll, lastChecked, pill, shownUpdates, type NodeUpdate, type UpdatePolicy } from "./updates";
+import {
+  approvable,
+  busy,
+  byHand,
+  forAll,
+  lastChecked,
+  pill,
+  shownUpdates,
+  type NodeUpdate,
+  type UpdatePolicy,
+} from "./updates";
 
 const row = (change: Partial<NodeUpdate> = {}): NodeUpdate => ({
   node: "n",

@@ -79,7 +79,7 @@
     await read();
   }
 
-  const check = () => act("check", () => session.client.post("/updates/check", { body: {} }));
+  const check = () => act("check", () => session.client.post("/updates/check"));
 
   const approve = (row: NodeUpdate) =>
     act("approve the update", () =>
@@ -99,9 +99,7 @@
   };
 
   const skip = (row: NodeUpdate) =>
-    act("skip the update", () =>
-      session.client.post("/updates/{node}/skip", { path: { node: row.node }, body: {} }),
-    );
+    act("skip the update", () => session.client.post("/updates/{node}/skip", { path: { node: row.node } }));
 
   async function savePolicy(change: Partial<UpdatePolicy>): Promise<void> {
     if (!policy) return;
@@ -125,7 +123,6 @@
 </script>
 
 {#each rows as row (row.node)}
-  {@const shown = pill(row)}
   <Row>
     <div class="grow">
       <div>
@@ -138,7 +135,7 @@
       {#if row.message}<p class="note message">{row.message}</p>{/if}
       {#if byHand(row)}<p class="note">{byHand(row)}</p>{/if}
     </div>
-    <Pill label={shown.label} status={shown.status} />
+    <Pill {...pill(row)} />
     {#if approvable(row, policy)}
       <ConfirmButton
         label="Update"
@@ -153,8 +150,10 @@
         class="btn"
         disabled={working}
         aria-label={`${row.approved ? "Cancel the update of" : "Skip this version on"} ${name(row)}`}
-        onclick={() => void skip(row)}>{row.approved ? "Cancel" : "Skip"}</button
+        onclick={() => void skip(row)}
       >
+        {row.approved ? "Cancel" : "Skip"}
+      </button>
     {/if}
   </Row>
 {/each}

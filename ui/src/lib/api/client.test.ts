@@ -28,6 +28,14 @@ describe("the fetch client", () => {
     expect(keyed.sent().headers).toEqual({ Authorization: "Bearer folo_c_test" });
   });
 
+  it("reads the body of a 202, when it has one", async () => {
+    const answer = { approved: ["n"], refused: [{ node: "m", code: "other_version" }] };
+    const several = setup(() => json(answer, 202));
+    expect(await several.client.post("/updates/approve")).toEqual(answer);
+    const one = setup(() => new Response(null, { status: 202 }));
+    expect(await one.client.post("/updates/check")).toBeUndefined();
+  });
+
   it("sends JSON on every mutating request, with If-Match when asked", async () => {
     const empty = setup(() => json({}));
     await empty.client.post("/zones/{id}/deactivate", { path: { id: "a b/c" } });
