@@ -53,7 +53,8 @@ pub struct HueOptions {
     /// How long pairing waits for the link button, and how often it asks.
     pub pairing_window: Duration,
     pub pairing_poll: Duration,
-    /// Certificates people confirmed.
+    /// Certificates people confirmed: what a pairing doesn't ask about again. An instance
+    /// connects by the certificate its own keys came with, not by these.
     pub pins: Arc<dyn PinStore>,
     /// The entertainment areas FOLO created, by bridge.
     pub areas: Arc<dyn AreaStore>,
@@ -96,12 +97,6 @@ impl HueKind {
     #[must_use]
     pub fn new(options: HueOptions) -> Self {
         Self { options }
-    }
-
-    /// Remembers that a person confirmed this certificate for this bridge (trust on first use).
-    /// The node keeps the pin with the instance and puts it back through [`HueOptions::pins`].
-    pub fn pin_certificate(&self, bridge_id: &str, fingerprint: Fingerprint) {
-        self.options.pins.pin(bridge_id, fingerprint);
     }
 }
 
@@ -203,7 +198,7 @@ async fn probe_address(options: &HueOptions, address: &str) -> Result<HueBridge,
 }
 
 /// Finds out who is at the instance's address, decides whether to believe it and pairs with its
-/// link button.
+/// link button. It stores nothing: the certificate it accepted goes back with the keys.
 async fn pair_bridge(
     options: &HueOptions,
     settings: &HueSettings,
@@ -228,7 +223,9 @@ async fn pair_bridge(
         )));
     }
     found.info.check_supported().map_err(|e| failed(&e))?;
-    let mut pinned = options.pins.pinned(&bridge_id);
+    let pinned = options.pins.pinned(&bridge_id);
+    // The unsigned certificate this pairing may talk to
+    let mut accepted = None;
     match found.trust {
         ProbeTrust::Trusted => {}
         ProbeTrust::Rejected(e) => return Err(failed(&e)),
@@ -241,10 +238,9 @@ async fn pair_bridge(
                 .certificate_sha256
                 .as_deref()
                 .and_then(parse_fingerprint);
-            if confirmed == Some(presented) {
-                options.pins.pin(&bridge_id, presented);
-                pinned = Some(presented);
-            } else if pinned != Some(presented) {
+            if confirmed == Some(presented) || pinned == Some(presented) {
+                accepted = Some(presented);
+            } else {
                 let certificate_sha256 = fingerprint_hex(&presented);
                 return Err(PairFailure::Unconfirmed {
                     message: format!(
@@ -261,7 +257,7 @@ async fn pair_bridge(
     let trust = BridgeTrust {
         bridge_id,
         anchors: options.anchors.clone(),
-        pinned,
+        pinned: accepted,
     };
     let client = client_for(&endpoint, trust, None, options.rest).map_err(|e| failed(&e))?;
     let how = PairingSettings {
@@ -284,7 +280,12 @@ async fn pair_bridge(
             PairingError::TimedOut => PairFailure::TimedOut,
             other => failed(&other),
         })?;
-    credentials.secrets().map_err(|e| failed(&e))
+    let mut secrets = credentials.secrets().map_err(|e| failed(&e))?;
+    secrets.certificate_sha256 = accepted
+        .map(|certificate| fingerprint_hex(&certificate).parse())
+        .transpose()
+        .map_err(|e| failed(&e))?;
+    Ok(secrets)
 }
 
 /// A connected bridge.
@@ -307,6 +308,8 @@ pub struct HueProvider {
     pub(crate) streaming_mode: HueSettingsStreamingMode,
     app_key: Option<String>,
     client_key: Option<String>,
+    /// The unsigned certificate the keys were given under: the only one they are sent to.
+    certificate: Option<Fingerprint>,
     pub(crate) connection: Mutex<Option<Connection>>,
     pub(crate) targets: Mutex<HashMap<String, HueTarget>>,
     pub(crate) stream: tokio::sync::Mutex<StreamState>,
@@ -344,6 +347,9 @@ impl HueProvider {
             client_key: secrets
                 .and_then(|s| s.client_key.as_ref())
                 .map(|k| (**k).clone()),
+            certificate: secrets
+                .and_then(|s| s.certificate_sha256.as_ref())
+                .and_then(|c| parse_fingerprint(c)),
             connection: Mutex::new(None),
             targets: Mutex::new(HashMap::new()),
             stream: tokio::sync::Mutex::new(StreamState::default()),
@@ -361,7 +367,7 @@ impl HueProvider {
         BridgeTrust {
             bridge_id: self.bridge_id.clone(),
             anchors: self.options.anchors.clone(),
-            pinned: self.options.pins.pinned(&self.bridge_id),
+            pinned: self.certificate,
         }
     }
 

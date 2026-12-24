@@ -11,7 +11,7 @@ use folo_provider_hue::discovery::{DiscoveryConfig, discover};
 use folo_provider_hue::endpoint::Endpoint;
 use folo_provider_hue::rest::RestLimits;
 use folo_provider_hue::trust::{
-    Anchors, BridgeTrust, MemoryPins, PinStore, TrustError, fingerprint_of, public_config,
+    Anchors, BridgeTrust, MemoryPins, TrustError, fingerprint_hex, fingerprint_of, public_config,
 };
 use folo_provider_hue::{HueKind, HueOptions};
 use support::fake_bridge::{BRIDGE_ID, Certificate, FakeBridge};
@@ -138,7 +138,7 @@ async fn a_self_signed_bridge_is_trusted_only_once_its_fingerprint_is_pinned() {
 }
 
 #[tokio::test]
-async fn an_instance_connects_to_a_self_signed_bridge_after_the_pin_is_stored() {
+async fn keys_go_only_to_the_unsigned_bridge_that_gave_them() {
     let bridge = FakeBridge::with_certificate(Certificate::SelfSigned).await;
     let pins = Arc::new(MemoryPins::default());
     let mut options = support::options(&bridge);
@@ -152,9 +152,19 @@ async fn an_instance_connects_to_a_self_signed_bridge_after_the_pin_is_stored() 
         Err(ProviderError::Refused(m)) if m.contains("Signify")
     ));
 
-    kind.pin_certificate(BRIDGE_ID, fingerprint_of(&bridge.certificate_der).unwrap());
-    assert!(pins.pinned(BRIDGE_ID).is_some());
-    provider.connect().await.unwrap();
+    // Confirmed for the bridge, by another instance's pairing: these keys still aren't for it
+    let certificate = fingerprint_of(&bridge.certificate_der).unwrap();
+    pins.pin(BRIDGE_ID, certificate);
+    let again = kind.create(&instance, Some(&support::secrets())).unwrap();
+    for provider in [&provider, &again] {
+        assert!(provider.connect().await.is_err());
+    }
+    assert_eq!(bridge.requests(), Vec::<String>::new());
+
+    let mut secrets = support::secrets();
+    secrets.certificate_sha256 = Some(fingerprint_hex(&certificate).parse().unwrap());
+    let own = kind.create(&instance, Some(&secrets)).unwrap();
+    own.connect().await.unwrap();
 }
 
 #[tokio::test]

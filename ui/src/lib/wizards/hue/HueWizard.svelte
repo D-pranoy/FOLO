@@ -42,6 +42,8 @@
   // svelte-ignore state_referenced_locally
   let address = $state(bridge?.address ?? (bare ? addressOf(bare) : ""));
   let typed = $state("");
+  /** The certificate the person accepted here. The node keeps it only when pairing succeeds. */
+  let accepted = $state("");
   let claim = $state.raw<Claim | null>(null);
   let found = $state.raw<readonly Bridge[] | null>(null);
   let busy = $state<"" | "search" | "ask" | "add">("");
@@ -85,11 +87,14 @@
   // svelte-ignore state_referenced_locally
   if (!id && address) void (bridge?.id ? choose(bridge) : ask());
 
+  const start = (): void => void (accepted ? pair.confirm(id, accepted) : pair.start(id));
+
   function chooseAnother(): void {
     pair.stop();
     pairing = IDLE;
     claim = null;
     typed = "";
+    accepted = "";
     id = "";
   }
 
@@ -112,13 +117,13 @@
     if (step === 3) return { label: taken ? "Leave it and finish" : "Finish", onclick: onclose };
     switch (pairing.phase) {
       case "idle":
-        return { label: "Start", onclick: () => void pair.start(id) };
+        return { label: "Start", onclick: start };
       case "certificate":
         // It stands where Start was: a second tap there may only do the safe thing
         return { label: "Don't pair", onclick: chooseAnother };
       case "timeout":
       case "failed":
-        return { label: "Try again", onclick: () => void pair.start(id) };
+        return { label: "Try again", onclick: start };
       default:
         return undefined;
     }
@@ -221,7 +226,8 @@
         event.preventDefault();
         if (!proves(typed, pairing.fingerprint)) return;
         typed = "";
-        void pair.confirm(id, pairing.fingerprint);
+        accepted = pairing.fingerprint;
+        start();
       }}
     >
       <label>

@@ -4489,6 +4489,11 @@
      "type": "string",
      "maxLength": 128
     },
+    "certificate_sha256": {
+     "description": "The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.",
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
     "pin": {
      "description": "WLED settings PIN.",
      "type": "string",

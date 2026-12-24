@@ -5,6 +5,7 @@
 #[allow(clippy::pedantic)]
 mod support;
 
+use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -274,7 +275,7 @@ async fn only_a_hue_instance_pairs_and_the_body_is_checked() {
 async fn a_paired_bridge_with_another_certificate_is_a_change_and_not_accepted() {
     let _one = ONE_AT_A_TIME.lock().await;
     let bridge = FakeBridge::start().await;
-    let mut node = Node::start(&bridge, Duration::from_secs(30)).await;
+    let mut node = Node::start(&bridge, Duration::from_secs(3)).await;
     assert_eq!(node.paired_result(None).await["state"], "paired");
     let secrets = node.secrets();
 
@@ -291,6 +292,33 @@ async fn a_paired_bridge_with_another_certificate_is_a_change_and_not_accepted()
     assert_eq!(refused["certificate_changed"], true);
     assert_eq!(node.secrets(), secrets);
     assert!(!other.requests().iter().any(|r| r.starts_with("POST")));
+
+    // Accepted, but nobody presses the button: all stays as it was, and the instance, which
+    // tries to connect all the while, tells the new device nothing
+    other.state().presses_after = 1000;
+    let accepted = json!({"certificate_sha256": refused["certificate_sha256"]});
+    assert_eq!(
+        node.paired_result(Some(&accepted)).await["state"],
+        "timeout"
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(node.secrets(), secrets);
+    let told: BTreeSet<String> = other.requests().into_iter().collect();
+    assert_eq!(
+        told,
+        ["GET /api/config", "POST /api"].map(str::to_owned).into()
+    );
+
+    // Pressed: the pin and the keys are replaced together
+    other.state().presses_after = 0;
+    assert_eq!(node.paired_result(Some(&accepted)).await["state"], "paired");
+    let stored = node.secrets();
+    let certificate = &refused["certificate_sha256"];
+    assert_eq!(stored["pinned_certificates"][BRIDGE_ID], *certificate);
+    assert_eq!(
+        stored["providers"]["hue1"]["certificate_sha256"],
+        *certificate
+    );
     node.stop().await;
 }
 

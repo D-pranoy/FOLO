@@ -12,7 +12,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use folo_protocol::generated::{ProviderInstance, ProviderInstanceKind, ProviderSecrets};
+use folo_protocol::generated::{
+    ProviderInstance, ProviderInstanceKind, ProviderSecrets, ProviderSettings,
+};
 use folo_provider::{PairFailure, PairRequest};
 use folo_provider_hue::endpoint::Endpoint;
 use folo_store::Doc;
@@ -107,9 +109,16 @@ fn unchanged(node: &Node, instance: &ProviderInstance) -> bool {
     })
 }
 
-/// Keeps the credentials, and makes the instance's provider again with them.
-fn keep(node: &Node, id: &str, held: &ProviderSecrets) -> Result<(), String> {
-    node.secrets.keep_provider(id, held);
+/// Keeps the credentials and the certificate they came with in place of the old ones, and makes
+/// the instance's provider again with them.
+fn keep(node: &Node, instance: &ProviderInstance, held: &ProviderSecrets) -> Result<(), String> {
+    let id = instance.id.as_str();
+    let ProviderSettings::HueSettings(settings) = &instance.settings else {
+        return Err("the instance has no Hue settings".into());
+    };
+    node.secrets
+        .keep_pairing(id, &settings.bridge_id, held)
+        .map_err(|error| format!("the credentials can't be written to secrets.json: {error}"))?;
     // Read back: the bridge gives them once
     let stored = node.secrets.read();
     let kept = serde_json::to_value(held).unwrap_or_default();
@@ -178,7 +187,7 @@ async fn pair(
         if !unchanged(&node, &instance) {
             return Err(changed());
         }
-        keep(&node, &id, &held).map_err(PairFailure::Failed)
+        keep(&node, &instance, &held).map_err(PairFailure::Failed)
     });
     let mut certificate = None;
     let (state, message) = match result {

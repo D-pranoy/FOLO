@@ -348,15 +348,11 @@ pub fn public_config(extra_roots: &[Vec<u8>]) -> Result<ClientConfig, TrustError
         .with_no_client_auth())
 }
 
-/// Where the certificates a person confirmed are kept. A node stores them with the instance;
-/// [`MemoryPins`] keeps them for as long as the process lives.
+/// The certificates a person confirmed. The node stores one when the pairing it was confirmed
+/// for has succeeded; [`MemoryPins`] keeps them for as long as the process lives.
 pub trait PinStore: Send + Sync {
     /// The fingerprint confirmed for this bridge id (lowercase).
     fn pinned(&self, bridge_id: &str) -> Option<Fingerprint>;
-    /// Remembers a confirmation.
-    fn pin(&self, bridge_id: &str, fingerprint: Fingerprint);
-    /// Forgets it.
-    fn unpin(&self, bridge_id: &str);
 }
 
 /// Pins kept in memory.
@@ -365,20 +361,18 @@ pub struct MemoryPins {
     pins: Mutex<std::collections::HashMap<String, Fingerprint>>,
 }
 
+impl MemoryPins {
+    /// Remembers a confirmation.
+    pub fn pin(&self, bridge_id: &str, fingerprint: Fingerprint) {
+        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
+        pins.insert(bridge_id.to_ascii_lowercase(), fingerprint);
+    }
+}
+
 impl PinStore for MemoryPins {
     fn pinned(&self, bridge_id: &str) -> Option<Fingerprint> {
         let pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
         pins.get(&bridge_id.to_ascii_lowercase()).copied()
-    }
-
-    fn pin(&self, bridge_id: &str, fingerprint: Fingerprint) {
-        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
-        pins.insert(bridge_id.to_ascii_lowercase(), fingerprint);
-    }
-
-    fn unpin(&self, bridge_id: &str) {
-        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
-        pins.remove(&bridge_id.to_ascii_lowercase());
     }
 }
 

@@ -19,12 +19,6 @@ impl PinStore for Untouchable {
     fn pinned(&self, _: &str) -> Option<Fingerprint> {
         panic!("a probe read a pin")
     }
-    fn pin(&self, _: &str, _: Fingerprint) {
-        panic!("a probe pinned a certificate")
-    }
-    fn unpin(&self, _: &str) {
-        panic!("a probe removed a pin")
-    }
 }
 
 fn at(bridge: &FakeBridge, bridge_id: &str) -> ProviderInstance {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use folo_protocol::generated::{ProviderInstanceKind, ProviderSecrets};
 use folo_provider::Registry;
 use folo_provider_hue::areas::AreaStore;
-use folo_provider_hue::trust::{Fingerprint, PinStore, fingerprint_hex, parse_fingerprint};
+use folo_provider_hue::trust::{Fingerprint, PinStore, parse_fingerprint};
 use folo_provider_hue::{HueKind, HueOptions};
 use folo_provider_hyperion::HyperionKind;
 use folo_provider_wled::{DEFAULT_RATE_HZ as WLED_RATE_HZ, WledKind};
@@ -162,6 +162,34 @@ impl SecretsFile {
             log::warn!("provider {instance}: its credentials can't be kept: {error}");
         }
     }
+
+    /// Keeps what a pairing with the Hue bridge `bridge_id` gave: the instance's old keys and
+    /// the bridge's old pin go, in the same write as the new ones come.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the file can't be read or written; nothing has changed then.
+    pub fn keep_pairing(
+        &self,
+        instance: &str,
+        bridge_id: &str,
+        held: &ProviderSecrets,
+    ) -> Result<(), StoreError> {
+        let new = serde_json::to_value(held).unwrap_or_default();
+        let bridge = bridge_id.to_ascii_lowercase();
+        self.update(|secrets| {
+            let pins = object_at(secrets, "pinned_certificates");
+            match new.get("certificate_sha256") {
+                Some(certificate) if !certificate.is_null() => {
+                    pins.insert(bridge, certificate.clone());
+                }
+                // Signify signed it: an unsigned certificate is news from now on
+                _ => {
+                    pins.remove(&bridge);
+                }
+            }
+            object_at(secrets, "providers").insert(instance.to_owned(), new);
+        })
+    }
 }
 
 fn object_at<'a>(value: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
@@ -201,27 +229,6 @@ impl PinStore for SecretsPins {
         let secrets = self.secrets.read();
         let found = secrets["pinned_certificates"][bridge_id.to_ascii_lowercase()].as_str()?;
         parse_fingerprint(found)
-    }
-
-    fn pin(&self, bridge_id: &str, fingerprint: Fingerprint) {
-        let id = bridge_id.to_ascii_lowercase();
-        let kept = self.secrets.update(|secrets| {
-            object_at(secrets, "pinned_certificates")
-                .insert(id.clone(), Value::String(fingerprint_hex(&fingerprint)));
-        });
-        if let Err(error) = kept {
-            log::warn!("bridge {id}: its confirmed certificate can't be kept: {error}");
-        }
-    }
-
-    fn unpin(&self, bridge_id: &str) {
-        let id = bridge_id.to_ascii_lowercase();
-        let kept = self.secrets.update(|secrets| {
-            object_at(secrets, "pinned_certificates").remove(&id);
-        });
-        if let Err(error) = kept {
-            log::warn!("bridge {id}: its confirmed certificate can't be forgotten: {error}");
-        }
     }
 }
 
@@ -318,11 +325,17 @@ mod tests {
     }
 
     #[test]
-    fn pins_are_kept_by_lowercase_bridge_id_and_forgotten() {
+    fn a_pairing_replaces_the_keys_and_the_pin_of_its_bridge() {
         let (dir, secrets) = secrets_in_new_dir();
         let pins = SecretsPins::new(Arc::clone(&secrets));
         assert_eq!(pins.pinned("ECB5FAFFFE000001"), None);
-        pins.pin("ECB5FAFFFE000001", [7; 32]);
+        let held = |value: Value| serde_json::from_value::<ProviderSecrets>(value).unwrap();
+        let unsigned = held(json!({
+            "app_key": "old", "client_key": "psk", "certificate_sha256": "07".repeat(32),
+        }));
+        secrets
+            .keep_pairing("hue", "ECB5FAFFFE000001", &unsigned)
+            .unwrap();
         // a new store over the same file sees it: it was written, not held
         let again = SecretsPins::new(SecretsFile::in_dir(&dir, "abcd1234"));
         assert_eq!(again.pinned("ecb5fafffe000001"), Some([7; 32]));
@@ -331,8 +344,14 @@ mod tests {
             stored["pinned_certificates"]["ecb5fafffe000001"],
             "07".repeat(32)
         );
-        pins.unpin("ecb5fafffe000001");
+        // One Signify signed: nothing of the earlier pairing is left
+        let signed = held(json!({"app_key": "new"}));
+        secrets
+            .keep_pairing("hue", "ecb5fafffe000001", &signed)
+            .unwrap();
         assert_eq!(again.pinned("ecb5fafffe000001"), None);
+        let stored = folo_store::read_secrets(&dir).unwrap();
+        assert_eq!(stored["providers"]["hue"], json!({"app_key": "new"}));
         let _ = std::fs::remove_dir_all(dir);
     }
 
