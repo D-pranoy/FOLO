@@ -185,7 +185,7 @@ def test_a_refused_apartment_is_asked_for_again(monkeypatch: pytest.MonkeyPatch)
     calls: list[str] = []
     fake_winrt(monkeypatch, lambda: Manager(calls))
     note_apartment(monkeypatch, calls, [], set())
-    granted = windows.init_apartment
+    granted: Callable[[str], None] = vars(windows)['init_apartment']  # untyped without winrt
 
     def refuse_once(kind: str) -> None:
         calls.append('refused')
