@@ -150,9 +150,9 @@ test("a source joins without an invite, and checks its inputs", async ({ page })
   // Nothing goes on before both people have answered
   await expect(button(page, "Continue")).toHaveCount(0);
   await page.reload();
-  // It counts a press only once it has stayed in one place
+  // It counts a press only once it has stayed in one place, and here it may have to be scrolled to
   await button(page, "The codes match").scrollIntoViewIfNeeded();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(1100);
   await button(page, "The codes match").click();
   await expect(page.getByText(/^Paired\. This computer now belongs/)).toBeVisible();
   await expect(page.getByText("awbf-mb6x-7xzn-qlxu")).toBeVisible();

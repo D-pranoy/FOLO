@@ -53,8 +53,8 @@ async function node(page: Page, role: string, serve: (method: string, path: stri
 /** Confirms as a person does: the button counts a press only once it has stayed in one place. */
 async function press(confirming: Locator): Promise<void> {
   await confirming.scrollIntoViewIfNeeded();
-  // Longer than it takes to notice the move
-  await confirming.page().waitForTimeout(300);
+  // As long as it has to stay there, for a slow page that hasn't noticed the move yet
+  await confirming.page().waitForTimeout(1100);
   await expect(confirming).toBeEnabled();
   await confirming.click();
 }
@@ -163,6 +163,8 @@ test("a request keeps its place when others end, and nothing that moves can appr
   });
   await page.routeWebSocket("**/api/v1/live", () => undefined);
   await page.goto("/#/sources");
+  // Rows that aren't a whole number of pixels high, as some fonts make them
+  await page.addStyleTag({ content: ".steady { padding-bottom: 10.40625px !important; }" });
   const allow = page.getByRole("button", { name: "The codes match, let it in" });
   await expect(allow).toHaveCount(2);
   await expect(allow.last()).toBeEnabled();
