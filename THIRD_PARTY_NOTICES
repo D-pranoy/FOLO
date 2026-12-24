@@ -395,7 +395,7 @@ Code that no package manager lists: libraries inside other packages, the Python 
 | libpng (in Pillow) | 1.6.58 | libpng-2.0 | linux-x64, linux-arm64 | 62b280c1bcf9 |
 | libquadmath (in numpy) | numpy 2.5.4 | LGPL-2.1-or-later | linux-x64 | e0306d0127d4, 96d22399b3db |
 | libtiff (in Pillow) | 4.7.2 | libtiff | linux-x64, linux-arm64 | 62b280c1bcf9 |
-| libuuid (in Python) | 1.0.3 | BSD-3-Clause AND LGPL-2.0-or-later | linux-x64, linux-arm64 | d974fbdbe8ee, 96d22399b3db |
+| libuuid (in Python) | 1.0.3 | BSD-3-Clause AND LGPL-2.1-or-later | linux-x64, linux-arm64 | d974fbdbe8ee, 96d22399b3db |
 | libwebp (in Pillow) | 1.6.0 | BSD-3-Clause | linux-x64, linux-arm64 | 62b280c1bcf9 |
 | libXau (in Pillow) | 1.0.9 | MIT-open-group | linux-x64, linux-arm64 | 62b280c1bcf9 |
 | libxcb (in Pillow) | 1.17.0 | X11 | linux-x64, linux-arm64 | 62b280c1bcf9 |

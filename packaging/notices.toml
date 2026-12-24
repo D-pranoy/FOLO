@@ -47,11 +47,11 @@ instead = "numpy built without OpenBLAS (its build options allow it; the engine 
 
 [[decision]]
 part = "libuuid (in Python)"
-licences = ["LGPL-2.0-or-later"]
+licences = ["LGPL-2.1-or-later"]
 settled = false
-facts = "One of its files (randutils.c) says LGPL without a version. It is inside libpython."
-requires = "an offer of its source"
-instead = "another Python"
+facts = "One of its files, randutils.c, is under the GNU Lesser General Public License, without a version; the first of that name is 2.1. libuuid 1.0.3 is linked statically into libpython3.13.so of uv's Python for Linux, so nobody can replace it as a file. python-build-standalone publishes libuuid.a and the object files of that build in its full archives. FOLO names neither them nor the source yet."
+requires = "what LGPL-2.1 section 6 asks of a statically linked library: its licence, its complete source, and the object files with which a user can link libpython again with a changed libuuid, or a written offer of them"
+instead = "a Python that isn't linked with libuuid: another distribution's, or one of FOLO's own build without the _uuid module. Leaving _uuid out of the freeze doesn't change libpython"
 
 [[decision]]
 part = "base-files (image)"
@@ -416,7 +416,7 @@ texts = ["file:xz-5.8.4/COPYING", "file:xz-5.8.4/COPYING.0BSD"]
 # Its COPYING points to a file that isn't in it; the licences are in the source files
 name = "libuuid (in Python)"
 version = "1.0.3"
-licence = "BSD-3-Clause AND LGPL-2.0-or-later"
+licence = "BSD-3-Clause AND LGPL-2.1-or-later"
 ships = ["linux-x64", "linux-arm64"]
 texts = ["file:libuuid-1.0.3/comments.txt", "file:LGPL-2.1.txt"]
 
