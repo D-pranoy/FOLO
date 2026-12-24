@@ -24,7 +24,7 @@ Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and host
 
 | Section | Contents |
 |---|---|
-| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, output on/off. Then zones with their active scene and source, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
+| **Home** | The header: status (audio, output, frames a second), now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, output on/off. Then zones with their active scene and source, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
 | **Zones** | Zone list and editor: placement, surfaces, Hue sync, **reactive mode and ambient light** (colour, solid or breathe, brightness, "switch after", on pause) |
 | **Scenes** | Gallery, apply to a zone, macros, **Edit** (the advanced editor) |
 | **Sources** | Sources and their **inputs**: the audio input (listen to output, input or app; meters, stats, gain, auto level), screens, media session. Pairing, per-surface priority, external ingest tokens. |
@@ -58,6 +58,7 @@ The current studio's editor becomes **Scenes → Edit** for a surface:
 - the spectrum analyzer with draggable frequency and threshold boxes
 - the LED/cell track with lanes
 - the segment list, the inspector, palette editing, Colours by range, reactive presets
+- the zone's brightness, the second of the two sliders beside Home's
 
 The inspector is **generated from each effect's parameter schema**, so effects that are new to the UI get controls automatically.
 

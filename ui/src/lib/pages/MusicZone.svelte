@@ -16,6 +16,7 @@
   import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
+  import Brightness from "../panels/Brightness.svelte";
   import Music from "../panels/Music.svelte";
   import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
@@ -363,6 +364,7 @@
     />
   </Card>
   <Card title="LEDs" key="strip">
+    <Brightness master={surface.master} {startDrag} onchange={setBrightness} />
     <Strip {segments} {selected} {ledCount} {feed} onselect={(id) => (chosen = id)} />
     <Track
       {segments}
