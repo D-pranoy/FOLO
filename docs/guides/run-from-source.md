@@ -60,7 +60,7 @@ The node reads a studio configuration once and writes its own documents. It neve
 
 **Before you start:**
 - **Close the studio.** The studio and the node would both drive the same strip.
-- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as it runs. To look first, import a copy of `studio.json` in which `hyperion.enabled` is `false`.
+- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as the photosensitivity warning is answered, or as soon as it runs when it was answered before. To look first, import a copy of `studio.json` in which `hyperion.enabled` is `false`.
 - **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from. Started from the root of a studio checkout, that is your live file.
 
 To import on purpose, with the node stopped:
@@ -78,7 +78,7 @@ Then run the node as above. Importing again replaces `zones.json`, `show.json`, 
 | Hyperion host, port, priority and rate | Provider `hyperion`. The priority is the studio's, so only one of the two should run |
 | Audio input, ambient light, beat timing, album colours | The local source and the zone's settings |
 
-The flash limiter is off after an import, as for any zone.
+The flash limiter is off after an import, as for any zone, unless you chose it for all zones when you answered the photosensitivity warning, or the zone it replaces had it on.
 
 **Going back:** stop the node and start the studio. Its `studio.json` is as you left it. To start over in the node, delete its home folder.
 

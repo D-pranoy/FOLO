@@ -25,7 +25,7 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 
 - **D1.** **The node keeps the answer** to the warning: whether it was given, when, and whether the flash limiter was chosen for all zones. It is in `flash-warning.json` in the data folder.
 - **D2.** **A controller holds its light output until the warning is answered.** Held, it sends no frame to any provider, so it starts no target. Everything else works, so a setup can be finished first: providers connect, describe, are paired and administered, the engine renders, and the live channel shows the targets' colours.
-- **D3.** **Requests that light something are refused while it is held,** with `409 output_held`: a zone's `identify` and `test`, and the Hue administration action `light_identify`. Nothing is queued: a pattern doesn't start by itself after the answer.
+- **D3.** **Requests that light something are refused while it is held,** with `409 output_held`: a zone's `identify` and `test`, and the Hue administration action `light_identify`. Nothing is queued: a pattern doesn't start by itself after the answer. The rest of administration stays: WLED's `power`, `brightness` and `segments` and Hyperion's `components`, `source` and `instances` need `admin`, and FOLO sends no colours with them, but they can bring back an effect of the device's own.
 - **D4.** **When in doubt, it is held.** A `flash-warning.json` that can't be read, or that holds anything unexpected, counts as unanswered, and the log says so. No file is unanswered too.
 - **D5.** **The hold ends once and doesn't come back.** No request withdraws an answer, and only an import that stops halfway does (D15). Answering again changes the choice only.
 
