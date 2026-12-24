@@ -1,6 +1,8 @@
 //! The effect engine's configuration: the `config.apply` the node builds
 //! from its documents (docs/architecture/control-plane.md#supervision).
 
+use std::collections::{HashMap, HashSet};
+
 use folo_protocol::clamp::clamp;
 use folo_protocol::strip::scale_span;
 use serde_json::{Map, Value, json};
@@ -253,20 +255,25 @@ fn wanted_surfaces<'a>(
         .filter(|zone| zone["active"] != false)
         .flat_map(|zone| items(&zone["surfaces"]).map(move |surface| (zone, surface)))
         .collect();
+    let id_of = |surface: &'a Value| surface["id"].as_str().unwrap_or_default();
+    // Of two surfaces with one id, the first
+    let mut by_id = HashMap::new();
+    for entry in &all {
+        by_id.entry(id_of(entry.1)).or_insert(entry);
+    }
     let listed = find_source(sources, source)
         .into_iter()
         .flat_map(|s| items(&s["surfaces"]))
-        .filter_map(|id| all.iter().find(|(_, s)| s["id"] == *id));
+        .filter_map(|id| by_id.get(id.as_str()?).copied());
     let naming = all
         .iter()
         .filter(|(_, s)| items(&s["sources"]).any(|id| id == source));
-    let mut wanted: Vec<(&Value, &Value)> = Vec::new();
-    for &(zone, surface) in listed.chain(naming) {
-        if !wanted.iter().any(|(_, s)| s["id"] == surface["id"]) {
-            wanted.push((zone, surface));
-        }
-    }
-    wanted
+    let mut seen = HashSet::new();
+    listed
+        .chain(naming)
+        .copied()
+        .filter(|&(_, surface)| seen.insert(id_of(surface)))
+        .collect()
 }
 
 fn published_size(surface: &Value) -> (u64, u64) {
