@@ -1,5 +1,6 @@
 <!-- Identify, sweep and positions on the real lights, only after a confirmation. -->
 <script lang="ts">
+  import { rescueFocus } from "../a11y/focus";
   import type { Zone } from "../api/types";
   import ConfirmChange from "../devices/ConfirmChange.svelte";
   import type { Session } from "../stores/session";
@@ -14,6 +15,13 @@
   // Leaving the step ends the confirmation
   $effect(() => patterns.revoke);
 
+  let first = $state<HTMLElement>();
+  /** Each button here gives way to the next. */
+  function go(change: () => void): void {
+    change();
+    void rescueFocus(() => first);
+  }
+
   /** The node tests what it holds, so pending edits are saved first. */
   async function saved(run: () => Promise<unknown>): Promise<void> {
     if (await session.zones.flush()) await run();
@@ -25,11 +33,11 @@
     <ConfirmChange
       summary="Test patterns light the real lights of this zone: white pulses, a moving white dot, or colours by position. Anything sensitive to flashing light should look away."
       confirm="Light them"
-      onconfirm={() => ((asking = false), patterns.allow())}
-      oncancel={() => (asking = false)}
+      onconfirm={() => go(() => ((asking = false), patterns.allow()))}
+      oncancel={() => go(() => (asking = false))}
     />
   {:else}
-    <button type="button" class="btn" onclick={() => (asking = true)}>Test on the lights…</button>
+    <button type="button" class="btn" bind:this={first} onclick={() => (asking = true)}>Test on the lights…</button>
   {/if}
 {:else}
   {#if now.error}<p class="error" role="alert">{now.error}</p>{/if}
@@ -37,6 +45,7 @@
     <button
       type="button"
       class="btn"
+      bind:this={first}
       aria-pressed={now.live}
       onclick={() => (now.live ? patterns.hide() : void saved(patterns.show))}
     >
@@ -44,7 +53,7 @@
     </button>
     <button type="button" class="btn" onclick={() => void saved(() => patterns.run("identify"))}>Identify all</button>
     <button type="button" class="btn" onclick={() => void saved(() => patterns.run("sweep"))}>Sweep all</button>
-    <button type="button" class="btn" onclick={() => patterns.revoke()}>Done testing</button>
+    <button type="button" class="btn" onclick={() => go(patterns.revoke)}>Done testing</button>
   </div>
   <p class="note">Positions: red grows to the right, green to the front, blue upwards. A pattern ends by itself.</p>
   {#each zone.targets as light (light.id)}

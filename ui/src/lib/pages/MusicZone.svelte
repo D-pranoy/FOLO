@@ -6,6 +6,8 @@
   import { liveFeed } from "../canvas/feed";
   import Strip from "../canvas/Strip.svelte";
   import Track from "../canvas/Track.svelte";
+  import { holdFocus } from "../a11y/focus";
+  import { taken } from "../a11y/shortcuts";
   import type { ShowDocument, Zone } from "../api/types";
   import Card from "../components/Card.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
@@ -73,6 +75,15 @@
     $app.effects.find((e) => e.id === "audio-visualizer")?.params_schema as ParamsSchema | undefined,
   );
 
+  let list = $state<SegmentList>();
+  let adder = $state<HTMLElement>();
+  /** The panels follow the selection, so a button in them may go with it. */
+  const refocus = (id: string | null = selected, rescue = holdFocus()): void =>
+    void rescue(
+      () => list?.row(id),
+      () => adder,
+    );
+
   function duplicate(): void {
     if (!current) return;
     const copy = { ...current, id: newId(), name: uniqueName(segments, `${current.name} copy`), solo: false };
@@ -81,6 +92,7 @@
     settleLanes(next, copy.id);
     write(next);
     chosen = copy.id;
+    refocus();
   }
 
   function remove(): void {
@@ -89,6 +101,7 @@
     const next = segments.filter((s) => s.id !== current.id);
     chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
     undoable(`Deleted ${current.name}`, next);
+    refocus();
   }
 
   function react(reaction: Reaction, scope: Scope, keepRange: boolean): void {
@@ -162,12 +175,14 @@
 
   let musicCard = $state<HTMLElement>();
 
-  /** Delete and Ctrl/⌘+D, except while typing. */
+  /** Escape, Delete and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
-    const target = event.target as HTMLElement;
-    if (view !== "edit" || event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
-    if (event.key === "Escape") chosen = null;
-    else if (event.key === "Delete") remove();
+    if (view !== "edit" || taken(event) || !current) return;
+    if (event.key === "Escape") {
+      const { id } = current;
+      chosen = null;
+      refocus(id);
+    } else if (event.key === "Delete") remove();
     else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
     else return;
     event.preventDefault();
@@ -300,6 +315,7 @@
   async function reset(): Promise<void> {
     if (!$show.doc) return;
     const undo = snapshot();
+    const rescue = holdFocus();
     try {
       await session.run((client) => client.post("/show/reset", { body: { zones: [zone.id] } }));
     } catch (cause) {
@@ -307,6 +323,7 @@
       return;
     }
     chosen = undefined;
+    refocus(selected, rescue);
     undoToast("Reset to the default segments", undo);
   }
 </script>
@@ -378,7 +395,7 @@
   </Card>
   <Card title="Segments" key="segments">
     <div class="actions">
-      <button type="button" class="btn" onclick={() => add()}>Add segment</button>
+      <button type="button" class="btn" bind:this={adder} onclick={() => add()}>Add segment</button>
       {#each KINDS as kind (kind)}
         <button type="button" class="btn" onclick={() => addOfKind(kind)}>+ {kind}</button>
       {/each}
@@ -400,7 +417,7 @@
         onconfirm={() => void reset()}
       />
     </div>
-    <SegmentList {segments} {selected} {feed} onselect={(id) => (chosen = id)} onchange={change} />
+    <SegmentList bind:this={list} {segments} {selected} {feed} onselect={(id) => (chosen = id)} onchange={change} />
   </Card>
   <Card title="Colours by range" key="colors">
     <ColourRanges {segments} {palettes} onchange={write} />

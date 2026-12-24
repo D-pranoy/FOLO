@@ -15,6 +15,7 @@
   }
 
   let { title, key, folded = false, children }: Props = $props();
+  const body = $props.id();
   // svelte-ignore state_referenced_locally
   let collapsed = $state(isCollapsed(key, folded));
 
@@ -31,17 +32,31 @@
 
 <Panel>
   <h2>
-    <button type="button" aria-expanded={!collapsed} onclick={toggle}>
+    <button type="button" aria-expanded={!collapsed} aria-controls={body} onclick={toggle}>
       <span>{title}</span>
       <span class="chevron" aria-hidden="true">▾</span>
     </button>
   </h2>
-  {#if !collapsed}
-    {@render children()}
-  {/if}
+  <!-- Always there, for the button to point at -->
+  <div id={body} class="body" hidden={collapsed}>
+    {#if !collapsed}
+      {@render children()}
+    {/if}
+  </div>
 </Panel>
 
 <style>
+  /* Laid out as the panel lays out its own children */
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .body[hidden] {
+    display: none;
+  }
+
   h2 {
     font-size: 14px;
     font-weight: 650;

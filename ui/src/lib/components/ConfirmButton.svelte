@@ -1,5 +1,7 @@
 <!-- A button that asks for a second click before it acts. -->
 <script lang="ts">
+  import Live from "./Live.svelte";
+
   interface Props {
     label: string;
     /** What it says while waiting for the second click. */
@@ -21,14 +23,21 @@
     armed = false;
   }
 
-  function click(): void {
+  function click(event: MouseEvent): void {
     if (needed && !armed) {
       armed = true;
-      timer = setTimeout(disarm, 3000);
+      // By keyboard (no click count) it waits as long as it has focus
+      if (event.detail) timer = setTimeout(disarm, 3000);
       return;
     }
     disarm();
     onconfirm();
+  }
+
+  function key(event: KeyboardEvent): void {
+    if (event.key !== "Escape" || !armed) return;
+    event.preventDefault();
+    disarm();
   }
 
   $effect(() => disarm);
@@ -40,11 +49,13 @@
   {title}
   aria-label={about ? `${armed ? confirm : label} ${about}` : undefined}
   onclick={click}
+  onkeydown={key}
   onblur={disarm}
 >
   <span class={{ off: armed }}>{label}</span>
   <span class={{ off: !armed }}>{confirm}</span>
 </button>
+<Live text={armed ? `Press again: ${confirm}` : ""} delay={100} />
 
 <style>
   button {

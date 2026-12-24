@@ -1,5 +1,6 @@
 <!-- A saved preset's name, genres and tags. -->
 <script lang="ts">
+  import { opened } from "../a11y/focus";
   import ConfirmButton from "../components/ConfirmButton.svelte";
   import { ALL_GENRES, GENRES, mergeTags } from "../logic/library";
 
@@ -37,7 +38,8 @@
     );
 </script>
 
-<div class="form">
+<!-- Escape is Cancel, wherever in the form it is pressed -->
+<div class="form" role="group" aria-label={title} {@attach opened("input", () => oncancel())}>
   <strong>{title}</strong>
   <label>Name <input type="text" maxlength="40" aria-label="Preset name" bind:value={typed} /></label>
   <div class="chips" role="group" aria-label="Genres">
