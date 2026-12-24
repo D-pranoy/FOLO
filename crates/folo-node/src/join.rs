@@ -304,6 +304,11 @@ impl Joiner {
                             );
                         }
                         self.state.send_replace((join, LinkState::Rejected));
+                        // It said so inside the channel, as the holder of the
+                        // pinned key: this source isn't its any more (ADR-0051 D6)
+                        let unpaired = Arc::clone(node);
+                        let forget = move || unpaired.forget_config();
+                        let _ = tokio::task::spawn_blocking(forget).await;
                         break;
                     }
                     Ended::Unreachable(why) => {
@@ -569,8 +574,8 @@ fn code_of(given: Option<String>) -> std::io::Result<String> {
     Ok(line.trim().to_owned())
 }
 
-/// `folo pair reset`: makes a source forget its controller and any waiting
-/// invite, for when the controller can't release it. The node must be stopped,
+/// `folo pair reset`: makes a source forget its controller, that one's
+/// configuration (ADR-0051) and any waiting invite, for when the controller can't release it. The node must be stopped,
 /// so this takes the rights to its files, which nobody has from afar (ADR-0008
 /// D7). 0 when it isn't paired (any more), 1 on a failure, 3 while the node runs.
 #[must_use]
@@ -602,6 +607,11 @@ pub fn reset_command(location: &LocationArgs) -> u8 {
             return EXIT_FAILED;
         }
     };
+    // First, so that no failure leaves it without the pairing it belongs to
+    if let Err(error) = folo_store::source_config::remove(&folders.data) {
+        eprintln!("{error}");
+        return EXIT_FAILED;
+    }
     let mut forgotten = None;
     let secrets = SecretsFile::in_dir(&folders.data, &folo_store::new_id());
     let reset = secrets.update(|secrets| {

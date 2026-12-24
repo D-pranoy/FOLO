@@ -77,7 +77,7 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
 - **`ok`** to an invite means that the pairing is on the controller's disk. When it can't be written, the controller closes the link without an answer (ADR-0041 D3).
 - **After pairing,** a `connect` from a source whose static key isn't paired is rejected.
 - **Pinning:** the source accepts only the controller whose key it has from the invite. Another machine at the same address can't finish the handshake, and the source keeps trying.
-- **Refusals** carry no reason. The controller closes the link after `rejected`.
+- **Refusals** carry no reason. The controller closes the link after `rejected`. A source whose `connect` is `rejected` forgets the configuration it had from this controller and stops rendering; it keeps the pairing and tries again ([ADR-0051](../decisions/ADR-0051-managing-a-source.md) D6).
 - **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. Each end sends a heartbeat, a Noise message with an empty plaintext, every 5 s, and closes a link on which no message decrypted for 15 s. WebSocket pings don't count ([ADR-0041](../decisions/ADR-0041-source-link-hardening.md) D1). A paired source's new link replaces its old one.
 
 ### Join requests
@@ -117,7 +117,7 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 
 | Method | Purpose |
 |---|---|
-| `config.apply {revision, inputs, surfaces, scenes, publish}` | The full source configuration. Each assigned surface carries its zone's `beat_offset_ms` and `album_colors`, which its layers use. `publish` holds the requested resolution, rate and compression per surface, the signals to send with their signal index, and the surfaces whose layers' levels to send (`levels`). |
+| `config.apply {revision, inputs, surfaces, scenes, publish}` | The full source configuration. Each assigned surface carries its zone's `beat_offset_ms` and `album_colors`, which its layers use. `publish` holds the requested resolution, rate and compression per surface, the signals to send with their signal index, and the surfaces whose layers' levels to send (`levels`). The source keeps it, without `signals` and `levels`, for its next start ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)). |
 | `packs.install {id, version, url \| inline, sha256}`, `packs.remove {id}` | [Content distribution](#content-distribution); not sent in v1 |
 | `inputs.list` | The inputs available on the source (outputs, inputs, apps playing audio, screens, media session), with capabilities |
 | `media.control {action}` | `play_pause`, `next` or `previous` on the shown media session |

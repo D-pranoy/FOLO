@@ -289,6 +289,9 @@ fn pair_reset_lets_a_source_join_another_controller() {
     let joined = source.join(&source_home, &lost.invite(&json!({})));
     assert_eq!(joined.status.code(), Some(0), "{joined:?}");
     let id = source.status()["id"].clone();
+    until("the configuration is kept", || {
+        source_home.0.join("source-config.json").exists()
+    });
     drop(lost);
     let new = Node::controller(&new_home);
     let refused = source.join(&source_home, &new.invite(&json!({})));
@@ -297,9 +300,12 @@ fn pair_reset_lets_a_source_join_another_controller() {
 
     assert_eq!(reset().0, Some(3), "not while the node runs");
     drop(source);
+    let kept = source_home.0.join("source-config.json");
+    assert!(kept.exists(), "what the lost controller sent");
     let (status, said) = reset();
     assert_eq!(status, Some(0));
     assert!(said.starts_with("forgot controller"), "{said}");
+    assert!(!kept.exists());
     assert!(source_home.secrets().get("pairing").is_none());
     assert_eq!(reset(), (Some(0), "not paired\n".into()));
 

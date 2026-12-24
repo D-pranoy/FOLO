@@ -23,6 +23,7 @@ pub mod hue_sync;
 pub mod import;
 pub mod join;
 pub mod join_requests;
+pub mod kept_config;
 pub mod library_api;
 pub mod live;
 pub mod lock;

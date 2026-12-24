@@ -24,8 +24,8 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
-    providers, restore, server, source_links, zones,
+    access, auth_api, discovery, hue_sync, import, join, kept_config, live, lock, logs, output,
+    pairing, providers, restore, server, source_links, source_session, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -95,6 +95,8 @@ pub struct Node {
     pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
+    /// In the source role: the configuration kept for its next start (ADR-0051).
+    pub kept: Arc<kept_config::KeptConfig>,
 }
 
 impl Node {
@@ -154,6 +156,22 @@ impl Node {
     pub fn take_config(&self, config: Value) {
         self.supervisor.set_config(Some(config));
         self.capture.set_wanted(self.capture_wanted());
+    }
+
+    /// Forgets the configuration this source's controller sent, on disk too,
+    /// and ends what the engine and the capture agent do with it (ADR-0051 D6).
+    /// It writes the disk: call it off the async threads.
+    pub fn forget_config(&self) {
+        self.kept.forget();
+        if self.supervisor.with_config(|config| config.is_none()) {
+            return;
+        }
+        let nothing = json!({"inputs": {}, "surfaces": [], "scenes": [],
+            "publish": {"surfaces": [], "signals": [], "levels": []}});
+        match source_session::config_of(&nothing) {
+            Ok((_, nothing)) => self.take_config(nothing),
+            Err(why) => log::error!("the engine can't be given nothing to do: {}", why.message),
+        }
     }
 
     /// The node's end of a source's link: its own engine's, while it runs one,
@@ -363,6 +381,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         live: live::Hub::default(),
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
+        kept: kept_config::KeptConfig::in_dir(dir),
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
@@ -668,6 +687,7 @@ async fn start(
         requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
+        kept: kept_config::KeptConfig::in_dir(&place.folders.data),
         sources: source_links::SourceLinks::default(),
         identity,
         name: host_name(),
@@ -690,6 +710,11 @@ async fn start(
         pairings: pairing::Pairings::default(),
     });
     node.check_zones();
+    if node.role == "source"
+        && let Some(config) = node.kept.load(&ensure_secrets(&node.store)?)
+    {
+        node.take_config(config);
+    }
     node.refresh_engine();
     use_folo_join(&node, launch);
     log::info!(
@@ -882,6 +907,8 @@ async fn serve_until(
     node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;
+    let kept = Arc::clone(&node.kept);
+    let _ = tokio::task::spawn_blocking(move || kept.flush()).await;
     // The output stops stepping, then its senders release their targets while the engine stops
     let _ = output_halt.send(true);
     let _ = output_task.await;

@@ -97,7 +97,9 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
             // Taken and answered in one go, after every frame that waited:
             // none rendered under the old one goes out after the answer
             Some((id, config)) = configured.recv() => {
-                let result = config.map(|config| {
+                let result = config.map(|(revision, config)| {
+                    // Kept with the key the handshake proved (ADR-0051 D2)
+                    node.kept.keep(link.channel.remote_key(), revision, &config);
                     node.take_config(config);
                     link.newest.configured = true;
                     json!({})
@@ -188,7 +190,7 @@ fn refusal(code: i64, message: &str) -> RpcError {
 }
 
 /// A `config.apply`'s id, and its configuration once checked.
-type Checked = (Value, Result<Value, RpcError>);
+type Checked = (Value, Result<(u64, Value), RpcError>);
 
 /// Checks configurations one after the other. A large one takes a while, which
 /// no async thread should be held up for.
@@ -241,9 +243,9 @@ fn receive(
     });
 }
 
-/// `config.apply`'s params as the engine gets them: clamped, without the
-/// revision, which this node's own link gives it.
-fn config_of(params: &Value) -> Result<Value, RpcError> {
+/// `config.apply`'s revision, and its params as the engine gets them: clamped,
+/// without the revision, which this node's own link gives it.
+pub(crate) fn config_of(params: &Value) -> Result<(u64, Value), RpcError> {
     let lists = [
         &params["surfaces"],
         &params["scenes"],
@@ -254,10 +256,11 @@ fn config_of(params: &Value) -> Result<Value, RpcError> {
     }
     let mut config = clamp("ConfigApplyParams", params, &mut folo_store::new_id)
         .map_err(|error| refusal(INVALID_PARAMS, &error.to_string()))?;
-    if let Some(config) = config.as_object_mut() {
-        config.remove("revision");
-    }
-    Ok(config)
+    let revision = config
+        .as_object_mut()
+        .and_then(|config| config.remove("revision"));
+    let revision = revision.and_then(|revision| revision.as_u64());
+    Ok((revision.unwrap_or_default(), config))
 }
 
 /// A request's result, from the engine.
@@ -360,7 +363,8 @@ mod tests {
         }
         let params = json!({"revision": 7, "inputs": {}, "surfaces": [], "scenes": [],
             "publish": {"surfaces": [], "signals": [], "levels": []}});
-        let config = config_of(&params).unwrap();
+        let (revision, config) = config_of(&params).unwrap();
+        assert_eq!(revision, 7);
         assert!(config.get("revision").is_none());
         assert_eq!(config["surfaces"], json!([]));
     }
