@@ -907,6 +907,39 @@ fn is_link(link: &Value) -> bool {
         })
 }
 
+/// The zone and what is asked of its sync, from the body of a `zone_sync` by `zone_id`; or why
+/// the body isn't one.
+fn asked_of(body: &Value) -> Result<(&str, hue_sync::Asked), &'static str> {
+    let known = ["zone_id", "resolutions", "dry_run", "if_seen", "link"];
+    let alone = body
+        .as_object()
+        .is_some_and(|b| b.keys().all(|k| known.contains(&k.as_str())));
+    let (Some(zone), true) = (body["zone_id"].as_str(), alone) else {
+        return Err("with zone_id, the body takes only resolutions, dry_run, if_seen and link");
+    };
+    let dry_run = match body.get("dry_run") {
+        None => false,
+        Some(Value::Bool(dry_run)) => *dry_run,
+        Some(_) => return Err("dry_run is true or false"),
+    };
+    let if_seen = match body.get("if_seen") {
+        None => None,
+        Some(Value::String(seen)) => Some(seen.clone()),
+        Some(_) => return Err("if_seen is text"),
+    };
+    let link = body.get("link");
+    if !link.is_none_or(is_link) {
+        return Err("link is a mode other than off and, at most, a configuration_id");
+    }
+    let asked = hue_sync::Asked {
+        resolutions: body["resolutions"].clone(),
+        dry_run,
+        if_seen,
+        link: link.cloned(),
+    };
+    Ok((zone, asked))
+}
+
 /// `409 area_taken`: the linked zone `name` has the Hue area.
 fn area_taken(name: &str) -> Response {
     error(
@@ -917,12 +950,20 @@ fn area_taken(name: &str) -> Response {
 }
 
 /// The answer to a sync that didn't run, unless it is the provider's to give.
-fn sync_failure(why: SyncError) -> Result<AdminError, Response> {
+fn sync_failure(why: SyncError) -> Result<AdminError, Refusal> {
     match why {
         SyncError::Admin(failure) => Ok(failure),
-        SyncError::Taken(name) => Err(area_taken(&name)),
-        SyncError::Unkept(why) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &why)),
-        SyncError::NoZone => Err(error(StatusCode::NOT_FOUND, "not_found", "no such zone")),
+        SyncError::Taken(name) => Err(Box::new(area_taken(&name))),
+        SyncError::Unkept(why) => Err(Box::new(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &why,
+        ))),
+        SyncError::NoZone => Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such zone",
+        ))),
     }
 }
 
@@ -964,48 +1005,10 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
     };
     // `zone_sync` of a stored zone, by `zone_id`: the node fills in the request and keeps the answer
     let result = match body.get("zone_id") {
-        Some(zone) if action == "zone_sync" && method == AdminMethod::Change => {
-            let known = ["zone_id", "resolutions", "dry_run", "if_seen", "link"];
-            let alone = body
-                .as_object()
-                .is_some_and(|b| b.keys().all(|k| known.contains(&k.as_str())));
-            let (Some(zone), true) = (zone.as_str(), alone) else {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "bad_body",
-                    "with zone_id, the body takes only resolutions, dry_run, if_seen and link",
-                );
-            };
-            let resolutions = body["resolutions"].clone();
-            let dry_run = match body.get("dry_run") {
-                None => false,
-                Some(Value::Bool(dry_run)) => *dry_run,
-                Some(_) => {
-                    return error(
-                        StatusCode::BAD_REQUEST,
-                        "bad_body",
-                        "dry_run is true or false",
-                    );
-                }
-            };
-            let if_seen = match body.get("if_seen") {
-                None => None,
-                Some(Value::String(seen)) => Some(seen.clone()),
-                Some(_) => return error(StatusCode::BAD_REQUEST, "bad_body", "if_seen is text"),
-            };
-            let link = body.get("link");
-            if !link.is_none_or(is_link) {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "bad_body",
-                    "link is a mode other than off and, at most, a configuration_id",
-                );
-            }
-            let asked = hue_sync::Asked {
-                resolutions,
-                dry_run,
-                if_seen,
-                link: link.cloned(),
+        Some(_) if action == "zone_sync" && method == AdminMethod::Change => {
+            let (zone, asked) = match asked_of(&body) {
+                Ok(asked) => asked,
+                Err(why) => return error(StatusCode::BAD_REQUEST, "bad_body", why),
             };
             hue_sync::sync_zone(node, &*provider, id, zone, asked).await
         }
@@ -1020,7 +1023,7 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
     let result = match result.map_err(sync_failure) {
         Ok(answer) => Ok(answer),
         Err(Ok(failure)) => Err(failure),
-        Err(Err(answer)) => return answer,
+        Err(Err(answer)) => return *answer,
     };
     match result {
         Ok(answer) => {

@@ -162,11 +162,11 @@ fn keep(
         .keep_pairing(id, &settings.bridge_id, held, &others)
         .map_err(|error| format!("the credentials can't be written to secrets.json: {error}"))?;
     // Read back: the bridge gives them once
-    let stored = node.secrets.read();
+    let written = node.secrets.read();
     let kept = serde_json::to_value(held).unwrap_or_default();
     let all = kept.as_object().is_some_and(|kept| {
         kept.iter()
-            .all(|(key, value)| stored["providers"][id][key] == *value)
+            .all(|(key, value)| written["providers"][id][key] == *value)
     });
     if !all {
         return Err("the credentials can't be written to secrets.json: see the log".into());
@@ -355,7 +355,7 @@ pub async fn hue_pair(
             "the body isn't a HuePairRequest",
         );
     };
-    let at = hue_settings(&target).map_or_else(String::new, |s| s.address.to_string());
+    let at = hue_settings(&target).map_or_else(String::new, |s| s.address.as_str().to_owned());
     let mut progress = {
         let mut running = node.pairings.running();
         // Without an address the request is about the pairing there is

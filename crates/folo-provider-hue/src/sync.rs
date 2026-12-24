@@ -646,25 +646,7 @@ impl HueProvider {
 
         let mut configuration_id = area.map(|a| a.id.clone());
         if writes_bridge && !dry_run {
-            let body = area_request(&merged, area);
-            if let Some(area) = area {
-                let path = format!("entertainment_configuration/{}", area.id);
-                connection.client.put(&path, &body).await.map_err(rest)?;
-            } else {
-                let created = connection
-                    .client
-                    .post("entertainment_configuration", &body)
-                    .await
-                    .map_err(rest)?;
-                configuration_id = created
-                    .first()
-                    .and_then(|c| c["rid"].as_str())
-                    .map(str::to_owned);
-            }
-            // The area is written: failing here would lose the id of one just created
-            if let Err(error) = self.refresh_targets(&connection.client).await {
-                log::warn!("the bridge's lights can't be read again: {error}");
-            }
+            configuration_id = self.write_area(connection, &merged, area).await?;
         }
         Ok(json!({
             "applied": conflicts.is_empty() && !dry_run,
@@ -677,6 +659,36 @@ impl HueProvider {
             "lights": merged.lights.keys().collect::<Vec<_>>(),
             "seen": seen,
         }))
+    }
+
+    /// Changes the area to `merged`, or makes one; its id, when the bridge says it.
+    async fn write_area(
+        &self,
+        connection: &Connection,
+        merged: &AreaModel,
+        area: Option<&EntertainmentConfiguration>,
+    ) -> Result<Option<String>, AdminError> {
+        let body = area_request(merged, area);
+        let id = if let Some(area) = area {
+            let path = format!("entertainment_configuration/{}", area.id);
+            connection.client.put(&path, &body).await.map_err(rest)?;
+            Some(area.id.clone())
+        } else {
+            let created = connection
+                .client
+                .post("entertainment_configuration", &body)
+                .await
+                .map_err(rest)?;
+            created
+                .first()
+                .and_then(|c| c["rid"].as_str())
+                .map(str::to_owned)
+        };
+        // The area is written: failing here would lose the id of one just created
+        if let Err(error) = self.refresh_targets(&connection.client).await {
+            log::warn!("the bridge's lights can't be read again: {error}");
+        }
+        Ok(id)
     }
 
     /// Whether the bridge can be given this area now.

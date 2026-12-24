@@ -167,6 +167,16 @@ impl Node {
         self.call("POST", path, Some(&body)).await
     }
 
+    /// Waits until the node is connected to the bridge.
+    async fn connected(&self) {
+        let path = "/api/v1/providers/hue1/admin/entertainment";
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.call("GET", path, None).await.0 != 200 {
+            assert!(Instant::now() < deadline, "timed out connecting");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// What the node kept of the zone's last sync.
     fn base(&self, zone: &str) -> Value {
         std::fs::read(self.home.join("hue-sync.json"))
@@ -396,6 +406,7 @@ async fn zones_that_share_an_area_from_before_load_and_wait_until_one_is_off() {
     std::fs::write(&file, document.to_string()).unwrap();
     let area = bridge.area(AREA);
     node.run(&bridge).await;
+    node.connected().await;
 
     // Both are there, neither writes, by itself or when asked, and either can be edited
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -425,6 +436,7 @@ async fn a_zone_is_linked_only_with_the_sync_that_was_previewed() {
     let _one = ONE_AT_A_TIME.lock().await;
     let bridge = FakeBridge::start().await;
     let mut node = Node::start(&bridge).await;
+    node.connected().await;
     let id = node.make_zone(linked("TV", "off")).await;
     let link = json!({"mode": "import", "configuration_id": AREA});
     let zone = node.zone(&id).await;
@@ -477,6 +489,7 @@ async fn a_link_with_a_conflict_or_that_the_bridge_changes_under_isnt_kept() {
     let _one = ONE_AT_A_TIME.lock().await;
     let bridge = FakeBridge::start().await;
     let mut node = Node::start(&bridge).await;
+    node.connected().await;
     let id = node.make_zone(linked("Mine", "off")).await;
     let link = json!({"mode": "two_way", "configuration_id": AREA});
     let (status, asked) = node.sync(json!({"zone_id": id, "link": link})).await;
