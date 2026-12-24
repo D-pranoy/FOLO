@@ -33,9 +33,9 @@ instead = "an unfrozen Python folder with a start program of FOLO's own, or anot
 part = "GCC runtime library (in numpy)"
 licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
 settled = false
-facts = "numpy's OpenBLAS contains it."
-requires = "a reading of the exception"
-instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for)"
+facts = "On Windows it is compiled into numpy's OpenBLAS. On Linux it is a whole library in a file of its own, numpy.libs/libgfortran-*.so. The exception allows distributing programs that GCC combined with the runtime under any licence. Whether it also frees a distributor of the separate file from GPL-3.0's terms for that file is open."
+requires = "a person's reading of the exception for the Linux file; without that, GPL-3.0 for libgfortran: its licence, and its complete source or an offer of it"
+instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for), or against the system's OpenBLAS and libgfortran"
 
 [[decision]]
 part = "libquadmath (in numpy)"
