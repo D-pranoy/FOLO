@@ -8,8 +8,21 @@ import type { LiveStatus } from "../api/types";
 import type { Session } from "../stores/session";
 
 export function html<P extends Record<string, unknown>>(component: Component<P>, props: P): string {
-  // Svelte marks its blocks with comments
-  return render(component, { props }).body.replace(/<!--.*?-->/g, "");
+  return withoutComments(render(component, { props }).body);
+}
+
+/** Svelte marks its blocks with comments. */
+function withoutComments(markup: string): string {
+  let kept = "";
+  let at = 0;
+  for (;;) {
+    const start = markup.indexOf("<!--", at);
+    if (start < 0) return kept + markup.slice(at);
+    kept += markup.slice(at, start);
+    const end = markup.indexOf("-->", start + 4);
+    if (end < 0) return kept;
+    at = end + 3;
+  }
 }
 
 /** The text alone, one space between pieces. */
