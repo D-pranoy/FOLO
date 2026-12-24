@@ -1,0 +1,682 @@
+//! The photosensitivity warning (ADR-0049, proposed): the node keeps the
+//! answer in `flash-warning.json`, and a controller holds its light output
+//! until there is one. With it goes the choice to limit flashes in every
+//! zone, which nothing here ever takes from a zone (ADR-0033 D6).
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use axum::extract::State as Shared;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use folo_store::{Doc, Store, StoreError, files};
+use serde_json::{Value, json};
+
+use crate::access::unix_now;
+use crate::api;
+use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
+use crate::node::Node;
+use crate::server::error;
+use crate::status::{place_for, port_of};
+use crate::{client, lock};
+
+/// Its file in the data folder.
+pub const FILE: &str = "flash-warning.json";
+const PATH: &str = "/api/v1/system/flash-warning";
+
+/// The warning, word for word as ADR-0033 D5 has it.
+pub const WARNING: &str = "Photosensitivity warning. Lights driven by FOLO can flash quickly and in \
+    patterns. For a small number of people, flashing lights can trigger seizures, including in \
+    people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching \
+    feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or \
+    loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a \
+    doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a \
+    second or fewer.";
+
+/// Where the warning stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Unanswered: a controller drives no light.
+    Held,
+    /// Unanswered, on a setup that drove lights before (D7) or the demo (D19): it goes on.
+    Due,
+    Answered,
+}
+
+/// What the file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Answer {
+    stage: Stage,
+    /// The flash limiter was chosen for all zones, those added later included.
+    limiter: bool,
+    /// Unix seconds; 0 before the first answer.
+    answered_at: u64,
+}
+
+impl Answer {
+    const fn none(stage: Stage) -> Self {
+        Self {
+            stage,
+            limiter: false,
+            answered_at: 0,
+        }
+    }
+
+    /// `None` for anything the node doesn't write itself.
+    fn of(value: &Value) -> Option<Self> {
+        let stage = match value["state"].as_str()? {
+            "held" => Stage::Held,
+            "due" => Stage::Due,
+            "answered" => Stage::Answered,
+            _ => return None,
+        };
+        Some(Self {
+            stage,
+            limiter: value["limiter"].as_bool()?,
+            answered_at: value["answered_at"].as_u64()?,
+        })
+    }
+
+    fn write(self, data: &Path) -> io::Result<()> {
+        let state = match self.stage {
+            Stage::Held => "held",
+            Stage::Due => "due",
+            Stage::Answered => "answered",
+        };
+        let value =
+            json!({"state": state, "limiter": self.limiter, "answered_at": self.answered_at});
+        files::write_atomic(&data.join(FILE), &folo_store::encode(&value), false)
+    }
+
+    /// The contract's `FlashWarning`. Only a controller drives lights (D18).
+    fn view(self, controller: bool) -> Value {
+        json!({
+            "answered": self.stage == Stage::Answered,
+            "held": controller && self.stage == Stage::Held,
+            "limiter": self.limiter,
+            "answered_at": self.answered_at,
+        })
+    }
+}
+
+/// The file's answer, `None` without a file.
+fn read(data: &Path) -> Result<Option<Answer>, String> {
+    let path = data.join(FILE);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .ok()
+            .and_then(|value| Answer::of(&value))
+            .map(Some)
+            .ok_or_else(|| format!("{} isn't an answer", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Where a node without the file stands (D6, D7): one that has an identity
+/// comes from before the file, as [`first_start`] writes it before the
+/// identity is made. With a target it has driven lights.
+fn stage_without_file(secrets: &Value, zones: &Value) -> Stage {
+    let identity = &secrets["identity"]["private_key"];
+    let ran = identity.as_str().is_some_and(|key| !key.is_empty());
+    let mut zones = zones["zones"].as_array().into_iter().flatten();
+    let drives = zones.any(|zone| zone["targets"].as_array().is_some_and(|t| !t.is_empty()));
+    if ran && drives {
+        Stage::Due
+    } else {
+        Stage::Held
+    }
+}
+
+/// Writes the file on a node that has none. It must run before the node
+/// makes its identity, and the node mustn't start when it fails (D4).
+///
+/// # Errors
+///
+/// When `secrets.json` can't be read or the file can't be written.
+pub(crate) fn first_start(store: &Store) -> Result<(), StoreError> {
+    let data = store.dir();
+    // A file that can't be read is there: `open` holds the output
+    if !matches!(read(data), Ok(None)) {
+        return Ok(());
+    }
+    let secrets = folo_store::read_secrets(data)?;
+    let stage = stage_without_file(&secrets, &store.get(Doc::Zones));
+    Answer::none(stage)
+        .write(data)
+        .map_err(|error| StoreError::Io {
+            file: data.join(FILE),
+            error,
+        })
+}
+
+/// Makes a home whose light output isn't held, though nobody has answered:
+/// the demo's, which has simulated devices only (D19).
+pub(crate) fn seed_demo(data: &Path) -> io::Result<()> {
+    Answer::none(Stage::Due).write(data)
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The running node's side of the warning.
+pub struct FlashWarning {
+    data: PathBuf,
+    controller: bool,
+    now: Mutex<Answer>,
+    /// Held over a whole answer, and over a restore.
+    answering: Mutex<()>,
+    /// Counts the answers since the start, for the live channel.
+    changes: AtomicU64,
+}
+
+impl FlashWarning {
+    /// Reads the file in `data`. One that can't be read, or isn't there,
+    /// holds the light output (D4).
+    #[must_use]
+    pub fn open(data: &Path, role: &str) -> Self {
+        let controller = role == "controller";
+        let answer = match read(data) {
+            Ok(answer) => answer.unwrap_or(Answer::none(Stage::Held)),
+            Err(why) => {
+                log::error!("the answer to the photosensitivity warning can't be read: {why}");
+                Answer::none(Stage::Held)
+            }
+        };
+        if controller && answer.stage != Stage::Answered {
+            log::warn!(
+                "{}: open FOLO in a browser, or run `folo flash-warning`",
+                if answer.stage == Stage::Held {
+                    "light output is off until the photosensitivity warning is answered"
+                } else {
+                    "nobody has answered the photosensitivity warning yet"
+                }
+            );
+        }
+        Self {
+            data: data.to_path_buf(),
+            controller,
+            now: Mutex::new(answer),
+            answering: Mutex::default(),
+            changes: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether the light output waits for the answer.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        self.controller && locked(&self.now).stage == Stage::Held
+    }
+
+    /// Whether a zone that is added gets the flash limiter (D9).
+    #[must_use]
+    pub fn limits_new_zones(&self) -> bool {
+        locked(&self.now).limiter
+    }
+
+    /// The contract's `FlashWarning`.
+    #[must_use]
+    pub fn view(&self) -> Value {
+        locked(&self.now).view(self.controller)
+    }
+
+    /// How often it was answered since the start.
+    #[must_use]
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
+    /// Keeps answers out while a restore replaces the zones.
+    pub(crate) fn no_answers(&self) -> MutexGuard<'_, ()> {
+        locked(&self.answering)
+    }
+}
+
+/// Answers the warning. The zones are limited and saved before the answer
+/// is, and the output is released last (D9): the output task looks at
+/// [`FlashWarning::held`] before it reads the zones.
+///
+/// # Errors
+///
+/// When the zones or the answer can't be saved. The output stays as it was;
+/// zones that were limited stay so.
+fn answer(node: &Node, limiter: bool) -> Result<Value, StoreError> {
+    let warning = &node.flash_warning;
+    let _turn = locked(&warning.answering);
+    let before = *locked(&warning.now);
+    let result = if limiter {
+        // First, so that a zone added meanwhile is limited one way or the other
+        locked(&warning.now).limiter = true;
+        limit_all(node)
+    } else {
+        Ok(())
+    };
+    let next = Answer {
+        stage: Stage::Answered,
+        limiter,
+        answered_at: unix_now(),
+    };
+    let saved = result.and_then(|()| {
+        next.write(&warning.data).map_err(|error| StoreError::Io {
+            file: warning.data.join(FILE),
+            error,
+        })
+    });
+    *locked(&warning.now) = if saved.is_ok() { next } else { before };
+    saved?;
+    warning.changes.fetch_add(1, Ordering::AcqRel);
+    log::info!(
+        "the photosensitivity warning is answered: the flash limiter is {}",
+        if limiter {
+            "on in every zone"
+        } else {
+            "left as each zone has it"
+        }
+    );
+    Ok(warning.view())
+}
+
+/// Why the zones weren't written.
+enum Unwritten {
+    AllLimited,
+    Failed(StoreError),
+}
+
+impl From<StoreError> for Unwritten {
+    fn from(error: StoreError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Turns the limiter on in every zone, and saves the zones.
+fn limit_all(node: &Node) -> Result<(), StoreError> {
+    let written = node.store.update(Doc::Zones, |zones| {
+        let mut next = zones.clone();
+        if limit(&mut next, |_| true) {
+            Ok(next)
+        } else {
+            Err(Unwritten::AllLimited)
+        }
+    });
+    match written {
+        Ok(_) => api::written(node, Doc::Zones),
+        Err(Unwritten::AllLimited) => {}
+        Err(Unwritten::Failed(error)) => return Err(error),
+    }
+    // Zones limited a moment ago may wait to be written still
+    node.store.save(Doc::Zones)
+}
+
+/// Turns the limiter on in the zones `wanted` picks; whether one was off.
+fn limit(zones: &mut Value, wanted: impl Fn(&Value) -> bool) -> bool {
+    let mut changed = false;
+    for zone in zones["zones"].as_array_mut().into_iter().flatten() {
+        if zone["flash_limiter"]["enabled"] != true && wanted(zone) {
+            zone["flash_limiter"] = json!({"enabled": true});
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Keeps `next`, which replaces the zones `now`, from turning a limiter off
+/// (D14, D15): a zone that is limited now stays so, and one that isn't there
+/// now is limited when `all` was chosen. Whether that changed anything.
+pub(crate) fn keep_limiters(now: &Value, all: bool, next: &mut Value) -> bool {
+    limit(next, |zone| {
+        let mut same = now["zones"].as_array().into_iter().flatten();
+        same.find(|own| own["id"] == zone["id"])
+            .map_or(all, |own| own["flash_limiter"]["enabled"] == true)
+    })
+}
+
+/// After `folo config import` replaced the zones `before` in `data`: the
+/// same rule (D15). When the zones can't be saved the output is held again.
+///
+/// # Errors
+///
+/// When the zones couldn't be saved.
+pub(crate) fn after_import(before: Option<&Value>, data: &Path) -> Result<(), String> {
+    let all = matches!(read(data), Ok(Some(answer)) if answer.limiter);
+    let limited = || -> Result<(), String> {
+        let mut zones = folo_store::read(data, Doc::Zones).map_err(|e| e.to_string())?;
+        if keep_limiters(before.unwrap_or(&Value::Null), all, &mut zones) {
+            let path = data.join(Doc::Zones.file());
+            files::write_atomic(&path, &folo_store::encode(&zones), false)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(())
+    };
+    limited().map_err(|why| {
+        let held = Answer::none(Stage::Held).write(data);
+        let then = match held {
+            Ok(()) => "light output is off until the warning is answered again".to_owned(),
+            Err(error) => format!("and {FILE} can't be written: {error}"),
+        };
+        format!("the flash limiter couldn't be turned on in the imported zones ({why}); {then}")
+    })
+}
+
+/// The `FlashWarning` of a node that doesn't run. It reads only.
+pub(crate) fn of_files(data: &Path, role: &str, secrets: &Value, zones: &Value) -> Value {
+    let answer = match read(data) {
+        Ok(Some(answer)) => answer,
+        Ok(None) => Answer::none(stage_without_file(secrets, zones)),
+        Err(why) => {
+            eprintln!("{why}");
+            Answer::none(Stage::Held)
+        }
+    };
+    answer.view(role == "controller")
+}
+
+// ---------------------------------------------------------------- the API
+
+/// `409 output_held`, for a request that would light something (D3).
+#[must_use]
+pub fn output_held() -> Response {
+    error(
+        StatusCode::CONFLICT,
+        "output_held",
+        "light output is off until the photosensitivity warning is answered",
+    )
+}
+
+pub async fn get(Shared(node): Shared<Arc<Node>>) -> Json<Value> {
+    Json(node.flash_warning.view())
+}
+
+pub async fn post(Shared(node): Shared<Arc<Node>>, body: api::Body) -> Response {
+    let body = match api::read_json(body) {
+        Ok(body) => body,
+        Err(refused) => return *refused,
+    };
+    // No default: the choice is the person's (D9)
+    let fields = body.as_object().filter(|fields| fields.len() == 1);
+    let Some(limiter) = fields.and_then(|fields| fields.get("limiter")?.as_bool()) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "bad_body",
+            "the body must be {\"limiter\": true | false}",
+        );
+    };
+    if node.role != "controller" {
+        return error(
+            StatusCode::CONFLICT,
+            "not_a_controller",
+            "a source drives no lights: the warning is answered on its controller",
+        );
+    }
+    // It writes two files: off the async threads
+    match tokio::task::spawn_blocking(move || answer(&node, limiter)).await {
+        Ok(Ok(now)) => Json(now).into_response(),
+        Ok(Err(why)) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &why.to_string(),
+        ),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the answer can't be saved",
+        ),
+    }
+}
+
+// ---------------------------------------------------------------- the command
+
+/// The state of a `FlashWarning`, for people.
+pub(crate) fn in_words(warning: &Value) -> &'static str {
+    match (&warning["answered"], &warning["held"], &warning["limiter"]) {
+        (Value::Bool(true), _, Value::Bool(true)) => {
+            "answered, with the flash limiter for all zones"
+        }
+        (Value::Bool(true), ..) => "answered, without the flash limiter for all zones",
+        (_, Value::Bool(true), _) => "not answered: light output is off until it is",
+        _ => "not answered",
+    }
+}
+
+/// `folo flash-warning [--limiter on|off]`: 0 when printed or answered, 1 on
+/// a failure, 3 when no node runs.
+#[must_use]
+pub fn command(location: &LocationArgs, port: Option<String>, limiter: Option<&str>) -> u8 {
+    let place = match place_for(location, port) {
+        Ok(place) => place,
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            return failure.status;
+        }
+    };
+    println!("{WARNING}\n");
+    if lock::holder(&place.folders.lock_file()).is_none() {
+        eprintln!(
+            "no node runs on {}: start it, then answer",
+            place.folders.home.display()
+        );
+        return EXIT_NOT_HERE;
+    }
+    let port = port_of(&place);
+    let answer = limiter.map(|choice| json!({"limiter": choice == "on"}).to_string());
+    let method = if answer.is_some() { "POST" } else { "GET" };
+    match client::request(port, method, PATH, answer.as_deref()) {
+        Ok((200, body)) => {
+            let warning: Value = serde_json::from_str(&body).unwrap_or_default();
+            println!("{}", in_words(&warning));
+            if warning["answered"] != true {
+                println!(
+                    "To answer: `folo flash-warning --limiter on` turns the flash limiter on in \
+                     every zone; `--limiter off` goes on without it."
+                );
+            }
+            EXIT_OK
+        }
+        Ok((code, body)) => {
+            eprintln!("the node answered {code}: {body}");
+            EXIT_FAILED
+        }
+        Err(error) => {
+            eprintln!("the node doesn't answer on port {port}: {error}");
+            EXIT_FAILED
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("folo-warning-{}", folo_store::new_id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn zone(id: &str, limited: bool) -> Value {
+        json!({"id": id, "flash_limiter": {"enabled": limited}})
+    }
+
+    fn zones(all: &[Value]) -> Value {
+        json!({"schema_version": 2, "zones": all})
+    }
+
+    fn limited(zones: &Value) -> Vec<bool> {
+        let all = zones["zones"].as_array().unwrap().iter();
+        all.map(|z| z["flash_limiter"]["enabled"] == true).collect()
+    }
+
+    #[test]
+    fn the_warning_is_the_text_of_adr_0033() {
+        let adr = include_str!("../../../docs/decisions/ADR-0033-flash-limiter-off-by-default.md");
+        let quoted = adr.lines().find_map(|line| line.trim().strip_prefix("> "));
+        assert_eq!(quoted.unwrap().replace("**", ""), WARNING);
+    }
+
+    #[test]
+    fn only_a_setup_that_ran_with_lights_goes_on() {
+        let (new, ran) = (json!({}), json!({"identity": {"private_key": "k"}}));
+        let lights = zones(&[json!({"id": "a", "targets": [{"id": "t"}]})]);
+        let none = zones(&[json!({"id": "a", "targets": []})]);
+        assert_eq!(stage_without_file(&ran, &lights), Stage::Due);
+        // A legacy studio.json was imported on a first start
+        assert_eq!(stage_without_file(&new, &lights), Stage::Held);
+        assert_eq!(stage_without_file(&ran, &none), Stage::Held);
+        assert_eq!(stage_without_file(&ran, &json!({})), Stage::Held);
+    }
+
+    #[test]
+    fn a_first_start_is_kept_before_there_is_an_identity() {
+        let folder = Folder::new();
+        let store = Store::open(&folder.0).unwrap();
+        first_start(&store).unwrap();
+        // Set up since, still without an answer, and started again
+        let lights = json!({"zones": [{"id": "a", "targets": [{"id": "t"}]}]});
+        store.replace(Doc::Zones, &lights).unwrap();
+        folo_store::write_secrets(&folder.0, &json!({"identity": {"private_key": "k"}}), "")
+            .unwrap();
+        first_start(&store).unwrap();
+        assert!(FlashWarning::open(&folder.0, "controller").held());
+    }
+
+    #[test]
+    fn what_cant_be_read_is_held() {
+        let folder = Folder::new();
+        assert!(FlashWarning::open(&folder.0, "controller").held());
+        for damaged in [
+            "",
+            "{}",
+            "[]",
+            r#"{"state": "answered"}"#,
+            r#"{"state": "yes", "limiter": false, "answered_at": 1}"#,
+            r#"{"state": "answered", "limiter": "no", "answered_at": 1}"#,
+        ] {
+            std::fs::write(folder.0.join(FILE), damaged).unwrap();
+            let warning = FlashWarning::open(&folder.0, "controller");
+            assert!(warning.held(), "{damaged}");
+            assert_eq!(warning.view()["answered"], false, "{damaged}");
+        }
+    }
+
+    #[test]
+    fn a_source_and_the_demo_hold_nothing() {
+        let folder = Folder::new();
+        assert!(!FlashWarning::open(&folder.0, "source").held());
+        seed_demo(&folder.0).unwrap();
+        let demo = FlashWarning::open(&folder.0, "controller");
+        assert!(!demo.held());
+        assert_eq!(demo.view()["answered"], false);
+    }
+
+    #[test]
+    fn an_answer_survives_a_start() {
+        let folder = Folder::new();
+        let given = Answer {
+            stage: Stage::Answered,
+            limiter: true,
+            answered_at: 1_766_600_000,
+        };
+        given.write(&folder.0).unwrap();
+        assert_eq!(read(&folder.0), Ok(Some(given)));
+        let warning = FlashWarning::open(&folder.0, "controller");
+        assert!(!warning.held() && warning.limits_new_zones());
+    }
+
+    #[test]
+    fn replaced_zones_never_lose_their_limiter() {
+        let now = zones(&[zone("on", true), zone("off", false)]);
+        let backup = || zones(&[zone("on", false), zone("off", false), zone("new", false)]);
+        let mut next = backup();
+        assert!(keep_limiters(&now, false, &mut next));
+        assert_eq!(limited(&next), [true, false, false]);
+        // Chosen for all zones: the one switched off by hand stays off
+        let mut next = backup();
+        keep_limiters(&now, true, &mut next);
+        assert_eq!(limited(&next), [true, false, true]);
+        // One the backup has on stays on
+        let mut next = zones(&[zone("off", true)]);
+        assert!(!keep_limiters(&now, false, &mut next));
+        assert_eq!(limited(&next), [true]);
+    }
+
+    #[test]
+    fn an_import_keeps_the_choice() {
+        let folder = Folder::new();
+        let imported = zones(&[zone("strip", false)]);
+        let path = folder.0.join("zones.json");
+        let import = |before: Option<&Value>| {
+            std::fs::write(&path, imported.to_string()).unwrap();
+            after_import(before, &folder.0).unwrap();
+            limited(&folo_store::read(&folder.0, Doc::Zones).unwrap())
+        };
+        assert_eq!(import(None), [false]);
+        assert_eq!(import(Some(&zones(&[zone("strip", true)]))), [true]);
+        let chosen = Answer {
+            stage: Stage::Answered,
+            limiter: true,
+            answered_at: 1,
+        };
+        chosen.write(&folder.0).unwrap();
+        assert_eq!(import(None), [true]);
+    }
+
+    #[test]
+    fn an_import_that_cant_be_limited_holds_the_output_again() {
+        let folder = Folder::new();
+        let chosen = Answer {
+            stage: Stage::Answered,
+            limiter: true,
+            answered_at: 1,
+        };
+        chosen.write(&folder.0).unwrap();
+        std::fs::write(folder.0.join("zones.json"), "not JSON").unwrap();
+        assert!(after_import(None, &folder.0).is_err());
+        assert!(FlashWarning::open(&folder.0, "controller").held());
+    }
+
+    #[test]
+    fn answering_limits_every_zone_and_releases_the_output() {
+        let folder = Folder::new();
+        let node = crate::node::for_tests(&folder.0, "");
+        let stored = zones(&[zone("a", false), zone("b", true)]);
+        node.store.replace(Doc::Zones, &stored).unwrap();
+        assert!(node.flash_warning.held());
+        let now = answer(&node, true).unwrap();
+        assert_eq!(
+            (&now["answered"], &now["held"]),
+            (&json!(true), &json!(false))
+        );
+        assert_eq!(limited(&node.store.get(Doc::Zones)), [true, true]);
+        // On disk before the answer was
+        let saved = folo_store::read(&folder.0, Doc::Zones).unwrap();
+        assert_eq!(limited(&saved), [true, true]);
+        // Taking the choice back leaves the zones limited
+        assert_eq!(answer(&node, false).unwrap()["limiter"], false);
+        assert_eq!(limited(&node.store.get(Doc::Zones)), [true, true]);
+        assert!(!node.flash_warning.limits_new_zones());
+        assert_eq!(node.flash_warning.changes(), 2);
+    }
+
+    #[test]
+    fn an_answer_that_cant_be_saved_changes_nothing() {
+        let folder = Folder::new();
+        let node = crate::node::for_tests(&folder.0, "");
+        // A folder that isn't empty, where the file goes
+        std::fs::create_dir_all(folder.0.join(FILE).join("in-the-way")).unwrap();
+        assert!(answer(&node, true).is_err());
+        assert!(node.flash_warning.held() && !node.flash_warning.limits_new_zones());
+        assert_eq!(node.flash_warning.changes(), 0);
+    }
+}

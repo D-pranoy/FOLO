@@ -236,6 +236,16 @@ async fn control_keys_reach_everyday_use_only() {
         refused.is(403, "insufficient_scope");
     }
 
+    // Anyone may see that the light output is held, and an admin releases it (ADR-0049 D10)
+    let (warning, off) = ("/system/flash-warning", json!({"limiter": false}));
+    let shown = setup.with_key(&control, "GET", warning, &NONE).await;
+    assert_eq!(shown.body["held"], true, "{}", shown.body);
+    let refused = setup.with_key(&control, "POST", warning, &off).await;
+    refused.is(403, "insufficient_scope");
+    assert!(setup.node.flash_warning.held());
+    let answered = setup.with_key(&admin, "POST", warning, &off).await;
+    assert_eq!(answered.body["held"], false, "{}", answered.body);
+
     // A zone's everyday settings, but not its devices nor its flash limiter
     let path = format!("/zones/{}", made.body["id"].as_str().unwrap());
     let mut zone = made.body.clone();

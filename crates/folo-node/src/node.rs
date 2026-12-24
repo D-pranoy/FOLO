@@ -24,8 +24,8 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
-    providers, restore, server, source_links, zones,
+    access, auth_api, discovery, flash_warning, hue_sync, import, join, live, lock, logs, output,
+    pairing, providers, restore, server, source_links, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -89,6 +89,8 @@ pub struct Node {
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
     pub sources: source_links::SourceLinks,
+    /// The photosensitivity warning's answer, which the light output waits for (ADR-0049).
+    pub flash_warning: flash_warning::FlashWarning,
     /// Client keys, their scopes and the wrong ones (RB-15).
     pub access: access::Access,
     /// The client keys waiting for an admin's approval (RB-15).
@@ -345,14 +347,16 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         None,
         None,
     );
+    let role = layered.json["role"].as_str().unwrap_or("controller");
     Arc::new(Node {
         started: SystemTime::now(),
         place,
+        flash_warning: flash_warning::FlashWarning::open(dir, role),
         access: access::Access::in_dir(dir),
         requests: auth_api::Requests::default(),
         id: "0123456789abcdef".into(),
         name: "test".into(),
-        role: layered.json["role"].as_str().unwrap_or("controller").into(),
+        role: role.into(),
         listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8777),
         flags: Vec::new(),
         settings: Settings::new(layered),
@@ -636,6 +640,8 @@ async fn start(
         import::first_run(&engine, &folders.home, &place.cwd, &folders.data);
     }
     let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
+    // Before there is an identity: that tells an earlier version's home from a new one
+    flash_warning::first_start(&store).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     let identity = Arc::new(ensure_identity(&store)?);
     let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
@@ -664,6 +670,7 @@ async fn start(
     );
     let node = Arc::new(Node {
         started: SystemTime::now(),
+        flash_warning: flash_warning::FlashWarning::open(&place.folders.data, &role),
         access: access::Access::in_dir(&place.folders.data),
         requests: auth_api::Requests::default(),
         id: identity.node_id(),

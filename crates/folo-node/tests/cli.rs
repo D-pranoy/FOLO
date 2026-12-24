@@ -80,6 +80,26 @@ fn reload_without_a_node_exits_with_3() {
 }
 
 #[test]
+fn the_flash_warning_is_answered_on_a_running_node_only() {
+    let home = Home::new();
+    for args in [
+        &["flash-warning"][..],
+        &["flash-warning", "--limiter", "off"],
+    ] {
+        let output = folo(&home.0, args);
+        assert_eq!(status_code(&output), 3, "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.starts_with("Photosensitivity warning."), "{text}");
+    }
+    assert_eq!(entries(&home.0), Vec::<String>::new());
+    // A new home would be held, and `folo status` says so
+    let output = folo(&home.0, &["status"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("light output is off"), "{text}");
+    assert!(text.contains("folo flash-warning"), "{text}");
+}
+
+#[test]
 fn import_without_a_studio_json_fails() {
     let home = Home::new();
     let output = folo(&home.0, &["config", "import"]);

@@ -16,6 +16,7 @@ use folo_store::{Doc, files};
 use serde_json::Value;
 
 use crate::apply_api;
+use crate::flash_warning;
 use crate::hue_sync;
 use crate::node::Node;
 use crate::output;
@@ -140,6 +141,8 @@ fn civil(days: u64) -> (u64, u64, u64) {
 /// The errors of `POST /system/restore`.
 pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     let _alone = RESTORES.lock().unwrap_or_else(PoisonError::into_inner);
+    // No answer to the photosensitivity warning limits zones that are about to be replaced
+    let _unanswered = node.flash_warning.no_answers();
     let restored = backup::read(bytes)?;
     node.library.check_backup(&restored)?;
     let mut documents = documents_of(&restored)?;
@@ -150,6 +153,12 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     // And none is paired or unpaired
     let _pairing = node.sources.pairing();
     keep_pairings(node, &mut documents);
+    for (doc, zones) in &mut documents {
+        if *doc == Doc::Zones {
+            let all = node.flash_warning.limits_new_zones();
+            flash_warning::keep_limiters(&node.store.get(Doc::Zones), all, zones);
+        }
+    }
     let staging = data.join(RESTORE_DIR);
     let result = stage(&staging, &restored).and_then(|()| {
         node.store.restore(documents, |files| {

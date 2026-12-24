@@ -773,6 +773,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/flash-warning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the photosensitivity warning was answered, and whether the light output waits for it */
+        get: operations["getFlashWarning"];
+        put?: never;
+        /** Answer the photosensitivity warning, which releases the light output (ADR-0049) */
+        post: operations["answerFlashWarning"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/status": {
         parameters: {
             query?: never;
@@ -2997,6 +3015,16 @@ export interface components {
             /** @description Changed settings that wait for a restart, by their path in node.toml. Ignored in a request. */
             restart_required?: string[];
         };
+        /** @description The answer to the photosensitivity warning, which a controller waits for before it drives a light (ADR-0049). */
+        FlashWarning: {
+            answered: boolean;
+            /** @description Whether the light output waits for the answer. */
+            held: boolean;
+            /** @description Whether the flash limiter was chosen for all zones, those added later included. */
+            limiter: boolean;
+            /** @description When it was answered last, in Unix seconds; 0 before that. */
+            answered_at: number;
+        };
         /** @description Everything a UI needs to start, in one call. */
         State: {
             info: components["schemas"]["Info"];
@@ -3006,6 +3034,7 @@ export interface components {
             sources: components["schemas"]["sources"];
             effects: components["schemas"]["EffectInfo"][];
             system: components["schemas"]["SystemSettings"];
+            flash_warning: components["schemas"]["FlashWarning"];
         };
         ActivateRequest: {
             /**
@@ -3487,6 +3516,11 @@ export interface components {
              */
             mode: "notify" | "approve" | "automatic";
         };
+        /** @description That the photosensitivity warning was read, and the choice about the flash limiter. There is no default: the choice is the person's. */
+        FlashWarningAnswer: {
+            /** @description true turns the flash limiter on in every zone, and in those added later. false leaves every zone as it is. */
+            limiter: boolean;
+        };
         Listen: {
             /** @default 0.0.0.0 */
             address: string;
@@ -3561,6 +3595,7 @@ export interface components {
                 [key: string]: components["schemas"]["WorkerStatus"];
             };
             providers: components["schemas"]["ProviderStatus"][];
+            flash_warning: components["schemas"]["FlashWarning"];
         };
         /** @description What `folo reload` applied (docs/architecture/control-plane.md#settings-layering). */
         ReloadResult: {
@@ -3907,6 +3942,15 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["UpdatePolicy"];
+            };
+        };
+        /** @description The photosensitivity warning's state. */
+        FlashWarning: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["FlashWarning"];
             };
         };
         /** @description The system settings. */
@@ -5206,6 +5250,36 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["System"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getFlashWarning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["FlashWarning"];
+            default: components["responses"]["Error"];
+        };
+    };
+    answerFlashWarning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlashWarningAnswer"];
+            };
+        };
+        responses: {
+            200: components["responses"]["FlashWarning"];
             default: components["responses"]["Error"];
         };
     };

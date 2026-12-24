@@ -169,6 +169,16 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// The photosensitivity warning: read it, see whether light output waits for its answer, and
+    /// answer it.
+    FlashWarning {
+        /// Answer it: on turns the flash limiter on in every zone, off goes on without it.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        limiter: Option<String>,
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
     /// Pairing recovery.
     Pair {
         #[command(subcommand)]
@@ -310,6 +320,9 @@ pub fn main() -> ExitCode {
             command: ConfigCommand::Import { path },
         }) => crate::import::command(&cli.location, path),
         Some(Command::Token { command }) => crate::access::command(&cli.location, &command),
+        Some(Command::FlashWarning { limiter, port }) => {
+            crate::flash_warning::command(&cli.location, port, limiter.as_deref())
+        }
         Some(Command::Pair {
             command: PairCommand::Reset,
         }) => crate::join::reset_command(&cli.location),
@@ -422,10 +435,26 @@ mod tests {
             "folo config import",
             "folo join",
             "folo pair reset",
+            "folo flash-warning",
             "folo token show\\|rotate",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
         }
+    }
+
+    #[test]
+    fn the_warning_is_answered_with_a_choice() {
+        for args in [
+            &["folo", "flash-warning", "--limiter"][..],
+            &["folo", "flash-warning", "--limiter", "yes"][..],
+        ] {
+            assert!(Cli::try_parse_args(args).is_err(), "{args:?}");
+        }
+        let cli = Cli::try_parse_args(["folo", "flash-warning", "--limiter", "on"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::FlashWarning { limiter: Some(choice), .. }) if choice == "on"
+        ));
     }
 
     #[test]

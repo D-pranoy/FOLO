@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use folo_settings::Launch;
+use folo_store::Doc;
 use folo_supervisor::EngineCommand;
 
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs, locate};
-use crate::{lock, logs};
+use crate::{flash_warning, lock, logs};
 
 const LEGACY: &str = "studio.json";
 
@@ -105,7 +106,10 @@ pub fn command(location: &LocationArgs, path: Option<PathBuf>) -> u8 {
     };
     logs::init(log::LevelFilter::Info);
     let engine = EngineCommand::find(&place.exe_dir);
-    match migrate(&engine, &studio, &folders.data) {
+    let before = folo_store::read(&folders.data, Doc::Zones).ok();
+    let imported = migrate(&engine, &studio, &folders.data)
+        .and_then(|()| flash_warning::after_import(before.as_ref(), &folders.data));
+    match imported {
         Ok(()) => {
             println!(
                 "imported {} into {}",

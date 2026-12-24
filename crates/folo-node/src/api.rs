@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
 use crate::defaults;
+use crate::flash_warning;
 use crate::hue_sync::{self, SyncError};
 use crate::node::Node;
 use crate::output::{ProviderAbsent, TestRefused};
@@ -32,7 +33,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.9.0";
+pub const CLIENT_API_VERSION: &str = "1.10.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -114,6 +115,7 @@ pub async fn state(State(node): Shared) -> Json<Value> {
         "sources": doc(Doc::Sources),
         "effects": EFFECTS.clone(),
         "system": system_of(&node),
+        "flash_warning": node.flash_warning.view(),
     }))
 }
 
@@ -478,6 +480,11 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
         if let Some(fill) = items.defaults {
             fill(&body, &mut item, &mut folo_store::new_id);
         }
+        // Chosen for all zones (ADR-0049 D9); asked under the store's lock, so that a zone made
+        // while the warning is answered is limited here or by the answer
+        if items.doc == Doc::Zones && node.flash_warning.limits_new_zones() {
+            item["flash_limiter"] = json!({"enabled": true});
+        }
         let taken = |id: &Value| list(document, items).iter().any(|i| &i["id"] == id);
         while taken(&item["id"]) {
             item["id"] = Value::String(folo_store::new_id());
@@ -745,6 +752,7 @@ fn test_request_of(body: Body) -> Result<(Pattern, String, f64), Refusal> {
 fn start_test(node: &Node, zone: &str, pattern: Pattern, target: &str, seconds: f64) -> Response {
     match node.output.test(node, zone, target, pattern, seconds) {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(TestRefused::Held) => flash_warning::output_held(),
         Err(TestRefused::UnknownZone) => error(StatusCode::NOT_FOUND, "not_found", "no such zone"),
         Err(TestRefused::UnknownTarget(target)) => error(
             StatusCode::NOT_FOUND,
@@ -889,6 +897,10 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
     let Some(kind) = kind else {
         return error(StatusCode::NOT_FOUND, "not_found", "no such provider");
     };
+    // The light itself blinks (ADR-0049 D3)
+    if action == "light_identify" && method == AdminMethod::Change && node.flash_warning.held() {
+        return flash_warning::output_held();
+    }
     let provider = match node.output.provider(node, id) {
         Ok(provider) => provider,
         Err(ProviderAbsent::NotImplemented) => {

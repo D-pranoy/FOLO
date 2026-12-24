@@ -6282,6 +6282,25 @@ pub struct FlashLimiter {
     #[serde(default)]
     pub enabled: bool,
 }
+///The answer to the photosensitivity warning, which a controller waits for before it drives a light (ADR-0049).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlashWarning {
+    pub answered: bool,
+    ///When it was answered last, in Unix seconds; 0 before that.
+    pub answered_at: u64,
+    ///Whether the light output waits for the answer.
+    pub held: bool,
+    ///Whether the flash limiter was chosen for all zones, those added later included.
+    pub limiter: bool,
+}
+///That the photosensitivity warning was read, and the choice about the flash limiter. There is no default: the choice is the person's.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlashWarningAnswer {
+    ///true turns the flash limiter on in every zone, and in those added later. false leaves every zone as it is.
+    pub limiter: bool,
+}
 ///Primaries as CIE xy; the defaults are sRGB's.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -11566,6 +11585,7 @@ impl ::std::default::Default for NodeSettingsRole {
 pub struct NodeStatus {
     ///The folder holding the documents.
     pub data: NodeStatusData,
+    pub flash_warning: FlashWarning,
     ///The folder holding node.toml.
     pub home: NodeStatusHome,
     ///The node id (docs/specs/pairing-and-connect.md#identity); empty until the node first ran.
@@ -19144,6 +19164,7 @@ impl ::std::default::Default for Span {
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub effects: ::std::vec::Vec<EffectInfo>,
+    pub flash_warning: FlashWarning,
     pub info: Info,
     pub providers: ProvidersDocument,
     pub show: ShowDocument,
