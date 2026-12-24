@@ -1286,7 +1286,8 @@ async fn add_provider(node: &Running, body: Value) -> Answer {
 }
 
 /// A zone whose strip `main` (10 cells) feeds the line target `lamp` (10 LEDs on the instance
-/// `rec`) through a 1:1 manual mapping, rendered by the local source; and the instance.
+/// `rec`) through a 1:1 manual mapping; and the instance. The surface names the local source,
+/// whose own list stays empty (ADR-0057).
 async fn assign_lamp(node: &Running) -> String {
     let provider = json!({"id": "rec", "name": "Recorder", "kind": "hyperion", "settings": {"kind": "hyperion"}});
     assert_eq!(
@@ -1307,16 +1308,7 @@ async fn assign_lamp(node: &Running) -> String {
             "ranges": [{"cells": {"start": 0, "count": 10}, "elements": {"start": 0, "count": 10}}],
         }],
     });
-    let zone_id = add_zone(node, &zone).await;
-    let local = node
-        .send_json(
-            "PUT",
-            "/api/v1/sources/local",
-            &json!({"surfaces": ["main"]}),
-        )
-        .await;
-    assert_eq!(local.status, 200);
-    zone_id
+    add_zone(node, &zone).await
 }
 
 /// The recording provider the node made for `rec`.
