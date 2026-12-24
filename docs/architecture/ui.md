@@ -86,9 +86,40 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 
 ## Accessibility
 
-- A keyboard path for every edit: numeric fields and lane up/down replace canvas drags.
-- Focus management when views rebuild; `aria-controls` on disclosure buttons.
-- WCAG 2.2 AA contrast and target sizes outside the canvases.
+WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard path for every edit**. Nothing needs the canvases: numeric fields, buttons and lists make every change that a drag makes.
+
+**Canvas keys.** The spectrum, the segment track and the zone map take keyboard focus. A key makes the change a drag would make, with the same clamps and rounding, and holding a key is one drag: whatever ends a drag (saving, Undo, pinned rows) happens when the key is released.
+
+| Key | Spectrum | Segment track | Zone map |
+|---|---|---|---|
+| ← → | Frequency, 1/24 octave | 1 LED | 5 cm left or right |
+| ↑ ↓ | Level, 0.5 dB | The next row up or down where it fits | 5 cm forward or back |
+| Shift + arrow | 1/3 octave, 5 dB | 10 LEDs | 50 cm |
+| Enter or Space | Next part: whole box, low edge, high edge, threshold, full brightness | Next part: whole segment, first LED, last LED | Next part of a line: whole line, then each of its points |
+| Page Up, Page Down | Previous or next segment | Previous or next segment | Previous or next light |
+| Escape | Takes back a drag in progress; else back to the whole box; else clears the selection | The same | The same |
+
+- One edge or line moves with either pair of arrows: → and ↑ raise it.
+- A press on a part with the pointer also picks that part for the keys.
+- **Buttons instead of keys:** the track shows left, right, row up and row down for the selected segment, and the zone map's lights have number fields for each point.
+- **The strip** only selects, which the segment list does by keyboard, so it is an image, not a tab stop.
+
+**Shortcuts.** Delete, Escape, Ctrl/⌘+D, Ctrl/⌘+Z, `[` and `]` do nothing while typing in a field. Ctrl/⌘+Z takes the Undo a message offers. `[` and `]` are single characters, so Settings can turn them off (WCAG 2.1.4).
+
+**Focus** is never lost when the page changes under it:
+- **Another section:** focus goes to the start of the page, and the document's title names the section. "Skip to the page" is the first tab stop.
+- **A step of a wizard or of zone setup:** its title. When the first run closes: the start of the page.
+- **A confirmation or a form that opens in place:** its Cancel button or its first field. Escape cancels it. Closing returns focus to what opened it.
+- **A segment deleted or duplicated:** the row of the segment that is now selected, or **Add segment** when none is left.
+- **A message's button that vanishes on use:** what had focus before it. A message stays while it is hovered or focused.
+- An armed confirm button stays armed while it has focus when it was pressed by keyboard; otherwise it disarms after 3 s.
+
+**What screen readers hear:**
+- Every button that unfolds something has `aria-expanded` and `aria-controls`.
+- Canvases have a name and a description of their keys. After a key they say what the change came to.
+- Status changes (offline and back, a failed save and its recovery, the audio and output status) and messages are polite live regions. A region speaks only once its text has settled, so a held key, a meter or live data never announces at frame rate. "Unsaved" is shown but not spoken, since every edit passes through it.
+- Meters and beat dots are labelled images, never live regions.
+- Sliders with a curved scale say their value, not their position.
 
 ## Photosensitivity
 
