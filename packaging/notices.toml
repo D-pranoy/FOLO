@@ -89,7 +89,7 @@ offer = ""
 part = "ca-certificates (image)"
 licences = ["MPL-2.0", "GPL-2.0-or-later"]
 settled = false
-facts = "Mozilla's list of root certificates, under MPL-2.0, and Debian's scripts around it, under GPL-2.0. The node reads the certificates to check the Hue cloud. No offer of the source has been written."
+facts = "Mozilla's list of root certificates, under MPL-2.0, and Debian's scripts around it, under GPL-2.0. The node reads the certificates to check Hue's public discovery server. No offer of the source has been written."
 requires = "MPL-2.0: telling where the source of the list is; GPL-2.0 for the scripts: as for base-files"
 instead = "an image with only the certificate file, which leaves MPL-2.0, or certificates from the host"
 source_of = ["ca-certificates 20250419+deb13u1"]
@@ -102,6 +102,22 @@ settled = false
 facts = "Not open source. The engine has VCRUNTIME140.dll and VCRUNTIME140_1.dll from Python and msvcp140.dll from numpy and winrt-runtime."
 requires = "Microsoft's terms, read by a person for the version that builds a release. They bind FOLO, and FOLO has to pass conditions on to whoever distributes it further"
 instead = "asking people to install Microsoft's redistributable package themselves"
+
+[[decision]]
+part = "Microsoft C runtime in the programs"
+licences = ["Microsoft Distributable Code"]
+settled = false
+facts = "Not open source. Release builds of folo.exe and folo-capture.exe link Microsoft's C runtime statically (+crt-static, decided provisionally with the archives of RB-23), so it is inside FOLO's own programs."
+requires = "Microsoft's terms, read by a person for the version that builds a release. They bind FOLO, and FOLO has to pass conditions on to whoever distributes it further"
+instead = "linking it dynamically, with Microsoft's DLL beside the programs or its package installed; or a build with another toolchain, such as MinGW-w64 with its own runtime"
+
+[[decision]]
+part = "libgcc (in Python)"
+licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
+settled = false
+facts = "Small parts of GCC's runtime that the compiler links into libpython on Linux. This is the case the exception is written for: a program that GCC combined with its runtime. Other compiled files for Linux have such parts too."
+requires = "a person's agreement that the exception covers it"
+instead = "none that keeps programs compiled for Linux with common tools"
 
 [[decision]]
 part = "FreeType (in Pillow)"
@@ -474,6 +490,19 @@ ships = ["windows-x64", "linux-x64", "linux-arm64"]
 texts = ["file:zlib-1.3.2/LICENSE"]
 
 [[native]]
+# libgcc2.c of GCC 15.2.0 is among the source files that libpython's symbols name
+name = "libgcc (in Python)"
+version = "15.2.0"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:gcc-15.2.0/COPYING.RUNTIME", "file:gcc-15.2.0/COPYING3"]
+
+[[no_row]]
+inside = "Python 3.13.16"
+components = ["libatomic"]
+why = "the build passes GCC's libatomic.a to the linker for linux-x64, but nothing of it is in the result: libpython3.13.so, which has its symbols, names no function of it"
+
+[[native]]
 name = "PyInstaller"
 locked = "pyinstaller"
 licence = "GPL-2.0-or-later WITH Bootloader-exception"
@@ -489,6 +518,22 @@ version = "14"
 licence = "Microsoft Distributable Code"
 ships = ["windows-x64"]
 texts = ["file:python-3.13.16/LICENSE-windows.txt"]
+
+[[native]]
+# Release builds link it statically (+crt-static, with the archives of RB-23)
+name = "Microsoft C runtime in the programs"
+version = "of the release's Visual Studio"
+licence = "Microsoft Distributable Code"
+ships = ["windows-x64"]
+texts = []
+
+[[native]]
+# The library names winpthreads' source file rwlock.c
+name = "winpthreads (in numpy)"
+inside = "numpy 2.5.4"
+licence = "not read"
+ships = ["windows-x64"]
+texts = []
 
 [[native]]
 name = "OpenBLAS (in numpy)"
@@ -818,6 +863,14 @@ texts = ["file:image-base/tzdata.txt"]
 # entry is taken out again when its text has been collected.
 
 [[gap]]
+part = "winpthreads (in numpy)"
+why = "MinGW-w64's thread library, linked into numpy's OpenBLAS for Windows; numpy's own notices don't name it. OpenBLAS's build takes it from Rtools 4.0.0.20220206, and nothing read so far says which version of MinGW-w64 that is"
+
+[[gap]]
+part = "Microsoft C runtime in the programs"
+why = "Microsoft's terms for the runtime of the Visual Studio that builds a release haven't been read, and that version isn't fixed"
+
+[[gap]]
 part = "system libraries"
 ships = ["linux-x64", "linux-arm64"]
 why = "no freeze for Linux has been looked at: PyInstaller also takes libraries from the build host. `notices.py engine` lists them, in CI's package-frozen-source job"
@@ -1120,6 +1173,18 @@ file = "libjpeg-turbo-3.2.0/LICENSE.md"
 sha256 = "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
 from = "https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/3.2.0/LICENSE.md"
 download_sha256 = "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
+
+[[source]]
+file = "gcc-15.2.0/COPYING.RUNTIME"
+sha256 = "28e85c5aa4af9b4f1dfe6b4817aa3eefb3eaaee7fd735045016f29ccf50276a1"
+from = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING.RUNTIME"
+download_sha256 = "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+
+[[source]]
+file = "gcc-15.2.0/COPYING3"
+sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+from = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING3"
+download_sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
 
 [[source]]
 wheel = "numpy 2.5.4"

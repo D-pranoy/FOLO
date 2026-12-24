@@ -725,6 +725,16 @@ def test_the_committed_notices_have_no_problems() -> None:
     assert '## Signify root certificates' in head
 
 
+def test_what_is_linked_in_statically_has_a_row() -> None:
+    names = {part.name for part in committed().parts}
+    assert {
+        'libgcc (in Python)',
+        'libuuid (in Python)',
+        'Microsoft C runtime in the programs',
+        'winpthreads (in numpy)',
+    } <= names
+
+
 def test_the_committed_notices_have_the_locked_versions() -> None:
     found = committed()
 
