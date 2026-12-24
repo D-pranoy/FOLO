@@ -1,8 +1,8 @@
 # Updates (OTA)
 
-Status: Accepted · Implementation: Partial (`crates/folo-update`: versions, channels, the marker, the manifest and its checks; no downloads, approvals or applying)
+Status: Accepted · Implementation: Partial (`crates/folo-update`: versions, channels, the marker, the manifest and its checks; `crates/folo-update-apply`: downloads, applying, health and rollback; the node doesn't use them yet, and there are no approvals)
 
-Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifest and its checks, [ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md).
+Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md), the manifest and its checks in [ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md), and downloading, applying and rolling back in [ADR-0053](../decisions/ADR-0053-applying-updates.md) (proposed).
 
 ## Release channels
 
@@ -32,7 +32,9 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifes
 4. **Apply.** The node downloads, verifies the signature and checksum, and applies the update for its install type (table below).
 5. **Health.** After restarting, the node must report healthy within 120 seconds. Otherwise:
    - archive-based installs roll back automatically
-   - installer-based installs notify the admin
+   - the Windows installer and the AppImage notify the admin
+
+   There is one attempt: a version that failed isn't applied again until an admin approves it again.
 6. **Report.** Results appear in the update table on the controller.
 
 ## Apply step by install type
@@ -41,8 +43,8 @@ The install type is recorded by the packaging as a [marker file](../specs/update
 
 | Install type | Applied by | Method |
 |---|---|---|
-| Windows installer (desktop or service) | Node | Runs the signed installer silently with `/UPDATE`. Hooks keep the service and start-at-sign-in choices. |
-| Windows portable / headless archives | Node | A/B version folders behind a launcher pointer |
+| Windows installer (desktop or service) | Node | Runs the signed installer detached and silently with `/UPDATE`. Hooks keep the service and start-at-sign-in choices. |
+| Windows portable / headless archives | Node | A/B version folders behind a launcher pointer ([layout](../specs/archive-install.md)) |
 | AppImage | Node | Atomic replacement of the AppImage file, then re-launch |
 | deb, rpm, AUR | Package manager | Notify only, with instructions |
 | Docker | Container manager | Notify only (`docker compose pull && docker compose up -d`) |

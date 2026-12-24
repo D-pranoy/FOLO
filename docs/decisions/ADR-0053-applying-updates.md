@@ -1,0 +1,61 @@
+# ADR-0053: Applying updates, health and rollback
+
+Status: Proposed
+Date: 2026-12-24
+
+## Context
+
+[ADR-0020](ADR-0020-ota-updates.md) decides which installs update themselves and that archives roll back when the new version isn't healthy within 120 seconds. [ADR-0047](ADR-0047-update-manifest-and-verification.md) decides what a trustworthy update is. They leave open:
+
+- **How the A/B folders and the launcher pointer look**, and what switches them. The switch must survive a power loss at any moment.
+- **Who rolls back.** A new version that crashes at once can't do it itself.
+- **What is remembered across the restart**, so that a bad update is tried once and not for ever.
+- **What the download may leave behind**, and what an archive may contain.
+
+## Decision
+
+- **D1. `crates/folo-update-apply`** downloads and applies. `folo-update` still does no network I/O (ADR-0047 D10). The node calls both.
+- **D2. Downloads** go over HTTPS only, redirects included, into a folder of the node's own, in a file only its user can read.
+  - One that breaks off resumes where it stopped, also after a restart of the node. A server that can't resume sends the whole file again.
+  - It stops as soon as there are more bytes than the manifest says, when nothing arrives for a minute, and after five failures in a row.
+  - The finished file is read back from the disk and must pass all three checks of ADR-0047 D6. A file that doesn't is deleted. If part of it came from an earlier attempt, the download starts over once.
+  - Applying takes a type that only these checks can make. There is no other way in and no option to skip one.
+- **D3. Archive installs** have the layout of the [archive install specification](../specs/archive-install.md): a **launcher** and its state file, `launcher.json`, at the top, and each version in `versions/<version>/`.
+  - The new version is unpacked beside the running one, flushed to the disk, checked, and only then renamed into place.
+  - `launcher.json` is both the pointer and the record of the trial. It is replaced by a rename, so one atomic step switches the version and notes that it is on trial. At any moment before it, the old version is whole and current.
+  - An update writes nothing outside `versions/` and `launcher.json`. The launcher itself isn't updated, so format 1 of `launcher.json` stays readable.
+- **D4. Unpacking refuses the whole archive** for any entry that is a link or a device, has an unsafe name (absolute, with `..`, a drive, a stream, a Windows device name), appears twice also when case is ignored, or takes it over 4 GiB or 50,000 entries, counted as it unpacks.
+- **D5. A trial.** After a switch the new version is on trial until it reports healthy, at most 120 seconds after its start.
+  - **There is one trial.** Whatever ends it without a healthy report ends the update: a crash, an exit, the limit, a power loss, or someone stopping the node in those two minutes. The next start is the previous version.
+  - A version that failed is recorded, and isn't applied again until an admin approves it again.
+- **D6. The launcher rolls back archive installs.** It starts the current version, watches it while it is on trial, stops it 10 seconds after the limit if it is still there, and switches back. The node only reports that it is healthy, or gives up and exits.
+  - A node that wasn't started by the launcher doesn't apply updates.
+  - After an update the node exits with status 75, and the launcher starts the new version. It starts a node again only when `launcher.json` changed, so it can't loop.
+- **D7. The Windows installer** is started detached with `/S /UPDATE`, and `/R` when the node isn't a service, so the app comes back. The node never asks for administrator rights: without them it reports that the installer needs them.
+- **D8. The AppImage** is copied beside the running file, checked again as it is copied, and renamed over it. The old file is kept in the node's updates folder until the new one is healthy.
+- **D9. The installer and the AppImage don't roll back**, as ADR-0020 D6 says. The same record of the trial, in the updates folder, tells the new version that it is on trial and the admin that it failed, or that the installer never replaced the old version.
+- **D10. deb, rpm, AUR and Docker** get a text, the commands and the release's page. Nothing is downloaded or run.
+
+## Alternatives considered
+
+| Option | Pros | Cons |
+|---|---|---|
+| A symbolic link as the pointer | Well known on Linux | Needs rights on Windows, and the trial would need a second file that can disagree with it |
+| Two fixed folders, `a` and `b` | Nothing to clean up | The folder says nothing about its version; a half-written one looks like a good one |
+| The new version rolls itself back | No launcher | A version that can't start can't roll back |
+| The service manager rolls back | No launcher of our own | Doesn't exist for portable installs, and differs per system |
+| Several trials before giving up | A power loss in the first two minutes doesn't cost the update | A version that damages something does it several times |
+
+## Provisional, for the maintainers
+
+- Stopping the node on purpose during the two minutes gives up the update (D5). The safe choice: a version is trusted only once it has reported healthy.
+- The node doesn't raise a Windows administrator prompt (D7). In user mode the desktop app can start the installer instead (RB-19).
+
+## Consequences
+
+- **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json`, and links replaced by files (PyInstaller makes links on Linux).
+- **Portable mode:** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. The node looks for them there ([folders](../architecture/control-plane.md#folders)).
+- **Rolling back doesn't undo what the new version did to the documents.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so a version that changes a document's schema must keep the old files until it is healthy, or a rollback ends in a node that doesn't start. No released version does that yet; the first one that does has to solve it.
+- On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).
+- New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0).
+- To verify with real packages: the NSIS flags with the real installer, and a power cut during a switch on NTFS, ext4 and Btrfs.

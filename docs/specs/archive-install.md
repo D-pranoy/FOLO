@@ -1,0 +1,67 @@
+# Archive install
+
+Status: Proposed · Implementation: Partial (`crates/folo-update-apply` updates, launches and rolls back; no packaging makes the archives yet)
+
+The layout of the installs that come as an archive (`windows-portable`, `windows-headless`, `linux-headless`), and of the archives themselves. Decided in [ADR-0053](../decisions/ADR-0053-applying-updates.md); how updates use it is in [updates](../architecture/updates.md).
+
+## Layout
+
+```
+folo                      the launcher (folo.exe on Windows)
+launcher.json             which version it starts
+launcher.lock             held while a launcher runs
+update.lock               held while an update is applied
+portable.ini, data/       portable installs only
+versions/
+  1.2.0/
+    <program>             what the launcher starts
+    install-type          the marker
+    …                     everything else of that version
+  1.1.0/                  the version before, until the next update
+```
+
+- The node's executable is directly in its version's folder, beside the [marker](update-manifest.md#install-type-marker).
+- Nothing of the user's is in `versions/`: updates delete folders there.
+- A service or a shortcut starts the launcher, never a program in `versions/`.
+
+## `launcher.json`
+
+```json
+{
+  "format": 1,
+  "program": "folo",
+  "current": "1.2.0",
+  "trial": { "previous": "1.1.0", "started": false },
+  "failed": "1.1.5"
+}
+```
+
+| Member | Rule |
+|---|---|
+| `format` | `1` |
+| `program` | The plain name of the file in the version's folder that the launcher starts |
+| `current` | The version it starts: a release version, and so the folder's name |
+| `trial` | Only while `current` hasn't reported healthy. `previous` is the version to go back to; `started` says whether the one trial has begun |
+| `failed` | Only after an update failed: the version that isn't applied again by itself |
+
+- The file is only ever replaced as a whole: written beside it, flushed, renamed.
+- Members a program doesn't know are kept.
+- The archive of a release holds the file with `format`, `program` and `current` only.
+
+## The launcher
+
+1. It takes `launcher.lock`. If another launcher holds it, or the command isn't one that runs the node (`folo status`, `folo --version`), it starts the current version with the same arguments and does nothing else.
+2. If a trial has already started, it ended without a healthy report: the launcher goes back to `previous` and records `failed`.
+3. If a trial hasn't started, it notes that it has, and starts the new version.
+4. It starts `versions/<current>/<program>` with its own arguments and `FOLO_LAUNCHER=1`, and waits for it.
+5. During a trial it goes back to `previous` when the program ends, or is still not healthy 130 seconds after its start. It then starts the previous version, unless the program was stopped on purpose (status 0, or a stop signal).
+6. When the program exits with status 75 and `launcher.json` names another version than before, it starts again at step 2. Otherwise it exits with the program's status.
+
+## The archive
+
+- `windows-*`: a zip with stored or deflated entries. `linux-headless`: a gzip-compressed tar.
+- It holds the layout above, without a folder around it. An update takes `versions/<its version>/` and ignores the rest, which is for the first install.
+- Entry names are relative and use `/`, without `.` or `..` parts. Only files and folders: **no links of any kind**, no devices.
+- No two entries may have the same name when case is ignored. Every part of a name must also be valid on Windows.
+- At most 50,000 entries and 4 GiB unpacked.
+- Of the file modes only "executable" is kept.
