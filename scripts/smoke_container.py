@@ -13,7 +13,9 @@ range for a moment. It checks that:
   serves the UI
 - the LAN filter refuses a client whose address isn't private and serves one
   whose address is, both through the port as the compose file opens it, so Docker
-  passes the client's own address on; and nothing answers on IPv6
+  passes the client's own address on; and nothing answers on IPv6. It first
+  shows with a listener of its own that it does come from that address, and
+  reads in the node's log which address the node sees.
 - a request without a key or with a wrong one is refused, from this machine too,
   `folo token show` gives a key that works, a `control` key can't make invites,
   a rotated key stops working, and `folo status` finds its key by itself
@@ -53,6 +55,8 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from contextlib import suppress
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -62,6 +66,13 @@ NAME = 'Smoke test source'
 # TEST-NET-3 (RFC 5737): a public range that nobody has. Docker gives this
 # computer its first address.
 PUBLIC_NETWORK, PUBLIC_HOST = '203.0.113.0/24', '203.0.113.1'
+# Without this Docker rewrites the source of what this computer sends to its own
+# address there: it leaves through `lo`, not through that network's bridge. The
+# node would then see a private address, whatever its filter does.
+KEEP_SOURCE = 'com.docker.network.bridge.enable_ip_masquerade=false'
+# The private ranges of docs/architecture/security.md. Python's `is_private` also
+# counts TEST-NET-3.
+PRIVATE = [ip_network(net) for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
 
 
 def check(condition: bool, message: str) -> None:
@@ -168,23 +179,39 @@ class Container:
             check(b'assets/' in page.read(), 'the image was built without the UI')
 
     def refuses(self, address: str, way: str) -> None:
+        """
+        Every request from PUBLIC_HOST is refused, `/health` too: it needs no key, but
+        the filter comes first. The node gives `client_not_allowed` to no loopback or private
+        address while remote access is on, so that answer also says what it saw.
+        """
         for path in ('/health', '/state', '/auth/requests'):
             status, answer = call(self.port, 'GET', path, address=address)
-            refused = status == 403 and answer['error']['code'] == 'client_not_allowed'
-            check(refused, f'a client with a public address got {status} for {path} {way}')
+            if status == 403 and answer['error']['code'] == 'client_not_allowed':
+                continue
+            seen = seen_from(self, address)
+            check(seen != PUBLIC_HOST, f'the LAN filter lets {seen} in: {status} for {path} {way}')
+            check(False, f'{status} for {path} {way}: the node sees {seen} and not {PUBLIC_HOST}')
 
     def check_filter(self) -> bool:
         """A client with a public address gets nothing (ADR-0009 D1), and IPv6 is closed (D9)."""
         network = f'{self.name}-public'
-        output('docker', 'network', 'create', '--subnet', PUBLIC_NETWORK, network)
+        output(
+            *('docker', 'network', 'create', '--subnet', PUBLIC_NETWORK),
+            *('--opt', KEEP_SOURCE, network),
+        )
         try:
-            # Through the port as others reach it. A request to one of this computer's own
-            # addresses comes from that address
+            # Through the port as others reach it. What this computer sends to one of its own
+            # addresses comes from that address, if nothing rewrites it
+            source = source_towards(PUBLIC_HOST)
+            check(source == PUBLIC_HOST, f'this test comes from {source}, not from {PUBLIC_HOST}')
             self.refuses(PUBLIC_HOST, 'through the opened port')
             gateway = '{{(index .IPAM.Config 0).Gateway}}'
             private = output('docker', 'network', 'inspect', '--format', gateway, 'bridge')
+            seen = seen_from(self, private)
+            lan = seen is not None and any(ip_address(seen) in net for net in PRIVATE)
+            check(lan, f'the node sees {seen} and no private address for a client at {private}')
             answer = call(self.port, 'GET', '/state', address=private)
-            expect(answer, 401, f'a client with the private address {private}, without a key')
+            expect(answer, 401, f'a client with the private address {seen}, without a key')
             if self.bridge:
                 # And at the container's own address, with Docker's port handling left out
                 output('docker', 'network', 'connect', network, self.id)
@@ -252,6 +279,8 @@ class Node:
         wait_for(f'the {self.role} node starts', self.healthy)
 
     def check_filter(self) -> bool:
+        seen = seen_from(self, '127.0.0.1')
+        check(seen == '127.0.0.1', f'the node sees {seen} and not 127.0.0.1')
         return False  # only loopback reaches it
 
     def healthy(self) -> bool:
@@ -303,6 +332,7 @@ def call(
     key: str | None = None,
     body: object = None,
     address: str = '127.0.0.1',
+    timeout: float = 30,
 ) -> tuple[int, Any]:
     """A client API request; the status and the JSON answer."""
     request = urllib.request.Request(f'http://{address}:{port}/api/v1{path}', method=method)
@@ -314,11 +344,36 @@ def call(
         request.add_header('Content-Type', 'application/json')
         request.data = json.dumps(body).encode()
     try:
-        with urllib.request.urlopen(request, timeout=30) as answer:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
             status, text = answer.status, answer.read()
     except urllib.error.HTTPError as refused:
         status, text = refused.code, refused.read()
     return status, json.loads(text) if text else None
+
+
+def source_towards(address: str) -> str:
+    """The address that a listener on this computer sees for a connection to `address`."""
+    with socket.create_server(('0.0.0.0', 0)) as listener:
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+        with socket.create_connection((address, port), timeout=5):
+            connection, peer = listener.accept()
+            connection.close()
+    return peer[0]
+
+
+def seen_from(controller: Controller, address: str) -> str | None:
+    """
+    The address the node sees for a client that reaches it at `address`; `None` when it
+    turns the client away. A request for a key needs none, and the node logs who asks. It
+    then waits for an admin, so the client hangs up.
+    """
+    asked = f'smoke-{secrets.token_hex(4)}'
+    body = {'name': 'Smoke test', 'request_id': asked}
+    with suppress(TimeoutError, urllib.error.URLError):
+        call(controller.port, 'POST', '/auth/requests', body=body, address=address, timeout=2)
+    line = re.search(rf'a client at (\S+) asks for a key, as request {asked}', controller.log())
+    return line[1] if line else None
 
 
 def expect(answer: tuple[int, Any], status: int, what: str) -> Any:
