@@ -1,7 +1,8 @@
 """
 scripts/packs.py keeps `packs/folo/` consistent when it is edited by hand
 (ADR-0038 D18): it changes nothing in the packs scripts/build_packs.py wrote,
-and an edited, added or removed item ends up in the manifest.
+an edited, added or removed item ends up in the manifest, and what stamping can't
+put right is found: missing packs and aliases, strays, and licences.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from scripts import packs
+from tests.test_clean_room_gate import rows
 
 PALETTES = Path('folo') / 'core' / 'palettes'
 
@@ -68,6 +70,8 @@ def test_added_and_removed_items_follow_in_the_manifest(copy: Path) -> None:
 def test_an_id_that_is_not_the_name_of_its_file_is_refused(copy: Path) -> None:
     ocean = copy / PALETTES / 'ocean.json'
     ocean.rename(ocean.with_name('sea.json'))
+    (problem,) = packs.problems(copy)
+    assert problem.startswith('folo/core: ') and 'not the name of the file' in problem
     with pytest.raises(ValueError, match='not the name of the file'):
         packs.stamp(copy)
 
@@ -80,3 +84,66 @@ def test_strays_and_references_to_nothing_are_found(copy: Path) -> None:
     assert 'folo/core: unexpected file notes.txt' in found
     assert 'folo/core: category electronic names folo/genres:edm' in found
     assert 'aliases.json: genre:edm names folo/genres:edm' in found
+
+
+def test_a_missing_pack_is_found(copy: Path) -> None:
+    shutil.rmtree(copy / 'folo' / 'core')
+    assert packs.problems(copy) == ['folo/core: the pack is missing']
+
+
+def test_a_missing_manifest_is_found(copy: Path) -> None:
+    (copy / 'folo' / 'core' / packs.MANIFEST).unlink()
+    assert packs.problems(copy) == ['folo/core: folo-pack.json is missing']
+
+
+@pytest.mark.parametrize('stray', ['notes.txt', 'folo/x.json', 'folo/extra/scenes/x.json'])
+def test_a_file_outside_the_packs_is_found(copy: Path, stray: str) -> None:
+    (copy / stray).parent.mkdir(parents=True, exist_ok=True)
+    (copy / stray).write_text('{}', encoding='utf-8')
+    assert packs.problems(copy) == [f'unexpected file {stray}']
+
+
+def test_a_lost_alias_is_found_and_so_is_a_lost_table(copy: Path) -> None:
+    path = copy / packs.ALIASES
+    aliases = packs.read(path)
+    assert sorted(packs.STUDIO_IDS) == sorted(aliases)
+    del aliases['genre:edm']
+    path.write_bytes(packs.dumps(aliases))
+    assert packs.problems(copy) == ['aliases.json: genre:edm is gone']
+    path.unlink()
+    assert packs.problems(copy) == ['aliases.json is missing']
+
+
+def relicense(copy: Path, pack: str, license_id: str) -> None:
+    path = copy / pack / packs.MANIFEST
+    path.write_bytes(packs.dumps({**packs.read(path), 'license': license_id}))
+
+
+def test_the_effects_pack_is_not_mit_while_the_gate_is_open(copy: Path) -> None:
+    relicense(copy, 'folo/effects', 'MIT')
+    assert packs.problems(copy, still_open=True) == ['folo/effects: licensed MIT, not GPL-3.0']
+    # Rewritten, it goes back to MIT; that it hasn't yet is no error
+    assert packs.problems(copy, still_open=False) == []
+    relicense(copy, 'folo/effects', 'GPL-3.0')
+    assert packs.problems(copy, still_open=False) == []
+
+
+@pytest.mark.parametrize('pack', ['folo/core', 'folo/genres'])
+def test_the_other_packs_are_mit_whatever_the_gate_says(copy: Path, pack: str) -> None:
+    relicense(copy, pack, 'GPL-3.0')
+    for still_open in (True, False):
+        found = packs.problems(copy, still_open=still_open)
+        assert found == [f'{pack}: licensed GPL-3.0, not MIT']
+
+
+def test_the_gate_is_the_one_the_release_checks(tmp_path: Path) -> None:
+    assert packs.gate_open() == any(row['status'] != 'rewritten' for row in rows())
+    readme = tmp_path / 'README.md'
+    text = packs.GATE.read_text(encoding='utf-8')
+    assert len(packs.GATE_ROW.findall(text)) == len(rows())
+    for status in ('ported', 'specified'):
+        text = text.replace(f'| {status} |', '| rewritten |')
+    readme.write_text(text, encoding='utf-8')
+    assert not packs.gate_open(readme)
+    readme.write_text('no table', encoding='utf-8')
+    assert packs.gate_open(readme)
