@@ -44,6 +44,9 @@ test("a program's token is shown once, apart from the card that made it", async 
   await page.getByRole("textbox", { name: "Program" }).fill("Light script");
   await expect(create).toBeDisabled();
   await page.getByRole("checkbox").first().check();
+  // A program may strobe, so it says whether the zone holds that back
+  await expect(page.getByText(/The flash limiter is off in/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on the flash limiter there" })).toBeVisible();
   await page.screenshot({ path: `screenshots/${info.project.name}-ingest.png`, fullPage: true });
   await create.click();
   expect(asked).toEqual([{ name: "Light script", surfaces: [place] }]);

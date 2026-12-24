@@ -96,6 +96,7 @@ The flash limiter is off by default ([ADR-0033](../decisions/ADR-0033-flash-limi
 - **First run:** the full warning, before any light is driven, with a primary button "Turn on the flash limiter for all zones" and a secondary "Continue without it".
 - **Zone settings:** the flash limiter switch, with a short warning and a link to the full text beside it while it's off.
 - **Settings:** the full warning and a switch that turns the limiter on or off for all zones.
+- **Ingest tokens:** a short warning where a token is made, as a program can flash the lights as it likes, naming the chosen zones whose limiter is off ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md) D15).
 - **Effects menu:** a "Flashing" badge on built-in effects that flash quickly: the beat trigger on half beats or every beat, Strobe, Bar and similar. The badge links to the warning.
 
 ## Visual design

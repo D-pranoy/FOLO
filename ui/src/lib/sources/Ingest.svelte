@@ -15,6 +15,7 @@
     lastUsed,
     MOST_SURFACES,
     places,
+    unlimited,
     type IngestToken,
     type IssuedToken,
   } from "./ingest";
@@ -36,6 +37,7 @@
   // svelte-ignore state_referenced_locally
   const zones = session.zones;
   const surfaces = $derived(rankedSurfaces($zones.doc?.zones ?? []));
+  const open = $derived(unlimited($zones.doc?.zones ?? [], places(surfaces, chosen)));
 
   let name = $state("");
   let chosen = $state<string[]>([]);
@@ -75,6 +77,15 @@
       busy = false;
     }
     await read();
+  }
+
+  function limitFlashes(): void {
+    for (const { id } of open) {
+      zones.edit(id, (doc) => {
+        const zone = doc.zones.find((z) => z.id === id);
+        if (zone) zone.flash_limiter.enabled = true;
+      });
+    }
   }
 
   async function revoke(token: IngestToken): Promise<void> {
@@ -135,6 +146,19 @@
           <p class="note">There is no zone yet.</p>
         {/each}
       </fieldset>
+    {/if}
+    <p class="warning">
+      A program can flash the lights quickly, and flashing lights can trigger seizures in some people.
+      {#if local}
+        Whether FOLO limits that is set for each zone on the controller. It is off unless someone turned it on.
+      {:else if open.length}
+        The flash limiter is off in {open.map((zone) => zone.name).join(", ")}, so nothing would hold it back there.
+      {:else if chosen.length}
+        The flash limiter is on where this program may draw, and holds it to 3 flashes a second.
+      {/if}
+    </p>
+    {#if open.length}
+      <button type="button" class="btn start" onclick={limitFlashes}>Turn on the flash limiter there</button>
     {/if}
     <button type="submit" class="btn start" disabled={busy || !askable(name, chosen, local)}>Create token</button>
   </form>

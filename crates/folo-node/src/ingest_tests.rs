@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{StatusCode, header};
-use folo_protocol::generated::{IngestSurfacesMessage, IngestTokenInfo, IssuedIngestToken};
+use folo_protocol::generated::{
+    IngestSurfacesMessage, IngestTokenInfo, IssuedIngestToken, ProviderInstanceKind,
+};
+use folo_provider::Registry;
+use folo_provider::testing::RecordingKind;
 use folo_store::Doc;
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
@@ -20,6 +24,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::access_tests::{LAN, LOCAL, REMOTE, Setup};
 use crate::ingest::tests::frame;
 use crate::node::Node;
+use crate::output::Output;
 use crate::server::router;
 
 const NONE: Value = Value::Null;
@@ -454,6 +459,73 @@ async fn a_token_never_reaches_another_zones_surface_with_the_same_id() {
     assert_eq!(list[0]["surfaces"], gone);
     server.abort();
     setup.stop().await;
+}
+
+/// How often the lamp's brightness jumped while a program strobed it, and how
+/// long that took: what the provider was sent, after the adapters.
+async fn strobed(limiter: bool) -> (usize, Duration) {
+    let setup = Setup::new(REMOTE);
+    let provider = json!({"id": "rec", "name": "Recorder", "kind": "hyperion",
+        "settings": {"kind": "hyperion"}});
+    let made = setup.ask(LOCAL, "POST", "/providers", &[], &provider).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    add_zone(&setup).await;
+    let mut zone = setup.node.store.get(Doc::Zones)["zones"][0].clone();
+    zone["flash_limiter"] = json!({"enabled": limiter});
+    let put = setup.ask(LOCAL, "PUT", "/zones/desk", &[], &zone).await;
+    assert_eq!(put.body["flash_limiter"]["enabled"], limiter);
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
+    let (port, server) = serve(&setup.node, LAN).await;
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    told(&mut client).await;
+
+    // An output with a provider that records, beside the test node's own
+    let kind = Arc::new(RecordingKind::new(
+        ProviderInstanceKind::Hyperion,
+        Vec::new(),
+    ));
+    let mut registry = Registry::new();
+    registry.register(kind.clone());
+    let output = Output::new(registry);
+    let start = Instant::now();
+    for sequence in 0..30u32 {
+        let value = if sequence % 2 == 0 { 255 } else { 0 };
+        send(&mut client, frame(0, sequence, (4, 1), value)).await;
+        // 10 flashes a second and fewer on a slow machine, each step sent
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            output.step(&setup.node);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let took = start.elapsed();
+    let sent: Vec<u8> = kind.created()[0]
+        .sends()
+        .iter()
+        .filter_map(|(_, frame)| frame.targets.iter().find(|t| t.target == "lamp"))
+        .map(|target| target.colors.to_bytes()[0])
+        .collect();
+    output.shutdown().await;
+    server.abort();
+    setup.stop().await;
+    let jumps = sent.windows(2).filter(|w| w[0].abs_diff(w[1]) > 100);
+    (jumps.count(), took)
+}
+
+/// The review's M2: the limiter is the zone's, and off by default. Where it is
+/// on, it holds what a program sends like any source's frames.
+#[tokio::test]
+async fn a_programs_strobe_is_held_where_the_flash_limiter_is_on_only() {
+    let (jumps, _) = strobed(false).await;
+    assert!(jumps >= 20, "{jumps} jumps without the limiter");
+    let (jumps, took) = strobed(true).await;
+    // Three flashes, which are six jumps, in any 0.98 s, and one for the release
+    let windows = usize::try_from(took.as_millis() / 980 + 1).unwrap();
+    assert!(
+        jumps <= 7 * windows,
+        "{jumps} jumps in {took:?} with the limiter"
+    );
+    assert!(jumps > 0);
 }
 
 #[tokio::test]

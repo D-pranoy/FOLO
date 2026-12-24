@@ -42,7 +42,9 @@ Date: 2026-12-24
 - **D12.** **Signals aren't taken yet**, on either endpoint: nothing reads them.
 - **D13.** **Newest wins.** The node keeps one frame per surface and takes it at its next output step, at most 1/60 s later. The sequence number has to grow, as on the source link. It starts over with each connection.
 - **D14.** **Limits:** a message has at most 110,620 bytes, the header and the largest published canvas (128 × 72) in `rgbf32`. A connection may send 120 messages a second for each of its surfaces, and saves up at most 10 s' worth, so a burst after a stall passes.
-- **D15.** The surface's **`master`** is applied to each frame as it is taken, and values are clamped to 0–255 (NaN is 0). The engine has `master` in its frames already, while a program outside doesn't know it. Everything after the compositor applies as to any source, the flash limiter included.
+- **D15.** The surface's **`master`** is applied to each frame as it is taken, and values are clamped to 0–255 (NaN is 0). The engine has `master` in its frames already, while a program outside doesn't know it. Everything after the compositor applies as to any source.
+  - **The flash limiter is off by default** ([ADR-0033](ADR-0033-flash-limiter-off-by-default.md)). Only in a zone where it is on does it hold back what a program sends. In every other zone, whoever has a token can make the lights strobe at full brightness, which is a danger to people with photosensitive epilepsy.
+  - So the UI warns where a token is made, and names the chosen zones whose limiter is off. A program can't change the setting, nor can a `control` key.
 - **D16.** **Activity and staleness:** a program counts as **active** on a surface from its first frame until none arrived for 500 ms, however dark its frames are. Then the surface goes to the next source in the list, and the zone's silence begins. When the connection ends, its frames are forgotten at once. A program that has nothing to show stops sending.
 
 ### Revoking

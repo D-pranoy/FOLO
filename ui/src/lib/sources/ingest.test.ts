@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError } from "../api/client";
-import { askable, drawsOn, endpoint, issueFailure, lastUsed, places, programsFor, type IngestToken } from "./ingest";
+import type { Zone } from "../api/types";
+import {
+  askable,
+  drawsOn,
+  endpoint,
+  issueFailure,
+  lastUsed,
+  places,
+  programsFor,
+  unlimited,
+  type IngestToken,
+} from "./ingest";
 import { sourceName, type Ranked } from "./sources";
 
 const token = (over: Partial<IngestToken> = {}): IngestToken => ({
@@ -43,6 +54,16 @@ describe("asking for a token", () => {
   it("asks for a surface by its zone too, as another zone may have the same id", () => {
     const all = [surface("a", "main", "Desk"), surface("b", "main", "TV"), surface("b", "wall", "TV · canvas")];
     expect(places(all, ["b/main"])).toEqual([{ zone: "b", surface: "main" }]);
+  });
+});
+
+describe("the warning about flashes", () => {
+  it("names the chosen zones without the limiter, each once", () => {
+    const zone = (id: string, enabled: boolean): Zone => ({ id, name: id, flash_limiter: { enabled } }) as Zone;
+    const zones = [zone("a", false), zone("b", true), zone("c", false)];
+    const at = (id: string, on: string): { zone: string; surface: string } => ({ zone: id, surface: on });
+    expect(unlimited(zones, [at("a", "x"), at("a", "y"), at("b", "x")]).map((z) => z.id)).toEqual(["a"]);
+    expect(unlimited(zones, [])).toEqual([]);
   });
 });
 

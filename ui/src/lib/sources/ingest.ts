@@ -2,6 +2,7 @@
 
 import { ApiError } from "../api/client";
 import type { components } from "../api/schema";
+import type { Zone } from "../api/types";
 import type { Ranked } from "./sources";
 
 export type IngestToken = components["schemas"]["IngestTokenInfo"];
@@ -27,6 +28,11 @@ export function places(surfaces: readonly Ranked[], chosen: readonly string[]): 
   return surfaces
     .filter((s) => chosen.includes(s.key))
     .map(({ zoneId, surfaceId }) => ({ zone: zoneId, surface: surfaceId }));
+}
+
+/** The chosen zones whose flash limiter is off, where a program may flash the lights as fast as it likes. */
+export function unlimited(zones: readonly Zone[], chosen: readonly { zone: string }[]): Zone[] {
+  return zones.filter((zone) => !zone.flash_limiter.enabled && chosen.some((at) => at.zone === zone.id));
 }
 
 /** A token's surfaces by name; one that was renamed, moved or deleted says so. */
