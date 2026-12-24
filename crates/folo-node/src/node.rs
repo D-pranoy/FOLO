@@ -1015,7 +1015,7 @@ async fn serve_until(
         servers.shutdown().await;
     }
     // What goes on in this process could write after the next start has read
-    if over && !alone(&node).await {
+    if over && !alone(&node, START_OVER_WAIT).await {
         log::error!("something of the node still runs; exiting instead of starting over");
         (status, over) = (EXIT_FAILED, false);
     }
@@ -1040,9 +1040,9 @@ async fn serve_until(
 }
 
 /// Waits until nothing else holds the node: no request, task or blocking write
-/// of it runs any more. False after [`START_OVER_WAIT`].
-async fn alone(node: &Arc<Node>) -> bool {
-    let deadline = Instant::now() + START_OVER_WAIT;
+/// of it runs any more. False after `limit`.
+async fn alone(node: &Arc<Node>, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
     while Arc::strong_count(node) > 1 {
         if Instant::now() > deadline {
             return false;
@@ -1131,6 +1131,30 @@ mod tests {
         assert!(node.supervisor.with_config(|config| config.is_none()));
         node.refresh_engine();
         assert_eq!(node.capture.screen_live()["state"], "off");
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node starts over only once nothing of it runs that could still write.
+    #[tokio::test]
+    async fn starting_over_waits_for_what_holds_the_node() {
+        let dir = std::env::temp_dir().join(format!("folo-alone-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, "");
+        let limit = Duration::from_millis(100);
+        let work = Arc::clone(&node);
+        assert!(
+            !alone(&node, limit).await,
+            "it gives up on work that goes on"
+        );
+        let done = tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            drop(work);
+        });
+        assert!(alone(&node, limit * 100).await);
+        assert!(done.is_finished() || done.await.is_ok());
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
         drop(node);
