@@ -120,7 +120,7 @@ impl Launcher {
         };
         let mut state = self.state()?;
         loop {
-            if self.has_running_node(&state) {
+            if has_running_node(&state) {
                 log::error!(
                     "launcher: an update isn't finished, and a node still runs. Stop it first"
                 );
@@ -205,13 +205,6 @@ impl Launcher {
         let state = self.state()?;
         let child = self.start(&state, &state.current, args, false)?;
         Ok(watch(child, None, stop).await?.code.unwrap_or(1))
-    }
-
-    /// Whether an update is open while a node runs with the same home, one
-    /// whose launcher was ended for example. Then nothing may be decided.
-    fn has_running_node(&self, state: &State) -> bool {
-        let documents = state.trial.as_ref().and_then(|t| t.documents.as_ref());
-        documents.is_some_and(Documents::node_runs)
     }
 
     fn state(&self) -> Result<State, ApplyError> {
@@ -319,6 +312,13 @@ impl Launcher {
         }
         Ok(command.spawn()?)
     }
+}
+
+/// Whether an update is open while a node runs with the same home, one
+/// whose launcher was ended for example. Then nothing may be decided.
+fn has_running_node(state: &State) -> bool {
+    let documents = state.trial.as_ref().and_then(|t| t.documents.as_ref());
+    documents.is_some_and(Documents::node_runs)
 }
 
 /// Waits for the program to end. During a trial (`limit`: the version, and

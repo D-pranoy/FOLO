@@ -46,6 +46,7 @@ impl FailedUpdate {
     /// its documents (ADR-0034 D11) must say this too: it is the way out.
     #[must_use]
     pub fn text(&self) -> String {
+        use std::fmt::Write as _;
         let version = &self.version;
         let mut text = if self.rolled_back {
             format!("FOLO {version} didn't work, so the version before it runs again.")
@@ -53,7 +54,11 @@ impl FailedUpdate {
             format!("FOLO {version} is installed, but it doesn't run properly.")
         };
         if let Some(file) = &self.previous_file {
-            text += &format!(" The version before it is kept as {}.", file.display());
+            let _ = write!(
+                text,
+                " The version before it is kept as {}.",
+                file.display()
+            );
         }
         text += if self.rolled_back {
             " Settings that the new version saved may not work in this one."
@@ -63,7 +68,8 @@ impl FailedUpdate {
         let (home, data) = &self.belong;
         match &self.documents {
             Some(copy) => {
-                text += &format!(
+                let _ = write!(
+                    text,
                     " The settings from before the update are kept in {}. To use them, stop FOLO, copy node.toml from there to {} and the other files to {}, and start FOLO again. What was changed since the update is lost.",
                     copy.display(),
                     home.display(),
