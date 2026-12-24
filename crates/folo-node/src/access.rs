@@ -777,6 +777,7 @@ mod tests {
             ("PUT", "providers/hue"),
             ("POST", "providers/discover"),
             ("POST", "providers/hue/hue/pair"),
+            ("POST", "providers/hue/probe"),
             ("PUT", "sources/local"),
             ("POST", "sources/invites"),
             ("POST", "library/packs"),

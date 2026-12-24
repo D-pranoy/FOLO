@@ -44,6 +44,9 @@ The zones, show, providers and sources documents are read and written through th
 - `POST /zones` and `POST /providers` add an item. An id that is missing, empty or already taken gets a new one. The answer is 201 with the item as stored.
 - A list that already holds as many items as its schema allows refuses another with 409 `list_full`.
 - `PUT /zones/{id}`, `PUT /providers/{id}` and `PUT /sources/{id}` replace the item with that id, which keeps the id in the path. There is none: 404 `not_found`.
+- `PUT` of a Hue instance with another `bridge_id` removes its keys: it has to be paired again. When they can't be removed, nothing is changed: 500 `internal`.
+- A `POST` or `PUT` that links a zone (`hue_sync`) is an instruction to sync: the node does so by itself, without a preview. To sync only what a person was shown, use `link` of [`zone_sync`](../integrations/hue.md#implementation-notes).
+- `POST` and `PUT` of a zone that newly links it (`hue_sync`) to a Hue area which another linked zone has: 409 `area_taken` ([Hue](../integrations/hue.md#implementation-notes)).
 - `DELETE /zones/{id}` and `DELETE /providers/{id}` remove it (204), or answer 404 `not_found`.
 - **`If-Match`** names the revision of the document the item is in, as `12` or `"12"`, at most 32 characters (a longer one matches no revision). When the document has moved on, the write is refused with 412 `revision_mismatch` and the current revision in `details.revision`.
 - A body that isn't JSON (only spaces, say) gets 400 `bad_body`; one with a [structural error](config-model.md#clamping-rules) gets 422 `structural_error`.
@@ -118,6 +121,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/providers`, `/providers/{id}` | GET, POST, PUT, DELETE | Provider instances |
 | `/providers/discover` | POST | Run discovery (mDNS, Hue discovery) |
 | `/providers/{id}/admin/...` | GET, POST | Basic device administration ([ADR-0014](../decisions/ADR-0014-device-administration-scope.md)) |
+| `/providers/hue/probe` | POST | Which Hue bridge answers at an address ([Hue pairing](#hue-pairing)) |
 | `/providers/{id}/hue/pair` | POST | The link-button pairing flow, with progress ([Hue pairing](#hue-pairing)) |
 | `/sources`, `/sources/{id}` | GET, PUT, DELETE | Sources, inputs, assignments, priorities |
 | `/sources/{id}/inputs` | GET | Available inputs: outputs, inputs, apps currently playing audio, screens (listed by the source's capture agent; on Linux the one entry `portal`, of unknown size). The UI refreshes it every 5 s while the input editor is open. |
@@ -151,14 +155,25 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 
 ### Hue pairing
 
-`POST /providers/{id}/hue/pair` pairs the Hue instance `{id}` with the bridge in its settings. The answer is a `HuePairing`: `state` (`waiting`, `paired`, `failed` or `timeout`) and a `message` for the person.
+`POST /providers/{id}/hue/pair` pairs the Hue instance `{id}` with the bridge in its settings. The answer is a `HuePairing`: `state` (`waiting`, `paired`, `failed` or `timeout`), a `message` for the person and, where they apply, fields for a program:
+- `seconds_left`, while the link button is waited for
+- `certificate_sha256`, when `failed` only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, 64 lowercase hexadecimal digits), to confirm and send back
+- `certificate_changed`, with `certificate_sha256`: `true` when FOLO trusted this bridge before, by another confirmed certificate or because an instance with its bridge id is paired already. That isn't the first meeting with an older bridge: something changed on it, or another device answers in its place. A client warns about it clearly and never confirms by itself.
+
+A client never reads them out of the `message`, whose wording may change.
 
 - The first request starts the pairing and the next ones follow it, so a client repeats the request (once a second is enough) while the state is `waiting`. The link button is waited for 30 s. An instance has one pairing at a time. It needs the `admin` [scope](#scopes).
 - A result is kept for 10 s, so that every client following the pairing gets it. In that time a request without `certificate_sha256` is answered with it; after it, a request starts a new pairing.
+- `{"address": "..."}` pairs with the bridge at that address (written as for a [probe](#hue-pairing)) in place of the stored one, which is replaced only once pairing has succeeded. A request with another address than the pairing under way, or the last result, starts a new one. An address that isn't one is `400 bad_body`. Until the bridge there is recognised, every failure has the message of a [probe](#hue-pairing), after at most 5 s, and the reason is only in the log at `debug`.
 - Deleting the instance, or changing its settings, ends its pairing. A pairing is also given up after 90 s.
-- A bridge whose certificate Signify didn't sign (older firmware, diyHue) is `failed` at first, with the certificate's SHA-256 fingerprint in the message. After the person confirms it, the request is sent with `{"certificate_sha256": "..."}`; the fingerprint is pinned and pairing starts.
+- A bridge whose certificate Signify didn't sign (older firmware, diyHue) is `failed` at first, with the certificate's SHA-256 fingerprint in `certificate_sha256` (and in the message). After the person confirms it, the request is sent with `{"certificate_sha256": "..."}` and pairing starts. The fingerprint is stored only together with the keys, once pairing has succeeded; until then the earlier pin and keys stay in use, and none of them is sent to this device. A new try after a timeout therefore sends the confirmed fingerprint again.
 - The keys go to `secrets.json` and the instance connects with them. No answer and no log holds them.
 - An unknown instance, or one of another kind, is `404`. In the source role it is `409 provider_disabled`. A body that isn't a `HuePairRequest` is `400 bad_body`.
+
+**`POST /providers/hue/probe`** with `{address}` (a host, `host:port` or an IPv6 address, in brackets when it has a port; at most 255 characters, without a scheme or a path) asks the bridge there who it is, for a person who typed an address. It answers 200 with a `HueBridge`: `bridge_id`, `name`, `model`, the `address` as asked, and `signed`, whether its certificate chains to a Signify root.
+- **It is a claim, not a proof.** The person confirms the bridge, the client creates the instance with that `bridge_id`, and pairing makes every [trust check](../integrations/hue.md#implementation-notes) again by itself. A probe stores nothing, pins nothing and sends no credentials.
+- The node sends one fixed request, `GET https://<address>/api/config`, follows no redirect, and returns only the fields above. It needs the `admin` [scope](#scopes).
+- An address that isn't one, or a body that isn't a `HueProbeRequest`, is `400 bad_body`. Anything else is `502 provider_error`, after at most 5 s. It always has the same message, whatever happened there: nothing, a refused connection, another device, a wrong answer or a bridge that FOLO can't use. So the endpoint tells no more about a network than whether a usable bridge answers. The reason is in the node's log at the `debug` level. Probes run one at a time. In the source role it is `409 provider_disabled`, and `501 not_implemented` in a node without the Hue kind.
 
 ### Zone activation
 

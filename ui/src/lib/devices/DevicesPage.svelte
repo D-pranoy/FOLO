@@ -6,6 +6,9 @@
   import Switch from "../components/Switch.svelte";
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
+  import BridgeUse from "../wizards/hue/BridgeUse.svelte";
+  import HueWizard from "../wizards/hue/HueWizard.svelte";
+  import type { Bridge } from "../wizards/hue/pairing";
   import ConfirmChange from "./ConfirmChange.svelte";
   import HyperionAdmin from "./HyperionAdmin.svelte";
   import {
@@ -33,6 +36,9 @@
   let open = $state("");
   let removing = $state<ProviderInstance | null>(null);
   let manual = $state<{ kind: Kind; name: string; address: string }>({ kind: "wled", name: "", address: "" });
+
+  /** The Hue bridge being paired: an instance, one just found, or neither yet. */
+  let hue = $state.raw<{ instance?: string; bridge?: Bridge } | null>(null);
 
   const failed = (what: string, cause: unknown): void => toast(`${what}: ${(cause as Error).message}`);
 
@@ -76,6 +82,12 @@
 </script>
 
 <div class="page">
+  {#if hue}
+    {#key hue}
+      <HueWizard {session} {...hue} onclose={() => (hue = null)} />
+    {/key}
+  {/if}
+
   {#if !providers.length}
     <Panel title="Nothing added yet"><p>Search the network, or add a device by its address.</p></Panel>
   {/if}
@@ -85,18 +97,27 @@
     <Panel title={provider.name}>
       <div class="row">
         <span class="note">{KIND_NAMES[provider.kind]} · {addressOf(provider) || "no address"}</span>
-        <Pill label={state.label} status={state.pill} />
+        <Pill label={provider.kind === "hue" && state.pill === "err" ? "Error" : state.label} status={state.pill} />
         <Switch label="Use it" checked={provider.enabled} onchange={(on) => setEnabled(provider.id, on)} />
       </div>
+      {#if provider.kind === "hue" && state.pill === "err"}
+        <!-- It may say what to do, which a pill has no room for -->
+        <p role="status">{state.label}</p>
+      {/if}
       <div class="row">
-        {#if provider.kind !== "hue" && provider.enabled}
+        {#if provider.kind === "hue"}
+          <button type="button" class="btn" onclick={() => (hue = { instance: provider.id })}>
+            {state.pill === "ok" ? "Pair again" : "Pair"}
+          </button>
+        {/if}
+        {#if provider.enabled}
           <button
             type="button"
             class="btn"
             aria-expanded={open === provider.id}
             onclick={() => (open = open === provider.id ? "" : provider.id)}
           >
-            Settings on the device
+            {provider.kind === "hue" ? "Who uses it" : "Settings on the device"}
           </button>
         {/if}
         <button type="button" class="btn danger" onclick={() => (removing = provider)}>Remove</button>
@@ -116,6 +137,8 @@
           <WledAdmin client={session.client} id={provider.id} />
         {:else if provider.kind === "hyperion"}
           <HyperionAdmin client={session.client} id={provider.id} />
+        {:else}
+          <BridgeUse client={session.client} id={provider.id} />
         {/if}
       {/if}
     </Panel>
@@ -126,6 +149,7 @@
       <button type="button" class="btn" disabled={searching} onclick={() => void search()}>
         {searching ? "Searching…" : "Search the network"}
       </button>
+      <button type="button" class="btn" onclick={() => (hue = {})}>Pair a Hue bridge</button>
     </div>
     {#if found && !found.length}<p class="note">Nothing answered.</p>{/if}
     {#each found ?? [] as device (`${device.kind}/${device.id}/${device.address}`)}
@@ -137,9 +161,12 @@
           <button
             type="button"
             class="btn"
-            onclick={() => void add(newProvider(device.kind, device.name, device.address, device.id))}
+            onclick={() => {
+              if (device.kind === "hue") hue = { bridge: device };
+              else void add(newProvider(device.kind, device.name, device.address, device.id));
+            }}
           >
-            Add
+            {device.kind === "hue" ? "Pair" : "Add"}
           </button>
         {/if}
       </div>
@@ -151,6 +178,10 @@
       class="row"
       onsubmit={(event) => {
         event.preventDefault();
+        if (manual.kind === "hue") {
+          hue = { bridge: { id: "", name: manual.name, address: manual.address } };
+          return;
+        }
         void add(newProvider(manual.kind, manual.name, manual.address)).then((added) => {
           if (added) manual = { ...manual, name: "", address: "" };
         });

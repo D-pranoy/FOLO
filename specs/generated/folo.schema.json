@@ -1958,13 +1958,53 @@
    ],
    "additionalProperties": false
   },
+  "HueBridge": {
+   "description": "Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it.",
+   "type": "object",
+   "properties": {
+    "bridge_id": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{16}$"
+    },
+    "name": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "model": {
+     "type": "string",
+     "maxLength": 32
+    },
+    "address": {
+     "type": "string",
+     "maxLength": 255
+    },
+    "signed": {
+     "description": "Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint.",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "bridge_id",
+    "name",
+    "model",
+    "address",
+    "signed"
+   ],
+   "additionalProperties": false
+  },
   "HuePairRequest": {
    "type": "object",
    "properties": {
     "certificate_sha256": {
-     "description": "The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).",
+     "description": "The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.",
      "type": "string",
-     "maxLength": 95
+     "pattern": "^(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})$"
+    },
+    "address": {
+     "description": "Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.",
+     "type": "string",
+     "maxLength": 255,
+     "pattern": "^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
     }
    },
    "additionalProperties": false
@@ -1984,11 +2024,41 @@
     "message": {
      "type": "string",
      "maxLength": 500
+    },
+    "seconds_left": {
+     "description": "While the link button is waited for: how much longer.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 3600
+    },
+    "certificate_sha256": {
+     "description": "When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.",
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "certificate_changed": {
+     "description": "With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place.",
+     "type": "boolean"
     }
    },
    "required": [
     "state",
     "message"
+   ],
+   "additionalProperties": false
+  },
+  "HueProbeRequest": {
+   "type": "object",
+   "properties": {
+    "address": {
+     "description": "Where to look: host, host:port or an IPv6 address, in brackets when it has a port.",
+     "type": "string",
+     "maxLength": 255,
+     "pattern": "^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
+    }
+   },
+   "required": [
+    "address"
    ],
    "additionalProperties": false
   },
@@ -4424,6 +4494,16 @@
      "description": "Hue entertainment client key (PSK).",
      "type": "string",
      "maxLength": 128
+    },
+    "bridge_id": {
+     "description": "The Hue bridge that gave the keys, lowercase. They go to no other.",
+     "type": "string",
+     "maxLength": 32
+    },
+    "certificate_sha256": {
+     "description": "The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.",
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
     },
     "pin": {
      "description": "WLED settings PIN.",

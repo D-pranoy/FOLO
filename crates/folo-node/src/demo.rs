@@ -501,7 +501,7 @@ mod tests {
         let registry = demo.registry();
         let request = folo_provider::PairRequest {
             device_name: "demo".into(),
-            certificate_sha256: None,
+            ..folo_provider::PairRequest::default()
         };
         let (waiting, _told) = tokio::sync::mpsc::channel(1);
         let refused = registry.pair(&other, request, waiting).unwrap().await;
@@ -509,6 +509,10 @@ mod tests {
             panic!("pairing elsewhere wasn't refused");
         };
         assert!(why.contains("simulated"), "{why}");
+        // Nor does it ask who is there
+        let asked = registry.probe(&other).unwrap().await;
+        let why = asked.expect_err("a probe elsewhere is refused");
+        assert!(why.to_string().contains("simulated"), "{why}");
         assert_eq!(elsewhere.requests(), Vec::<String>::new());
     }
 

@@ -46,6 +46,8 @@ pub struct HueSync {
 #[derive(Debug)]
 pub(crate) enum SyncError {
     NoZone,
+    /// Another linked zone, by name, has the area.
+    Taken(String),
     Admin(AdminError),
     /// An area may have been made and its id isn't kept, or couldn't be noted beforehand.
     Unkept(String),
@@ -63,6 +65,33 @@ fn configuration_of(zone: &Value) -> &str {
     zone["hue_sync"]["configuration_id"]
         .as_str()
         .unwrap_or_default()
+}
+
+/// Another linked zone than `id` that has the area.
+fn other_holder<'a>(document: &'a Value, id: &str, area: &str) -> Option<&'a Value> {
+    document["zones"].as_array()?.iter().find(|zone| {
+        !area.is_empty()
+            && zone["id"] != id
+            && mode_of(zone) != "off"
+            && configuration_of(zone) == area
+    })
+}
+
+fn taken_by(holder: &Value) -> String {
+    holder["name"].as_str().unwrap_or_default().to_owned()
+}
+
+/// The zone whose area a write of `zone` would newly link it to as well. A zone that shares its
+/// area already can still be edited, or nobody could put it right.
+pub(crate) fn newly_taken(document: &Value, zone: &Value) -> Option<String> {
+    let id = zone["id"].as_str().unwrap_or_default();
+    let area = configuration_of(zone);
+    let had_it = zone_of(document, id)
+        .is_some_and(|stored| mode_of(stored) != "off" && configuration_of(stored) == area);
+    if mode_of(zone) == "off" || had_it {
+        return None;
+    }
+    other_holder(document, id, area).map(taken_by)
 }
 
 fn read_links(dir: &Path) -> Map<String, Value> {
@@ -110,8 +139,68 @@ fn same_zone(a: &Value, b: &Value) -> bool {
     read(a) == read(b)
 }
 
+/// What a sync of a stored zone is asked for; by default what the node does by itself.
+#[derive(Default)]
+pub(crate) struct Asked {
+    pub resolutions: Value,
+    pub dry_run: bool,
+    /// The `seen` of the preview a person was shown.
+    pub if_seen: Option<String>,
+    /// The `hue_sync` to link the zone with, which is off so far: together with its first sync.
+    pub link: Option<Value>,
+}
+
+fn bad(why: &str) -> SyncError {
+    SyncError::Admin(AdminError::BadRequest(why.to_owned()))
+}
+
+/// Stores `hue_sync` in the zone, when that still reads as `before`; the zone as it is then.
+fn set_link(
+    node: &Node,
+    zone_id: &str,
+    before: &Value,
+    hue_sync: &Value,
+) -> Result<Value, SyncError> {
+    let mut linked = Value::Null;
+    let written = node.store.update(Doc::Zones, |document| {
+        let mut document = document.clone();
+        let failed = |why: String| StoreError::Structural {
+            file: Doc::Zones.file().into(),
+            why,
+        };
+        let mut new = before.clone();
+        new["hue_sync"] = hue_sync.clone();
+        let new =
+            clamp("Zone", &new, &mut folo_store::new_id).map_err(|e| failed(e.to_string()))?;
+        // The caller looked, and a write of a zone may have come since
+        if newly_taken(&document, &new).is_some() {
+            return Err(failed("another zone has the area now".into()));
+        }
+        let zone = document["zones"]
+            .as_array_mut()
+            .and_then(|zones| zones.iter_mut().find(|z| *z == before));
+        let Some(zone) = zone else {
+            return Err(failed("the zone changed meanwhile".into()));
+        };
+        *zone = new.clone();
+        linked = new;
+        Ok::<_, StoreError>(document)
+    });
+    match written {
+        Ok(_) => {
+            crate::api::written(node, Doc::Zones);
+            Ok(linked)
+        }
+        Err(StoreError::Structural { why, .. }) => Err(SyncError::Admin(AdminError::Changed(why))),
+        Err(error) => Err(SyncError::Unkept(format!("zone {zone_id}: {error}"))),
+    }
+}
+
 /// Syncs the stored zone `zone_id` with its area through `provider`, the instance `instance`,
 /// and keeps the result. A `dry_run` only answers. The answer is the `zone_sync` action's.
+///
+/// With a `link` the zone is linked by it, all while no other sync runs: only after a look found
+/// what the person was shown and nothing to settle.
 ///
 /// # Errors
 /// [`SyncError`]: no such zone, or the action's error.
@@ -120,14 +209,29 @@ pub(crate) async fn sync_zone(
     provider: &dyn Provider,
     instance: &str,
     zone_id: &str,
-    resolutions: Value,
-    dry_run: bool,
+    asked: Asked,
 ) -> Result<Value, SyncError> {
+    let Asked {
+        resolutions,
+        dry_run,
+        if_seen,
+        link,
+    } = asked;
     let _turn = node.hue_sync.one_at_a_time.lock().await;
-    let stored = zone_of(&node.store.get(Doc::Zones), zone_id)
+    let before = zone_of(&node.store.get(Doc::Zones), zone_id)
         .cloned()
         .ok_or(SyncError::NoZone)?;
+    let mut stored = before.clone();
+    if let Some(link) = &link {
+        if mode_of(&before) != "off" {
+            return Err(bad("the zone is linked already: switch its sync off first"));
+        }
+        stored["hue_sync"] = link.clone();
+    }
     let configuration = configuration_of(&stored).to_owned();
+    if let Some(holder) = other_holder(&node.store.get(Doc::Zones), zone_id, &configuration) {
+        return Err(SyncError::Taken(taken_by(holder)));
+    }
     let mut body = json!({"mode": mode_of(&stored), "zone": stored, "dry_run": dry_run});
     if !configuration.is_empty() {
         body["configuration_id"] = json!(configuration);
@@ -135,12 +239,35 @@ pub(crate) async fn sync_zone(
     if !resolutions.is_null() {
         body["resolutions"] = resolutions;
     }
-    if let Some(link) = read_links(node.store.dir()).get(zone_id)
+    if let Some(seen) = if_seen {
+        body["if_seen"] = json!(seen);
+    }
+    if link.is_none()
+        && let Some(link) = read_links(node.store.dir()).get(zone_id)
         && link["instance"] == instance
         && link["configuration_id"] == *configuration
     {
         body["base"] = link["base"].clone();
     }
+    if let Some(link) = link.as_ref().filter(|_| !dry_run) {
+        let mut preview = body.clone();
+        preview["dry_run"] = json!(true);
+        let would = provider
+            .admin("zone_sync", AdminMethod::Change, preview)
+            .await
+            .map_err(SyncError::Admin)?;
+        if would["conflicts"].as_array().is_some_and(|c| !c.is_empty()) {
+            return Ok(would);
+        }
+        // What an earlier link left isn't this one's
+        let mut links = read_links(node.store.dir());
+        if links.remove(zone_id).is_some() {
+            write_links(node.store.dir(), &links);
+        }
+        stored = set_link(node, zone_id, &before, link)?;
+        body["zone"] = stored.clone();
+    }
+    let linked_from = (link.is_some() && !dry_run).then_some(&before);
     // Only an export makes an area. A preview says whether this one will, so that a failure
     // before the bridge is written is tried again as any other
     let mut creating = false;
@@ -150,7 +277,7 @@ pub(crate) async fn sync_zone(
         let would = provider
             .admin("zone_sync", AdminMethod::Change, preview)
             .await
-            .map_err(SyncError::Admin)?;
+            .map_err(|error| unlinked(node, zone_id, linked_from, &stored, error))?;
         creating = would["changes_bridge"] == true && would["configuration_id"].is_null();
         if creating {
             note_creating(node, zone_id, &stored)?;
@@ -159,7 +286,7 @@ pub(crate) async fn sync_zone(
     let answer = provider
         .admin("zone_sync", AdminMethod::Change, body)
         .await
-        .map_err(SyncError::Admin)?;
+        .map_err(|error| unlinked(node, zone_id, linked_from, &stored, error))?;
     if creating && answer["configuration_id"].as_str().is_none() {
         return Err(SyncError::Unkept(
             "the bridge didn't name the area it was asked to make".to_owned(),
@@ -173,6 +300,49 @@ pub(crate) async fn sync_zone(
     }
     keep(node, instance, zone_id, &stored, &answer, creating)?;
     Ok(answer)
+}
+
+/// The error of a sync. When it says that things changed since the preview, a zone linked for
+/// this sync is as it was again: the node's own syncs would write what nobody was shown.
+fn unlinked(
+    node: &Node,
+    zone_id: &str,
+    before: Option<&Value>,
+    stored: &Value,
+    error: AdminError,
+) -> SyncError {
+    if matches!(error, AdminError::Changed(_))
+        && let Some(before) = before
+        && let Err(why) = set_link(node, zone_id, stored, &before["hue_sync"])
+    {
+        log::warn!("Hue sync of zone {zone_id}: it stays linked: {why:?}");
+    }
+    SyncError::Admin(error)
+}
+
+/// The `zone_sync` action with a whole request of the client's own, which nothing is kept of. It
+/// takes its turn too, and writes to no area that a linked zone has.
+pub(crate) async fn sync_as_asked(
+    node: &Node,
+    provider: &dyn Provider,
+    body: Value,
+) -> Result<Value, SyncError> {
+    // A preview, and an import, leave the bridge as it is
+    let writes = body["dry_run"] != true && body["mode"] != "import";
+    let _turn = if writes {
+        Some(node.hue_sync.one_at_a_time.lock().await)
+    } else {
+        None
+    };
+    let id = body["zone"]["id"].as_str().unwrap_or_default();
+    let area = body["configuration_id"].as_str().unwrap_or_default();
+    if writes && let Some(holder) = other_holder(&node.store.get(Doc::Zones), id, area) {
+        return Err(SyncError::Taken(taken_by(holder)));
+    }
+    provider
+        .admin("zone_sync", AdminMethod::Change, body)
+        .await
+        .map_err(SyncError::Admin)
 }
 
 /// Stores what a sync answered for the zone that read as `sent`.
@@ -251,6 +421,29 @@ fn keep(
     Ok(())
 }
 
+/// Before a write that links a zone the store has as not linked: waits for the sync under way,
+/// and forgets what the zone's last sync left, which the task may not have seen it switched off
+/// for. The person was shown a merge without it. The write is done while the guard is held, so
+/// that no sync comes between. `id` is the body's own for a new zone.
+pub(crate) async fn relinking<'a>(
+    node: &'a Node,
+    id: Option<&str>,
+    body: &crate::api::Body,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    let linked = |zone: &Value| mode_of(zone) != "off";
+    let body: Value = serde_json::from_slice(body.as_ref().ok()?).ok()?;
+    let id = id.or_else(|| body["id"].as_str())?;
+    if !linked(&body) || zone_of(&node.store.get(Doc::Zones), id).is_some_and(linked) {
+        return None;
+    }
+    let turn = node.hue_sync.one_at_a_time.lock().await;
+    let mut links = read_links(node.store.dir());
+    if links.remove(id).is_some() {
+        write_links(node.store.dir(), &links);
+    }
+    Some(turn)
+}
+
 /// The enabled Hue instances, in document order.
 fn hue_instances(providers: &Value) -> Vec<String> {
     let kind = json!(ProviderInstanceKind::Hue);
@@ -311,8 +504,8 @@ struct Seen {
     /// The parts of the zone that sync reads, as last synced.
     read: Value,
     due: bool,
-    /// Another zone syncs its area: it isn't synced.
-    second: bool,
+    /// Another linked zone has its area: none of them is synced.
+    shared: bool,
     retry_at: Option<Instant>,
     /// What was last logged, so that the same trouble is logged once.
     told: Option<String>,
@@ -413,9 +606,16 @@ impl Automatic {
     /// Follows the documents: which zones are linked and due, and which bridges are watched.
     fn follow(&mut self, node: &Node, changes: &mpsc::Sender<(String, Vec<String>)>) {
         let document = node.store.get(Doc::Zones);
-        let mut areas = BTreeMap::new();
+        let zones = document["zones"].as_array();
+        let mut areas: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for zone in zones.into_iter().flatten() {
+            if mode_of(zone) != "off" && !configuration_of(zone).is_empty() {
+                let sharing = areas.entry(configuration_of(zone)).or_default();
+                sharing.push(zone["name"].as_str().unwrap_or_default());
+            }
+        }
         let mut linked = BTreeSet::new();
-        for zone in document["zones"].as_array().into_iter().flatten() {
+        for zone in zones.into_iter().flatten() {
             let Some(id) = zone["id"].as_str() else {
                 continue;
             };
@@ -424,17 +624,21 @@ impl Automatic {
             }
             linked.insert(id.to_owned());
             let seen = self.zones.entry(id.to_owned()).or_default();
-            // Two zones on one area would each undo the other
-            seen.second = false;
-            let area = configuration_of(zone);
-            if !area.is_empty() {
-                let first = *areas.entry(area).or_insert(id);
-                if first != id {
-                    seen.tell(id, Some(format!("zone {first} already syncs its area")));
-                    seen.second = true;
-                    seen.read = Value::Null;
-                    continue;
-                }
+            // Zones on one area would each undo the other, and which one is meant is a person's
+            // to say. Writes don't make this; a document may have it from before
+            let sharing = areas.get(configuration_of(zone));
+            seen.shared = sharing.is_some_and(|names| names.len() > 1);
+            if seen.shared {
+                let names = sharing.map(|names| names.join(", ")).unwrap_or_default();
+                seen.tell(
+                    id,
+                    Some(format!(
+                        "these zones are linked to one Hue area, and none is synced until all but one are off: {names}"
+                    )),
+                );
+                seen.read = Value::Null;
+                seen.due = false;
+                continue;
             }
             let read = read_parts(zone);
             if seen.read != read {
@@ -495,7 +699,7 @@ impl Automatic {
             if *stop.borrow() {
                 return;
             }
-            if !std::mem::take(&mut seen.due) || seen.second {
+            if !std::mem::take(&mut seen.due) || seen.shared {
                 continue;
             }
             seen.retry_at = None;
@@ -511,13 +715,18 @@ impl Automatic {
                 Ok(instance) => match node.output.provider(node, &instance) {
                     Ok(provider) => {
                         self.through.insert(id.clone(), instance.clone());
-                        sync_zone(node, &*provider, &instance, id, Value::Null, false)
+                        sync_zone(node, &*provider, &instance, id, Asked::default())
                             .await
                             .map_err(|error| match error {
                                 SyncError::NoZone => "the zone is gone".to_owned(),
+                                SyncError::Taken(name) => {
+                                    format!("the zone {name} has its area")
+                                }
                                 SyncError::Admin(AdminError::Provider(why)) => why.to_string(),
                                 SyncError::Unkept(why)
-                                | SyncError::Admin(AdminError::BadRequest(why)) => why,
+                                | SyncError::Admin(
+                                    AdminError::BadRequest(why) | AdminError::Changed(why),
+                                ) => why,
                                 SyncError::Admin(error) => error.code().to_owned(),
                             })
                     }
@@ -582,7 +791,11 @@ pub(crate) async fn run(node: Arc<Node>, mut stop: watch::Receiver<bool>) {
                         seen.due = true;
                     }
                 }
-                state.follow(&node, &changes);
+                {
+                    // It writes what is kept of the zones, as `relinking` does
+                    let _turn = node.hue_sync.one_at_a_time.lock().await;
+                    state.follow(&node, &changes);
+                }
                 state.sync_due(&node, &stopping).await;
             }
         }

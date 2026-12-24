@@ -7,7 +7,7 @@
 //!   syncs zones with areas ([`sync`]) and offers the basic administration of ADR-0014.
 //! - [`bridge::probe`] asks an address who it is and whether to believe its certificate, and
 //!   [`pairing::pair`] runs the link-button pairing. Their results are for the node to keep:
-//!   the credentials in the secrets store, a confirmed certificate through [`trust::PinStore`].
+//!   the credentials in the secrets store, with the certificate they were given under.
 //!
 //! Nothing here talks to anything but the bridge it is given.
 

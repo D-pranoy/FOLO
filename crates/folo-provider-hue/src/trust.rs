@@ -21,6 +21,9 @@ use rustls::{ClientConfig, DigitallySignedStruct, Error, RootCertStore, Signatur
 /// The Signify roots (`root-bridge` and `Hue Root CA 01`), as PEM.
 const SIGNIFY_ROOTS_PEM: &str = include_str!("signify_roots.pem");
 
+/// Starts the message of [`TrustError::Chain`].
+pub(crate) const NO_CHAIN: &str = "the certificate doesn't chain to a Signify root";
+
 /// Starts the message of a verifier error that says the bridge wasn't believed, so the REST
 /// client can tell it from a bridge that doesn't answer.
 pub(crate) const UNTRUSTED_MARKER: &str = "untrusted bridge: ";
@@ -158,7 +161,7 @@ impl fmt::Display for TrustError {
                 f,
                 "the certificate is for {found:?}, not for the bridge {expected:?}"
             ),
-            Self::Chain(e) => write!(f, "the certificate doesn't chain to a Signify root: {e}"),
+            Self::Chain(e) => write!(f, "{NO_CHAIN}: {e}"),
             Self::PinMismatch => f.write_str("the certificate is not the one that was confirmed"),
             Self::Setup(e) => write!(f, "setting up the certificate checks failed: {e}"),
         }
@@ -348,15 +351,11 @@ pub fn public_config(extra_roots: &[Vec<u8>]) -> Result<ClientConfig, TrustError
         .with_no_client_auth())
 }
 
-/// Where the certificates a person confirmed are kept. A node stores them with the instance;
-/// [`MemoryPins`] keeps them for as long as the process lives.
+/// The certificates a person confirmed. The node stores one when the pairing it was confirmed
+/// for has succeeded; [`MemoryPins`] keeps them for as long as the process lives.
 pub trait PinStore: Send + Sync {
     /// The fingerprint confirmed for this bridge id (lowercase).
     fn pinned(&self, bridge_id: &str) -> Option<Fingerprint>;
-    /// Remembers a confirmation.
-    fn pin(&self, bridge_id: &str, fingerprint: Fingerprint);
-    /// Forgets it.
-    fn unpin(&self, bridge_id: &str);
 }
 
 /// Pins kept in memory.
@@ -365,20 +364,18 @@ pub struct MemoryPins {
     pins: Mutex<std::collections::HashMap<String, Fingerprint>>,
 }
 
+impl MemoryPins {
+    /// Remembers a confirmation.
+    pub fn pin(&self, bridge_id: &str, fingerprint: Fingerprint) {
+        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
+        pins.insert(bridge_id.to_ascii_lowercase(), fingerprint);
+    }
+}
+
 impl PinStore for MemoryPins {
     fn pinned(&self, bridge_id: &str) -> Option<Fingerprint> {
         let pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
         pins.get(&bridge_id.to_ascii_lowercase()).copied()
-    }
-
-    fn pin(&self, bridge_id: &str, fingerprint: Fingerprint) {
-        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
-        pins.insert(bridge_id.to_ascii_lowercase(), fingerprint);
-    }
-
-    fn unpin(&self, bridge_id: &str) {
-        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
-        pins.remove(&bridge_id.to_ascii_lowercase());
     }
 }
 

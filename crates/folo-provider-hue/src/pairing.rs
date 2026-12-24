@@ -117,15 +117,16 @@ impl PairingProgress {
     /// Never: the messages are short constants.
     #[must_use]
     pub fn api(&self) -> HuePairing {
-        let (state, message) = match self {
+        let (state, message, seconds_left) = match self {
             Self::Waiting { remaining } => (
                 HuePairingState::Waiting,
                 format!(
                     "Press the link button on the bridge ({} s left)",
                     remaining.as_secs()
                 ),
+                remaining.as_secs().try_into().ok(),
             ),
-            Self::Paired => (HuePairingState::Paired, "Paired".to_owned()),
+            Self::Paired => (HuePairingState::Paired, "Paired".to_owned(), None),
         };
         HuePairing {
             message: message.parse::<HuePairingMessage>().unwrap_or_else(|_| {
@@ -134,6 +135,9 @@ impl PairingProgress {
                     .expect("a short message")
             }),
             state,
+            seconds_left,
+            certificate_sha256: None,
+            certificate_changed: None,
         }
     }
 }

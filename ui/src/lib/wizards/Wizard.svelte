@@ -23,12 +23,25 @@
     onback?: () => void;
     /** Leaves this decision for later. */
     onskip?: () => void;
+    /** What leaving it is called. */
+    skip?: string;
     /** Leaves the whole wizard for later. */
     onskipall?: () => void;
     children: Snippet;
   }
 
-  let { title, step, steps, primary, secondary, onback, onskip, onskipall, children }: Props = $props();
+  let {
+    title,
+    step,
+    steps,
+    primary,
+    secondary,
+    onback,
+    onskip,
+    skip = "Skip this step",
+    onskipall,
+    children,
+  }: Props = $props();
   let heading = $state<HTMLHeadingElement>();
 
   // Each new step starts at its title, for keyboards and screen readers
@@ -61,7 +74,7 @@
       <div class="ways">
         {#if onback}<button type="button" class="btn" onclick={onback}>Back</button>{/if}
         <span></span>
-        {#if onskip}<button type="button" class="btn" onclick={onskip}>Skip this step</button>{/if}
+        {#if onskip}<button type="button" class="btn" onclick={onskip}>{skip}</button>{/if}
         {#if onskipall}<button type="button" class="btn" onclick={onskipall}>Skip setup</button>{/if}
       </div>
     {/if}

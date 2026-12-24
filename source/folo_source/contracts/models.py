@@ -677,6 +677,26 @@ class Health(BaseModel):
     status: Literal['ok']
 
 
+class HueBridge(BaseModel):
+    """
+    Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    bridge_id: Annotated[str, Field(pattern='^[0-9a-f]{16}$')]
+    name: Annotated[str, Field(max_length=64)]
+    model: Annotated[str, Field(max_length=32)]
+    address: Annotated[str, Field(max_length=255)]
+    signed: Annotated[
+        bool,
+        Field(
+            description='Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint.'
+        ),
+    ]
+
+
 class HuePairRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -684,8 +704,16 @@ class HuePairRequest(BaseModel):
     certificate_sha256: Annotated[
         str | None,
         Field(
-            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).",
-            max_length=95,
+            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.",
+            pattern='^(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})$',
+        ),
+    ] = None
+    address: Annotated[
+        str | None,
+        Field(
+            description="Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.",
+            max_length=255,
+            pattern='^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$',
         ),
     ] = None
 
@@ -700,6 +728,41 @@ class HuePairing(BaseModel):
     )
     state: Literal['waiting', 'paired', 'failed', 'timeout']
     message: Annotated[str, Field(max_length=500)]
+    seconds_left: Annotated[
+        int | None,
+        Field(
+            description='While the link button is waited for: how much longer.',
+            ge=0,
+            le=3600,
+        ),
+    ] = None
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.",
+            pattern='^[0-9a-f]{64}$',
+        ),
+    ] = None
+    certificate_changed: Annotated[
+        bool | None,
+        Field(
+            description='With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place.'
+        ),
+    ] = None
+
+
+class HueProbeRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    address: Annotated[
+        str,
+        Field(
+            description='Where to look: host, host:port or an IPv6 address, in brackets when it has a port.',
+            max_length=255,
+            pattern='^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$',
+        ),
+    ]
 
 
 class HueSettings(BaseModel):
@@ -1489,6 +1552,20 @@ class ProviderSecrets(BaseModel):
     client_key: Annotated[
         str | None,
         Field(description='Hue entertainment client key (PSK).', max_length=128),
+    ] = None
+    bridge_id: Annotated[
+        str | None,
+        Field(
+            description='The Hue bridge that gave the keys, lowercase. They go to no other.',
+            max_length=32,
+        ),
+    ] = None
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.",
+            pattern='^[0-9a-f]{64}$',
+        ),
     ] = None
     pin: Annotated[str | None, Field(description='WLED settings PIN.', max_length=16)] = (
         None

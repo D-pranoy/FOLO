@@ -31,7 +31,7 @@ pub const NAME_LIMIT: usize = 32;
 const TOLERANCE: f64 = 1e-3;
 
 /// What a zone does with its Hue area.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncMode {
     Off,
@@ -41,7 +41,7 @@ pub enum SyncMode {
 }
 
 /// Which side wins a conflict.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Folo,
@@ -462,6 +462,8 @@ struct Request {
     resolutions: BTreeMap<String, Side>,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    if_seen: Option<String>,
 }
 
 fn invalid(message: impl Into<String>) -> AdminError {
@@ -510,6 +512,16 @@ fn area_request(
         "configuration_type": kind,
         "locations": {"service_locations": places},
     })
+}
+
+/// `value` with every `-0.0` as `0.0`: a client that is JavaScript sends it back like that.
+fn plain(value: Value) -> Value {
+    match value {
+        Value::Number(n) if n.as_f64() == Some(0.0) => json!(0),
+        Value::Array(all) => all.into_iter().map(plain).collect(),
+        Value::Object(fields) => fields.into_iter().map(|(k, v)| (k, plain(v))).collect(),
+        other => other,
+    }
 }
 
 fn same_area(a: &AreaModel, b: &AreaModel) -> bool {
@@ -605,6 +617,32 @@ impl HueProvider {
             _ => (folo.clone(), Vec::new()),
         };
 
+        // All that decides what is written, from the one read of the bridge above
+        let channels: BTreeMap<&str, usize> = lights
+            .iter()
+            .filter(|l| merged.lights.contains_key(&l.id))
+            .map(|l| (l.id.as_str(), l.channels.len()))
+            .collect();
+        let seen = json!([
+            self.bridge_id.to_ascii_lowercase(),
+            request.mode,
+            area.map(|a| &a.id),
+            folo,
+            hue,
+            bounds_of(&zone),
+            request.base,
+            request.resolutions,
+            merged,
+            conflicts,
+            channels,
+        ]);
+        let seen = hex::encode(openssl::sha::sha256(plain(seen).to_string().as_bytes()));
+        if request.if_seen.is_some_and(|expected| expected != seen) {
+            return Err(AdminError::Changed(
+                "the zone, its Hue area or the choices aren't as they were in the preview".into(),
+            ));
+        }
+
         let writes_bridge = conflicts.is_empty()
             && request.mode != SyncMode::Import
             && !hue.as_ref().is_some_and(|hue| same_area(hue, &merged));
@@ -618,25 +656,7 @@ impl HueProvider {
 
         let mut configuration_id = area.map(|a| a.id.clone());
         if writes_bridge && !dry_run {
-            let body = area_request(&merged, area);
-            if let Some(area) = area {
-                let path = format!("entertainment_configuration/{}", area.id);
-                connection.client.put(&path, &body).await.map_err(rest)?;
-            } else {
-                let created = connection
-                    .client
-                    .post("entertainment_configuration", &body)
-                    .await
-                    .map_err(rest)?;
-                configuration_id = created
-                    .first()
-                    .and_then(|c| c["rid"].as_str())
-                    .map(str::to_owned);
-            }
-            // The area is written: failing here would lose the id of one just created
-            if let Err(error) = self.refresh_targets(&connection.client).await {
-                log::warn!("the bridge's lights can't be read again: {error}");
-            }
+            configuration_id = self.write_area(connection, &merged, area).await?;
         }
         Ok(json!({
             "applied": conflicts.is_empty() && !dry_run,
@@ -646,7 +666,39 @@ impl HueProvider {
             "zone": zone,
             "base": conflicts.is_empty().then_some(&merged),
             "conflicts": conflicts,
+            "lights": merged.lights.keys().collect::<Vec<_>>(),
+            "seen": seen,
         }))
+    }
+
+    /// Changes the area to `merged`, or makes one; its id, when the bridge says it.
+    async fn write_area(
+        &self,
+        connection: &Connection,
+        merged: &AreaModel,
+        area: Option<&EntertainmentConfiguration>,
+    ) -> Result<Option<String>, AdminError> {
+        let body = area_request(merged, area);
+        let id = if let Some(area) = area {
+            let path = format!("entertainment_configuration/{}", area.id);
+            connection.client.put(&path, &body).await.map_err(rest)?;
+            Some(area.id.clone())
+        } else {
+            let created = connection
+                .client
+                .post("entertainment_configuration", &body)
+                .await
+                .map_err(rest)?;
+            created
+                .first()
+                .and_then(|c| c["rid"].as_str())
+                .map(str::to_owned)
+        };
+        // The area is written: failing here would lose the id of one just created
+        if let Err(error) = self.refresh_targets(&connection.client).await {
+            log::warn!("the bridge's lights can't be read again: {error}");
+        }
+        Ok(id)
     }
 
     /// Whether the bridge can be given this area now.

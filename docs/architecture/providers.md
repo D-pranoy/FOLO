@@ -83,6 +83,7 @@ One sender task runs per enabled instance, at the instance's `rate_hz` (1–100;
 ## Describe, discover and administration
 
 - **Discovery** (`POST /providers/discover`) asks every registered kind in the request's `kinds` (all, by default) and gathers the answers into one list. Kinds without an implementation add nothing, so a node built without a kind answers an empty list. Discovery changes no configuration.
+- **A typed address** (`POST /providers/hue/probe`) goes to the kind's `probe`, which says what answers there. Only Hue has one: an instance needs its bridge's id, which a person can't be expected to know ([client API](../specs/client-api.md#hue-pairing)). It changes no configuration either.
 - **What describe writes.** Only a target's `capabilities.discovered`, and only when it differs from what is stored. Everything else describe learns, such as the layouts a device offers (Hyperion's LED rectangles on the TV plane; WLED's segments are targets of their own, and its matrix offers its shape), is offered to the zone editor and never written by itself. The exception is RB-10's layout watching, which resizes a line target and its strip surface when Hyperion's LED count changes, so ranges and regions keep their share ([Hyperion](../integrations/hyperion.md#folo-provider-design)). A user's overrides are never touched.
 - **Administration** (`/providers/{id}/admin/...`, `admin` scope):
   - `GET` reads: the device's current values and, for an action, **what a `POST` would change** ([ADR-0014](../decisions/ADR-0014-device-administration-scope.md) D3).

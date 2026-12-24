@@ -375,6 +375,24 @@ class Operations(Transport):
             body=body,
         )
 
+    async def probe_hue_bridge(
+        self,
+        body: models.HueProbeRequest,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.HueBridge:
+        """Which Hue bridge answers at an address."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'providers',
+                'hue',
+                'probe',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
     async def get_provider_admin(
         self,
         id: str,

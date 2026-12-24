@@ -319,16 +319,44 @@ class Health(TypedDict):
     status: Literal['ok']
 
 
+# Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks
+# it.
+class HueBridge(TypedDict):
+    bridge_id: str
+    name: str
+    model: str
+    address: str
+    # Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of
+    # its fingerprint.
+    signed: bool
+
+
 class HuePairRequest(TypedDict):
     # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
-    # named it (SHA-256, hexadecimal).
+    # named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.
     certificate_sha256: NotRequired[str]
+    # Where the bridge is now, in place of the instance's address, which it replaces once pairing
+    # has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.
+    address: NotRequired[str]
 
 
 # Progress of the link-button pairing.
 class HuePairing(TypedDict):
     state: Literal['waiting', 'paired', 'failed', 'timeout']
     message: str
+    # While the link button is waited for: how much longer.
+    seconds_left: NotRequired[int]
+    # When it failed only because Signify didn't sign the bridge's certificate: its fingerprint
+    # (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.
+    certificate_sha256: NotRequired[str]
+    # With certificate_sha256: whether FOLO trusted this bridge before, with another certificate.
+    # Something changed on it, or another device answers in its place.
+    certificate_changed: NotRequired[bool]
+
+
+class HueProbeRequest(TypedDict):
+    # Where to look: host, host:port or an IPv6 address, in brackets when it has a port.
+    address: str
 
 
 class HueSettings(TypedDict):
