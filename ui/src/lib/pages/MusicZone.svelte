@@ -32,7 +32,7 @@
   import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
-  import { openSheets, showMenu } from "../stores/sheets";
+  import { closeSheet, openSheets, sheet, showMenu, type SheetContent } from "../stores/sheets";
   import { toast, undoToast } from "../stores/toasts";
 
   interface Props {
@@ -79,9 +79,12 @@
     $app.effects.find((e) => e.id === "audio-visualizer")?.params_schema as ParamsSchema | undefined,
   );
 
-  function duplicate(): void {
-    if (!current) return;
-    const copy = { ...current, id: newId(), name: uniqueName(segments, `${current.name} copy`), solo: false };
+  const byId = (id: string | null): Segment | undefined => segments.find((s) => s.id === id);
+
+  function duplicate(id = selected): void {
+    const original = byId(id);
+    if (!original) return;
+    const copy = { ...original, id: newId(), name: uniqueName(segments, `${original.name} copy`), solo: false };
     const next = [...segments, copy].map((s) => ({ ...s }));
     // The copy takes a row of its own
     settleLanes(next, copy.id);
@@ -89,13 +92,14 @@
     chosen = copy.id;
   }
 
-  function remove(): void {
-    if (!current) return;
-    const index = segments.findIndex((s) => s.id === current.id);
-    const next = segments.filter((s) => s.id !== current.id);
+  function remove(id = selected): void {
+    const gone = byId(id);
+    if (!gone) return;
+    const index = segments.indexOf(gone);
+    const next = segments.filter((s) => s !== gone);
     chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
     inspecting = false;
-    undoable(`Deleted ${current.name}`, next);
+    undoable(`Deleted ${gone.name}`, next);
   }
 
   function react(reaction: Reaction, scope: Scope, keepRange: boolean): void {
@@ -169,28 +173,36 @@
 
   let musicCard = $state<HTMLElement>();
 
-  const flip = (key: "solo" | "enabled"): void => {
-    if (current) change({ ...current, [key]: !current[key] });
+  const flip = (id: string, key: "solo" | "enabled"): void => {
+    const segment = byId(id);
+    if (segment) change({ ...segment, [key]: !segment[key] });
   };
 
-  /** A segment's menu: quicker ways to what its row and the inspector offer. */
-  function menu(segment: Segment): void {
-    chosen = segment.id;
-    showMenu(segment.name, [
+  let opened = $state.raw<{ id: string; menu: SheetContent } | null>(null);
+  // Its segment may go while the menu is open: deleted elsewhere, or by an Undo
+  $effect(() => {
+    if (opened && $sheet === opened.menu && !byId(opened.id)) closeSheet();
+  });
+
+  /** A segment's menu: quicker ways to what its row and the inspector offer. It keeps to that segment. */
+  function menu({ id, name, solo, enabled }: Segment): void {
+    chosen = id;
+    const actions = [
       ...(phone.current ? [{ label: "Edit", run: () => (inspecting = true) }] : []),
-      { label: segment.solo ? "Stop solo" : "Solo", run: () => flip("solo") },
-      { label: segment.enabled ? "Turn off" : "Turn on", run: () => flip("enabled") },
-      { label: "Duplicate", run: duplicate },
-      { label: "Delete", run: remove, danger: true },
-    ]);
+      { label: solo ? "Stop solo" : "Solo", run: () => flip(id, "solo") },
+      { label: enabled ? "Turn off" : "Turn on", run: () => flip(id, "enabled") },
+      { label: "Duplicate", run: () => duplicate(id) },
+      { label: "Delete", run: () => remove(id), danger: true },
+    ];
+    opened = { id, menu: showMenu(name, actions) };
   }
 
   /** Delete and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
+    // An open sheet covers the page, shortcuts and all
+    if ($openSheets) return;
     const target = event.target as HTMLElement;
     if (view !== "edit" || event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
-    // Escape closes an open sheet first
-    if ($openSheets && event.key === "Escape") return;
     if (event.key === "Escape") chosen = null;
     else if (event.key === "Delete") remove();
     else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
@@ -384,8 +396,8 @@
         {feed}
         {startDrag}
         onchange={change}
-        onduplicate={duplicate}
-        ondelete={remove}
+        onduplicate={() => duplicate()}
+        ondelete={() => remove()}
       />
     {/key}
   {:else}

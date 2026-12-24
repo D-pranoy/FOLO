@@ -17,8 +17,12 @@ export interface SheetContent {
 const shown = writable<SheetContent | null>(null);
 export const sheet: Readable<SheetContent | null> = { subscribe: shown.subscribe };
 
-/** Actions that also have a visible control: a menu is only the quicker way. */
-export const showMenu = (title: string, actions: readonly Action[]): void => shown.set({ title, actions });
+/** Actions that also have a visible control: a menu is only the quicker way. Returns what `sheet` holds. */
+export function showMenu(title: string, actions: readonly Action[]): SheetContent {
+  const menu = { title, actions };
+  shown.set(menu);
+  return menu;
+}
 /** What a tooltip says, for fingers. */
 export const showInfo = (title: string, text: string): void => shown.set({ title, text });
 export const closeSheet = (): void => shown.set(null);

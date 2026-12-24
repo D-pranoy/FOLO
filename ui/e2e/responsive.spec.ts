@@ -33,9 +33,18 @@ const light = (id: string, name: string, geometry: object) => ({
   calibration: {},
 });
 
+interface Zone {
+  active: boolean;
+  targets: { id: string; geometry: { position?: { x: number } } }[];
+}
+
 interface Node {
+  /** The state it serves, for a test to change behind the page's back. */
+  now: any; // eslint-disable-line @typescript-eslint/no-explicit-any
   segments: () => string[];
-  zone: () => { reactive: string };
+  /** A saved parameter of a segment. */
+  param: (name: string, key: string) => unknown;
+  zone: () => Zone;
 }
 
 /** A node with a zone of three lights, a WLED device and a paired source. */
@@ -86,6 +95,11 @@ async function node(page: Page): Promise<Node> {
       now.show = { ...request.postDataJSON(), revision: now.show.revision + 1 };
       return route.fulfill({ json: now.show });
     }
+    if (path.endsWith("/deactivate")) {
+      zone.active = false;
+      now.zones.revision++;
+      return route.fulfill({ json: {} });
+    }
     if (path.startsWith("/zones")) {
       if (request.method() !== "PUT") return route.fulfill({ json: now.zones });
       Object.assign(zone, request.postDataJSON());
@@ -108,7 +122,10 @@ async function node(page: Page): Promise<Node> {
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
   });
   await page.routeWebSocket("**/api/v1/live", () => undefined);
+  const layers = () => now.show.scenes[0].layers_by_role["strip.main"];
   return {
+    now,
+    param: (name, key) => layers().find((l: { name: string }) => l.name === name)?.params[key],
     segments: () => now.show.scenes[0].layers_by_role["strip.main"].map((l: { name: string }) => l.name),
     zone: () => zone,
   };
@@ -390,4 +407,42 @@ test("the track zooms by buttons, the wheel and two fingers", async ({ page, bro
   await send("touchEnd", []);
   await expect(zoom).toContainText("3.0×");
   await expect(page.getByTestId("count")).toHaveText("3 segments");
+});
+
+test("a menu keeps its segment when the page's Delete key is pressed", async ({ page }) => {
+  const server = await node(page);
+  await settled(page, "editor");
+  await page.getByRole("button", { name: "Select Bass" }).click({ button: "right" });
+  const menu = page.getByRole("dialog", { name: "Bass" });
+  await expect(menu).toBeVisible();
+  // The page's shortcuts are not the menu's
+  await page.keyboard.press("Delete");
+  await expect(page.getByRole("button", { name: /^Select /, includeHidden: true })).toHaveCount(3);
+  await menu.getByRole("button", { name: "Delete" }).click();
+  await expect(menu).toHaveCount(0);
+  await expect.poll(() => server.segments()).toEqual(["Mids", "Highs"]);
+});
+
+test("a menu closes when its segment goes", async ({ page }) => {
+  const server = await node(page);
+  let answer = (): void => undefined;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  // Another client deletes Bass while this save is on its way
+  await page.route("**/api/v1/show", async (route) => {
+    const sent = route.request().postDataJSON();
+    await held;
+    const layers = sent.scenes[0].layers_by_role;
+    layers["strip.main"] = layers["strip.main"].filter((l: { name: string }) => l.name !== "Bass");
+    server.now.show = { ...sent, revision: server.now.show.revision + 1 };
+    await route.fulfill({ json: server.now.show });
+  });
+  await settled(page, "editor");
+  const saving = page.waitForRequest("**/api/v1/show");
+  await page.getByRole("button", { name: "Add segment" }).click();
+  await saving;
+  await page.getByRole("button", { name: "Select Bass" }).click({ button: "right" });
+  await expect(page.getByRole("dialog", { name: "Bass" })).toBeVisible();
+  answer();
+  await expect(page.getByRole("button", { name: "Select Bass", includeHidden: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
