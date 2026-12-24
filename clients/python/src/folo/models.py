@@ -314,7 +314,8 @@ class FoundController(TypedDict):
     # The id in groups, to compare with the controller's own screen.
     fingerprint: str
     public_key: str
-    # For display only; the fingerprint when it has none, or its answers disagree.
+    # What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its
+    # answers disagree, or it looks like a fingerprint.
     name: str
     # host:port, in the order to try them.
     addresses: list[str]

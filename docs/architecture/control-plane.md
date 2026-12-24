@@ -51,7 +51,7 @@ Going back: the owner controller releases the source, or someone at the machine 
   - The addresses are the computer's, and follow its changes. Loopback isn't advertised. A controller that listens on one address (`listen.address`) advertises that one, on its network only.
 - **A controller advertises only while remote access and `discovery.enabled` are on** when it starts, and it listens for other machines (`crates/folo-node/src/discovery.rs`). Before that, none could connect. When mDNS fails, the node logs it and runs on: invites hold addresses.
 - **Sources browse when a person asks for the list** of controllers, for 3 s each time, never constantly ([ADR-0058](../decisions/ADR-0058-picking-a-controller-to-ask.md); `crates/folo-node/src/found.rs`). `discovery.enabled` turns off every search a source makes; invites carry addresses.
-  - The list has one entry per key. When the answers for a key disagree about its name, the entry has none and shows its fingerprint.
+  - The list has one entry per key. When the answers for a key disagree about its name, the entry has none. A name that looks like a fingerprint counts as none.
   - Names lose control characters, line breaks, invisible characters and marks that change the direction of writing.
 - **An answer proves nothing,** because anyone on the LAN can send one:
   - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.

@@ -132,7 +132,7 @@ mod tests {
         let own = Arc::get_mut(&mut node).expect("nothing else holds the node");
         own.listen = listen.parse::<SocketAddr>().unwrap();
         // A computer's name of its own (docs/architecture/control-plane.md#discovery)
-        own.name = format!("folo-{}", own.identity.node_id());
+        own.name = format!("folo-x{}", own.identity.node_id());
         (node, dir)
     }
 

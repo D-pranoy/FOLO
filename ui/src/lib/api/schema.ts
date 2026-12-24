@@ -3656,7 +3656,7 @@ export interface components {
             /** @description The id in groups, to compare with the controller's own screen. */
             fingerprint: string;
             public_key: string;
-            /** @description For display only; the fingerprint when it has none, or its answers disagree. */
+            /** @description What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint. */
             name: string;
             /** @description host:port, in the order to try them. */
             addresses: string[];

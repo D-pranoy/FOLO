@@ -1894,7 +1894,7 @@
      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
     },
     "name": {
-     "description": "For display only; the fingerprint when it has none, or its answers disagree.",
+     "description": "What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.",
      "type": "string",
      "maxLength": 64
     },

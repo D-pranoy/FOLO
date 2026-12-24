@@ -6664,7 +6664,7 @@ pub struct FoundController {
     pub id: FoundControllerId,
     ///Unix seconds.
     pub last_seen: u64,
-    ///For display only; the fingerprint when it has none, or its answers disagree.
+    ///What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.
     pub name: FoundControllerName,
     pub public_key: FoundControllerPublicKey,
 }
@@ -6849,7 +6849,7 @@ impl<'de> ::serde::Deserialize<'de> for FoundControllerId {
             })
     }
 }
-///For display only; the fingerprint when it has none, or its answers disagree.
+///What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct FoundControllerName(::std::string::String);

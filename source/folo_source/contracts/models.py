@@ -749,7 +749,7 @@ class FoundController(BaseModel):
     name: Annotated[
         str,
         Field(
-            description='For display only; the fingerprint when it has none, or its answers disagree.',
+            description='What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.',
             max_length=64,
         ),
     ]

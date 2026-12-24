@@ -357,7 +357,7 @@
         "id": {"description": "Its node id, made from the key.", "type": "string", "pattern": "^[a-z2-7]{16}$"},
         "fingerprint": {"description": "The id in groups, to compare with the controller's own screen.", "type": "string", "pattern": "^[a-z2-7]{4}(-[a-z2-7]{4}){3}$"},
         "public_key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
-        "name": {"description": "For display only; the fingerprint when it has none, or its answers disagree.", "type": "string", "maxLength": 64},
+        "name": {"description": "What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.", "type": "string", "maxLength": 64},
         "addresses": {
           "description": "host:port, in the order to try them.",
           "type": "array",

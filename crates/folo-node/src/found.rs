@@ -45,11 +45,7 @@ fn listed(answers: &[Answer], seen: u64) -> Value {
         let id = node_id(&key);
         // Which of two names is right can't be told
         let agreed = own.iter().all(|answer| answer.name == own[0].name);
-        let name = if agreed {
-            own[0].name.clone()
-        } else {
-            fingerprint(&id)
-        };
+        let name = if agreed { own[0].name.as_str() } else { "" };
         let addresses: Vec<Vec<String>> = own.iter().map(|a| a.addresses.clone()).collect();
         let entry = json!({
             "id": id,
@@ -150,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_its_answers_disagree_about_isnt_shown() {
+    fn a_name_that_its_answers_disagree_about_isnt_given() {
         let found = listed(
             &[
                 answer(1, "Living room", &["10.0.0.5:8777"]),
@@ -158,8 +154,7 @@ mod tests {
             ],
             7,
         );
-        let entry = &checked(&found)[0];
-        assert_eq!(entry["name"], entry["fingerprint"]);
+        assert_eq!(checked(&found)[0]["name"], "");
     }
 
     /// Two controllers with one name are two entries, each with its fingerprint,

@@ -371,7 +371,7 @@ fn target_of(body: &Value) -> Option<Target> {
     }
     Some(Target {
         key: decode(text("public_key")??)?,
-        name: name.to_owned(),
+        name: folo_discovery::claimed_name(name),
         addresses,
         invite: None,
         moved: false,

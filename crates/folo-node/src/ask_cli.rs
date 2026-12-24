@@ -8,7 +8,7 @@ use std::io::{BufRead, IsTerminal as _, Read as _, Write};
 use std::time::Duration;
 
 use clap::Args;
-use folo_discovery::plain;
+use folo_discovery::{claimed_name, plain};
 use folo_identity::fingerprint;
 use serde_json::{Value, json};
 
@@ -120,6 +120,17 @@ fn text(value: &Value) -> String {
     plain(value.as_str().unwrap_or_default())
 }
 
+/// What a stranger calls itself, always marked as that: a name can look like
+/// anything, a fingerprint and a code too (ADR-0058 D3).
+fn called(name: &Value) -> String {
+    let name = claimed_name(name.as_str().unwrap_or_default());
+    if name.is_empty() {
+        "no name".into()
+    } else {
+        format!("calls itself \"{name}\"")
+    }
+}
+
 fn texts(value: &Value) -> Vec<String> {
     value.as_array().into_iter().flatten().map(text).collect()
 }
@@ -148,15 +159,18 @@ fn list(found: &Value, numbered: bool) -> String {
          the one that `folo identity` shows on the controller.\n",
     );
     for (index, controller) in controllers.iter().enumerate() {
-        let name = text(&controller["name"]);
-        let _ = if numbered {
-            write!(out, "\n{}. {name}\n", index + 1)
+        let number = if numbered {
+            format!("{}. ", index + 1)
         } else {
-            write!(out, "\n{name}\n")
+            String::new()
         };
-        let _ = writeln!(out, "   fingerprint  {}", text(&controller["fingerprint"]));
-        let addresses = texts(&controller["addresses"]).join(", ");
-        let _ = writeln!(out, "   says it is at {addresses}");
+        let _ = write!(
+            out,
+            "\n{number}fingerprint {}\n   {}\n   says it is at {}\n",
+            text(&controller["fingerprint"]),
+            called(&controller["name"]),
+            texts(&controller["addresses"]).join(", ")
+        );
     }
     if found["more"] == true {
         out.push_str("\nToo many answered: one that is missing here may have been crowded out.\n");
@@ -316,13 +330,8 @@ fn ask(call: Call<'_>, body: &Value, person: &mut Person<'_>) -> Result<(), Stri
                 std::thread::sleep(POLL);
             }
             ("connected", _) => {
-                let name = text(&controller["name"]);
-                // One whose address was typed in has no name
-                person.tell(&if name.is_empty() {
-                    format!("Paired with controller {id}.\n")
-                } else {
-                    format!("Paired with {name} ({id}).\n")
-                });
+                let name = called(&controller["name"]);
+                person.tell(&format!("Paired with controller {id} ({name}).\n"));
                 return Ok(());
             }
             ("rejected", _) => {
@@ -379,7 +388,8 @@ fn identity(controller: &Value) -> String {
     let mut line = |label: &str, value: &str| {
         let _ = writeln!(out, "{label:<13}{value}");
     };
-    line("name", &text(&controller["name"]));
+    let name = text(&controller["name"]);
+    line("name", if name.is_empty() { "(none)" } else { &name });
     line("fingerprint", &text(&controller["fingerprint"]));
     line("public key", &key);
     for (index, address) in addresses.iter().enumerate() {
@@ -504,7 +514,7 @@ mod tests {
         );
         assert!(seen.contains("012 345"), "{seen}");
         assert_eq!(seen.matches("Confirmed here").count(), 1);
-        assert!(seen.contains("Paired with TV (k3xq-2mfa-q7tc-4pzr)"));
+        assert!(seen.contains("Paired with controller k3xq-2mfa-q7tc-4pzr (calls itself \"TV\")"));
     }
 
     /// Only the word itself confirms: no Enter, no `y`, no end of the input.
@@ -581,7 +591,7 @@ mod tests {
         }
         let (picked, seen) = choose(None, "2\n");
         assert_eq!(picked, Ok(expected));
-        assert!(seen.contains("1. TV\n   fingerprint  aaaa-aaaa-aaaa-aaaa"));
+        assert!(seen.contains("1. fingerprint aaaa-aaaa-aaaa-aaaa\n   calls itself \"TV\""));
         assert!(seen.contains("Anyone on the network can use any name"));
         for typed in ["", "0\n", "3\n", "TV\n"] {
             assert_eq!(choose(None, typed).0, Err("nobody was asked".into()));
@@ -601,12 +611,34 @@ mod tests {
         let forged = "TV\u{1b}[31m\r\n\n2. Real one\u{202e}";
         let found = json!({"controllers": [controller(ID, forged)], "more": true});
         let shown = list(&found, true);
-        assert!(shown.contains("1. TV[31m 2. Real one\n"), "{shown}");
+        assert!(
+            shown.contains("\n   calls itself \"TV[31m 2. Real one\"\n"),
+            "{shown}"
+        );
         let odd = |c: char| (c.is_control() && c != '\n') || c == '\u{202e}';
         assert!(!shown.contains(odd));
         assert!(shown.contains("crowded out"));
         let none = json!({"controllers": [], "more": false});
         assert!(list(&none, false).starts_with("No controller answered"));
+    }
+
+    /// M1 of the review: a name that copies another entry's fingerprint, or a code.
+    #[test]
+    fn a_name_never_stands_where_a_fingerprint_or_code_does() {
+        let own = "aaaaaaaaaaaaaaaa";
+        for (name, shown) in [
+            ("k3xq-2mfa-q7tc-4pzr", "no name"),
+            ("TV fingerprint k3xq-2mfa-q7tc-4pzr", "no name"),
+            ("", "no name"),
+            ("012 345", "calls itself \"012 345\""),
+        ] {
+            let found = json!({"controllers": [controller(own, name)], "more": false});
+            let list = list(&found, true);
+            let entry = format!("\n1. fingerprint aaaa-aaaa-aaaa-aaaa\n   {shown}\n");
+            assert!(list.contains(&entry), "{list}");
+            assert!(!list.contains("k3xq"), "{list}");
+        }
+        assert!(identity(&controller(ID, "")).starts_with("name         (none)\n"));
     }
 
     #[test]
