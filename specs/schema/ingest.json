@@ -23,6 +23,7 @@
       "type": "object",
       "properties": {
         "index": {"description": "The surface index to put in frames. It stays the same for the connection.", "type": "integer", "minimum": 0, "maximum": 65535},
+        "zone": {"description": "The surface's zone. Left out on a source.", "type": "string", "maxLength": 64},
         "id": {"type": "string", "maxLength": 64},
         "width": {"description": "Cells across that frames must have.", "type": "integer", "minimum": 1, "maximum": 2000},
         "height": {"description": "Cells down (1 for strips).", "type": "integer", "minimum": 1, "maximum": 1024},

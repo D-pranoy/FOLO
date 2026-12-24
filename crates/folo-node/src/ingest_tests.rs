@@ -33,7 +33,7 @@ type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// a second strip `side`. Its reactive mode shows the sources only.
 async fn add_zone(setup: &Setup) -> String {
     let zone = json!({
-        "name": "Desk", "reactive": "on",
+        "id": "desk", "name": "Desk", "reactive": "on",
         "surfaces": [
             {"id": "main", "kind": "strip", "resolution": {"width": 4, "height": 1},
                 "role": "strip.main", "background": "#0A0000", "sources": ["local"]},
@@ -51,6 +51,14 @@ async fn add_zone(setup: &Setup) -> String {
     let made = setup.ask(LOCAL, "POST", "/zones", &[], &zone).await;
     assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
     made.body["id"].as_str().unwrap().to_owned()
+}
+
+/// Surfaces of the zone `desk`, as a request for a token names them.
+fn on(surfaces: &[&str]) -> Value {
+    let places = surfaces
+        .iter()
+        .map(|id| json!({"zone": "desk", "surface": id}));
+    places.collect()
 }
 
 /// A new token's id and the token.
@@ -119,11 +127,15 @@ async fn send(client: &mut Client, bytes: Vec<u8>) {
     client.send(Message::Binary(bytes.into())).await.unwrap();
 }
 
-/// The first element's red on the target after a step of the output.
+/// The first element's red on the target `lamp` after a step of the output.
 fn red(node: &Arc<Node>) -> Option<u8> {
+    red_of(node, "lamp")
+}
+
+fn red_of(node: &Arc<Node>, target: &str) -> Option<u8> {
     node.output.step(node);
     node.output.published(|published| {
-        let frame = published.targets.get("lamp")?;
+        let frame = published.targets.get(target)?;
         frame
             .value
             .get(folo_protocol::frames::SURFACE_HEADER_LEN)
@@ -148,7 +160,7 @@ async fn shows(node: &Arc<Node>, wanted: u8) {
 async fn a_token_is_shown_once_and_takes_its_place_among_the_sources() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
-    let body = json!({"name": "Game", "surfaces": ["main", "side"]});
+    let body = json!({"name": "Game", "surfaces": on(&["main", "side"])});
     let (id, token) = issue(&setup, &body).await;
     assert!(token.starts_with("folo_i_") && id.starts_with("ingest-"));
     // Last, so nothing that runs loses its surface
@@ -159,7 +171,8 @@ async fn a_token_is_shown_once_and_takes_its_place_among_the_sources() {
     let info = list[0].clone();
     serde_json::from_value::<IngestTokenInfo>(info.clone()).expect("an IngestTokenInfo");
     assert_eq!(info["kind"], "surfaces");
-    assert_eq!(info["surfaces"], json!(["main", "side"]));
+    let there = |surface: &str| json!({"zone": "desk", "surface": surface, "exists": true});
+    assert_eq!(info["surfaces"], json!([there("main"), there("side")]));
     assert_eq!(
         (&info["connected"], &info["last_used"]),
         (&json!(false), &json!(0))
@@ -192,20 +205,25 @@ async fn bad_requests_for_a_token_change_nothing() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
     let before = setup.node.store.get(Doc::Zones);
-    let many: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+    let many: Vec<Value> = (0..17)
+        .map(|i| json!({"zone": "desk", "surface": format!("s{i}")}))
+        .collect();
     for body in [
         json!({}),
         json!({"name": "x"}),
         json!({"name": "x", "surfaces": []}),
+        json!({"name": "x", "surfaces": ["main"]}),
+        json!({"name": "x", "surfaces": [{"surface": "main"}]}),
+        json!({"name": "x", "surfaces": [{"zone": "", "surface": "main"}]}),
         json!({"name": "x", "surfaces": many}),
-        json!({"name": "x", "surfaces": ["main", "main"]}),
-        json!({"name": "x", "surfaces": ["main"], "kind": "local"}),
-        json!({"name": "n".repeat(65), "surfaces": ["main"]}),
+        json!({"name": "x", "surfaces": on(&["main", "main"])}),
+        json!({"name": "x", "surfaces": on(&["main"]), "kind": "local"}),
+        json!({"name": "n".repeat(65), "surfaces": on(&["main"])}),
     ] {
         let answer = setup.ask(LOCAL, "POST", TOKENS, &[], &body).await;
         answer.is(400, "bad_body");
     }
-    let unknown = json!({"name": "x", "surfaces": ["main", "none"]});
+    let unknown = json!({"name": "x", "surfaces": on(&["main", "none"])});
     let answer = setup.ask(LOCAL, "POST", TOKENS, &[], &unknown).await;
     answer.is(404, "not_found");
     assert_eq!(answer.body["error"]["details"]["what"], "surface");
@@ -214,7 +232,7 @@ async fn bad_requests_for_a_token_change_nothing() {
 
     // On a source the controller assigns the surfaces
     let source = Setup::new("role = \"source\"\n");
-    let body = json!({"name": "x", "surfaces": ["main"]});
+    let body = json!({"name": "x", "surfaces": on(&["main"])});
     let answer = source.ask(LOCAL, "POST", TOKENS, &[], &body).await;
     answer.is(400, "bad_body");
     source.stop().await;
@@ -235,7 +253,7 @@ async fn a_full_list_of_tokens_leaves_no_trace_in_the_zones() {
         filled.unwrap()["ingest_tokens"].as_array().unwrap().len(),
         64
     );
-    let body = json!({"name": "x", "surfaces": ["main"]});
+    let body = json!({"name": "x", "surfaces": on(&["main"])});
     let answer = setup.ask(LOCAL, "POST", TOKENS, &[], &body).await;
     answer.is(409, "list_full");
     assert_eq!(sources(&setup, 0), json!(["local"]));
@@ -249,7 +267,7 @@ async fn each_key_opens_its_own_doors_only() {
     add_zone(&setup).await;
     let (_, control) = setup.issue("control").await;
     let (_, admin) = setup.issue("admin").await;
-    let body = json!({"name": "Game", "surfaces": ["main"]});
+    let body = json!({"name": "Game", "surfaces": on(&["main"])});
     let (_, token) = issue(&setup, &body).await;
 
     // Tokens are an admin's business, their list too
@@ -295,7 +313,7 @@ async fn each_key_opens_its_own_doors_only() {
 async fn wrong_tokens_have_to_wait_and_a_right_one_clears_nothing() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
-    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
     let ask = async |key: &str| setup.with_key(key, "GET", "/ingest/surfaces", &NONE).await;
     for guess in 0..4 {
         ask(&format!("folo_i_{guess}"))
@@ -320,7 +338,7 @@ async fn frames_reach_the_target_until_they_go_stale() {
     let zone = add_zone(&setup).await;
     let (id, token) = issue(
         &setup,
-        &json!({"name": "Game", "surfaces": ["side", "main"]}),
+        &json!({"name": "Game", "surfaces": on(&["side", "main"])}),
     )
     .await;
     let (port, server) = serve(&setup.node, LAN).await;
@@ -328,8 +346,8 @@ async fn frames_reach_the_target_until_they_go_stale() {
 
     let mut client = connect(port, "/ingest/surfaces", &token).await;
     let expected = json!([
-        {"index": 0, "id": "side", "width": 2, "height": 1, "active": true},
-        {"index": 1, "id": "main", "width": 4, "height": 1, "active": true},
+        {"index": 0, "zone": "desk", "id": "side", "width": 2, "height": 1, "active": true},
+        {"index": 1, "zone": "desk", "id": "main", "width": 4, "height": 1, "active": true},
     ]);
     assert_eq!(told(&mut client).await, expected);
     let list = setup.ask(LOCAL, "GET", TOKENS, &[], &NONE).await.body;
@@ -369,11 +387,80 @@ async fn frames_reach_the_target_until_they_go_stale() {
     setup.stop().await;
 }
 
+/// The review's M1: a surface id is unique within its zone only, and a
+/// `control` key may write another zone's surfaces.
+#[tokio::test]
+async fn a_token_never_reaches_another_zones_surface_with_the_same_id() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
+    let bed = json!({
+        "id": "bed", "name": "Bedroom", "reactive": "on",
+        "surfaces": [{"id": "other", "kind": "strip", "resolution": {"width": 4, "height": 1},
+            "role": "strip.main", "background": "#140000"}],
+        "targets": [{
+            "id": "bedside", "kind": "line", "geometry": {"kind": "line", "count": 4},
+            "provider": {"instance": "rec", "address": {"start": 4, "count": 4}},
+        }],
+        "mappings": [{
+            "id": "m", "surface": "other", "target": "bedside", "method": "manual",
+            "ranges": [{"cells": {"start": 0, "count": 4}, "elements": {"start": 0, "count": 4}}],
+        }],
+    });
+    let made = setup.ask(LOCAL, "POST", "/zones", &[], &bed).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+
+    // Someone with an everyday key gives a bedroom surface the id, and the token as a source
+    let (_, control) = setup.issue("control").await;
+    let mut bed = made.body.clone();
+    bed["surfaces"][0]["id"] = json!("main");
+    bed["surfaces"][0]["sources"] = json!([id]);
+    bed["mappings"][0]["surface"] = json!("main");
+    let put = setup.with_key(&control, "PUT", "/zones/bed", &bed).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+
+    let (port, server) = serve(&setup.node, LAN).await;
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    assert_eq!(told(&mut client).await.as_array().unwrap().len(), 1);
+    // Both zones on: its own zone takes the frame, the other one keeps its background
+    send(&mut client, frame(0, 1, (4, 1), 200)).await;
+    shows(&setup.node, 200).await;
+    assert_eq!(red_of(&setup.node, "bedside"), Some(20));
+
+    // Its own zone off: nothing, rather than the other one
+    let off = setup
+        .ask(LOCAL, "POST", "/zones/desk/deactivate", &[], &NONE)
+        .await;
+    assert!(off.status.is_success(), "{}", off.body);
+    loop {
+        if told(&mut client).await[0]["active"] == false {
+            break;
+        }
+    }
+    for sequence in 2..12 {
+        send(&mut client, frame(0, sequence, (4, 1), 200)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(red_of(&setup.node, "bedside"), Some(20));
+    }
+
+    // Its surface renamed, by the same key: the token reaches nothing and the list says so
+    let mut desk = setup.node.store.get(Doc::Zones)["zones"][0].clone();
+    desk["surfaces"][0]["id"] = json!("renamed");
+    let put = setup.with_key(&control, "PUT", "/zones/desk", &desk).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    assert_eq!(told(&mut client).await, json!([]));
+    let list = setup.ask(LOCAL, "GET", TOKENS, &[], &NONE).await.body;
+    let gone = json!([{"zone": "desk", "surface": "main", "exists": false}]);
+    assert_eq!(list[0]["surfaces"], gone);
+    server.abort();
+    setup.stop().await;
+}
+
 #[tokio::test]
 async fn revoking_a_token_ends_its_connection_and_its_picture_at_once() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
-    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
     let (port, server) = serve(&setup.node, LAN).await;
     let mut client = connect(port, "/ingest/surfaces", &token).await;
     told(&mut client).await;
@@ -395,7 +482,7 @@ async fn revoking_a_token_ends_its_connection_and_its_picture_at_once() {
     answer.is(401, "unauthorized");
 
     // One that goes away in the document only, as an edited file does
-    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
     let mut client = connect(port, "/ingest/surfaces", &token).await;
     told(&mut client).await;
     let removed = setup.node.store.update(Doc::Clients, |document| {
@@ -413,7 +500,7 @@ async fn revoking_a_token_ends_its_connection_and_its_picture_at_once() {
 async fn a_second_connection_replaces_the_first() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
-    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
     let (port, server) = serve(&setup.node, LAN).await;
     let mut first = connect(port, "/ingest/surfaces", &token).await;
     told(&mut first).await;
@@ -437,7 +524,7 @@ async fn a_second_connection_replaces_the_first() {
 async fn what_isnt_a_frame_of_the_token_ends_the_connection() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
-    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["side"]})).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["side"])})).await;
     let (port, server) = serve(&setup.node, LAN).await;
     let good = frame(0, 1, (2, 1), 200);
     let changed = |at: usize, value: u8| {
@@ -531,7 +618,7 @@ async fn local_ingest_is_for_programs_on_the_sources_machine() {
         assert!(start.elapsed() < WAIT);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(source.node.ingest.sent()[0].frames[0].0, "a");
+    assert_eq!(source.node.ingest.sent()[0].frames[0].0.surface, "a");
     server.abort();
     source.stop().await;
 
@@ -545,7 +632,7 @@ async fn local_ingest_is_for_programs_on_the_sources_machine() {
 async fn a_token_works_at_the_endpoint_of_its_kind_only() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
-    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
     // As a node has it that was a source when the token was made
     let turned = setup.node.store.update(Doc::Clients, |document| {
         let mut document = document.clone();
@@ -569,7 +656,11 @@ async fn the_log_has_no_token_and_no_pixels() {
     crate::logs::init(log::LevelFilter::Debug);
     let file = setup.node.place.folders.data.join("ingest-test.log");
     crate::logs::open_file(&file).unwrap();
-    let (id, token) = issue(&setup, &json!({"name": "SecretGame", "surfaces": ["main"]})).await;
+    let (id, token) = issue(
+        &setup,
+        &json!({"name": "SecretGame", "surfaces": on(&["main"])}),
+    )
+    .await;
     let (port, server) = serve(&setup.node, LAN).await;
     let mut client = connect(port, "/ingest/surfaces", &token).await;
     told(&mut client).await;

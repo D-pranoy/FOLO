@@ -2152,6 +2152,65 @@
    ],
    "additionalProperties": false
   },
+  "IngestBinding": {
+   "description": "A surface of one zone. One that can't be read names nothing.",
+   "type": "object",
+   "properties": {
+    "zone": {
+     "$ref": "#/$defs/Ref",
+     "default": ""
+    },
+    "surface": {
+     "$ref": "#/$defs/Ref",
+     "default": ""
+    }
+   },
+   "additionalProperties": false
+  },
+  "IngestPlace": {
+   "description": "A surface by its zone's id and its own: surface ids are unique within a zone only.",
+   "type": "object",
+   "properties": {
+    "zone": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 64
+    },
+    "surface": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 64
+    }
+   },
+   "required": [
+    "zone",
+    "surface"
+   ],
+   "additionalProperties": false
+  },
+  "IngestPlaceInfo": {
+   "type": "object",
+   "properties": {
+    "zone": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "surface": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "exists": {
+     "description": "False once the zone has no such surface: the token reaches nothing there.",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "zone",
+    "surface",
+    "exists"
+   ],
+   "additionalProperties": false
+  },
   "IngestSurface": {
    "type": "object",
    "properties": {
@@ -2160,6 +2219,11 @@
      "type": "integer",
      "minimum": 0,
      "maximum": 65535
+    },
+    "zone": {
+     "description": "The surface's zone. Left out on a source.",
+     "type": "string",
+     "maxLength": 64
     },
     "id": {
      "type": "string",
@@ -2255,10 +2319,10 @@
      "default": "surfaces"
     },
     "surfaces": {
-     "description": "The surface ids it may draw on, in the order of their frame indices. None for a local token.",
+     "description": "The surfaces it may draw on, in the order of their frame indices. None for a local token.",
      "type": "array",
      "items": {
-      "$ref": "#/$defs/Ref"
+      "$ref": "#/$defs/IngestBinding"
      },
      "maxItems": 16,
      "default": []
@@ -2307,8 +2371,7 @@
     "surfaces": {
      "type": "array",
      "items": {
-      "type": "string",
-      "maxLength": 64
+      "$ref": "#/$defs/IngestPlaceInfo"
      },
      "maxItems": 16
     },
@@ -2344,12 +2407,10 @@
      "maxLength": 64
     },
     "surfaces": {
-     "description": "On a controller, the ids of the surfaces the token may draw on: 1 to 16. Left out on a source.",
+     "description": "On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.",
      "type": "array",
      "items": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 64
+      "$ref": "#/$defs/IngestPlace"
      },
      "maxItems": 16,
      "default": []

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::access::{self, IngestKind};
 use crate::api::{self, INGEST_TOKENS, Refused};
-use crate::ingest::REVOKED;
+use crate::ingest::{Place, REVOKED};
 use crate::node::Node;
 use crate::server::error;
 
@@ -28,6 +28,11 @@ fn info(node: &Node, token: &Value) -> Value {
     let mut info = json!({});
     for field in ["id", "name", "kind", "surfaces", "created", "last_used"] {
         info[field] = token[field].clone();
+    }
+    // One that was renamed, moved or deleted: the token reaches nothing there
+    let zones = node.store.get(Doc::Zones);
+    for binding in info["surfaces"].as_array_mut().into_iter().flatten() {
+        binding["exists"] = json!(Place::of(binding).exists(&zones));
     }
     let id = token["id"].as_str().unwrap_or_default();
     info["connected"] = json!(node.ingest.connected(id));
@@ -48,8 +53,12 @@ pub async fn issue(State(node): State<Arc<Node>>, body: api::Body) -> Response {
     let Ok(request) = serde_json::from_value::<IngestTokenRequest>(body) else {
         return bad_body("the body isn't an IngestTokenRequest");
     };
-    let surfaces: Vec<String> = request.surfaces.iter().map(|id| id.to_string()).collect();
-    let repeats = |(at, id): (usize, &String)| surfaces[..at].contains(id);
+    let places = request.surfaces.iter().map(|place| Place {
+        zone: place.zone.to_string(),
+        surface: place.surface.to_string(),
+    });
+    let surfaces: Vec<Place> = places.collect();
+    let repeats = |(at, place): (usize, &Place)| surfaces[..at].contains(place);
     if surfaces.iter().enumerate().any(repeats) {
         return bad_body("a surface is named twice");
     }
@@ -106,28 +115,24 @@ fn surfaces_of(zones: &mut Value) -> impl Iterator<Item = &mut Value> {
 }
 
 /// Puts the source `id` last in the priority of each of these surfaces.
-fn add_source(node: &Node, id: &str, surfaces: &[String]) -> Result<(), Refused> {
+fn add_source(node: &Node, id: &str, surfaces: &[Place]) -> Result<(), Refused> {
     node.store.update(Doc::Zones, |document| {
         let mut zones = document.clone();
-        let mut found = vec![false; surfaces.len()];
-        for surface in surfaces_of(&mut zones) {
-            let Some(at) = surfaces
-                .iter()
-                .position(|own| surface["id"] == own.as_str())
-            else {
-                continue;
-            };
-            found[at] = true;
-            let Some(sources) = surface["sources"].as_array_mut() else {
-                continue;
-            };
+        for place in surfaces {
+            let mut all = zones["zones"].as_array_mut().into_iter().flatten();
+            let zone = all.find(|zone| zone["id"] == place.zone.as_str());
+            let mut own = zone
+                .and_then(|zone| zone["surfaces"].as_array_mut())
+                .into_iter()
+                .flatten();
+            let sources = own
+                .find(|surface| surface["id"] == place.surface.as_str())
+                .and_then(|surface| surface["sources"].as_array_mut())
+                .ok_or(Refused::Absent("surface"))?;
             if sources.len() >= MOST_SOURCES {
                 return Err(Refused::Full);
             }
             sources.push(json!(id));
-        }
-        if found.contains(&false) {
-            return Err(Refused::Absent("surface"));
         }
         Ok(zones)
     })?;

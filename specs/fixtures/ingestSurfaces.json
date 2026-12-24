@@ -2,8 +2,8 @@
   "type": "surfaces",
   "data": {
     "surfaces": [
-      {"index": 0, "id": "main", "width": 281, "height": 1, "active": true},
-      {"index": 1, "id": "wall", "width": 128, "height": 72, "active": false}
+      {"index": 0, "zone": "default", "id": "main", "width": 281, "height": 1, "active": true},
+      {"index": 1, "zone": "tv", "id": "wall", "width": 128, "height": 72, "active": false}
     ],
     "stale_ms": 500,
     "max_fps": 60

@@ -774,6 +774,32 @@ class Info(BaseModel):
     ]
 
 
+class IngestPlace(BaseModel):
+    """
+    A surface by its zone's id and its own: surface ids are unique within a zone only.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64, min_length=1)]
+    surface: Annotated[str, Field(max_length=64, min_length=1)]
+
+
+class IngestPlaceInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64)]
+    surface: Annotated[str, Field(max_length=64)]
+    exists: Annotated[
+        bool,
+        Field(
+            description='False once the zone has no such surface: the token reaches nothing there.'
+        ),
+    ]
+
+
 class IngestSurface(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -786,6 +812,10 @@ class IngestSurface(BaseModel):
             le=65535,
         ),
     ]
+    zone: Annotated[
+        str | None,
+        Field(description="The surface's zone. Left out on a source.", max_length=64),
+    ] = None
     id: Annotated[str, Field(max_length=64)]
     width: Annotated[
         int, Field(description='Cells across that frames must have.', ge=1, le=2000)
@@ -830,10 +860,6 @@ class IngestSurfacesMessage(BaseModel):
     data: IngestSurfaces
 
 
-class Surface1(RootModel[str]):
-    root: Annotated[str, Field(max_length=64)]
-
-
 class IngestTokenInfo(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -846,14 +872,10 @@ class IngestTokenInfo(BaseModel):
     ]
     name: Annotated[str, Field(max_length=64)]
     kind: Literal['surfaces', 'local']
-    surfaces: Annotated[list[Surface1], Field(max_length=16)]
+    surfaces: Annotated[list[IngestPlaceInfo], Field(max_length=16)]
     created: Annotated[int, Field(ge=0)]
     last_used: Annotated[int, Field(ge=0)]
     connected: Annotated[bool, Field(description='A program is connected with it now.')]
-
-
-class Surface2(RootModel[str]):
-    root: Annotated[str, Field(max_length=64, min_length=1)]
 
 
 class IngestTokenRequest(BaseModel):
@@ -862,9 +884,9 @@ class IngestTokenRequest(BaseModel):
     )
     name: Annotated[str, Field(max_length=64)]
     surfaces: Annotated[
-        list[Surface2],
+        list[IngestPlace],
         Field(
-            description='On a controller, the ids of the surfaces the token may draw on: 1 to 16. Left out on a source.',
+            description='On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.',
             max_length=16,
             validate_default=True,
         ),
@@ -2710,6 +2732,24 @@ class Hello(BaseModel):
     purpose: Purpose1 | Purpose2 | Purpose3 | Purpose4
 
 
+class IngestBinding(BaseModel):
+    """
+    A surface of one zone. One that can't be read names nothing.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+    surface: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+
+
 class IngestToken(BaseModel):
     """
     What lets a program outside FOLO send surface frames (ADR-0050).
@@ -2733,9 +2773,9 @@ class IngestToken(BaseModel):
         ),
     ] = 'surfaces'
     surfaces: Annotated[
-        list[Ref],
+        list[IngestBinding],
         Field(
-            description='The surface ids it may draw on, in the order of their frame indices. None for a local token.',
+            description='The surfaces it may draw on, in the order of their frame indices. None for a local token.',
             max_length=16,
             validate_default=True,
         ),

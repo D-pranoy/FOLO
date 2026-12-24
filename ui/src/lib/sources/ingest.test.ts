@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError } from "../api/client";
-import { askable, choices, drawsOn, endpoint, issueFailure, lastUsed, programsFor, type IngestToken } from "./ingest";
+import { askable, drawsOn, endpoint, issueFailure, lastUsed, places, programsFor, type IngestToken } from "./ingest";
 import { sourceName, type Ranked } from "./sources";
 
 const token = (over: Partial<IngestToken> = {}): IngestToken => ({
   id: "ingest-1",
   name: "Game",
   kind: "surfaces",
-  surfaces: ["main"],
+  surfaces: [{ zone: "a", surface: "main", exists: true }],
   created: 1,
   last_used: 0,
   connected: false,
@@ -40,12 +40,9 @@ describe("asking for a token", () => {
     expect(askable("Script", [], true)).toBe(true);
   });
 
-  it("offers a surface id once, with every zone that has it", () => {
+  it("asks for a surface by its zone too, as another zone may have the same id", () => {
     const all = [surface("a", "main", "Desk"), surface("b", "main", "TV"), surface("b", "wall", "TV · canvas")];
-    expect(choices(all)).toEqual([
-      { id: "main", title: "Desk, TV" },
-      { id: "wall", title: "TV · canvas" },
-    ]);
+    expect(places(all, ["b/main"])).toEqual([{ zone: "b", surface: "main" }]);
   });
 });
 
@@ -61,8 +58,10 @@ describe("a token that wasn't made", () => {
 
 describe("a token", () => {
   it("says where it draws and when it was used", () => {
-    const surfaces = [surface("a", "main", "Desk")];
-    expect(drawsOn(token({ surfaces: ["main", "x"] }), surfaces)).toBe("Desk, a deleted surface (x)");
+    const surfaces = [surface("a", "main", "Desk"), surface("b", "main", "TV")];
+    expect(drawsOn(token(), surfaces)).toBe("Draws on Desk");
+    const gone = token({ surfaces: [{ zone: "a", surface: "old", exists: false }] });
+    expect(drawsOn(gone, surfaces)).toBe("Draws on nothing (old is gone)");
     expect(drawsOn(token({ kind: "local", surfaces: [] }), surfaces)).toBe("The surfaces assigned to this computer");
     expect(lastUsed(token())).toBe("Never used");
     expect(lastUsed(token({ last_used: 5 }))).toMatch(/^Last used /);
@@ -70,8 +69,12 @@ describe("a token", () => {
   });
 
   it("has its name in the priority lists of its own surfaces", () => {
-    const tokens = [token(), token({ id: "ingest-2", surfaces: ["wall"] }), token({ id: "ingest-3", kind: "local" })];
-    expect(programsFor(tokens, "main").map((t) => t.id)).toEqual(["ingest-1"]);
+    const tokens = [
+      token(),
+      token({ id: "ingest-2", surfaces: [{ zone: "b", surface: "main", exists: true }] }),
+      token({ id: "ingest-3", kind: "local", surfaces: [] }),
+    ];
+    expect(programsFor(tokens, "a", "main").map((t) => t.id)).toEqual(["ingest-1"]);
     expect(sourceName([], "ingest-1", tokens)).toBe("Game (program)");
     expect(sourceName([], "ingest-9", tokens)).toBe("Unknown source (ingest-9)");
   });

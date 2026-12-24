@@ -10,11 +10,11 @@
   import { toast } from "../stores/toasts";
   import {
     askable,
-    choices,
     drawsOn,
     issueFailure,
     lastUsed,
     MOST_SURFACES,
+    places,
     type IngestToken,
     type IssuedToken,
   } from "./ingest";
@@ -65,7 +65,7 @@
     busy = true;
     failed = "";
     try {
-      const body = local ? { name: wanted } : { name: wanted, surfaces: [...chosen] };
+      const body = local ? { name: wanted } : { name: wanted, surfaces: places(surfaces, chosen) };
       onissued(await session.client.post("/ingest/tokens", { body }));
       name = "";
       chosen = [];
@@ -126,9 +126,9 @@
     {#if !local}
       <fieldset>
         <legend class="note">Surfaces it may draw on, up to {MOST_SURFACES}</legend>
-        {#each choices(surfaces) as surface (surface.id)}
+        {#each surfaces as surface (surface.key)}
           <label class="choice">
-            <input type="checkbox" value={surface.id} bind:group={chosen} />
+            <input type="checkbox" value={surface.key} bind:group={chosen} />
             {surface.title}
           </label>
         {:else}

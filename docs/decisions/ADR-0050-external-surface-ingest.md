@@ -21,16 +21,18 @@ Date: 2026-12-24
 - **D1.** An **ingest token** is `folo_i_` and 32 random bytes in base64url. It is shown once, when it is made. `clients.json` keeps its SHA-256 only, in a list of its own, `ingest_tokens` (at most 64), so backups leave it out as they do client keys.
 - **D2.** A token opens an ingest endpoint and nothing else, and no other key opens one: a client key, a session, the master admin key and being on loopback don't. Its `kind` is `surfaces` (made on a controller) or `local` (made on a source), and each endpoint takes its own kind only. A token without a kind is a `surfaces` one without surfaces, which reaches nothing.
 - **D3.** `GET` and `POST /ingest/tokens` and `DELETE /ingest/tokens/{id}` list, make and revoke them. All three need `admin`, the listing too. A token can't be changed: its scope is what was approved when it was made. The audit log has a line for each one made or revoked, as for every admin request.
-- **D4.** **A `surfaces` token is bound to 1 to 16 surface ids**, which must exist when it is made. Its id, `ingest-` and 8 hexadecimal characters, is its **source id** in the compositor.
+- **D4.** **A `surfaces` token is bound to 1 to 16 surfaces, each by its zone's id and its own**, which must exist when it is made. A surface id alone isn't enough: ids are unique within a zone only, and a `control` key may edit a zone's surfaces. The token's id, `ingest-` and 8 hexadecimal characters, is its **source id** in the compositor.
   - Making a token adds that id at the **end** of the `sources` of each of its surfaces, and revoking takes it out. So the program shows up in the priority list like any source, where people move it, and a new token never takes a surface from a source that is active on it.
   - A frame counts only when the token is bound to the surface **and** the surface lists the token. The first is the permission and only an admin gives it. The second is the priority.
+  - **The zone is the limit of a token's reach.** Its frames go to the surface of that zone, never to one with the same id elsewhere, whichever zones are active. Which lights a zone drives (`targets`) only an admin changes. Within the zone, a `control` key may still change what the surface is and where it is mapped, as for any source.
+  - A binding whose surface is renamed, moved to another zone or deleted reaches nothing, and the list says so (`exists`). It counts again when that zone has a surface with that id again.
 
 ### The connection
 
 - **D5.** The token goes in the request's `Authorization: Bearer` header and is checked **before** the upgrade. It is never taken from the URL, which ends up in logs, nor from a first message, so nobody holds a WebSocket without a token.
 - **D6.** Wrong tokens count towards the address's backoff ([ADR-0044](ADR-0044-client-access-in-detail.md) D5). A right one doesn't clear it, or a program with a token could go on guessing client keys. The Host, Origin and client-address checks come first, as for every request.
 - **D7.** A token has **one connection** at a time. A new one replaces the old one, as a paired source's link does, so a program that lost its connection isn't locked out by it.
-- **D8.** **What the program is told** is one JSON message, `surfaces`: for each of its surfaces the frame index, id, published size and whether its zone is active, with the staleness time and the useful frame rate. It is sent first, again when any of it changes, and at most once a second after a frame of the wrong size. The index of a surface is its place in the token, so it never changes. The program isn't told names, other surfaces, other sources, or whether it is the one shown.
+- **D8.** **What the program is told** is one JSON message, `surfaces`: for each of its surfaces the frame index, its zone's id and its own, published size and whether its zone is active, with the staleness time and the useful frame rate. It is sent first, again when any of it changes, and at most once a second after a frame of the wrong size. The index of a surface is its place in the token, so it never changes. The program isn't told names, other surfaces, other sources, or whether it is the one shown.
 - **D9.** The node pings every 10 s and closes a connection on which nothing arrived for 30 s.
 - **D10.** **Closing:** 1008 with a fixed reason for a token that was revoked, a connection that was replaced, a message that isn't allowed and a program that sends too fast; 1009 for a message that is too large; 1001 when the node stops. A program shouldn't reconnect by itself after 1008.
 
@@ -67,6 +69,7 @@ Date: 2026-12-24
 | A third client-key scope, `ingest` | One list, one format | Every route would have to refuse it; a mistake opens the API to a lighting script |
 | Tokens in `secrets.json` | Owner-only file | It keeps secrets the node needs back; only a hash is needed here. Client keys set the precedent. |
 | Surfaces chosen by the program, by id in the first message | No index | Another message to authenticate and check; the scope has to be checked there again |
+| Bound to surface ids alone, as a source's assignment is | One id for each surface | Another zone can have, or be given, the same id: a `control` key could move a token's reach to lights no admin chose |
 | A new token goes first in the priority | The program shows at once | Making a token takes the lights from what runs |
 | The token's place in the priority left implicit | One document to write | The priority list wouldn't show what drives the surface |
 | The token in the URL or the first message | Works from a browser page | URLs are logged; unauthenticated WebSockets need limits of their own. A page can be served by a small program that holds the token. |
@@ -79,5 +82,4 @@ Date: 2026-12-24
 - `clients.json` gains `ingest_tokens`. An older node drops the list, which revokes the tokens.
 - The client API gains three requests and two WebSocket endpoints answer, all additions. The machine-readable contract of the ingest channels loses signal frames, which nothing ever took.
 - Tokens cross the LAN over plain HTTP, as client keys do ([ADR-0009](ADR-0009-client-access.md) D7). Someone who captures one can draw on its surfaces until it is revoked, and nothing else.
-- Surface ids are unique within a zone, not across zones. A token bound to `main` reaches the surface `main` of whichever active zone has one, as a source assigned to `main` does.
 - **Provisional, for the owner to confirm:** a new token goes last in the priority (D4); a program counts as active however dark its frames are (D16); a local program replaces the engine's frames rather than feeding a layer (D20).

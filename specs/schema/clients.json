@@ -24,6 +24,15 @@
       },
       "additionalProperties": false
     },
+    "IngestBinding": {
+      "description": "A surface of one zone. One that can't be read names nothing.",
+      "type": "object",
+      "properties": {
+        "zone": {"$ref": "common.json#/$defs/Ref", "default": ""},
+        "surface": {"$ref": "common.json#/$defs/Ref", "default": ""}
+      },
+      "additionalProperties": false
+    },
     "IngestToken": {
       "description": "What lets a program outside FOLO send surface frames (ADR-0050).",
       "type": "object",
@@ -32,9 +41,9 @@
         "name": {"$ref": "common.json#/$defs/Name", "default": "Program"},
         "kind": {"description": "surfaces: external ingest on a controller. local: local ingest on a source.", "enum": ["surfaces", "local"], "default": "surfaces"},
         "surfaces": {
-          "description": "The surface ids it may draw on, in the order of their frame indices. None for a local token.",
+          "description": "The surfaces it may draw on, in the order of their frame indices. None for a local token.",
           "type": "array",
-          "items": {"$ref": "common.json#/$defs/Ref"},
+          "items": {"$ref": "#/$defs/IngestBinding"},
           "maxItems": 16,
           "default": []
         },

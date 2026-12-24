@@ -3,14 +3,15 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 interface State {
-  zones: { zones: { surfaces: { id: string }[] }[] };
+  zones: { zones: { id: string; surfaces: { id: string }[] }[] };
 }
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
 const TOKEN = `folo_i_${"made-up".repeat(6)}x`;
 
 test("a program's token is shown once, apart from the card that made it", async ({ page }, info) => {
-  const surface = fixture.zones.zones[0]?.surfaces[0]?.id;
+  const zone = fixture.zones.zones[0];
+  const place = { zone: zone?.id, surface: zone?.surfaces[0]?.id };
   let tokens: object[] = [];
   const asked: unknown[] = [];
   const problems: string[] = [];
@@ -21,9 +22,10 @@ test("a program's token is shown once, apart from the card that made it", async 
     if (path === "/state") return route.fulfill({ json: fixture });
     if (path === "/library/items" || path === "/sources/invites") return route.fulfill({ json: [] });
     if (path === "/ingest/tokens" && request.method() === "POST") {
-      const body = request.postDataJSON() as { name: string; surfaces: string[] };
+      const body = request.postDataJSON() as { name: string; surfaces: object[] };
       asked.push(body);
       const made = { id: "ingest-1", kind: "surfaces", created: 1, last_used: 0, connected: false, ...body };
+      made.surfaces = body.surfaces.map((at) => ({ ...at, exists: true }));
       tokens = [made];
       return route.fulfill({ status: 201, json: { info: made, token: TOKEN } });
     }
@@ -44,7 +46,7 @@ test("a program's token is shown once, apart from the card that made it", async 
   await page.getByRole("checkbox").first().check();
   await page.screenshot({ path: `screenshots/${info.project.name}-ingest.png`, fullPage: true });
   await create.click();
-  expect(asked).toEqual([{ name: "Light script", surfaces: [surface] }]);
+  expect(asked).toEqual([{ name: "Light script", surfaces: [place] }]);
 
   const token = page.getByRole("textbox", { name: "Ingest token" });
   await expect(token).toHaveValue(TOKEN);

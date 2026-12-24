@@ -86,7 +86,10 @@ fn assigned(config: Option<&Value>) -> Vec<Assigned> {
 /// the first.
 fn feeds(sent: &[Sent], surface: &Assigned, now: Instant) -> Option<(u64, Held)> {
     sent.iter().find_map(|program| {
-        let (_, held) = program.frames.iter().find(|(id, _)| *id == surface.id)?;
+        let (_, held) = program
+            .frames
+            .iter()
+            .find(|(p, _)| p.surface == surface.id)?;
         let fresh = now.saturating_duration_since(held.at) <= STALE;
         let header = folo_protocol::frames::surface_header(&held.bytes).ok()?;
         let size = (u64::from(header.width), u64::from(header.height));
@@ -229,7 +232,7 @@ fn message_of(mut frame: SurfaceFrame, index: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ingest::tests::frame;
+    use crate::ingest::tests::{frame, place};
 
     fn surface(id: &str) -> Assigned {
         Assigned {
@@ -338,7 +341,7 @@ mod tests {
         let program = |number, held| Sent {
             token: format!("ingest-{number}"),
             number,
-            frames: vec![("a".into(), held)],
+            frames: vec![(place("", "a"), held)],
         };
         let now = Instant::now();
         let mut stale = held(1, 0);

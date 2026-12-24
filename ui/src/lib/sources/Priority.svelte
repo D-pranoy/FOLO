@@ -21,7 +21,7 @@
 
   const nameOf = (id: string): string => sourceName(sources, id, programs);
   const addable = (at: Ranked): { id: string }[] =>
-    [...sources, ...programsFor(programs, at.surfaceId)].filter((s) => !at.sources.includes(s.id));
+    [...sources, ...programsFor(programs, at.zoneId, at.surfaceId)].filter((s) => !at.sources.includes(s.id));
 
   function write(at: Ranked, next: string[]): void {
     zones.edit(at.zoneId, (doc) => {

@@ -324,9 +324,9 @@ Decided in [ADR-0050](../decisions/ADR-0050-external-surface-ingest.md).
 
 **Tokens** (`admin`):
 - **`POST /ingest/tokens`** answers 201 with `{info, token}`. The token (`folo_i_...`) is shown this once.
-  - On a controller the body is `{name, surfaces}`, with 1 to 16 surface ids. The token's id is added at the end of each surface's `sources`: it is the source id to move in the priority list. Errors: 400 `bad_body`; 404 `not_found` with `details.what` `surface`; 409 `list_full` with 64 tokens, or 32 sources on a surface.
+  - On a controller the body is `{name, surfaces}`, with 1 to 16 surfaces as `{zone, surface}` ids. A surface of the same id in another zone isn't meant. The token's id is added at the end of each surface's `sources`: it is the source id to move in the priority list. Errors: 400 `bad_body`; 404 `not_found` with `details.what` `surface`; 409 `list_full` with 64 tokens, or 32 sources on a surface.
   - On a source the body is `{name}`, for [local ingest](source-link.md#local-ingest).
-- **`GET /ingest/tokens`** lists them: `{id, name, kind, surfaces, created, last_used, connected}`. `kind` is `surfaces` or `local`.
+- **`GET /ingest/tokens`** lists them: `{id, name, kind, surfaces, created, last_used, connected}`. `kind` is `surfaces` or `local`. Each of the `surfaces` is `{zone, surface, exists}`: one that was renamed, moved or deleted has `exists` false, and the token reaches nothing there.
 - **`DELETE /ingest/tokens/{id}`** revokes one (204): its connection ends at once, and its id leaves the surfaces' `sources`. 404 `not_found` when there is none.
 
 **Connecting:** a WebSocket upgrade with `Authorization: Bearer <ingest token>`. Errors before the upgrade: 403 `not_a_controller` on a source; 401 `unauthorized` without a token that counts; 429 `too_many_attempts`, as for [wrong keys](#keys-and-sessions); 400 `websocket_required`. A second connection with the same token closes the first.
@@ -335,7 +335,7 @@ Decided in [ADR-0050](../decisions/ADR-0050-external-surface-ingest.md).
 
 | Field | Meaning |
 |---|---|
-| `surfaces[]` | `{index, id, width, height, active}` for each of the token's surfaces that exists. `index` is the one to put in frames and stays the same. `width` and `height` are the size frames must have. `active` tells whether the surface's zone is. |
+| `surfaces[]` | `{index, zone, id, width, height, active}` for each of the token's surfaces that exists (without `zone` on a source). `index` is the one to put in frames and stays the same. `width` and `height` are the size frames must have. `active` tells whether the surface's zone is. |
 | `stale_ms` | A surface without a new frame for this long goes to its next source (500) |
 | `max_fps` | More frames a second for a surface than this gain nothing (60) |
 

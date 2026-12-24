@@ -67,6 +67,34 @@ const REPLACED: &str = "another connection uses this token";
 
 // ---------------------------------------------------------------- the connections
 
+/// A surface by its zone's id and its own: surface ids are unique within a zone
+/// only. On a source, which has no zones, `zone` is empty.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Place {
+    pub(crate) zone: String,
+    pub(crate) surface: String,
+}
+
+impl Place {
+    /// From an `IngestBinding`; one that can't be read names nothing.
+    pub(crate) fn of(binding: &Value) -> Self {
+        let text = |key: &str| binding[key].as_str().unwrap_or_default().to_owned();
+        Self {
+            zone: text("zone"),
+            surface: text("surface"),
+        }
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        json!({"zone": self.zone, "surface": self.surface})
+    }
+
+    /// Whether the zones document has this surface.
+    pub(crate) fn exists(&self, zones: &Value) -> bool {
+        slot_of(zones, self).is_some()
+    }
+}
+
 /// The newest frame a program sent for a surface.
 #[derive(Clone)]
 pub(crate) struct Held {
@@ -83,14 +111,14 @@ pub(crate) struct Sent {
     pub(crate) token: String,
     /// The connection's number, never the same twice and never 0.
     pub(crate) number: u64,
-    /// The newest frame of each surface, by surface id.
-    pub(crate) frames: Vec<(String, Held)>,
+    /// The newest frame of each surface.
+    pub(crate) frames: Vec<(Place, Held)>,
 }
 
 struct Connection {
     number: u64,
     updates: u64,
-    frames: HashMap<String, Held>,
+    frames: HashMap<Place, Held>,
     /// Tells the connection's task why it ends.
     end: oneshot::Sender<&'static str>,
 }
@@ -136,7 +164,7 @@ impl Ingest {
             frames: connection
                 .frames
                 .iter()
-                .map(|(surface, held)| (surface.clone(), held.clone()))
+                .map(|(place, held)| (place.clone(), held.clone()))
                 .collect(),
         })
         .collect()
@@ -178,7 +206,7 @@ impl Ingest {
     }
 
     /// Keeps a frame, unless the connection has ended meanwhile.
-    fn put(&self, token: &str, number: u64, surface: &str, bytes: Bytes) {
+    fn put(&self, token: &str, number: u64, place: &Place, bytes: Bytes) {
         let mut connections = self.lock();
         let open = connections.open.get_mut(token);
         let Some(connection) = open.filter(|c| c.number == number) else {
@@ -190,7 +218,7 @@ impl Ingest {
             at: Instant::now(),
             bytes,
         };
-        connection.frames.insert(surface.to_owned(), held);
+        connection.frames.insert(place.clone(), held);
     }
 
     /// Forgets a connection, unless a newer one took its place.
@@ -312,7 +340,7 @@ struct Slot {
 /// has no slot while there is no such surface.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct View {
-    ids: Vec<String>,
+    places: Vec<Place>,
     slots: Vec<Option<Slot>>,
 }
 
@@ -320,34 +348,23 @@ fn cells((width, height): (u64, u64)) -> Option<(u16, u16)> {
     Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))
 }
 
-/// A surface of the zones as they take effect: the active zone's of those with
-/// its id, which is the one its frames go to.
-fn slot_of(zones: &Value, id: &str) -> Option<Slot> {
-    let mut found = None;
-    for zone in zones["zones"].as_array()? {
-        let active = zone["active"] != false;
-        if !active && found.is_some() {
-            continue;
-        }
-        let surfaces = zone["surfaces"].as_array().into_iter().flatten();
-        for surface in surfaces.filter(|surface| surface["id"] == id) {
-            let (width, height) = cells(published_size(surface))?;
-            let slot = Slot {
-                width,
-                height,
-                active,
-            };
-            if active {
-                return Some(slot);
-            }
-            found = Some(slot);
-        }
-    }
-    found
+/// The surface at `place` in the zones as they take effect. A surface with the
+/// same id in another zone isn't it (ADR-0050 D4).
+fn slot_of(zones: &Value, place: &Place) -> Option<Slot> {
+    let mut all = zones["zones"].as_array()?.iter();
+    let zone = all.find(|zone| zone["id"] == place.zone.as_str())?;
+    let mut surfaces = zone["surfaces"].as_array()?.iter();
+    let surface = surfaces.find(|surface| surface["id"] == place.surface.as_str())?;
+    let (width, height) = cells(published_size(surface))?;
+    Some(Slot {
+        width,
+        height,
+        active: zone["active"] != false,
+    })
 }
 
 /// The surfaces a controller assigned to this source, with their published sizes.
-fn assigned(node: &Node) -> Vec<(String, Option<Slot>)> {
+fn assigned(node: &Node) -> Vec<(Place, Option<Slot>)> {
     node.supervisor.with_config(|config| {
         let Some(config) = config else {
             return Vec::new();
@@ -357,14 +374,20 @@ fn assigned(node: &Node) -> Vec<(String, Option<Slot>)> {
         surfaces
             .zip(published.as_array().into_iter().flatten())
             .map(|(surface, size)| {
-                let id = surface["surface"]["id"].as_str().unwrap_or_default();
+                let place = Place {
+                    zone: String::new(),
+                    surface: surface["surface"]["id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                };
                 let size = size["width"].as_u64().zip(size["height"].as_u64());
                 let slot = size.and_then(cells).map(|(width, height)| Slot {
                     width,
                     height,
                     active: true,
                 });
-                (id.to_owned(), slot)
+                (place, slot)
             })
             .collect()
     })
@@ -373,7 +396,7 @@ fn assigned(node: &Node) -> Vec<(String, Option<Slot>)> {
 impl View {
     fn new(token: &IngestToken) -> Self {
         Self {
-            ids: token.surfaces.clone(),
+            places: token.surfaces.clone(),
             slots: vec![None; token.surfaces.len()],
         }
     }
@@ -383,20 +406,20 @@ impl View {
         let slots = match kind {
             IngestKind::Surfaces => {
                 let zones = zones::with_effective(&node.store.get(Doc::Zones));
-                self.ids.iter().map(|id| slot_of(&zones, id)).collect()
+                self.places.iter().map(|p| slot_of(&zones, p)).collect()
             }
             IngestKind::Local => {
                 let assigned = assigned(node);
-                for (id, _) in &assigned {
-                    if !self.ids.contains(id) {
-                        self.ids.push(id.clone());
+                for (place, _) in &assigned {
+                    if !self.places.contains(place) {
+                        self.places.push(place.clone());
                     }
                 }
-                let slot = |id: &String| {
-                    let found = assigned.iter().find(|(own, _)| own == id);
+                let slot = |place: &Place| {
+                    let found = assigned.iter().find(|(own, _)| own == place);
                     found.and_then(|(_, slot)| slot.clone())
                 };
-                self.ids.iter().map(slot).collect()
+                self.places.iter().map(slot).collect()
             }
         };
         let changed = self.slots != slots;
@@ -406,19 +429,23 @@ impl View {
 
     fn message(&self) -> Message {
         let surfaces: Vec<Value> = self
-            .ids
+            .places
             .iter()
             .zip(&self.slots)
             .enumerate()
-            .filter_map(|(index, (id, slot))| {
+            .filter_map(|(index, (place, slot))| {
                 let slot = slot.as_ref()?;
-                Some(json!({
+                let mut surface = json!({
                     "index": index,
-                    "id": id,
+                    "id": place.surface,
                     "width": slot.width,
                     "height": slot.height,
                     "active": slot.active,
-                }))
+                });
+                if !place.zone.is_empty() {
+                    surface["zone"] = json!(place.zone);
+                }
+                Some(surface)
             })
             .collect();
         let stale_ms = STALE.as_secs() * 1000 + u64::from(STALE.subsec_millis());
@@ -435,7 +462,7 @@ impl View {
             return Verdict::Refused;
         }
         let index = usize::from(header.index);
-        let (Some(id), Some(slot)) = (self.ids.get(index), self.slots.get(index)) else {
+        let (Some(place), Some(slot)) = (self.places.get(index), self.slots.get(index)) else {
             return Verdict::NotItsSurface;
         };
         match slot {
@@ -444,7 +471,7 @@ impl View {
             Some(slot) if (slot.width, slot.height) != (header.width, header.height) => {
                 Verdict::WrongSize
             }
-            Some(_) => Verdict::Taken(id),
+            Some(_) => Verdict::Taken(place),
         }
     }
 }
@@ -452,7 +479,7 @@ impl View {
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict<'a> {
     /// A frame for this surface.
-    Taken(&'a str),
+    Taken(&'a Place),
     Dropped,
     /// Dropped, and the program is told the sizes again.
     WrongSize,
@@ -539,7 +566,7 @@ async fn run(
         return GONE;
     }
     let started = Instant::now();
-    let mut allowance = Allowance::new(started, view.ids.len());
+    let mut allowance = Allowance::new(started, view.places.len());
     let mut heard = started;
     let mut told_size: Option<Instant> = None;
     let mut look = tokio::time::interval(LOOK_EVERY);
@@ -584,7 +611,7 @@ async fn run(
                         return End(Some(CLOSE_TOO_LARGE), "a message was too large");
                     }
                     Some(Ok(message)) => {
-                        if !allowance.take(now, view.ids.len()) {
+                        if !allowance.take(now, view.places.len()) {
                             return End(Some(CLOSE_POLICY), "too many messages");
                         }
                         match message {
@@ -597,8 +624,8 @@ async fn run(
                     }
                 };
                 match view.judge(&bytes) {
-                    Verdict::Taken(surface) => {
-                        node.ingest.put(&token.id, number, surface, bytes);
+                    Verdict::Taken(place) => {
+                        node.ingest.put(&token.id, number, place, bytes);
                     }
                     Verdict::Dropped => {}
                     Verdict::WrongSize => {
@@ -638,6 +665,13 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    pub(crate) fn place(zone: &str, surface: &str) -> Place {
+        Place {
+            zone: zone.into(),
+            surface: surface.into(),
+        }
+    }
+
     fn view() -> View {
         let slot = |width, height| {
             Some(Slot {
@@ -647,7 +681,7 @@ pub(crate) mod tests {
             })
         };
         View {
-            ids: vec!["main".into(), "gone".into(), "wall".into()],
+            places: vec![place("a", "main"), place("a", "gone"), place("b", "main")],
             slots: vec![slot(4, 1), None, slot(8, 2)],
         }
     }
@@ -656,8 +690,11 @@ pub(crate) mod tests {
     fn frames_are_checked_strictly() {
         let view = view();
         let good = frame(0, 1, (4, 1), 9);
-        assert_eq!(view.judge(&good), Verdict::Taken("main"));
-        assert_eq!(view.judge(&frame(2, 1, (8, 2), 9)), Verdict::Taken("wall"));
+        assert_eq!(view.judge(&good), Verdict::Taken(&place("a", "main")));
+        assert_eq!(
+            view.judge(&frame(2, 1, (8, 2), 9)),
+            Verdict::Taken(&place("b", "main"))
+        );
         // A size that changed, and a surface that went away, are no fault
         assert_eq!(view.judge(&frame(0, 1, (5, 1), 9)), Verdict::WrongSize);
         assert_eq!(view.judge(&frame(0, 1, (0, 0), 9)), Verdict::WrongSize);
@@ -734,20 +771,20 @@ pub(crate) mod tests {
 
     #[test]
     fn a_new_connection_replaces_the_tokens_old_one() {
-        let ingest = Ingest::default();
+        let (ingest, main) = (Ingest::default(), place("desk", "main"));
         let (first, mut ended) = ingest.open("ingest-1");
-        ingest.put("ingest-1", first, "main", Bytes::from_static(b"old"));
+        ingest.put("ingest-1", first, &main, Bytes::from_static(b"old"));
         let (second, _still) = ingest.open("ingest-1");
         assert_ne!(first, second);
         assert_eq!(ended.try_recv().unwrap(), REPLACED);
         // The old one's frames are gone, and it can't add or take away any more
-        ingest.put("ingest-1", first, "main", Bytes::from_static(b"old"));
+        ingest.put("ingest-1", first, &main, Bytes::from_static(b"old"));
         ingest.forget("ingest-1", first);
         let sent = ingest.sent();
         assert_eq!(sent.len(), 1);
         assert_eq!((sent[0].number, sent[0].frames.len()), (second, 0));
-        ingest.put("ingest-1", second, "main", Bytes::from_static(b"1"));
-        ingest.put("ingest-1", second, "main", Bytes::from_static(b"2"));
+        ingest.put("ingest-1", second, &main, Bytes::from_static(b"1"));
+        ingest.put("ingest-1", second, &main, Bytes::from_static(b"2"));
         let sent = ingest.sent();
         assert_eq!(&sent[0].frames[0].1.bytes[..], b"2");
         ingest.end("ingest-1", REVOKED);
@@ -755,10 +792,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_surface_is_the_active_zones() {
+    fn a_surface_is_its_own_zones_and_no_others() {
         let zones = json!({"zones": [
-            {"active": false, "surfaces": [{"id": "main", "kind": "strip", "resolution": {"width": 10, "height": 1}}]},
-            {"active": true, "surfaces": [
+            {"id": "desk", "active": false, "surfaces": [
+                {"id": "main", "kind": "strip", "resolution": {"width": 10, "height": 1}},
+            ]},
+            {"id": "bed", "active": true, "surfaces": [
                 {"id": "main", "kind": "strip", "resolution": {"width": 20, "height": 1}},
                 {"id": "wall", "kind": "canvas", "resolution": {"width": 256, "height": 144}},
             ]},
@@ -768,11 +807,18 @@ pub(crate) mod tests {
             height,
             active,
         };
-        assert_eq!(slot_of(&zones, "main"), Some(slot(20, 1, true)));
-        assert_eq!(slot_of(&zones, "wall"), Some(slot(128, 72, true)));
-        assert_eq!(slot_of(&zones, "none"), None);
-        let mut off = zones.clone();
-        off["zones"][1]["active"] = json!(false);
-        assert_eq!(slot_of(&off, "main"), Some(slot(10, 1, false)));
+        let of = |zone, surface| slot_of(&zones, &place(zone, surface));
+        // Not the active zone's with the same id
+        assert_eq!(of("desk", "main"), Some(slot(10, 1, false)));
+        assert_eq!(of("bed", "main"), Some(slot(20, 1, true)));
+        assert_eq!(of("bed", "wall"), Some(slot(128, 72, true)));
+        for (zone, surface) in [
+            ("desk", "wall"),
+            ("gone", "main"),
+            ("", "main"),
+            ("bed", ""),
+        ] {
+            assert_eq!(of(zone, surface), None, "{zone}/{surface}");
+        }
     }
 }

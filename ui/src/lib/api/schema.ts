@@ -3517,25 +3517,36 @@ export interface components {
             /** @description folo://connect?... (docs/specs/pairing-and-connect.md#client-connect-code). */
             connect_code: string;
         };
+        IngestPlaceInfo: {
+            zone: string;
+            surface: string;
+            /** @description False once the zone has no such surface: the token reaches nothing there. */
+            exists: boolean;
+        };
         IngestTokenInfo: {
             /** @description Also the source id in its surfaces' `sources`. */
             id: string;
             name: string;
             /** @enum {unknown} */
             kind: "surfaces" | "local";
-            surfaces: string[];
+            surfaces: components["schemas"]["IngestPlaceInfo"][];
             created: number;
             last_used: number;
             /** @description A program is connected with it now. */
             connected: boolean;
         };
+        /** @description A surface by its zone's id and its own: surface ids are unique within a zone only. */
+        IngestPlace: {
+            zone: string;
+            surface: string;
+        };
         IngestTokenRequest: {
             name: string;
             /**
-             * @description On a controller, the ids of the surfaces the token may draw on: 1 to 16. Left out on a source.
+             * @description On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.
              * @default []
              */
-            surfaces: string[];
+            surfaces: components["schemas"]["IngestPlace"][];
         };
         /** @description Shown once: the token isn't stored. */
         IssuedIngestToken: {

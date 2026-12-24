@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::api::{self, CLIENTS, INGEST_TOKENS, Items, Refused};
 use crate::cli::{EXIT_FAILED, EXIT_OK, LocationArgs, TokenCommand, locate};
+use crate::ingest::Place;
 use crate::node::Node;
 use crate::server::error;
 
@@ -540,7 +541,7 @@ pub(crate) struct IngestToken {
     pub(crate) id: String,
     pub(crate) kind: IngestKind,
     /// The surfaces it may draw on, by frame index.
-    pub(crate) surfaces: Vec<String>,
+    pub(crate) surfaces: Vec<Place>,
     key: Hash,
 }
 
@@ -567,9 +568,7 @@ fn ingest_token_with(node: &Node, key: Hash) -> Option<IngestToken> {
     Some(IngestToken {
         id: token["id"].as_str()?.to_owned(),
         kind,
-        surfaces: surfaces
-            .filter_map(|id| id.as_str().map(str::to_owned))
-            .collect(),
+        surfaces: surfaces.map(Place::of).collect(),
         key,
     })
 }
@@ -762,7 +761,7 @@ pub(crate) fn issue_ingest(
     id: &str,
     name: &str,
     kind: IngestKind,
-    surfaces: &[String],
+    surfaces: &[Place],
 ) -> Result<(Value, Zeroizing<String>), Refused> {
     let key = prefixed(INGEST_PREFIX).map_err(|_| Refused::Raw(Box::new(no_random())))?;
     let document = node.store.update(Doc::Clients, |document| {
@@ -774,7 +773,7 @@ pub(crate) fn issue_ingest(
             "id": id,
             "name": name,
             "kind": kind.name(),
-            "surfaces": surfaces,
+            "surfaces": surfaces.iter().map(Place::json).collect::<Vec<_>>(),
             "key_hash": files::hex(&hash_of(&key)),
             "created": unix_now(),
             "last_used": 0,

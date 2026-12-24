@@ -22,18 +22,20 @@ export function askable(name: string, chosen: readonly string[], local: boolean)
   return named && (local || (chosen.length > 0 && chosen.length <= MOST_SURFACES));
 }
 
-/** Each surface once: a token names it by its id, whichever zone it is in. */
-export function choices(surfaces: readonly Ranked[]): { id: string; title: string }[] {
-  const titles = new Map<string, string[]>();
-  for (const { surfaceId, title } of surfaces) titles.set(surfaceId, [...(titles.get(surfaceId) ?? []), title]);
-  return [...titles].map(([id, all]) => ({ id, title: all.join(", ") }));
+/** The places a token is asked for, from the keys of the surfaces that were ticked. */
+export function places(surfaces: readonly Ranked[], chosen: readonly string[]): { zone: string; surface: string }[] {
+  return surfaces
+    .filter((s) => chosen.includes(s.key))
+    .map(({ zoneId, surfaceId }) => ({ zone: zoneId, surface: surfaceId }));
 }
 
-/** A token's surfaces by name; one that is gone says so. */
+/** A token's surfaces by name; one that was renamed, moved or deleted says so. */
 export function drawsOn(token: IngestToken, surfaces: readonly Ranked[]): string {
   if (token.kind === "local") return "The surfaces assigned to this computer";
-  const known = choices(surfaces);
-  return token.surfaces.map((id) => known.find((s) => s.id === id)?.title ?? `a deleted surface (${id})`).join(", ");
+  const title = ({ zone, surface }: IngestToken["surfaces"][number]): string | undefined =>
+    surfaces.find((s) => s.zoneId === zone && s.surfaceId === surface)?.title;
+  const names = token.surfaces.map((at) => (at.exists ? (title(at) ?? at.surface) : `nothing (${at.surface} is gone)`));
+  return `Draws on ${names.join(", ")}`;
 }
 
 export function lastUsed(token: IngestToken): string {
@@ -54,6 +56,6 @@ export function issueFailure(cause: unknown, name: string): string {
 }
 
 /** The programs that may be put in a surface's priority list: those allowed to draw on it. */
-export function programsFor(tokens: readonly IngestToken[], surfaceId: string): IngestToken[] {
-  return tokens.filter((t) => t.kind === "surfaces" && t.surfaces.includes(surfaceId));
+export function programsFor(tokens: readonly IngestToken[], zoneId: string, surfaceId: string): IngestToken[] {
+  return tokens.filter((t) => t.surfaces.some((at) => at.zone === zoneId && at.surface === surfaceId));
 }

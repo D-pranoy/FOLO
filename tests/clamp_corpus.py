@@ -227,9 +227,14 @@ EXTRA_CASES: list[tuple[str, Json]] = [
         'ClientsDocument',
         {
             'ingest_tokens': [
-                {'id': 'ingest-1', 'name': 'Game', 'surfaces': ['main', 'wall'], 'key_hash': 'ab'},
+                {
+                    'id': 'ingest-1',
+                    'name': 'Game',
+                    'surfaces': [{'zone': 'desk', 'surface': 'main'}, {'surface': 'x'}, 'main'],
+                    'key_hash': 'ab',
+                },
                 {'id': 'ingest-1', 'kind': 'local', 'surfaces': []},
-                {'kind': 'everything', 'surfaces': [f's{i}' for i in range(20)], 'extra': 1},
+                {'kind': 'everything', 'surfaces': [{'zone': 'z'}] * 20, 'extra': 1},
                 'junk',
             ]
         },

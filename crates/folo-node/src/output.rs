@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use folo_controller::{FrameOutcome, Media, OutputCore, Pattern, PatternError, STALE_US, ZoneLive};
+use folo_controller::{
+    FrameOutcome, FrameRefused, Media, OutputCore, Pattern, PatternError, STALE_US, ZoneLive,
+};
 use folo_library::backup::LED_COUNTS;
 use folo_protocol::frames::{
     FrameError, Pixels, SURFACE_HEADER_LEN, SurfaceFrame, decode_surface, encode_surface,
@@ -28,7 +30,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::ingest::Sent;
+use crate::ingest::{Place, Sent};
 use crate::live::ConfigSummary;
 use crate::node::Node;
 use crate::providers::SecretsFile;
@@ -85,7 +87,7 @@ struct ProgramIntake {
     /// The newest update taken.
     update: u64,
     /// The surfaces it is active on, and when its last frame for each was taken (µs).
-    active: HashMap<String, u64>,
+    active: HashMap<Place, u64>,
 }
 
 /// The documents the output was configured from, by identity: the store replaces a document on
@@ -506,8 +508,8 @@ impl Output {
     }
 
     /// Takes the frames of the programs that ingest them. A token's frames are
-    /// kept by the surfaces it is bound to, and the core takes them only where
-    /// the surface lists the token as a source (ADR-0050 D4).
+    /// kept by the surfaces it is bound to, and the core takes them only in that
+    /// surface's own zone and where it lists the token as a source (ADR-0050 D4).
     fn take_programs(&self, node: &Node, core: &mut OutputCore, now: u64) {
         if node.role != "controller" {
             return;
@@ -531,37 +533,33 @@ impl Output {
                 active: HashMap::new(),
             });
             let since = intake.update;
-            for (surface, held) in program.frames {
+            for (place, held) in program.frames {
                 if held.update <= since {
                     continue;
                 }
                 intake.update = intake.update.max(held.update);
-                // No active zone has the surface: the frame shows nowhere
-                let Some(master) = core.master_of_surface(&surface) else {
-                    continue;
-                };
                 // It was checked when it arrived
-                let Ok(mut frame) = decode_surface(&held.bytes) else {
+                let Ok(frame) = decode_surface(&held.bytes) else {
                     continue;
                 };
-                frame.apply_master(master);
-                match core.frame(&surface, &token, &frame, now) {
+                match core.frame_in(&place.zone, &place.surface, &token, frame, now) {
                     Ok(FrameOutcome::Accepted) => {
-                        core.activity(&token, Some(&surface), true, now);
-                        intake.active.insert(surface, now);
+                        intake.active.insert(place, now);
                     }
-                    Ok(FrameOutcome::Superseded) => {}
+                    // Late, or its zone isn't active: it shows nowhere
+                    Ok(FrameOutcome::Superseded) | Err(FrameRefused::UnknownSurface) => {}
                     Err(refused) => {
                         log::debug!(
-                            "dropped a frame of {token} for surface {surface}: {refused:?}"
+                            "dropped a frame of {token} for surface {}: {refused:?}",
+                            place.surface
                         );
                     }
                 }
             }
-            intake.active.retain(|surface, last| {
+            intake.active.retain(|place, last| {
                 let fresh = now.saturating_sub(*last) <= STALE_US;
                 if !fresh {
-                    core.activity(&token, Some(surface), false, now);
+                    core.quiet_in(&place.zone, &place.surface, &token, now);
                 }
                 fresh
             });
