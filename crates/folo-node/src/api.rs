@@ -22,6 +22,7 @@ use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
+use crate::cli::HAS_LOCAL_SOURCE;
 use crate::defaults;
 use crate::hue_sync::{self, SyncError};
 use crate::node::Node;

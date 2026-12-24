@@ -89,7 +89,7 @@ Without `--limiter` the command only shows the warning and whether it was answer
 
    `folo join` reads the code from its input, which keeps it out of the shell's history.
 
-The computer needs no open port: it connects to the controller. The link is encrypted.
+   The computer needs no open port: it connects to the controller. The link is encrypted.
 
 3. Now create your zones. A new zone follows the computers that are paired **at that moment**, the first one first. A zone that is older than its computer, or that comes from the backup of a FOLO on a desktop (it names the source `local`, which the image doesn't have), stays at its background colour. Choose its sources on the Sources page.
 
@@ -129,7 +129,7 @@ Set the port with the variable and not with `--port`: the health check reads the
 With plain `docker run`, remote access is off until you turn it on:
 
 ```
-docker build -f docker/Dockerfile -t folo .
+docker build -f Dockerfile -t folo ..
 docker run -d --name folo --network host -e FOLO_REMOTE_ACCESS_ENABLED=on -v folo-data:/data \
   --stop-timeout 20 --read-only --cap-drop ALL --security-opt no-new-privileges:true folo
 ```
