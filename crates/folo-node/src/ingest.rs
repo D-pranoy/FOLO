@@ -48,6 +48,9 @@ const MAX_READ: usize = 4 * MAX_FRAME;
 /// worth it may save up.
 const MESSAGES_PER_SURFACE: f64 = 120.0;
 const SAVED_SECONDS: f64 = 10.0;
+/// What a connection costs of that, so that connecting over and over has a limit too.
+const CONNECTION_COST: f64 = 60.0;
+const TOO_MANY: &str = "too many messages";
 /// How often a connection looks whether its token and surfaces are as they were.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(10);
@@ -128,6 +131,8 @@ struct Connections {
     last: u64,
     /// By token id: each has one.
     open: BTreeMap<String, Connection>,
+    /// What each token may still send, across its connections (ADR-0050 D14).
+    allowances: HashMap<String, Allowance>,
     /// When the log last had a token's connection, or (true) its end.
     logged: HashMap<(String, bool), Instant>,
 }
@@ -199,10 +204,24 @@ impl Ingest {
             frames: HashMap::new(),
             end,
         };
+        // One that would be full by now says nothing: tokens come and go
+        let now = Instant::now();
+        connections.allowances.retain(|_, a| !a.is_full(now));
         if let Some(old) = connections.open.insert(token.to_owned(), connection) {
             let _ = old.end.send(REPLACED);
         }
         (number, ended)
+    }
+
+    /// Takes `messages`' worth from what a token may send now; false when it
+    /// has sent too much. `surfaces` is how many it has.
+    fn spend(&self, token: &str, now: Instant, surfaces: usize, messages: f64) -> bool {
+        let mut connections = self.lock();
+        let allowance = connections
+            .allowances
+            .entry(token.to_owned())
+            .or_insert_with(|| Allowance::new(now, surfaces));
+        allowance.take(now, surfaces, messages)
     }
 
     /// Keeps a frame, unless the connection has ended meanwhile.
@@ -502,22 +521,27 @@ impl Allowance {
         }
     }
 
+    /// Whether so much time has passed that nothing of it is spent any more.
+    fn is_full(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.at).as_secs_f64() >= SAVED_SECONDS
+    }
+
     /// A connection without surfaces has the allowance of one with one.
     fn rate(surfaces: usize) -> f64 {
         let surfaces = u16::try_from(surfaces.max(1)).unwrap_or(u16::MAX);
         MESSAGES_PER_SURFACE * f64::from(surfaces)
     }
 
-    /// Takes one message's worth; false when there is none left.
-    fn take(&mut self, now: Instant, surfaces: usize) -> bool {
+    /// Takes `messages`' worth; false when there isn't as much left.
+    fn take(&mut self, now: Instant, surfaces: usize, messages: f64) -> bool {
         let rate = Self::rate(surfaces);
         let earned = now.saturating_duration_since(self.at).as_secs_f64() * rate;
         self.left = (self.left + earned).min(rate * SAVED_SECONDS);
         self.at = now;
-        if self.left < 1.0 {
+        if self.left < messages {
             return false;
         }
-        self.left -= 1.0;
+        self.left -= messages;
         true
     }
 }
@@ -562,12 +586,13 @@ async fn run(
     let mut stopping = node.ingest.stopping.subscribe();
     let mut view = View::new(token);
     view.look(node, token.kind);
+    let mut heard = Instant::now();
+    if !(node.ingest).spend(&token.id, heard, view.places.len(), CONNECTION_COST) {
+        return End(Some(CLOSE_POLICY), TOO_MANY);
+    }
     if !deliver(socket, view.message()).await {
         return GONE;
     }
-    let started = Instant::now();
-    let mut allowance = Allowance::new(started, view.places.len());
-    let mut heard = started;
     let mut told_size: Option<Instant> = None;
     let mut look = tokio::time::interval(LOOK_EVERY);
     look.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -611,8 +636,8 @@ async fn run(
                         return End(Some(CLOSE_TOO_LARGE), "a message was too large");
                     }
                     Some(Ok(message)) => {
-                        if !allowance.take(now, view.places.len()) {
-                            return End(Some(CLOSE_POLICY), "too many messages");
+                        if !node.ingest.spend(&token.id, now, view.places.len(), 1.0) {
+                            return End(Some(CLOSE_POLICY), TOO_MANY);
                         }
                         match message {
                             Message::Binary(bytes) => bytes,
@@ -748,14 +773,14 @@ pub(crate) mod tests {
         let mut allowance = Allowance::new(start, 1);
         // 10 s' worth at once, and no more
         for _ in 0..1200 {
-            assert!(allowance.take(start, 1));
+            assert!(allowance.take(start, 1, 1.0));
         }
-        assert!(!allowance.take(start, 1));
+        assert!(!allowance.take(start, 1, 1.0));
         // 60 a second is fine for good
         let mut now = start;
         for _ in 0..2000 {
             now += Duration::from_micros(16_667);
-            assert!(allowance.take(now, 1));
+            assert!(allowance.take(now, 1, 1.0));
         }
         // 200 a second for one surface isn't, and is for two
         for (surfaces, passes) in [(1, false), (2, true)] {
@@ -763,9 +788,29 @@ pub(crate) mod tests {
             let mut now = start;
             let all = (0..10_000).all(|_| {
                 now += Duration::from_millis(5);
-                allowance.take(now, surfaces)
+                allowance.take(now, surfaces, 1.0)
             });
             assert_eq!(all, passes, "{surfaces}");
+        }
+    }
+
+    #[test]
+    fn connecting_again_doesnt_start_the_count_over() {
+        let (ingest, start) = (Ingest::default(), Instant::now());
+        let (_, _first) = ingest.open("ingest-1");
+        while ingest.spend("ingest-1", start, 1, 1.0) {}
+        let (_, _second) = ingest.open("ingest-1");
+        assert!(!ingest.spend("ingest-1", start, 1, CONNECTION_COST));
+        // Nor is another token's touched
+        assert!(ingest.spend("ingest-2", start, 1, CONNECTION_COST));
+        // Connecting once a second is fine for good, four times isn't
+        for (pause, passes) in [(1000, true), (250, false)] {
+            let (ingest, mut now) = (Ingest::default(), start);
+            let all = (0..200).all(|_| {
+                now += Duration::from_millis(pause);
+                ingest.spend("ingest-1", now, 1, CONNECTION_COST)
+            });
+            assert_eq!(all, passes, "every {pause} ms");
         }
     }
 

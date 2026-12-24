@@ -345,6 +345,6 @@ Decided in [ADR-0050](../decisions/ADR-0050-external-surface-ingest.md).
 - **Newest wins.** Give each surface growing sequence numbers. They may start over with each connection.
 - The node applies the surface's `master`, so send full brightness. The program counts as active while it sends, however dark its frames are: stop sending to give the surface back.
 
-**Limits:** 110,620 bytes a message; 120 messages a second for each surface of the token, with up to 10 s' worth saved up. The node pings every 10 s and closes a connection that is silent for 30 s.
+**Limits:** 110,620 bytes a message; 120 messages a second for each surface of the token, with up to 10 s' worth saved up. The count is the token's, across connections, and connecting counts as 60 messages. The node pings every 10 s and closes a connection that is silent for 30 s.
 
 **Close codes:** 1008 when the token was revoked, another connection took over, a message was refused or the program sent too fast (the reason says which; don't reconnect by itself), 1009 for a message that is too large, 1001 when the node stops.

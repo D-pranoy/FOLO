@@ -719,6 +719,38 @@ async fn a_token_works_at_the_endpoint_of_its_kind_only() {
     setup.stop().await;
 }
 
+/// The review's L4: a program that sends too fast can't go on by connecting again.
+#[tokio::test]
+async fn a_flood_ends_the_connection_and_the_next_one_too() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["side"])})).await;
+    let (port, server) = serve(&setup.node, LAN).await;
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    told(&mut client).await;
+    // The node answers in the middle of it, so sending may fail before the end
+    for sequence in 0..20_000 {
+        let message = Message::Binary(frame(0, sequence, (2, 1), 1).into());
+        if client.send(message).await.is_err() {
+            break;
+        }
+    }
+    let reason = loop {
+        match tokio::time::timeout(WAIT, client.next()).await.unwrap() {
+            Some(Ok(Message::Close(Some(frame)))) => break Some(frame.reason.as_str().to_owned()),
+            Some(Ok(_)) => {}
+            // The end got lost behind what the node never read
+            Some(Err(_)) | None => break None,
+        }
+    };
+    assert!(reason.is_none_or(|reason| reason == "too many messages"));
+    let mut again = connect(port, "/ingest/surfaces", &token).await;
+    let (code, reason) = closed(&mut again).await;
+    assert_eq!((code, reason.as_str()), (POLICY, "too many messages"));
+    server.abort();
+    setup.stop().await;
+}
+
 /// The log has the token's id and why its connection ended, and nothing of
 /// the token or of what the program sent.
 #[tokio::test]
