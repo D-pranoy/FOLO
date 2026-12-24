@@ -333,10 +333,10 @@ class HueBridge(TypedDict):
 
 class HuePairRequest(TypedDict):
     # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
-    # named it (SHA-256, hexadecimal).
+    # named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.
     certificate_sha256: NotRequired[str]
     # Where the bridge is now, in place of the instance's address, which it replaces once pairing
-    # has succeeded.
+    # has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.
     address: NotRequired[str]
 
 
@@ -355,7 +355,7 @@ class HuePairing(TypedDict):
 
 
 class HueProbeRequest(TypedDict):
-    # Where to look, as in a Hue instance's settings: host or host:port.
+    # Where to look: host, host:port or an IPv6 address, in brackets when it has a port.
     address: str
 
 

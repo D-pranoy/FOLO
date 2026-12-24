@@ -704,16 +704,16 @@ class HuePairRequest(BaseModel):
     certificate_sha256: Annotated[
         str | None,
         Field(
-            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).",
-            max_length=95,
+            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.",
+            pattern='^(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})$',
         ),
     ] = None
     address: Annotated[
         str | None,
         Field(
-            description="Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded.",
+            description="Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.",
             max_length=255,
-            min_length=1,
+            pattern='^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$',
         ),
     ] = None
 
@@ -758,9 +758,9 @@ class HueProbeRequest(BaseModel):
     address: Annotated[
         str,
         Field(
-            description="Where to look, as in a Hue instance's settings: host or host:port.",
+            description='Where to look: host, host:port or an IPv6 address, in brackets when it has a port.',
             max_length=255,
-            min_length=1,
+            pattern='^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$',
         ),
     ]
 
