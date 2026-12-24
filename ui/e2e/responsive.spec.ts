@@ -595,3 +595,12 @@ test.describe("Home on a phone", () => {
     await expect(page.getByRole("button", { name: /^Apply / }).first()).toBeInViewport({ ratio: 1 });
   });
 });
+
+test("the inspector's sliders keep their length in a narrow column", async ({ page }) => {
+  await node(page);
+  for (const width of [1280, 1030]) {
+    await page.setViewportSize({ width, height: 800 });
+    await settled(page, "editor");
+    expect((await box(page.getByRole("slider", { name: "Low", exact: true }))).width).toBeGreaterThan(240);
+  }
+});
