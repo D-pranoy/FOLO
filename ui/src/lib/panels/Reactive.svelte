@@ -105,7 +105,7 @@
     cursor: pointer;
   }
 
-  .tile:hover {
+  .tile:is(:hover, :active) {
     border-color: var(--line-2);
     background: var(--hover);
   }
@@ -149,38 +149,45 @@
     transform-origin: bottom;
   }
 
-  /* Nothing moves at rest: an animation starts under the pointer or focus */
-  .tile:is(:hover, :focus-visible) .preview i {
+  /* Nothing moves at rest: an animation starts under the pointer or focus, or while pressed */
+  .tile:is(:hover, :focus-visible, :active) .preview i {
     animation: breathe var(--dur) infinite ease-in-out;
   }
 
-  .tile:is(:hover, :focus-visible) .kick i {
+  .tile:is(:hover, :focus-visible, :active) .kick i {
     animation: kick var(--dur) infinite ease-out;
   }
 
-  .tile:is(:hover, :focus-visible) .heartbeat i {
+  .tile:is(:hover, :focus-visible, :active) .heartbeat i {
     animation: heart var(--dur) infinite ease-out;
   }
 
-  .tile:is(:hover, :focus-visible) .meter i {
+  .tile:is(:hover, :focus-visible, :active) .meter i {
     animation: meter var(--dur) infinite ease-out;
     animation-delay: calc(var(--i) * var(--dur) * 0.07);
   }
 
-  .tile:is(:hover, :focus-visible) .eq i {
+  .tile:is(:hover, :focus-visible, :active) .eq i {
     animation: eq calc(var(--dur) * (0.7 + var(--i) * 0.17)) infinite ease-in-out alternate;
     animation-delay: calc(var(--i) * -0.13s);
   }
 
-  .tile:is(:hover, :focus-visible) .drift i {
+  .tile:is(:hover, :focus-visible, :active) .drift i {
     animation:
       drift var(--dur) infinite linear,
       breathe calc(var(--dur) / 2) infinite ease-in-out;
   }
 
-  .tile:is(:hover, :focus-visible) .twinkle i {
+  .tile:is(:hover, :focus-visible, :active) .twinkle i {
     animation: twinkle var(--dur) infinite;
     animation-delay: calc(var(--i) * var(--dur) * -0.37);
+  }
+
+  /* A finger leaves :hover behind on what it tapped last */
+  @media (hover: none) {
+    .tile:hover:not(:active, :focus-visible) .preview i {
+      animation: none;
+    }
   }
 
   @keyframes kick {

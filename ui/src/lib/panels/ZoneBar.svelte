@@ -7,6 +7,7 @@
   import RangeField from "../components/RangeField.svelte";
   import type { Reactive } from "../logic/ambient";
   import { percentFromScale, scaleFromPercent } from "../logic/brightness";
+  import { stripZones } from "../logic/strip-zones";
   import type { Session } from "../stores/session";
   import { watchSource } from "../stores/topics";
 
@@ -30,6 +31,14 @@
 
   // svelte-ignore state_referenced_locally
   const live = session.live;
+  // svelte-ignore state_referenced_locally
+  const zones = session.zones;
+  /** With more zones than one, the switch says whose lights it means. */
+  const whose = $derived.by(() => {
+    const all = stripZones($zones.doc?.zones ?? []);
+    const name = all.find((each) => each.id === zone.id)?.name;
+    return all.length > 1 && name ? ` in ${name}` : "";
+  });
 
   const MODES = [
     ["on", "On", "The segments follow the music"],
@@ -52,11 +61,11 @@
     });
   });
   const output = $derived.by(() => {
-    if (!zone.active) return { label: "Output off", status: "off" as const };
+    if (!zone.active) return { label: "Lights off", status: "off" as const };
     const bad = providers.find((p) => p.state === "error" || p.state === "disconnected");
     if (bad) return { label: bad.message ?? "A provider is disconnected", status: "err" as const };
     if (!zone.targets.length) return { label: "No lights in this zone", status: "warn" as const };
-    return { label: "Output on", status: "ok" as const };
+    return { label: "Lights on", status: "ok" as const };
   });
   const audio = $derived.by(() => {
     if (!$live.status) return { label: "Offline", status: "err" as const };
@@ -79,6 +88,11 @@
 <svelte:window onkeydown={keys} />
 
 <div class="bar">
+  <!-- The state is the zone's own: it moves once the controller has done it -->
+  <button type="button" role="switch" class="btn lights" aria-checked={zone.active} onclick={onoutput}>
+    <span class="track" aria-hidden="true"></span>
+    <span class="whose">Lights{whose}</span>
+  </button>
   <div class="pills">
     <Pill label={audio.label} status={audio.status} />
     <Pill label={output.label} status={output.status} />
@@ -98,6 +112,7 @@
     {/if}
   </div>
   <div class="controls">
+    <span class="mode" aria-hidden="true">Audio reactive</span>
     <Choice label="Audio reactive" options={MODES} value={zone.reactive} onchange={onreactive} />
     <button
       type="button"
@@ -109,7 +124,6 @@
     >
       <i class={{ lit: ambient > 0.01 }}></i>Ambient
     </button>
-    <button type="button" class="btn" aria-pressed={zone.active} onclick={onoutput}>Output</button>
   </div>
   <RangeField
     label="Brightness"
@@ -146,7 +160,67 @@
   }
 
   .controls {
-    gap: 14px;
+    gap: 8px 14px;
+  }
+
+  .mode {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  /* Off is the lights' own switch above; this row only says what they follow */
+  @media (max-width: 599.98px) {
+    .mode {
+      flex: 1 0 100%;
+    }
+  }
+
+  .lights {
+    display: flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 10px;
+    min-height: 48px;
+    font-size: 15px;
+    font-weight: 650;
+  }
+
+  .whose {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+
+  .track {
+    position: relative;
+    flex: none;
+    width: 42px;
+    height: 24px;
+    background: var(--well);
+    border: 1px solid var(--line-2);
+    border-radius: 999px;
+    transition: background 150ms;
+  }
+
+  .track::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform 150ms;
+  }
+
+  .lights[aria-checked="true"] .track {
+    background: var(--ok);
+    border-color: transparent;
+  }
+
+  .lights[aria-checked="true"] .track::after {
+    transform: translateX(18px);
   }
 
   .playing {
@@ -209,9 +283,5 @@
   .ambient i.lit {
     box-shadow: 0 0 10px var(--amb);
     opacity: 1;
-  }
-
-  button[aria-pressed="true"] {
-    border-color: var(--ok);
   }
 </style>

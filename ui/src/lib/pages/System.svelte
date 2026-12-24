@@ -13,4 +13,4 @@
 </script>
 
 <h2 class="section-label">System</h2>
-<SystemPage {session} />
+<div class="cards"><SystemPage {session} /></div>

@@ -62,7 +62,8 @@ test("Reduce transparency takes the blur away and is remembered", async ({ page 
   await expect(page.getByRole("switch", { name: "Reduce transparency" })).toBeChecked();
   expect((await filters(page)).count).toBe(0);
   await page.getByText("Reduce transparency").click();
-  expect((await filters(page)).count).toBe(1);
+  // The navigation and the one panel
+  expect((await filters(page)).count).toBe(2);
 });
 
 test("the system's reduced transparency preference takes the blur away", async ({ page, browserName }) => {

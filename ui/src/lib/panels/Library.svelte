@@ -1,6 +1,7 @@
 <!-- The effects menu: every scene of the installed packs (parity checklist §2). -->
 <script lang="ts">
   import { fmtHz } from "../canvas/paint";
+  import { longPress } from "../gestures/longpress";
   import type { Layer } from "../logic/layers";
   import {
     entrySegments,
@@ -20,6 +21,7 @@
   import type { Reaction } from "../logic/reactions";
   import type { Segment } from "../logic/segment";
   import type { Session } from "../stores/session";
+  import { showMenu } from "../stores/sheets";
   import { toast, undoToast } from "../stores/toasts";
   import PresetForm from "./PresetForm.svelte";
 
@@ -103,9 +105,13 @@
       }))
       .filter((g) => g.entries.length || (!terms && g.id === "mine")),
   );
-  // Without a choice of theirs: mine, and where the playing effect is
+  // Without a choice of theirs: mine, and where the playing effect is, or else the first with any
+  const playing = $derived(groups.filter((g) => g.entries.some((e) => active.has(e.ref))));
   const shownOpen = $derived(
-    open ?? ["mine", ...groups.filter((g) => g.entries.some((e) => active.has(e.ref))).map((g) => g.id)],
+    open ?? [
+      "mine",
+      ...(playing.length ? playing : groups.filter((g) => g.entries.length).slice(0, 1)).map((g) => g.id),
+    ],
   );
 
   const itemPath = (id: string) => ({ path: { pack: SAVED_PACK, type: "scenes", item: id } }) as const;
@@ -169,6 +175,20 @@
     );
   }
 
+  /** A long press on an effect: what its details offer, without opening them first. */
+  function menu(entry: Entry): void {
+    const isDefault = defaultRef === entry.ref;
+    showMenu(entry.name, [
+      { label: "Apply", run: () => onapply(entry) },
+      { label: "Details", run: () => (expanded = entry.ref) },
+      {
+        label: isDefault ? "Stop using as the default" : "Make default",
+        run: () => setDefault(isDefault ? "" : entry.ref, entry.name),
+      },
+      ...(entry.source === "Saved" ? [{ label: "Edit", run: () => (expanded = editing = entry.ref) }] : []),
+    ]);
+  }
+
   const gradient = (entry: Entry): string => {
     const colors = (built.get(entry.ref)?.ranges ?? []).flatMap((r) => r.palette);
     return `linear-gradient(90deg, ${[...colors, colors[0] ?? "#4B00FF"].join(",")})`;
@@ -203,7 +223,7 @@
         <span class="count">{group.entries.length}</span>
       </summary>
       {#if group.description}<p class="note">{group.description}</p>{/if}
-      <ul>
+      <ul class="entries">
         {#each group.entries as entry (entry.ref)}
           {const made = $derived(built.get(entry.ref))}
           <li class={{ active: active.has(entry.ref) }}>
@@ -214,6 +234,8 @@
                 aria-current={active.has(entry.ref) ? "true" : undefined}
                 aria-label={`Apply ${entry.name} (${entry.source}), ${entry.tempo}${defaultRef === entry.ref ? ", default" : ""}${made?.flashing && entry.source !== "Saved" ? ", flashing" : ""}`}
                 onclick={() => onapply(entry)}
+                data-long-press
+                {@attach longPress(() => menu(entry))}
               >
                 <span class="preview" aria-hidden="true"><i style:background={gradient(entry)}></i></span>
                 <span class="name">{entry.name}</span>
@@ -371,6 +393,32 @@
     list-style: none;
   }
 
+  /* As many columns as fit */
+  .entries {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+    align-items: start;
+    gap: 6px 14px;
+  }
+
+  .entries > li {
+    min-width: 0;
+    container-type: inline-size;
+  }
+
+  /* The name comes first. A phone leaves the source to its label for screen readers */
+  @media (max-width: 599.98px) {
+    .apply .badge {
+      display: none;
+    }
+  }
+
+  @container (max-width: 360px) {
+    .row:has(> .flash) .preview {
+      width: 28px;
+    }
+  }
+
   li.active > .row .apply {
     border-color: var(--accent);
     box-shadow: inset 0 0 0 1px var(--accent);
@@ -411,6 +459,13 @@
   /* Nothing moves at rest: only under the pointer or focus, and on touch while pressed or active */
   .apply:is(:hover, :focus-visible, :active) .preview i {
     animation: slide 2s linear infinite alternate;
+  }
+
+  /* A finger leaves :hover behind on what it tapped last */
+  @media (hover: none) {
+    li:not(.active) .apply:hover:not(:active, :focus-visible) .preview i {
+      animation: none;
+    }
   }
 
   @media (pointer: coarse) {

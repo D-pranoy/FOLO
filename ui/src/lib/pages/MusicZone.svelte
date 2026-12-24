@@ -9,6 +9,9 @@
   import type { ShowDocument, Zone } from "../api/types";
   import Card from "../components/Card.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
+  import Sheet from "../components/Sheet.svelte";
+  import ToolCard from "../components/ToolCard.svelte";
+  import { phone } from "../layout";
   import { segmentsOf, withSegments, type Layer } from "../logic/layers";
   import { routeHref } from "../logic/routes";
   import { settleLanes } from "../logic/lanes";
@@ -29,6 +32,7 @@
   import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
+  import { closeSheet, openSheets, sheet, showMenu, type SheetContent } from "../stores/sheets";
   import { toast, undoToast } from "../stores/toasts";
 
   interface Props {
@@ -68,14 +72,19 @@
     chosen === null || segments.some((s) => s.id === chosen) ? (chosen ?? null) : (segments[0]?.id ?? null),
   );
   let split = $state(6);
+  /** The inspector's sheet, on phones. */
+  let inspecting = $state(false);
   const current = $derived(segments.find((s) => s.id === selected));
   const schema = $derived(
     $app.effects.find((e) => e.id === "audio-visualizer")?.params_schema as ParamsSchema | undefined,
   );
 
-  function duplicate(): void {
-    if (!current) return;
-    const copy = { ...current, id: newId(), name: uniqueName(segments, `${current.name} copy`), solo: false };
+  const byId = (id: string | null): Segment | undefined => segments.find((s) => s.id === id);
+
+  function duplicate(id = selected): void {
+    const original = byId(id);
+    if (!original) return;
+    const copy = { ...original, id: newId(), name: uniqueName(segments, `${original.name} copy`), solo: false };
     const next = [...segments, copy].map((s) => ({ ...s }));
     // The copy takes a row of its own
     settleLanes(next, copy.id);
@@ -83,12 +92,14 @@
     chosen = copy.id;
   }
 
-  function remove(): void {
-    if (!current) return;
-    const index = segments.findIndex((s) => s.id === current.id);
-    const next = segments.filter((s) => s.id !== current.id);
+  function remove(id = selected): void {
+    const gone = byId(id);
+    if (!gone) return;
+    const index = segments.indexOf(gone);
+    const next = segments.filter((s) => s !== gone);
     chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
-    undoable(`Deleted ${current.name}`, next);
+    inspecting = false;
+    undoable(`Deleted ${gone.name}`, next);
   }
 
   function react(reaction: Reaction, scope: Scope, keepRange: boolean): void {
@@ -136,7 +147,7 @@
     try {
       await session.run((client) => client.post(path, { path: { id: zone.id } }));
     } catch (cause) {
-      toast(`Couldn't switch the output: ${(cause as Error).message}`);
+      toast(`Couldn't switch the lights: ${(cause as Error).message}`);
     }
   }
 
@@ -162,8 +173,34 @@
 
   let musicCard = $state<HTMLElement>();
 
+  const flip = (id: string, key: "solo" | "enabled"): void => {
+    const segment = byId(id);
+    if (segment) change({ ...segment, [key]: !segment[key] });
+  };
+
+  let opened = $state.raw<{ id: string; menu: SheetContent } | null>(null);
+  // Its segment may go while the menu is open: deleted elsewhere, or by an Undo
+  $effect(() => {
+    if (opened && $sheet === opened.menu && !byId(opened.id)) closeSheet();
+  });
+
+  /** A segment's menu: quicker ways to what its row and the inspector offer. It keeps to that segment. */
+  function menu({ id, name, solo, enabled }: Segment): void {
+    chosen = id;
+    const actions = [
+      ...(phone.current ? [{ label: "Edit", run: () => (inspecting = true) }] : []),
+      { label: solo ? "Stop solo" : "Solo", run: () => flip(id, "solo") },
+      { label: enabled ? "Turn off" : "Turn on", run: () => flip(id, "enabled") },
+      { label: "Duplicate", run: () => duplicate(id) },
+      { label: "Delete", run: () => remove(id), danger: true },
+    ];
+    opened = { id, menu: showMenu(name, actions) };
+  }
+
   /** Delete and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
+    // An open sheet covers the page, shortcuts and all
+    if ($openSheets) return;
     const target = event.target as HTMLElement;
     if (view !== "edit" || event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
     if (event.key === "Escape") chosen = null;
@@ -313,45 +350,15 @@
 
 <svelte:window onkeydown={shortcut} />
 
-{#if view === "home"}
-  <ZoneBar
-    {session}
-    {zone}
-    master={surface.master}
-    {sourceId}
-    {startDrag}
-    onbrightness={setBrightness}
-    onreactive={setReactive}
-    onoutput={() => void toggleOutput()}
-    onambient={() => (location.hash = `${routeHref("zones")}/${zone.id}`)}
-    onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
-  />
-{/if}
-
-{#if view === "gallery"}
-  <Card title="Effects" key="effects">
-    <Library
-      {session}
-      {segments}
-      {layers}
-      {ledCount}
-      {reactions}
-      {newId}
-      onapply={(entry) => void apply(entry)}
-      onwarning={() => void showWarning()}
-    />
+{#snippet settings()}
+  <Card bind:this={settingsCard} title="Settings" key="settings" folded>
+    <Settings {session} {zone} {surface} />
   </Card>
-{/if}
+{/snippet}
 
-{#if view !== "edit"}
-  <!-- The editor is under Scenes → Edit -->
-{:else if !scene}
-  <Card title="Segments" key="segments">
-    <p>{zone.name} plays no scene yet.</p>
-    <button type="button" class="btn" onclick={() => void reset()}>Use the default segments</button>
-  </Card>
-{:else}
-  <Card title="Spectrum" key="spectrum">
+<!-- On phones the list and the sliders come first, and these are folded until asked for -->
+{#snippet canvases()}
+  <Card title="Spectrum" key="spectrum" folded={phone.current}>
     <Analyzer
       {segments}
       {selected}
@@ -362,7 +369,7 @@
       oncreate={(box) => add(box)}
     />
   </Card>
-  <Card title="LEDs" key="strip">
+  <Card title="LEDs" key="strip" folded={phone.current}>
     <Strip {segments} {selected} {ledCount} {feed} onselect={(id) => (chosen = id)} />
     <Track
       {segments}
@@ -376,70 +383,134 @@
       oncreate={(place, others) => add(place, others)}
     />
   </Card>
-  <Card title="Segments" key="segments">
-    <div class="actions">
-      <button type="button" class="btn" onclick={() => add()}>Add segment</button>
-      {#each KINDS as kind (kind)}
-        <button type="button" class="btn" onclick={() => addOfKind(kind)}>+ {kind}</button>
-      {/each}
-      <span class="split">
-        <input
-          type="number"
-          min="1"
-          max={Math.min(16, ledCount)}
-          aria-label="Segments to split into"
-          bind:value={split}
-        />
-        <ConfirmButton label="Auto split" confirm="Replace all?" needed={segments.length > 0} onconfirm={splitUp} />
-      </span>
-      <ConfirmButton label="Clear" confirm="Confirm clear" onconfirm={() => undoable("Segments cleared", [])} />
-      <ConfirmButton
-        label="Reset all"
-        confirm="Confirm reset"
-        title="Back to the default scene, brightness 100% and a black background"
-        onconfirm={() => void reset()}
-      />
-    </div>
-    <SegmentList {segments} {selected} {feed} onselect={(id) => (chosen = id)} onchange={change} />
-  </Card>
-  <Card title="Colours by range" key="colors">
-    <ColourRanges {segments} {palettes} onchange={write} />
-  </Card>
-  <Card title="Reactive presets" key="reactive">
-    <Reactive segment={current} {reactions} onapply={react} />
-  </Card>
-  <Card title="Selected segment" key="inspector">
-    {#if current}
-      {#key current.id}
-        <Inspector
-          segment={current}
-          {ledCount}
-          {schema}
-          {palettes}
-          {feed}
-          {startDrag}
-          onchange={change}
-          onduplicate={duplicate}
-          ondelete={remove}
-        />
-      {/key}
-    {:else}
-      <p>Pick a segment from the list, or drag on the LED track or the spectrum to create one.</p>
-    {/if}
-  </Card>
-{/if}
+{/snippet}
 
-{#if view === "home" && played}
-  <div bind:this={musicCard}>
-    <Card title="Music" key="music">
-      <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
-    </Card>
+{#snippet inspector()}
+  {#if current}
+    {#key current.id}
+      <Inspector
+        segment={current}
+        {ledCount}
+        {schema}
+        {palettes}
+        {feed}
+        {startDrag}
+        onchange={change}
+        onduplicate={() => duplicate()}
+        ondelete={() => remove()}
+      />
+    {/key}
+  {:else}
+    <p>Pick a segment from the list, or draw one on the LED track or the spectrum.</p>
+  {/if}
+{/snippet}
+
+{#if view === "home"}
+  <div class="panes home">
+    <ZoneBar
+      {session}
+      {zone}
+      master={surface.master}
+      {sourceId}
+      {startDrag}
+      onbrightness={setBrightness}
+      onreactive={setReactive}
+      onoutput={() => void toggleOutput()}
+      onambient={() => (location.hash = `${routeHref("zones")}/${zone.id}`)}
+      onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
+    />
+    {#if played}
+      <div class="music" bind:this={musicCard}>
+        <Card title="Music" key="music">
+          <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
+        </Card>
+      </div>
+    {/if}
+    {@render settings()}
+  </div>
+{:else if view === "gallery"}
+  <Card title="Effects" key="effects">
+    <Library
+      {session}
+      {segments}
+      {layers}
+      {ledCount}
+      {reactions}
+      {newId}
+      onapply={(entry) => void apply(entry)}
+      onwarning={() => void showWarning()}
+    />
+  </Card>
+  {@render settings()}
+{:else if !scene}
+  <Card title="Segments" key="segments">
+    <p>{zone.name} plays no scene yet.</p>
+    <button type="button" class="btn" onclick={() => void reset()}>Use the default segments</button>
+  </Card>
+  {@render settings()}
+{:else}
+  <div class="panes editor">
+    {#if !phone.current}
+      <div class="pane wide">{@render canvases()}</div>
+    {/if}
+    <div class="pane">
+      <Card title="Segments" key="segments">
+        <div class="actions">
+          <button type="button" class="btn" onclick={() => add()}>Add segment</button>
+          {#each KINDS as kind (kind)}
+            <button type="button" class="btn" onclick={() => addOfKind(kind)}>+ {kind}</button>
+          {/each}
+          <span class="split">
+            <input
+              type="number"
+              min="1"
+              max={Math.min(16, ledCount)}
+              aria-label="Segments to split into"
+              bind:value={split}
+            />
+            <ConfirmButton label="Auto split" confirm="Replace all?" needed={segments.length > 0} onconfirm={splitUp} />
+          </span>
+          <ConfirmButton label="Clear" confirm="Confirm clear" onconfirm={() => undoable("Segments cleared", [])} />
+          <ConfirmButton
+            label="Reset all"
+            confirm="Confirm reset"
+            title="Back to the default scene, brightness 100% and a black background"
+            onconfirm={() => void reset()}
+          />
+        </div>
+        <SegmentList
+          {segments}
+          {selected}
+          {feed}
+          opens={phone.current}
+          onselect={(id) => {
+            chosen = id;
+            inspecting = phone.current;
+          }}
+          onmenu={menu}
+          onchange={change}
+        />
+      </Card>
+      <ToolCard title="Colours by range" key="colors">
+        <ColourRanges {segments} {palettes} onchange={write} />
+      </ToolCard>
+      <ToolCard title="Reactive presets" key="reactive">
+        <Reactive segment={current} {reactions} onapply={react} />
+      </ToolCard>
+      {#if phone.current}
+        {@render canvases()}
+      {/if}
+      {@render settings()}
+    </div>
+    {#if phone.current}
+      <Sheet title="Selected segment" bind:open={inspecting} children={inspector} />
+    {:else}
+      <div class="inspector">
+        <Card title="Selected segment" key="inspector" children={inspector} />
+      </div>
+    {/if}
   </div>
 {/if}
-
-<Card bind:this={settingsCard} title="Settings" key="settings" folded>
-  <Settings {session} {zone} {surface} />
-</Card>
 
 <style>
   .actions {
@@ -452,6 +523,33 @@
   .split {
     display: inline-flex;
     gap: 4px;
+  }
+
+  /* What spans two rows takes its extra height from the second */
+  .panes {
+    grid-template-rows: auto 1fr;
+  }
+
+  @media (min-width: 600px) {
+    .music {
+      grid-row: span 2;
+    }
+  }
+
+  @media (min-width: 1024.02px) {
+    .editor > .wide {
+      grid-column: auto;
+    }
+
+    /* Beside both, in view, and scrolled by itself */
+    .inspector {
+      position: sticky;
+      top: var(--gap);
+      grid-area: 1 / 2 / span 2;
+      max-height: calc(100vh - 2 * var(--gap));
+      overflow-y: auto;
+      border-radius: var(--radius);
+    }
   }
 
   input {

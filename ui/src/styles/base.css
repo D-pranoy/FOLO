@@ -1,4 +1,6 @@
 @import "./tokens.css";
+@import "./layout.css";
+@import "./touch.css";
 
 *,
 *::before,
@@ -46,6 +48,11 @@ p {
 
 a {
   color: var(--text);
+}
+
+/* A long option name doesn't widen the page */
+select {
+  max-width: 100%;
 }
 
 .mono {
@@ -124,8 +131,10 @@ a {
   color: var(--err-text);
 }
 
+/* A link has no height of its own to grow */
 @media (pointer: coarse) {
   .btn {
+    min-width: 48px;
     min-height: 48px;
   }
 }

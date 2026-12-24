@@ -31,6 +31,7 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-width: 48px;
     min-height: 48px;
     cursor: pointer;
     user-select: none;

@@ -1,0 +1,106 @@
+// Pinch, pan and zoom of the track and the zone map
+// (docs/architecture/ui.md#responsive-and-touch-rules). Pure: the canvases keep
+// what they show, and ask here for the next one.
+
+import { clamp } from "../logic/segment";
+import { PAD, ledGeometry, type Span } from "./track";
+import { HOME, view, type Bounds, type Camera } from "./zonemap";
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+/** What a move of one of two fingers did: from the old middle to the new one. */
+export interface Pinch {
+  from: Point;
+  to: Point;
+  factor: number;
+}
+
+/** Fingers closer than this, in pixels, count as this far apart. */
+const CLOSEST = 24;
+
+/** The fingers on a canvas. One drags, two pinch. */
+export function createPinch() {
+  const fingers = new Map<number, Point>();
+  let pinched = false;
+
+  const measure = (): { at: Point; apart: number } => {
+    const [a = { x: 0, y: 0 }, b = a] = [...fingers.values()];
+    return {
+      at: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      apart: Math.max(CLOSEST, Math.hypot(a.x - b.x, a.y - b.y)),
+    };
+  };
+
+  return {
+    /** True when this finger is part of a pinch, which ends the first one's drag. */
+    down(id: number, at: Point): boolean {
+      if (fingers.size < 2) fingers.set(id, at);
+      pinched ||= fingers.size === 2;
+      return pinched;
+    },
+    move(id: number, at: Point): Pinch | null {
+      if (!fingers.has(id)) return null;
+      if (fingers.size < 2) {
+        fingers.set(id, at);
+        return null;
+      }
+      const before = measure();
+      fingers.set(id, at);
+      const after = measure();
+      return { from: before.at, to: after.at, factor: after.apart / before.apart };
+    },
+    up(id: number): void {
+      fingers.delete(id);
+      if (!fingers.size) pinched = false;
+    },
+    /** Two fingers are down, or one is left of them: no drag until it is lifted too. */
+    get pinching(): boolean {
+      return pinched;
+    },
+  };
+}
+
+/** The zoom a wheel turn asks for; a trackpad's pinch arrives as one with Ctrl. */
+export const wheelFactor = (deltaY: number): number => Math.exp(-clamp(deltaY, -100, 100) * 0.01);
+
+/** How far a wheel turn pans a zoomed track; 0 leaves it to the page, which scrolls. */
+export function wheelPan({ deltaX, deltaY, shiftKey }: Pick<WheelEvent, "deltaX" | "deltaY" | "shiftKey">): number {
+  // A trackpad's scrolling down is never quite straight
+  if (Math.abs(deltaX) > Math.abs(deltaY)) return deltaX;
+  return shiftKey ? deltaY : 0;
+}
+
+/** As close as the track goes: eight LEDs across. */
+export const maxSpanZoom = (count: number): number => Math.max(1, count / 8);
+
+/** A span that fits the strip, which may have another length by now. */
+export function fitSpan(span: Span, count: number): Span {
+  const zoom = clamp(span.zoom, 1, maxSpanZoom(count));
+  return { zoom, from: clamp(span.from, 0, count - count / zoom) };
+}
+
+/** The strip at `zoom`, with the place `led` (of LEDs, not whole ones) at `x`. */
+export function spanAt(width: number, count: number, zoom: number, led: number, x: number): Span {
+  const near = clamp(zoom, 1, maxSpanZoom(count));
+  const { cw } = ledGeometry(width, count, { zoom: near, from: 0 });
+  return fitSpan({ zoom: near, from: led - (x - PAD) / cw }, count);
+}
+
+/** As close as the map goes. */
+export const MAX_MAP_ZOOM = 8;
+
+/** The room at `zoom`, with the place `room` (metres) at `at` on the canvas. */
+export function cameraAt(width: number, height: number, bounds: Bounds, zoom: number, room: Point, at: Point): Camera {
+  const near = clamp(zoom, 1, MAX_MAP_ZOOM);
+  if (near === 1) return HOME;
+  const { scale } = view(width, height, bounds, { zoom: near, x: 0, y: 0 });
+  // The place asked for, though this canvas may not get there: one of another size may
+  return {
+    zoom: near,
+    x: clamp(room.x - (at.x - width / 2) / scale, -bounds.x / 2, bounds.x / 2),
+    y: clamp(room.y + (at.y - height / 2) / scale, -bounds.y / 2, bounds.y / 2),
+  };
+}
