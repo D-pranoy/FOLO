@@ -35,7 +35,7 @@ Every request goes through these checks in order. The first that fails answers:
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
 | The body fits the limit | 413 `body_too_large` |
 
-Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/leave`, `/system/join-request`) answer others with 403 `loopback_only`.
+Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/leave`, `/system/join-request`, `/sources/handover`) answer others with 403 `loopback_only`.
 
 ### Documents
 
@@ -125,7 +125,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/sources/{id}/media/art` | GET | The current album art image. Clients add the art id to bust caches. |
 | `/sources/{id}/media/control` | POST | `{"action": "play_pause" \| "next" \| "previous"}` on the source's shown media session |
 | `/sources/invites`, `/sources/invites/{id}` | GET, POST, DELETE | List, create and cancel [invites](#source-invites-and-joining) |
-| `/sources/handover` | POST | Hand this controller's sources over to another one ([switching roles](#switching-roles)) |
+| `/sources/handover` | POST | Hand this controller's sources over to another one ([switching roles](#switching-roles)); loopback only |
 | `/sources/join-requests`, `/{id}/approve`, `/{id}/reject` | GET, POST | Join requests |
 | `/library/packs`, `/library/packs/{pack}` | GET, POST (install), DELETE | Packs; export through `GET …/{pack}/export` ([library](#library)) |
 | `/library/packs/{pack}/items/{type}/{item}` | GET, PUT, DELETE | A pack's item; writing and removing in local packs only |
@@ -258,7 +258,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 
 Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md).
 
-- **`POST /sources/handover`** with `{code}` (admin), an invite of another controller with a use for each source, hands this controller's linked sources over to that one. It answers 200 with `{sources: [{id, name, state, message?}]}` once each has moved or refused, after at most 20 s. `state` is `handed_over`, `offline`, `refused`, or `failed` when a source didn't answer in time and may have moved. A source that moved stays in `sources.json` without its key. Errors: 400 `bad_body`; 400 `bad_invite`, also for an invite of this controller; 409 `not_a_controller` on a source; 409 `switching` while another handover or switch runs.
+- **`POST /sources/handover`** with `{code}`, an invite of another controller with a use for each source, hands this controller's linked sources over to that one; loopback only. It answers 200 with `{sources: [{id, name, state, message?}]}` once each has moved or refused, after at most 20 s. `state` is `handed_over`, `offline`, `refused`, or `failed` when a source didn't answer in time and may have moved. A source that moved stays in `sources.json` without its key. Errors: 400 `bad_body`; 400 `bad_invite`, also for an invite of this controller; 409 `not_a_controller` on a source; 409 `switching` while another handover or switch runs.
 - **`POST /system/join`** with `{code, become_source: true}` makes a controller a source of the invite's controller; loopback only. The node pairs first, for up to 12 s, and changes nothing unless that worked: the answer is a `JoinResult` with `connected`, or `rejected` when the other controller refused. After `connected` it starts over as a source, which listens on loopback only. Errors as for a source, and 409 `overridden` (`details {setting, by}`) when a variable or a flag fixes the role; 409 `switching`; 504 `controller_unreachable` when the other controller didn't answer in time; 500 `internal` when the pairing or the role can't be written, with the node a controller still.
 - **`POST /system/leave`** makes a source forget its controller and start over as a controller, with the configuration it had as one (204); loopback only. Errors: 409 `not_a_source`; 409 `overridden`; 409 `switching`; 500 `internal`.
 - **A source released by its controller** (`DELETE /sources/{id}`) that was a controller before becomes one again by itself.

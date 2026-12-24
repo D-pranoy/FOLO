@@ -401,7 +401,15 @@ pub(crate) async fn release(node: &Node, id: &str) {
 }
 
 /// `POST /sources/handover` (ADR-0056 D8).
-pub async fn hand_over(State(node): State<Arc<Node>>, body: api::Body) -> Response {
+pub async fn hand_over(
+    State(node): State<Arc<Node>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: api::Body,
+) -> Response {
+    // Nobody can take it back from afar, so an admin's key isn't enough
+    if let Some(refused) = api::loopback_only(peer) {
+        return refused;
+    }
     if node.role != "controller" {
         return source_links::not_a_controller(StatusCode::CONFLICT);
     }
