@@ -124,6 +124,8 @@ class SourceEngine:
         No input starts once this has begun: it first waits, within the same `timeout`,
         for one that `config.apply` is starting on the link's thread. One that takes
         longer is stopped by _start_inputs() as soon as its start() returns.
+        The media thread ends before the audio is told to stop, unless it takes more
+        than half of the time that is left.
         """
         deadline = time.monotonic() + timeout
         self._stopping.set()
@@ -135,10 +137,13 @@ class SourceEngine:
         with self._wake:
             self._wake.notify()
         self.link.stop()
-        self.audio.stop()
         self.media.stop()
+        media = self.media.thread
+        if media is not None and media.ident:
+            media.join(max(0.0, deadline - time.monotonic()) / 2.0)
+        self.audio.stop()
         lifecycle.join(
-            [self.thread, self.link.thread, self.audio.thread, self.media.thread],
+            [media, self.audio.thread, self.thread, self.link.thread],
             max(0.0, deadline - time.monotonic()),
         )
 

@@ -17,6 +17,11 @@ from folo_source.inputs.media.art import ART_PIXELS, MAX_ART_BYTES, cover_colors
 
 # Optional, and only on Windows: the type checker may not find them either
 try:
+    from winrt.runtime import (  # pyright: ignore[reportMissingImports]
+        ApartmentType,
+        init_apartment,
+        uninit_apartment,
+    )
     from winrt.windows.foundation import AsyncStatus  # pyright: ignore[reportMissingImports]
     from winrt.windows.graphics.imaging import (  # pyright: ignore[reportMissingImports]
         BitmapAlphaMode,
@@ -163,6 +168,29 @@ class NowPlaying:
     # -------------------------------------------------------------- thread
 
     def _loop(self):
+        """
+        Follows the sessions with WinRT initialised on this thread, multithreaded.
+        Without that the thread only borrows the apartment of whichever other thread
+        has one (the audio capture's), and loses it when that thread ends. Every
+        WinRT object of this thread's is released before its apartment is.
+        """
+        if SessionManager is None:
+            self._follow()  # only says that it's unavailable
+            return
+        try:
+            init_apartment(ApartmentType.MULTI_THREADED)
+        except OSError as exc:
+            self._clear('error', f'Windows Runtime did not start: {exc}')
+            return
+        try:
+            try:
+                self._follow()
+            finally:
+                self._release()
+        finally:
+            uninit_apartment()
+
+    def _follow(self):
         while self.running:
             if not self.enabled():
                 self._release()
@@ -183,7 +211,6 @@ class NowPlaying:
                     self._clear('error', str(exc))
             self._wake.wait(CHECK_EVERY)
             self._wake.clear()
-        self._release()
 
     def _changed(self, sender, args):  # pylint: disable=unused-argument
         # WinRT calls these on its own threads: only flag and wake
