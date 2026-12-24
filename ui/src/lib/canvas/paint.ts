@@ -28,6 +28,10 @@ export function accentOf(palette: readonly string[]): Rgb {
   return [lift(best[0]), lift(best[1]), lift(best[2])];
 }
 
+/** A palette as a swatch's background. */
+export const swatchOf = (palette: readonly string[]): string =>
+  palette.length > 1 ? `linear-gradient(135deg, ${palette.join(",")})` : (palette[0] ?? "transparent");
+
 export function fmtHz(f: number): string {
   if (f >= 1000) {
     const k = f / 1000;

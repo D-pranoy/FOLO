@@ -2,7 +2,7 @@
 <script lang="ts">
   import { SvelteMap } from "svelte/reactivity";
 
-  import { accentOf, fmtHz, rgba } from "../canvas/paint";
+  import { accentOf, fmtHz, rgba, swatchOf } from "../canvas/paint";
   import { recentAverage } from "../canvas/analyzer";
   import type { Feed } from "../canvas/feed";
   import Switch from "../components/Switch.svelte";
@@ -38,9 +38,6 @@
       s.trigger === "hits" ? " · Hits" : s.trigger === "beat" ? ` · ${BEATS[String(s.beats)] ?? "Beat"}` : "";
     return `LED ${s.start}–${s.end} · ${fmtHz(s.freq_lo)}–${fmtHz(s.freq_hi)} · ${MODES[s.mode]}${trigger}`;
   }
-
-  const gradient = (palette: readonly string[]): string =>
-    palette.length > 1 ? `linear-gradient(135deg, ${palette.join(",")})` : (palette[0] ?? "transparent");
 
   /** How far the band's level is between the threshold and the ceiling. */
   function share(s: Segment): number {
@@ -87,7 +84,7 @@
         aria-label={`Select ${segment.name}`}
         onclick={() => onselect(segment.id)}
       >
-        <span class="swatch" style:background={gradient(segment.palette)}></span>
+        <span class="swatch" style:background={swatchOf(segment.palette)}></span>
         <span class="meta">
           <strong>{segment.name}</strong>
           <small>{meta(segment)}</small>

@@ -15,6 +15,7 @@
     visibleTags,
     type Category,
     type Entry,
+    type Scene,
   } from "../logic/library";
   import { matchesPreset } from "../logic/preset-match";
   import type { Reaction } from "../logic/reactions";
@@ -27,6 +28,8 @@
     session: Session;
     segments: readonly Segment[];
     layers: readonly Layer[];
+    /** The knobs of the scene that plays, saved with it. */
+    macros: Scene["macros"];
     ledCount: number;
     reactions: readonly Reaction[];
     onapply: (entry: Entry) => void;
@@ -35,7 +38,7 @@
     newId: () => string;
   }
 
-  let { session, segments, layers, ledCount, reactions, onapply, onwarning, newId }: Props = $props();
+  let { session, segments, layers, macros, ledCount, reactions, onapply, onwarning, newId }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const show = session.show;
@@ -125,7 +128,7 @@
     const id = newId();
     saving = false;
     setOpen("mine", true);
-    const body = savedItem(id, name, tags, layers, ledCount);
+    const body = savedItem(id, name, tags, layers, ledCount, macros);
     void write(`Saved ${name} to My presets`, () =>
       session.client.put("/library/packs/{pack}/items/{type}/{item}", {
         ...itemPath(id),

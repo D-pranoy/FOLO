@@ -1185,7 +1185,9 @@ class Target(TypedDict):
 
 
 class TestRequest(TypedDict):
-    pattern: NotRequired[Literal['identify', 'sweep', 'position']]
+    pattern: NotRequired[
+        Literal['identify', 'sweep', 'left_right', 'front_back', 'floor_ceiling', 'position']
+    ]
     # A target id; empty for all of the zone's targets.
     target: NotRequired[str]
     seconds: NotRequired[float]

@@ -203,6 +203,44 @@ fn sweep_lights_one_element_at_a_time_and_identify_pulses() {
 }
 
 #[test]
+fn a_room_sweep_lights_elements_by_where_they_are() {
+    let mut core = core_of(&[line_zone(true)]);
+    let lit = |out: &folo_controller::StepOutput| {
+        bytes(out, "bar")
+            .chunks(3)
+            .map(|c| c == [63, 63, 63])
+            .collect::<Vec<_>>()
+    };
+    // the bar runs from the left, back, floor corner of the box to the opposite one
+    for pattern in [
+        Pattern::LeftRight,
+        Pattern::FrontBack,
+        Pattern::FloorCeiling,
+    ] {
+        core.start_pattern("room", &[], pattern, 5.0, 0).unwrap();
+        let order: [usize; 4] = if pattern == Pattern::FrontBack {
+            [3, 2, 1, 0]
+        } else {
+            [0, 1, 2, 3]
+        };
+        for (at, element) in [100_000, 697_000, 1_303_000, 1_900_000]
+            .into_iter()
+            .zip(order)
+        {
+            let mut expected = [false; 4];
+            expected[element] = true;
+            for pass in [0, 2_000_000] {
+                let out = core.step(pass + at);
+                assert_eq!(lit(&out), expected, "{pattern:?} at {at}");
+                assert_eq!(bytes(&out, "loose"), [0; 6], "an unplaced path is dark");
+            }
+        }
+        // between two elements nothing is lit
+        assert_eq!(lit(&core.step(4_400_000)), [false; 4], "{pattern:?}");
+    }
+}
+
+#[test]
 fn a_pattern_runs_on_an_inactive_zone_and_ends_by_itself() {
     let mut core = core_of(&[line_zone(false)]);
     assert!(core.step(0).frames.is_empty());

@@ -3,11 +3,13 @@
   import type { Zone } from "../api/types";
   import ConfirmChange from "../devices/ConfirmChange.svelte";
   import type { Session } from "../stores/session";
-  import { createPatterns, type PatternState } from "./patterns";
+  import { isPlaced } from "./zone-edit";
+  import { createPatterns, ROOM_SWEEPS, type PatternState } from "./patterns";
 
   let { session, zone }: { session: Session; zone: Zone } = $props();
 
   let now = $state.raw<PatternState>({ allowed: false, live: false, error: "" });
+  const unplaced = $derived(zone.targets.filter((t) => !isPlaced(t)));
   let asking = $state(false);
   // svelte-ignore state_referenced_locally
   const patterns = createPatterns(session.client, zone.id, (next) => (now = next));
@@ -23,7 +25,7 @@
 {#if !now.allowed}
   {#if asking}
     <ConfirmChange
-      summary="Test patterns light the real lights of this zone: white pulses, a moving white dot, or colours by position. Anything sensitive to flashing light should look away."
+      summary="Test patterns light the real lights of this zone: white pulses, a moving white dot or band, or colours by position. Anything sensitive to flashing light should look away."
       confirm="Light them"
       onconfirm={() => ((asking = false), patterns.allow())}
       oncancel={() => (asking = false)}
@@ -46,6 +48,22 @@
     <button type="button" class="btn" onclick={() => void saved(() => patterns.run("sweep"))}>Sweep all</button>
     <button type="button" class="btn" onclick={() => patterns.revoke()}>Done testing</button>
   </div>
+  <div class="row" role="group" aria-label="Sweep the room">
+    <span>Sweep the room</span>
+    {#each ROOM_SWEEPS as [pattern, name] (pattern)}
+      <button type="button" class="btn" onclick={() => void saved(() => patterns.run(pattern))}>{name}</button>
+    {/each}
+  </div>
+  <p class="note">
+    A room sweep lights what is where the lights are placed on the map. If it jumps or runs the wrong way, a light is
+    placed or turned wrong. “Sweep all” runs along each light as it is wired.
+  </p>
+  {#if unplaced.length}
+    <p class="note">
+      Without a line on the map, so dark in a room sweep and in “Show positions”:
+      {unplaced.map((t) => t.name).join(", ")}. Draw it first.
+    </p>
+  {/if}
   <p class="note">Positions: red grows to the right, green to the front, blue upwards. A pattern ends by itself.</p>
   {#each zone.targets as light (light.id)}
     <div class="row">

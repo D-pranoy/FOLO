@@ -3025,7 +3025,7 @@ export interface components {
              * @default identify
              * @enum {unknown}
              */
-            pattern: "identify" | "sweep" | "position";
+            pattern: "identify" | "sweep" | "left_right" | "front_back" | "floor_ceiling" | "position";
             /**
              * @description A target id; empty for all of the zone's targets.
              * @default

@@ -4,11 +4,11 @@
   import type { StartDrag } from "../canvas/pointer";
   import Choice from "../components/Choice.svelte";
   import Pill from "../components/Pill.svelte";
-  import RangeField from "../components/RangeField.svelte";
   import type { Reactive } from "../logic/ambient";
-  import { percentFromScale, scaleFromPercent } from "../logic/brightness";
+  import { audioPill, fpsLabel, outputPill } from "../logic/pills";
   import type { Session } from "../stores/session";
   import { watchSource } from "../stores/topics";
+  import Brightness from "./Brightness.svelte";
 
   interface Props {
     session: Session;
@@ -43,48 +43,24 @@
   const beat = $derived(source?.beat);
   const media = $derived(source?.media);
   const ambient = $derived($live.status?.zones[zone.id]?.ambient ?? 0);
-  // The providers that drive this zone's lights
-  const providers = $derived.by(() => {
-    const ids = new Set(zone.targets.map((t) => t.provider.instance));
-    return [...ids].flatMap((id) => {
-      const status = id ? $live.status?.providers[id] : undefined;
-      return status ? [status] : [];
-    });
-  });
-  const output = $derived.by(() => {
-    if (!zone.active) return { label: "Output off", status: "off" as const };
-    const bad = providers.find((p) => p.state === "error" || p.state === "disconnected");
-    if (bad) return { label: bad.message ?? "A provider is disconnected", status: "err" as const };
-    if (!zone.targets.length) return { label: "No lights in this zone", status: "warn" as const };
-    return { label: "Output on", status: "ok" as const };
-  });
-  const audio = $derived.by(() => {
-    if (!$live.status) return { label: "Offline", status: "err" as const };
-    if (!input) return { label: "No audio", status: "warn" as const };
-    if (input.state === "ok") return { label: input.label, status: "ok" as const };
-    return { label: input.message ?? "No audio", status: "warn" as const };
-  });
-
-  const percent = $derived(percentFromScale(master));
-
-  function keys(event: KeyboardEvent): void {
-    const target = event.target as HTMLElement;
-    if (event.defaultPrevented || target.closest("input, textarea, select")) return;
-    if (event.key !== "[" && event.key !== "]") return;
-    event.preventDefault();
-    onbrightness(scaleFromPercent(percent + (event.key === "]" ? 5 : -5)));
-  }
+  const online = $derived(!!$live.status);
+  const audio = $derived(audioPill(online, input));
+  const output = $derived(outputPill(zone, $live.status));
 </script>
-
-<svelte:window onkeydown={keys} />
 
 <div class="bar">
   <div class="pills">
     <Pill label={audio.label} status={audio.status} />
     <Pill label={output.label} status={output.status} />
+    <span class="fps" title="Frames rendered a second">{fpsLabel(online, input, source?.screen)}</span>
     {#if media && (media.state === "playing" || media.state === "paused")}
       <button type="button" class={["btn", "playing", { paused: media.state === "paused" }]} onclick={onmusic}>
-        ♪ <span>{[media.title, media.artist].filter(Boolean).join(" · ") || "Unknown title"}</span>
+        {#if media.art}
+          <img src={`/api/v1/sources/${sourceId}/media/art?art=${media.art}`} alt="" width="22" height="22" />
+        {:else}
+          <i aria-hidden="true">♪</i>
+        {/if}
+        <span>{[media.title, media.artist].filter(Boolean).join(" · ") || "Unknown title"}</span>
       </button>
     {/if}
     {#if beat && beat.bpm > 0}
@@ -111,16 +87,7 @@
     </button>
     <button type="button" class="btn" aria-pressed={zone.active} onclick={onoutput}>Output</button>
   </div>
-  <RangeField
-    label="Brightness"
-    unit="%"
-    min={0}
-    max={100}
-    step={1}
-    value={percent}
-    {startDrag}
-    onchange={(v) => onbrightness(scaleFromPercent(v))}
-  />
+  <Brightness {master} {startDrag} onchange={onbrightness} />
 </div>
 
 <style>
@@ -149,8 +116,15 @@
     gap: 14px;
   }
 
+  .fps {
+    color: var(--muted);
+    font: 12px var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+
   .playing {
     display: inline-flex;
+    align-items: center;
     gap: 6px;
     max-width: min(280px, 100%);
   }
@@ -159,6 +133,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .playing i {
+    font-style: normal;
+  }
+
+  .playing img {
+    flex: none;
+    border-radius: 50%;
+    object-fit: cover;
   }
 
   .paused {

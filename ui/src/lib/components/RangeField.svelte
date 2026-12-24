@@ -1,5 +1,7 @@
 <!-- A labelled slider with a number beside it. -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   import { createHold, noDrag, type StartDrag } from "../canvas/pointer";
 
   interface Props {
@@ -16,6 +18,8 @@
     log?: boolean;
     /** Slider position to this power, for ranges whose small values need room. */
     power?: number;
+    /** The track brightens up to the thumb. */
+    gradient?: boolean;
     onchange: (value: number) => void;
     startDrag?: StartDrag;
   }
@@ -31,6 +35,7 @@
     digits = 0,
     log = false,
     power = 0,
+    gradient = false,
     onchange,
     startDrag = noDrag,
   }: Props = $props();
@@ -51,6 +56,23 @@
     return position / scale;
   }
 
+  let range: HTMLInputElement;
+  let number: HTMLInputElement;
+  const shown = $derived(Number((value * scale).toFixed(digits)));
+  const share = $derived(curved ? position(value) / STEPS : (within(value) - min) / (max - min));
+
+  // The one that has focus is being used: a change from elsewhere reaches it when it is left
+  function sync(input: HTMLInputElement, to: number): void {
+    if (document.activeElement !== input) input.value = String(to);
+  }
+  function follow(): void {
+    // The browser fits a slider's value to these
+    void [min, max, step];
+    sync(range, position(value));
+    sync(number, shown);
+  }
+  $effect(follow);
+
   // One pointer's drag, ended by that pointer only
   const hold = createHold();
   function end(event: PointerEvent): void {
@@ -69,35 +91,39 @@
   }
   $effect(() => stop);
 
-  function typed(event: Event & { currentTarget: HTMLInputElement }): void {
-    const input = event.currentTarget;
+  async function typed(input: HTMLInputElement): Promise<void> {
     const v = input.valueAsNumber;
     if (Number.isFinite(v)) onchange(within(v / scale));
     // Shows what was taken, which may not be what was typed
-    else input.value = String(Number((value * scale).toFixed(digits)));
+    await tick();
+    input.value = String(shown);
   }
 </script>
 
 <div class="field">
   <span class="label" aria-hidden="true">{label}</span>
   <input
+    bind:this={range}
     type="range"
+    class={{ gradient }}
+    style:--pct={gradient ? `${(share * 100).toFixed(1)}%` : undefined}
     aria-label={label}
     min={curved ? 0 : min * scale}
     max={curved ? STEPS : max * scale}
     step={curved ? 1 : step * scale}
-    value={position(value)}
     onpointerdown={begin}
     oninput={(event) => onchange(within(at(event.currentTarget.valueAsNumber)))}
+    onblur={follow}
   />
   <input
+    bind:this={number}
     type="number"
     aria-label={`${label}, ${unit || "value"}`}
     min={min * scale}
     max={max * scale}
     step={step * scale}
-    value={Number((value * scale).toFixed(digits))}
-    onchange={typed}
+    onchange={(event) => void typed(event.currentTarget)}
+    onblur={follow}
   />
   <span class="unit">{unit}</span>
 </div>
@@ -120,6 +146,44 @@
     width: 100%;
     min-height: 32px;
     accent-color: var(--seg);
+  }
+
+  .gradient {
+    -webkit-appearance: none;
+    appearance: none;
+    background: none;
+    cursor: pointer;
+  }
+
+  /* Each engine's own track, which can't share a rule */
+  .gradient::-webkit-slider-runnable-track {
+    height: 12px;
+    background: linear-gradient(90deg, #2b1752, #ffc2e6 var(--pct), var(--well) var(--pct));
+    border-radius: 999px;
+  }
+
+  .gradient::-moz-range-track {
+    height: 12px;
+    background: linear-gradient(90deg, #2b1752, #ffc2e6 var(--pct), var(--well) var(--pct));
+    border-radius: 999px;
+  }
+
+  .gradient::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 22px;
+    height: 22px;
+    margin-top: -5px;
+    background: #fff;
+    border: 3px solid var(--accent);
+    border-radius: 50%;
+  }
+
+  .gradient::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    background: #fff;
+    border: 3px solid var(--accent);
+    border-radius: 50%;
   }
 
   input[type="number"] {

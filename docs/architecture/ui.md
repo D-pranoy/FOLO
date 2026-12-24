@@ -24,11 +24,11 @@ Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and host
 
 | Section | Contents |
 |---|---|
-| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, output on/off. Then zones with their active scene and source, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
+| **Home** | The header: status (audio, output, frames a second), now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, output on/off. Then zones with their active scene and source, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
 | **Zones** | Zone list and editor: placement, surfaces, Hue sync, **reactive mode and ambient light** (colour, solid or breathe, brightness, "switch after", on pause) |
 | **Scenes** | Gallery, apply to a zone, macros, **Edit** (the advanced editor) |
 | **Sources** | Sources and their **inputs**: the audio input (listen to output, input or app; meters, stats, gain, auto level), screens, media session. Pairing, per-surface priority, external ingest tokens. |
-| **Devices** | Providers: Hyperion, WLED, Hue. Discovery, pairing and basic administration. |
+| **Devices** | Providers: Hyperion, WLED, Hue. Discovery, pairing, the connection (name, address, port, priority, rate and the like) and basic administration. |
 | **System** | Client devices and keys, remote access, start at sign-in, service status, updates, logs, backup and restore |
 
 An **Advanced** switch reveals surfaces, mappings, calibration and raw configuration.
@@ -41,14 +41,17 @@ Modelled on the Hue app's entertainment area setup:
 2. **Add lights:** from every provider's discovered targets, with capability badges (RGB, white, CCT; 1/7/150 elements; rate).
 3. **Place:** a top-down room map with the reference object (TV, listening position, desk).
    - Drag point lights; draw lines with a direction arrow and power side; place grids with their wiring origin.
+   - The reference object can be changed, moved, sized and turned. A screen zone's `canvas.screen` stays on its TV.
    - Set height with a slider that snaps to floor / seated / TV / ceiling.
    - Hue and Hyperion positions import automatically.
    - A **live position test pattern** runs on the real lights while placing.
 4. **Test:**
    - **Identify** blinks each light.
-   - **Sweeps** run left→right, front→back and floor→ceiling.
+   - **Sweeps** run left→right, front→back and floor→ceiling by the lights' places on the map, and along each light as it is wired ([test patterns](../specs/client-api.md#test-patterns)).
    - **Quick fixes** reverse or rotate a strip.
 5. **Save**, then choose a scene.
+
+A zone that exists already takes more lights, and gives them up, in the same editor. A strip's LED count is read again from a WLED device on request; Hyperion's is followed by the node ([ADR-0039](../decisions/ADR-0039-following-a-changed-led-count.md)).
 
 Test patterns go to real lights only after the user confirms.
 
@@ -58,8 +61,10 @@ The current studio's editor becomes **Scenes → Edit** for a surface:
 - the spectrum analyzer with draggable frequency and threshold boxes
 - the LED/cell track with lanes
 - the segment list, the inspector, palette editing, Colours by range, reactive presets
+- the zone's brightness, the second of the two sliders beside Home's
+- the strip's other layers: the post-processing effects (brightness, mirror, blur, trail) and any effect the UI has no editor for
 
-The inspector is **generated from each effect's parameter schema**, so effects that are new to the UI get controls automatically.
+The inspector is **generated from each effect's parameter schema**, so effects that are new to the UI get controls automatically. The UI keeps names, units and help for the parameters it knows; a parameter it doesn't know shows under its schema's name.
 
 ## Wizards
 

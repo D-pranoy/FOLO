@@ -44,6 +44,12 @@ export const toRoom = (v: View, x: number, y: number): { x: number; y: number } 
   y: tidy(clamp((v.cy - y) / v.scale, -v.bounds.y / 2, v.bounds.y / 2)),
 });
 
+/** A place in the room, snapped. */
+export const inRoom = (bounds: Bounds, p: { x: number; y: number }): { x: number; y: number } => ({
+  x: tidy(clamp(p.x, -bounds.x / 2, bounds.x / 2)),
+  y: tidy(clamp(p.y, -bounds.y / 2, bounds.y / 2)),
+});
+
 const add = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z });
 
 /** The points that outline a target from above: one, a path, or a plane's corners. */
@@ -116,6 +122,58 @@ export function movePoint(target: Target, index: number, to: { x: number; y: num
   return { ...target, geometry: { ...g, path, positions: [] } };
 }
 
+/** The points a path keeps (its schema's limit). */
+export const MAX_PATH = 64;
+
+/** A freehand line with the points a straight one wouldn't miss: within `off` metres of it (Douglas-Peucker). */
+export function simplify<P extends { x: number; y: number }>(points: readonly P[], off = 0.08): P[] {
+  const [first, last] = [points[0], points[points.length - 1]];
+  if (!first || !last || points.length < 3) return [...points];
+  let far = 0;
+  let at = 0;
+  points.forEach((p, i) => {
+    const d = segmentDistance(p.x, p.y, [first.x, first.y], [last.x, last.y]);
+    if (d > far) [far, at] = [d, i];
+  });
+  if (far <= off) return [first, last];
+  const kept = [...simplify(points.slice(0, at + 1), off).slice(0, -1), ...simplify(points.slice(at), off)];
+  return kept.length > MAX_PATH ? simplify(points, off * 1.5) : kept;
+}
+
+/** The line light along a drawn path, from its power side, at the height it had; `null` for a tap. */
+export function withPath(target: Target, drawn: readonly { x: number; y: number }[]): Target | null {
+  const g = target.geometry;
+  if (g.kind !== "line") return null;
+  const z = (g.path[0] ?? g.positions[0])?.z ?? 1;
+  const path = simplify(drawn.filter((p, i) => i === 0 || p.x !== drawn[i - 1]?.x || p.y !== drawn[i - 1]?.y));
+  if (path.length < 2) return null;
+  return { ...target, geometry: { ...g, path: path.map(({ x, y }) => ({ x, y, z })), positions: [] } };
+}
+
+const REFERENCE_DEPTH = { tv: 0.12, desk: 0.6, listening: 0.4, none: 0 } as const;
+
+/** Whether the pointer is on the reference object, which can be turned. */
+export function hitReference(v: View, reference: Reference, x: number, y: number, reach: number): boolean {
+  if (reference.kind === "none") return false;
+  const [cx, cy] = toScreen(v, reference.position);
+  const yaw = (reference.orientation.yaw * Math.PI) / 180;
+  const [dx, dy] = [x - cx, y - cy];
+  const along = Math.abs(dx * Math.cos(yaw) - dy * Math.sin(yaw));
+  const across = Math.abs(dx * Math.sin(yaw) + dy * Math.cos(yaw));
+  const width = reference.kind === "listening" ? REFERENCE_DEPTH.listening : reference.size.width;
+  return along <= (width * v.scale) / 2 + reach && across <= (REFERENCE_DEPTH[reference.kind] * v.scale) / 2 + reach;
+}
+
+export function drawDrawn(ctx: CanvasRenderingContext2D, v: View, points: readonly { x: number; y: number }[]): void {
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3;
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  points.forEach((p, i) => (i ? ctx.lineTo(...toScreen(v, p)) : ctx.moveTo(...toScreen(v, p))));
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
 export function drawRoom(ctx: CanvasRenderingContext2D, v: View, reference: Reference): void {
   const [left, top] = toScreen(v, { x: -v.bounds.x / 2, y: v.bounds.y / 2 });
   const w = v.bounds.x * v.scale;
@@ -143,16 +201,24 @@ export function drawRoom(ctx: CanvasRenderingContext2D, v: View, reference: Refe
 
   if (reference.kind === "none") return;
   const [x, y] = toScreen(v, reference.position);
-  const size = reference.kind === "tv" ? [1.2, 0.12] : reference.kind === "desk" ? [1.4, 0.7] : [0.4, 0.4];
-  const [rw, rh] = [(size[0] ?? 0.4) * v.scale, (size[1] ?? 0.4) * v.scale];
+  const depth = REFERENCE_DEPTH[reference.kind] * v.scale;
+  const width = reference.kind === "listening" ? depth : reference.size.width * v.scale;
+  const yaw = reference.kind === "listening" ? 0 : (reference.orientation.yaw * Math.PI) / 180;
+  // How far down it reaches as it is turned
+  const half = (Math.abs(width * Math.sin(yaw)) + Math.abs(depth * Math.cos(yaw))) / 2;
+  ctx.save();
+  ctx.translate(x, y);
+  // Counter-clockwise from above, and the screen's y runs down
+  ctx.rotate(-yaw);
   ctx.fillStyle = "rgba(255,255,255,0.14)";
-  roundRect(ctx, x - rw / 2, y - rh / 2, rw, rh, reference.kind === "listening" ? rw / 2 : 4);
+  roundRect(ctx, -width / 2, -depth / 2, width, depth, reference.kind === "listening" ? depth / 2 : 4);
   ctx.fill();
+  ctx.restore();
   ctx.fillStyle = "#aaa8c2";
   ctx.font = "11px system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.fillText({ tv: "TV", desk: "Desk", listening: "You" }[reference.kind], x, y + rh / 2 + 4);
+  ctx.fillText({ tv: "TV", desk: "Desk", listening: "You" }[reference.kind], x, y + half + 4);
 }
 
 export function drawTargets(

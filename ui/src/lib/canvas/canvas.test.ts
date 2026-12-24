@@ -16,7 +16,22 @@ import {
   yd,
 } from "./analyzer";
 import { accentOf, fmtHz } from "./paint";
-import { hitZone, movePoint, moveTarget, outline, toRoom, toScreen, view, type Target } from "./zonemap";
+import {
+  hitReference,
+  hitZone,
+  inRoom,
+  MAX_PATH,
+  movePoint,
+  moveTarget,
+  outline,
+  simplify,
+  toRoom,
+  toScreen,
+  view,
+  withPath,
+  type Reference,
+  type Target,
+} from "./zonemap";
 import { computeLanes, dragTrack, hitTrack, laneY, ledGeometry, nextAt, settle, trackHeight } from "./track";
 
 function segment(id: string, change: Partial<Segment> = {}): Segment {
@@ -206,6 +221,73 @@ describe("the zone map", () => {
       { x: 1, y: 2, z: 1 },
       [],
     ]);
+  });
+});
+
+describe("a drawn line", () => {
+  const corner = [
+    ...Array.from({ length: 20 }, (_, i) => ({ x: -1 + i * 0.1, y: 0.02 * (i % 2) })),
+    ...Array.from({ length: 11 }, (_, i) => ({ x: 1, y: i * 0.1 })),
+  ];
+  const line = {
+    id: "l",
+    kind: "line",
+    geometry: { kind: "line", path: [{ x: 0, y: 0, z: 2 }], count: 30, positions: [{ x: 9, y: 9, z: 9 }] },
+  } as unknown as Target;
+
+  it("keeps its corners and loses the shake of the hand", () => {
+    expect(simplify(corner)).toEqual([
+      { x: -1, y: 0 },
+      { x: 1, y: 0 },
+      { x: 1, y: 1 },
+    ]);
+    const circle = Array.from({ length: 2000 }, (_, i) => ({
+      x: 40 * Math.cos((i * Math.PI) / 1000),
+      y: 40 * Math.sin((i * Math.PI) / 1000),
+    }));
+    expect(simplify(circle).length).toBeLessThanOrEqual(MAX_PATH);
+    expect(simplify(circle).length).toBeGreaterThan(8);
+  });
+
+  it("takes the light's path from its first element on, at its height", () => {
+    const next = withPath(line, corner);
+    expect(next?.geometry).toEqual({
+      kind: "line",
+      count: 30,
+      positions: [],
+      path: [
+        { x: -1, y: 0, z: 2 },
+        { x: 1, y: 0, z: 2 },
+        { x: 1, y: 1, z: 2 },
+      ],
+    });
+    // A tap draws nothing
+    expect(withPath(line, [corner[0] ?? { x: 0, y: 0 }, { ...corner[0] } as { x: number; y: number }])).toBeNull();
+  });
+});
+
+describe("the reference object on the map", () => {
+  const v = view(448, 448, { x: 4, y: 4, z: 2.5 });
+  const tv = (yaw: number): Reference => ({
+    kind: "tv",
+    position: { x: 0, y: 1, z: 1 },
+    orientation: { yaw, pitch: 0, roll: 0 },
+    size: { width: 2, height: 1 },
+  });
+
+  it("is hit where it is drawn, turned or not", () => {
+    // 100 px a metre, the TV's middle at 224, 124
+    expect(hitReference(v, tv(0), 224 + 95, 124, 0)).toBe(true);
+    expect(hitReference(v, tv(0), 224, 124 + 95, 0)).toBe(false);
+    expect(hitReference(v, tv(90), 224, 124 + 95, 0)).toBe(true);
+    // A turn is counter-clockwise from above, so its right end goes to the front
+    expect(hitReference(v, tv(45), 224 + 60, 124 - 60, 0)).toBe(true);
+    expect(hitReference(v, tv(45), 224 + 60, 124 + 60, 0)).toBe(false);
+    expect(hitReference(v, { ...tv(0), kind: "none" }, 224, 124, 16)).toBe(false);
+  });
+
+  it("stays in the room", () => {
+    expect(inRoom({ x: 4, y: 4, z: 2 }, { x: 5, y: -0.51 })).toEqual({ x: 2, y: -0.5 });
   });
 });
 

@@ -6447,6 +6447,9 @@
      "enum": [
       "identify",
       "sweep",
+      "left_right",
+      "front_back",
+      "floor_ceiling",
       "position"
      ],
      "default": "identify"
