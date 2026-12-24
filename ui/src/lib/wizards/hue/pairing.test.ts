@@ -2,7 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import type { ProviderInstance } from "../../api/types";
 import { mockNode, type Answer } from "../../devices/mock-node";
-import { bridgesFound, createPairing, grouped, KEPT_MS, POLL_MS, probe, useBridge, type PairingState } from "./pairing";
+import {
+  bridgesFound,
+  createPairing,
+  grouped,
+  KEPT_MS,
+  POLL_MS,
+  probe,
+  proves,
+  useBridge,
+  type PairingState,
+} from "./pairing";
 import { askTakeOver, readAreas, readAreasSoon, takeOver } from "./usage";
 
 const PRINT = "ab".repeat(32);
@@ -77,6 +87,10 @@ describe("which bridge", () => {
     expect(node.sent).toHaveLength(1);
     expect(await useBridge(node.client, [bridge], { ...found, address: "moved.test" })).toBe("h1");
     expect(node.sent[1]?.body).toEqual({ ...bridge, settings: { ...bridge.settings, address: "moved.test" } });
+    // One added without an id gets it, and no second instance
+    const bare = { ...bridge, settings: { ...bridge.settings, bridge_id: "" } };
+    expect(await useBridge(node.client, [bare], found)).toBe("h1");
+    expect(node.sent[2]?.body).toEqual({ ...bridge, settings: { ...bridge.settings, bridge_id: found.id } });
   });
 });
 
@@ -113,6 +127,45 @@ describe("pairing", () => {
     expect(bodies()).toEqual([{}, { certificate_sha256: PRINT }, {}, {}]);
     // A confirmation doesn't wait for the last result to go
     expect(slept).toEqual([POLL_MS, POLL_MS]);
+  });
+
+  it("tells a certificate that changed from a first one", async () => {
+    const first = setup([() => ({ ...unsigned, certificate_changed: false })]);
+    await first.pairing.start("h1");
+    expect(first.last()).toMatchObject({ phase: "certificate", changed: false });
+    const later = setup([() => ({ ...unsigned, certificate_changed: true })]);
+    await later.pairing.start("h1");
+    expect(later.last()).toMatchObject({ phase: "certificate", changed: true });
+  });
+
+  it("takes only the end of this fingerprint as a comparison", () => {
+    const print = `${"ab".repeat(30)}12cd`;
+    expect(proves(" 12CD ", print)).toBe(true);
+    for (const typed of ["", "cd", "abab", print]) expect(proves(typed, print)).toBe(false);
+    expect(proves("", "")).toBe(false);
+  });
+
+  it("doesn't start another pairing when the answer to the confirmation is lost", async () => {
+    const lost = (): never => {
+      throw new TypeError("offline");
+    };
+    const paired = { state: "paired", message: "Paired" };
+    const arrived = setup([lost, () => paired]);
+    await arrived.pairing.confirm("h1", PRINT);
+    expect(arrived.bodies()).toEqual([{ certificate_sha256: PRINT }, {}]);
+    const missed = setup([lost, () => unsigned, () => paired]);
+    await missed.pairing.confirm("h1", PRINT);
+    expect(missed.bodies()).toEqual([{ certificate_sha256: PRINT }, {}, { certificate_sha256: PRINT }]);
+    expect(missed.last()?.phase).toBe("paired");
+  });
+
+  it("knows the kept result of a wizard that was closed", async () => {
+    const node = mockNode({ [PAIR]: () => ({ state: "timeout", message: "" }) });
+    const slept: number[] = [];
+    const clock = { now: () => 0, sleep: async (ms: number) => void slept.push(ms) };
+    await createPairing(node.client, () => undefined, clock).start("h1");
+    await createPairing(node.client, () => undefined, clock).start("h1");
+    expect(slept).toEqual([KEPT_MS]);
   });
 
   it("reads the node's fields and not its words", async () => {

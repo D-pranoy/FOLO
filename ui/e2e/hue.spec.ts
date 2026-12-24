@@ -81,7 +81,11 @@ test("pairs a bridge, and takes it over only after the confirmation", async ({ p
   await wizard.getByRole("button", { name: "Start" }).click();
 
   await expect(page.getByRole("heading", { name: "Trust its certificate?" })).toBeFocused();
-  await wizard.getByRole("button", { name: "Yes, pair with it" }).click();
+  await expect(wizard.getByText("bridge.test", { exact: true })).toBeVisible();
+  const accept = wizard.getByRole("button", { name: "Pair with this certificate" });
+  await expect(accept).toBeDisabled();
+  await wizard.getByLabel(/type the last 4 characters/).fill("abab");
+  await accept.click();
   await expect(wizard.getByRole("timer")).toHaveText("30 s left");
   await expect(page.getByRole("heading", { name: "In use by another app" })).toBeVisible();
   const pairings = sent.filter((s) => s.route.endsWith("/hue/pair")).map((s) => s.body);
@@ -119,6 +123,29 @@ test("a typed address is added only once the person says it is their bridge", as
   await wizard.getByRole("button", { name: "Yes, use this bridge" }).click();
   await expect(page.getByRole("heading", { name: "Press the button on the bridge" })).toBeVisible();
   expect(sent.at(-1)?.body).toMatchObject({ settings: { bridge_id: claim.bridge_id, address: claim.address } });
+});
+
+test("a changed certificate is a warning, and a second tap on Start doesn't accept it", async ({ page }) => {
+  const now = structuredClone(state);
+  now.providers.providers = [bridge];
+  const sent = await serve(page, now, {
+    "POST /providers/h1/hue/pair": () => ({
+      state: "failed",
+      message: "not signed by Signify",
+      certificate_sha256: PRINT,
+      certificate_changed: true,
+    }),
+  });
+  await page.goto("/#/devices");
+  await page.getByRole("button", { name: "Pair", exact: true }).click();
+  const primary = page.locator(".wizard .answers button").first();
+  await expect(primary).toHaveText("Start");
+  await primary.click();
+  await expect(page.getByRole("heading", { name: "This bridge's certificate has changed" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("another device pretended to be your bridge");
+  await primary.click();
+  await expect(page.getByRole("heading", { name: "Find your Hue bridge" })).toBeVisible();
+  expect(sent.map((s) => s.body)).toEqual([{}]);
 });
 
 test("a zone's sync is previewed, its conflicts settled, and only then turned on", async ({ page }) => {

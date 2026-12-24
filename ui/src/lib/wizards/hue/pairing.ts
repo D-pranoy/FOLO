@@ -4,7 +4,7 @@
 import { ApiError, type Client } from "../../api/client";
 import type { components } from "../../api/schema";
 import type { ProviderInstance } from "../../api/types";
-import { newProvider, type Discovered } from "../../devices/providers";
+import { newProvider, parseAddress, type Discovered } from "../../devices/providers";
 
 /** How often a pairing under way is asked about. */
 export const POLL_MS = 1000;
@@ -32,11 +32,16 @@ export const hueBridges = (providers: readonly ProviderInstance[]): ProviderInst
 export const bridgesFound = (found: readonly Discovered[]): Bridge[] =>
   found.filter((d) => d.kind === "hue").map(({ id, name, address }) => ({ id, name, address }));
 
-/** The instance a bridge already has. */
+const hostOf = (address: string): string => parseAddress(address).host.toLowerCase();
+
+/** The instance a bridge already has: by its id, else one at its address that was added without an id. */
 export function instanceOf(providers: readonly ProviderInstance[], bridge: Bridge): ProviderInstance | undefined {
   const id = bridge.id.toLowerCase();
-  return hueBridges(providers).find(
-    ({ settings }) => settings.kind === "hue" && settings.bridge_id.toLowerCase() === id,
+  const known = (match: (bridgeId: string, address: string) => boolean): ProviderInstance | undefined =>
+    hueBridges(providers).find(({ settings: s }) => s.kind === "hue" && match(s.bridge_id.toLowerCase(), s.address));
+  return (
+    known((bridgeId) => bridgeId === id) ??
+    known((bridgeId, address) => !bridgeId && hostOf(address) === hostOf(bridge.address))
   );
 }
 
@@ -53,8 +58,10 @@ export async function useBridge(
     });
     return (made as ProviderInstance).id;
   }
-  if (known.settings.kind === "hue" && known.settings.address !== bridge.address) {
-    const moved = { ...known, settings: { ...known.settings, address: bridge.address } };
+  const { settings } = known;
+  if (settings.kind === "hue" && (settings.address !== bridge.address || !settings.bridge_id)) {
+    const now = { ...settings, address: bridge.address, bridge_id: settings.bridge_id || bridge.id };
+    const moved = { ...known, settings: now };
     await client.put("/providers/{id}", { path: { id: known.id }, body: moved });
   }
   return known.id;
@@ -71,9 +78,11 @@ export interface PairingState {
   seconds: number | null;
   /** For `certificate`: what to confirm. */
   fingerprint: string;
+  /** For `certificate`: FOLO trusted this bridge with another one before. */
+  changed: boolean;
 }
 
-export const IDLE: PairingState = { phase: "idle", message: "", seconds: null, fingerprint: "" };
+export const IDLE: PairingState = { phase: "idle", message: "", seconds: null, fingerprint: "", changed: false };
 
 export interface Clock {
   now(): number;
@@ -85,11 +94,19 @@ export const CLOCK: Clock = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
+/** The end of a fingerprint a person types to say that they compared it. */
+export const PROOF = 4;
+export const proves = (typed: string, fingerprint: string): boolean =>
+  fingerprint.length > PROOF && typed.trim().toLowerCase() === fingerprint.slice(-PROOF).toLowerCase();
+
+/** Until when the node holds an instance's result, for every wizard of this page. */
+const results = new WeakMap<Client, Map<string, number>>();
+
 export function createPairing(client: Client, emit: (state: PairingState) => void, clock: Clock = CLOCK) {
   /** Each start, so that one that was left changes nothing. */
   let run = 0;
-  /** The instance whose result the node still holds, and until when. */
-  let kept = { id: "", until: 0 };
+  const kept = results.get(client) ?? new Map<string, number>();
+  results.set(client, kept);
 
   const ask = (id: string, certificate?: string) =>
     client.post("/providers/{id}/hue/pair", {
@@ -101,12 +118,14 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
     const mine = ++run;
     const tell = (change: Partial<PairingState>): void => emit({ ...IDLE, ...change });
     // Until then the node would answer with the last result. A confirmed certificate asks afresh
-    const wait = kept.id === id && !certificate ? kept.until - clock.now() : 0;
+    const wait = certificate ? 0 : (kept.get(id) ?? -Infinity) - clock.now();
     tell({ phase: "asking", message: wait > 0 ? "The bridge can be asked again in a few seconds." : "" });
     if (wait > 0) await clock.sleep(wait);
 
     let confirm = certificate;
     let lost = 0;
+    /** The confirmation got no answer: it may have arrived, or not. */
+    let unsure = false;
     while (mine === run) {
       let answer: components["schemas"]["HuePairing"];
       try {
@@ -119,6 +138,10 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
       } catch (cause) {
         if (mine !== run) return;
         const unanswered = cause instanceof ApiError && cause.status === 0;
+        if (confirm) {
+          unsure = true;
+          confirm = undefined;
+        }
         if (unanswered && ++lost < LOST_AT_MOST) {
           await clock.sleep(POLL_MS);
           continue;
@@ -127,11 +150,19 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
       }
       const { state, message } = answer;
       if (state !== "waiting") {
-        kept = { id, until: clock.now() + KEPT_MS };
+        kept.set(id, clock.now() + KEPT_MS);
         if (state === "paired" || state === "timeout") return tell({ phase: state });
         const fingerprint = answer.certificate_sha256;
+        if (fingerprint && fingerprint === certificate && unsure) {
+          // Still the question from before: the confirmation never arrived
+          confirm = certificate;
+          unsure = false;
+          continue;
+        }
         // Asked again for the one just confirmed, it is a failure and not a question
-        if (fingerprint && fingerprint !== certificate) return tell({ phase: "certificate", fingerprint });
+        if (fingerprint && fingerprint !== certificate) {
+          return tell({ phase: "certificate", fingerprint, changed: answer.certificate_changed === true });
+        }
         return tell({ phase: "failed", message });
       }
       const seconds = answer.seconds_left;

@@ -1,6 +1,6 @@
 <!-- Pairing a Hue bridge, one decision per screen (docs/integrations/hue.md#screens). -->
 <script lang="ts">
-  import { discover } from "../../devices/providers";
+  import { addressOf, discover } from "../../devices/providers";
   import type { Session } from "../../stores/session";
   import Wizard from "../Wizard.svelte";
   import BridgeUse from "./BridgeUse.svelte";
@@ -11,6 +11,8 @@
     IDLE,
     instanceOf,
     probe,
+    PROOF,
+    proves,
     useBridge,
     type Bridge,
     type Claim,
@@ -32,10 +34,14 @@
   const documents = session.providers;
   const providers = $derived($documents.doc?.providers ?? []);
 
+  // One added without the bridge's id can't be paired: its address is asked for the id first
   // svelte-ignore state_referenced_locally
-  let id = $state(instance);
+  const bare = providers.find((p) => p.id === instance && p.settings.kind === "hue" && !p.settings.bridge_id);
   // svelte-ignore state_referenced_locally
-  let address = $state(bridge?.address ?? "");
+  let id = $state(bare ? "" : instance);
+  // svelte-ignore state_referenced_locally
+  let address = $state(bridge?.address ?? (bare ? addressOf(bare) : ""));
+  let typed = $state("");
   let claim = $state.raw<Claim | null>(null);
   let found = $state.raw<readonly Bridge[] | null>(null);
   let busy = $state<"" | "search" | "ask" | "add">("");
@@ -48,7 +54,9 @@
 
   /** The instance the typed address's bridge already has. */
   const known = $derived(claim ? instanceOf(providers, { ...claim, id: claim.bridge_id }) : undefined);
-  const name = $derived(providers.find((p) => p.id === id)?.name ?? "the bridge");
+  const added = $derived(providers.find((p) => p.id === id));
+  const name = $derived(added?.name ?? "the bridge");
+  const addedId = $derived(added?.settings.kind === "hue" ? added.settings.bridge_id : "");
   const step = $derived(!id ? 1 : pairing.phase === "paired" ? 3 : 2);
 
   async function attempt(what: "search" | "ask" | "add", action: () => Promise<void>): Promise<void> {
@@ -75,19 +83,21 @@
 
   // One from the Devices page needs no first screen: found there, or typed there
   // svelte-ignore state_referenced_locally
-  if (!instance && bridge) void (bridge.id ? choose(bridge) : ask());
+  if (!id && address) void (bridge?.id ? choose(bridge) : ask());
 
   function chooseAnother(): void {
     pair.stop();
     pairing = IDLE;
     claim = null;
+    typed = "";
     id = "";
   }
 
   const title = $derived.by(() => {
     if (step === 1) return claim ? "Is this your bridge?" : "Find your Hue bridge";
     if (step === 3) return taken ? "In use by another app" : "Your bridge is paired";
-    return pairing.phase === "certificate" ? "Trust its certificate?" : "Press the button on the bridge";
+    if (pairing.phase !== "certificate") return "Press the button on the bridge";
+    return pairing.changed ? "This bridge's certificate has changed" : "Trust its certificate?";
   });
 
   const primary = $derived.by(() => {
@@ -104,7 +114,8 @@
       case "idle":
         return { label: "Start", onclick: () => void pair.start(id) };
       case "certificate":
-        return { label: "Yes, pair with it", onclick: () => void pair.confirm(id, pairing.fingerprint) };
+        // It stands where Start was: a second tap there may only do the safe thing
+        return { label: "Don't pair", onclick: chooseAnother };
       case "timeout":
       case "failed":
         return { label: "Try again", onclick: () => void pair.start(id) };
@@ -163,7 +174,11 @@
     </form>
   {:else if step === 3}
     {#if !taken}<p>Next, add its lights to a zone in Zones.</p>{/if}
-    <BridgeUse client={session.client} {id} fresh onuse={(now) => (taken = now)} />
+    {#if added?.enabled === false}
+      <p>It is switched off in FOLO. Turn on “Use it” on the Devices page to use its lights.</p>
+    {:else}
+      <BridgeUse client={session.client} {id} fresh onuse={(now) => (taken = now)} />
+    {/if}
   {:else if pairing.phase === "idle"}
     <p>Pairing lets FOLO control the lights of {name}. Stay near it: once you start, you have 30 seconds.</p>
   {:else if pairing.phase === "asking"}
@@ -172,13 +187,51 @@
     <p role="status">Press the round button on {name} now.</p>
     <p class="left" role="timer">{pairing.seconds} s left</p>
   {:else if pairing.phase === "certificate"}
-    <p>
-      Signify didn't sign this bridge's certificate. That is normal for older bridges and for software that acts as one,
-      but another device could also be pretending to be your bridge.
-    </p>
-    <p>Its fingerprint (SHA-256):</p>
-    <code>{grouped(pairing.fingerprint)}</code>
-    <p>FOLO remembers it and trusts only this certificate from now on.</p>
+    {#if pairing.changed}
+      <p class="error" role="alert">
+        FOLO trusted {name} with another certificate before, and now something at its address shows a new one. This is what
+        you would see if another device pretended to be your bridge. Pair only if you know why it changed, for example because
+        you reset or replaced the bridge.
+      </p>
+    {:else}
+      <p>
+        Signify didn't sign the certificate of {name}. Older bridges and software that acts as a bridge are like that,
+        but so is another device that pretends to be yours. FOLO trusts only the certificate you accept here.
+      </p>
+    {/if}
+    <dl>
+      <dt>Address</dt>
+      <dd>{added ? addressOf(added) : ""}</dd>
+      <dt>Bridge id</dt>
+      <dd><code>{grouped(addedId)}</code></dd>
+      <dt>Fingerprint (SHA-256)</dt>
+      <dd><code>{grouped(pairing.fingerprint)}</code></dd>
+    </dl>
+    <p>Compare before you go on:</p>
+    <ul>
+      <li>The address with your bridge's. The Hue app shows it in the bridge's settings, and your router lists it.</li>
+      <li>
+        The fingerprint with the one a browser on another device shows for the certificate of https://{added
+          ? addressOf(added)
+          : ""}. For a bridge that is software, look on the computer it runs on.
+      </li>
+    </ul>
+    <form
+      onsubmit={(event) => {
+        event.preventDefault();
+        if (!proves(typed, pairing.fingerprint)) return;
+        typed = "";
+        void pair.confirm(id, pairing.fingerprint);
+      }}
+    >
+      <label>
+        If they match, type the last {PROOF} characters of the fingerprint
+        <input maxlength="8" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={typed} />
+      </label>
+      <button type="submit" class="btn" disabled={!proves(typed, pairing.fingerprint)}>
+        Pair with this certificate
+      </button>
+    </form>
   {:else if pairing.phase === "timeout"}
     <p role="alert">The button wasn't pressed in time.</p>
   {:else}
@@ -242,6 +295,11 @@
   dd {
     margin: 0;
     overflow-wrap: anywhere;
+  }
+
+  ul {
+    margin: 0;
+    padding-left: 18px;
   }
 
   .warn {
