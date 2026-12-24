@@ -72,6 +72,11 @@ impl Switching {
         *self.leaving.borrow() || *self.over.borrow()
     }
 
+    /// Whether something has the turn, or nothing may begin.
+    pub(crate) fn taken(&self) -> bool {
+        self.closed() || self.turn.available_permits() == 0
+    }
+
     /// Completes once somebody here leaves the controller.
     async fn left(&self) {
         let mut leaving = self.leaving.subscribe();
@@ -93,11 +98,11 @@ impl Switching {
     }
 }
 
-fn busy() -> Response {
+pub(crate) fn busy() -> Response {
     error(
         StatusCode::CONFLICT,
         "switching",
-        "this node is changing its role or handing its sources over",
+        "this node is changing its role, handing its sources over or restoring a backup",
     )
 }
 
@@ -246,6 +251,8 @@ async fn leave_now(node: &Arc<Node>) -> Response {
         // Released, or left by an earlier click
         return StatusCode::NO_CONTENT.into_response();
     }
+    // A join request that was just approved must not pair the node again
+    node.joiner.asking.stop().await;
     let writer = Arc::clone(node);
     let left = tokio::task::spawn_blocking(move || {
         writer.forget_consent();

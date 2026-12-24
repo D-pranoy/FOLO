@@ -518,6 +518,11 @@ impl From<&str> for Refusal {
 /// alone; what can't be saved is taken back. One at a time, so taking one
 /// pairing back never touches another of the same source.
 pub(crate) fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refusal> {
+    // A controller that may be none in a moment takes no new source: two that
+    // join each other would both end as sources (ADR-0056 D1)
+    if node.switching.taken() {
+        return Err(Refusal::Later("this node is changing its role".into()));
+    }
     let _pairing = node.sources.pairing();
     let before = pin(node, id, key, name)
         .map_err(|_| Refusal::from("sources.json can't take another source"))?;

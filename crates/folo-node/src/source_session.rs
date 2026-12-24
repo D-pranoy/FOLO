@@ -253,7 +253,11 @@ fn receive(
             "pair.with" => switching::pair_with(&node, &from, &params).await,
             "pair.remove" => switching::pair_remove(&node, &from, &params).await,
             _ => {
-                let result = call(&node, &method, params).await;
+                let result = if node.joiner.if_trusted(&from, || ()) {
+                    call(&node, &method, params).await
+                } else {
+                    Err(refusal(NOT_AVAILABLE, "this source has left"))
+                };
                 let _ = answers.send(answer(&id, result));
                 return;
             }
@@ -411,6 +415,10 @@ mod tests {
             Initiator::start(node.identity.secret_key(), controller.public_key_bytes()).unwrap();
         let (mut theirs, answer) = respond(controller.secret_key(), &first).unwrap();
         let mut ours = initiator.finish(&answer).unwrap();
+        assert!(
+            node.joiner
+                .trust(controller.public_key_bytes(), node.joiner.departures())
+        );
         let (near, far) = tokio::io::duplex(64);
         let mut near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
         let mut far = WebSocketStream::from_raw_socket(far, Role::Server, None).await;

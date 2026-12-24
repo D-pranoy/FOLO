@@ -520,7 +520,10 @@ impl Joiner {
                     }
                     match ended {
                         Ok((mut socket, ..)) => {
-                            let _ = timeout(SAY_GOODBYE, socket.close(None)).await;
+                            // It has paired this node: closing takes no part of the time
+                            tokio::spawn(async move {
+                                let _ = timeout(SAY_GOODBYE, socket.close(None)).await;
+                            });
                             return PairedOnce::Paired;
                         }
                         Err(Ended::Rejected) => return PairedOnce::Rejected,

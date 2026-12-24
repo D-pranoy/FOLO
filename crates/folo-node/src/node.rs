@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use folo_identity::{Identity, fingerprint};
 use folo_library::Library;
@@ -33,6 +33,8 @@ const SERVER_STOP: Duration = Duration::from_secs(3);
 /// How often and how far apart a node that starts over tries again.
 const START_OVER_TRIES: u32 = 5;
 const START_OVER_PAUSE: Duration = Duration::from_secs(1);
+/// How long what the node was doing has to end before it starts over.
+const START_OVER_WAIT: Duration = Duration::from_secs(30);
 
 /// The node's settings while it runs.
 struct Settings {
@@ -986,6 +988,7 @@ async fn serve_until(
     node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;
+    node.joiner.asking.stop().await;
     let kept = Arc::clone(&node.kept);
     let _ = tokio::task::spawn_blocking(move || kept.flush()).await;
     // The output stops stepping, then its senders release their targets while the engine stops
@@ -1005,6 +1008,11 @@ async fn serve_until(
         log::warn!("closing connections the server couldn't finish");
         servers.shutdown().await;
     }
+    // What goes on in this process could write after the next start has read
+    if over && !alone(&node).await {
+        log::error!("something of the node still runs; exiting instead of starting over");
+        (status, over) = (EXIT_FAILED, false);
+    }
     if let Err(error) = node.store.flush() {
         log::error!("{error}");
         status = EXIT_FAILED;
@@ -1016,6 +1024,19 @@ async fn serve_until(
     } else {
         Ended::Stopped(status)
     }
+}
+
+/// Waits until nothing else holds the node: no request, task or blocking write
+/// of it runs any more. False after [`START_OVER_WAIT`].
+async fn alone(node: &Arc<Node>) -> bool {
+    let deadline = Instant::now() + START_OVER_WAIT;
+    while Arc::strong_count(node) > 1 {
+        if Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
 }
 
 /// Completes on SIGINT or SIGTERM, or on the Windows console's Ctrl+C,

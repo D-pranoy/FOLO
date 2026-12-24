@@ -802,5 +802,17 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
     newer.send(Message::binary(vec![0; 40])).await.unwrap();
     ended(&mut newer).await;
     assert_eq!(controller.sources().len(), 1);
+
+    // Unpaired while it is linked, a source that ignores what it is told
+    // (`pair.remove`) is cut off all the same, and stays out
+    let (mut newer, mut newer_channel, _) = noise(port, &me, &key).await;
+    assert_eq!(result(&mut newer, &mut newer_channel, &connect).await, "ok");
+    let path = format!("/sources/{id}");
+    assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+    ended(&mut newer).await;
+    let (mut late, mut late_channel, _) = noise(port, &me, &key).await;
+    let refused = result(&mut late, &mut late_channel, &connect).await;
+    assert_eq!(refused, "rejected");
+    assert_eq!(controller.sources().len(), 0);
     assert_no_secret(&home, &code);
 }
