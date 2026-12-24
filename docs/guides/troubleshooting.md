@@ -1,0 +1,83 @@
+# Troubleshooting
+
+Status: Accepted
+
+## Look here first
+
+- **Home** shows what FOLO hears and whether the zone's output works.
+- **System → Status** shows the parts of FOLO. `folo-source` listens and draws, `folo-capture` reads the screen.
+- **System → Logs** has the reason for most problems. Set the lowest level to `warn`.
+- In a terminal, `folo status` shows the same, and where the log file is. From a checkout, write `uv run cargo run -p folo-node -- status`, with the same `--home` and `--port` as the node.
+
+## A dark strip, and everything else works
+
+Go down this list:
+
+1. **Is there sound?** Most scenes are black in silence. Check the level meters in **Sources**.
+2. **Is it a new zone?** It stays dark until it is [given to a source](zones-and-scenes.md#give-the-zone-to-a-source). This is the most common reason.
+3. **Does the zone play a scene?** Pick one in **Scenes → Gallery**.
+4. **Is the zone on?** On **Home**, look for "Output on". If **Output** does nothing, another zone has the light: use **Zones → Edit → Turn the zone on**, and then **Take over**.
+5. **Does the zone have several strips?** A built-in scene lights only one of them.
+6. **Is Audio reactive off, or the brightness near 0?** With **Off** you see the ambient light only.
+7. **Does the scene wait for a beat?** Beat segments stay dark until FOLO finds a steady beat, after a few seconds, and in music without one.
+8. **Test the lights:** **Zones → Edit → Test on the lights… → Identify**. If they pulse, the connection is fine and the reason is above. If not, it is the device:
+   - **Hyperion:** another source may hide FOLO. See the priorities in **Devices → Settings on the device**, press **Automatic source**, and switch the component **AUDIO** off.
+   - **WLED:** open its **Settings on the device** and read the warnings. Its own brightness may be 0.
+   - **Hue:** see below.
+
+## The Hue bridge
+
+| What Devices shows | What to do |
+|---|---|
+| "in use by another app" | Stop Hue Sync or the other app. FOLO starts by itself soon after. To take over, see [Hue](hue.md#if-another-app-has-the-bridge) |
+| "not paired with the bridge: press its link button" | [Pair it](hue.md#2-pair-it) |
+| "the bridge doesn't accept the application key: pair again" | The key was removed on the bridge. Pair again |
+| "the instance has no bridge id" | It was added by address. Remove it, and add it from **Search the network** |
+
+If only some lamps stay dark, the zones that are on may need more than the 20 channels one stream holds. The log says so.
+
+## No sound
+
+Look at the text under **Sources → Audio**, and the meters.
+
+- **"No live status for the input":** `folo-source` isn't running. If the log says "the effect engine (folo-source) can't start: program not found", start the node with `uv run`.
+- **The meters don't move:** FOLO listens to another device than the one that plays. Pick it under **Listen to**. With an audio router such as SteelSeries Sonar, pick the real headphones or speakers it plays to.
+- **Only one app:** FOLO waits until that app runs and plays. This choice needs Windows 10 version 2004 or newer.
+- **Linux:** FOLO needs `libpulse0` and a running PulseAudio or PipeWire. It can't pick a single app: an app you choose is ignored.
+- **Nothing is playing, says Music:** this doesn't stop the lights. It only means that your player doesn't tell the system what it plays.
+
+## Screen sync
+
+- **Linux asks for the screen again:** your set of screens changed. Pick the screen again. If it asks **every** time, look in the log for a warning about `systemd-run`: without it, some desktops can't remember the answer.
+- **The colours froze:** the film or app may be [protected](screen-sync.md#protected-content). The lock screen and Windows' permission prompts also hide the picture until they close.
+- **Nothing on Windows:** open Windows' settings, look for "Screenshots and screen recording" under privacy, and allow it for desktop apps.
+- **A yellow border around the screen** comes from Windows on some laptops. It is harmless.
+- **It stopped on Linux:** if you ended the share, switch the screen off and on in **Sources**.
+
+## A second computer doesn't come back
+
+A source tries again by itself, at least once a minute. If the controller still shows it as **Offline**, read the log **on the source**:
+
+| The log says | What to do |
+|---|---|
+| "refused this source: it isn't paired there any more" | It was unpaired, or a backup from before it joined was restored on the controller. Make a new invite, and [join again](second-computer.md#3-join-with-an-invite) |
+| "refused the invite: it was used, has expired or isn't known" | Make a new invite. A restart of the controller ends old ones |
+| "it didn't answer in time", or another network error | The controller is off, its remote access is off, the firewall blocks it, or its address changed |
+| "it isn't the controller this source trusts, or it refused the handshake" | Another computer has that address now, or the controller got a new data folder. In that case [recover the source](../operations/recover-a-source.md) |
+
+**Changed address:** a source keeps the addresses from its invite. Finding a moved controller by itself isn't built yet. Give the controller a fixed address in your router, or join again with a new invite.
+
+If the source is connected but its lights are dark, it may not have [a zone to draw](second-computer.md#let-it-drive-a-zone).
+
+## FOLO doesn't start
+
+| What you see | What to do |
+|---|---|
+| Exit status 3 | Another node uses the same home folder. Stop it, or use another `--home` |
+| The port is taken | The studio or another node is running. Use another `--port` |
+| An error that names a `.json` file | That file is damaged, or from a newer FOLO. FOLO doesn't change it. [Restore a backup](../operations/backup-and-restore.md#when-the-node-doesnt-start) |
+| `/` says the build has no UI | Run `npm run build` in `ui`, then build the node again |
+
+## Still stuck
+
+Open an issue on GitHub with the lines from the log. Leave out addresses, names and keys. For a security problem, follow [SECURITY.md](../../SECURITY.md) instead.

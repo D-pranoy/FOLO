@@ -25,7 +25,7 @@ When documents conflict, the higher entry wins. Fix the lower one.
 | Decisions | [register and ADRs](decisions/README.md) |
 | Run books | [index](runbooks/README.md) |
 | Process | [workflow](process/workflow.md) · [testing policy](process/testing-policy.md) · [governance](process/governance.md) · [merge-train nits](process/merge-train-nits.md) |
-| Guides | [Run FOLO from source](guides/run-from-source.md) |
+| Guides | [Run FOLO from source](guides/run-from-source.md) · [zones, scenes and presets](guides/zones-and-scenes.md) · [WLED and Hyperion](guides/wled-and-hyperion.md) · [Philips Hue](guides/hue.md) · [a second computer](guides/second-computer.md) · [phones and remote access](guides/remote-access.md) · [screen sync](guides/screen-sync.md) · [troubleshooting](guides/troubleshooting.md) · [send a request to the API](guides/api-requests.md) |
 
 ## Document conventions
 

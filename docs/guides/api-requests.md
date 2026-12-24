@@ -1,0 +1,27 @@
+# Send a request to the API
+
+Status: Accepted
+
+The new UI doesn't have a screen for everything yet. The guides here say so where it happens, and give the request to send instead. This page shows how. The full list of requests is in the [client API](../specs/client-api.md).
+
+- Send requests from the computer that runs the controller. There, `127.0.0.1` needs no key. Another device needs a [client key](remote-access.md).
+- The address is `http://127.0.0.1:8777/api/v1/...`. Use your own port if you started the node with `--port`.
+- The examples use `curl`. Windows 11 and most Linux systems have it. In Windows PowerShell write `curl.exe`, not `curl`. The option `--json` needs curl 7.82 or newer.
+
+**Read something:**
+
+```
+curl.exe "http://127.0.0.1:8777/api/v1/zones"
+```
+
+**Change something.** Save what is there to a file, edit the file, then send it back:
+
+```
+curl.exe -o zone.json "http://127.0.0.1:8777/api/v1/zones/<zone id>"
+curl.exe -X PUT --json "@zone.json" "http://127.0.0.1:8777/api/v1/zones/<zone id>"
+```
+
+- `PUT` replaces the whole item. A field you leave out goes back to its default.
+- Every request that changes something needs the header `Content-Type: application/json`, also one with no body. `--json` sends it. For a request with no body, add `-H "Content-Type: application/json"`.
+- An answer with `"error"` in it says what is wrong. Nothing was changed.
+- Open pages of the UI show the change by themselves.

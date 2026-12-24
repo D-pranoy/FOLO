@@ -5,7 +5,7 @@ Status: Accepted
 How to run the rebuild's node (`folo`) with the new UI from a checkout of `v1`, and how to bring over the settings of the FOLO studio. There are no installers yet ([M8](../runbooks/m8-release.md)).
 
 **Where this stands:**
-- The new UI is partial ([RB-11](../runbooks/m4-interface.md) has the status). The studio (`studio.py`) stays the complete interface until the UI reaches parity.
+- The new UI is partial ([RB-11](../runbooks/m4-interface.md) has the status). The studio (`studio.py`) stays the complete interface until the UI reaches parity. Where the UI has no screen yet, the other guides give [the request to send](api-requests.md).
 - The Hyperion, WLED and Hue outputs are tested against fake devices. Read the [live-device safety rules](../process/testing-policy.md#live-device-safety-rules) before pointing the node at real lights.
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns, which can trigger seizures in some people. The flash limiter is a setting of each zone and is **off by default** ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)).
@@ -84,7 +84,12 @@ The flash limiter is off after an import, as for any zone.
 
 ## Lights
 
-The migrated zone drives Hyperion. Other devices are added as providers through the [client API](../specs/client-api.md); the UI has no screens for this yet. WLED is in [WLED](../integrations/wled.md). A Hue bridge can't be paired from the node yet ([Hue](../integrations/hue.md)).
+The migrated zone drives Hyperion. Add other devices on the page's **Devices** section:
+- [Set up WLED and Hyperion](wled-and-hyperion.md)
+- [Set up Philips Hue](hue.md)
+- [Zones, scenes and presets](zones-and-scenes.md)
+
+To try FOLO without any lights, run `uv run cargo run -p folo-node -- run --demo`. It makes up its own music and devices, listens on port 8778, and can't reach real ones ([demo mode](../process/testing-policy.md#demo-mode)).
 
 ## If something is wrong
 
@@ -94,4 +99,4 @@ The migrated zone drives Hyperion. Other devices are added as providers through 
 | The status shows no `folo-source` | Start the node with `uv run`, so the engine is on the `PATH` |
 | Exit status 3 | Another node holds that home folder |
 | The port is taken | The studio or another node is running: pick another `--port` |
-| A dark strip | Is sound playing, and is the zone's reactive mode on or auto? |
+| A dark strip | [Troubleshooting](troubleshooting.md#a-dark-strip-and-everything-else-works) |
