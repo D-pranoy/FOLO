@@ -4,6 +4,7 @@
   was left is remembered, and opening it again goes on from there.
 -->
 <script lang="ts">
+  import { ApiError } from "../../api/client";
   import type { Zone } from "../../api/types";
   import Choice from "../../components/Choice.svelte";
   import Pill from "../../components/Pill.svelte";
@@ -29,15 +30,17 @@
   import PrivacySetting from "./PrivacySetting.svelte";
   import {
     captureView,
-    isMapped,
     isOn,
     NOTHING,
     onlyScreen,
+    outcome,
     putScreen,
     screenZones,
     showsScreen,
     stepsFor,
+    strayLights,
     surfaceFor,
+    wizardHref,
     type Choices,
     type Preset,
   } from "./screen";
@@ -76,14 +79,18 @@
   // The node's own engine by id, for while the document doesn't list it
   let local = $state.raw<Source | undefined>(undefined);
   let asked = $state(false);
-  $effect(() => {
+  let unread = $state(false);
+
+  function readLocal(): void {
+    asked = unread = false;
     void session.client
       .get("/sources/{id}", { path: { id: LOCAL } })
       .then((own) => (local = own))
-      // A controller that runs no engine of its own
-      .catch(() => undefined)
+      // A controller that runs no engine of its own answers 404
+      .catch((cause: unknown) => (unread = !(cause instanceof ApiError && cause.status === 404)))
       .finally(() => (asked = true));
-  });
+  }
+  $effect(readLocal);
 
   const sources = $derived(listed($saved.doc?.sources ?? [], local));
   const steps = $derived(stepsFor(sources.length));
@@ -112,6 +119,8 @@
   const position = $derived(steps.indexOf(step));
 
   const source = $derived(sources.find((s) => s.id === choices.source) ?? sources[0]);
+  // The address can name one that was unpaired since; another isn't set up in its place
+  const gone = $derived(!!given && choices.source === given && source?.id !== given);
   const id = $derived(source?.id ?? "");
   const name = $derived(sourceName(sources, id));
 
@@ -353,7 +362,7 @@
 
   // The capture
   $effect(() => (id ? watchSource(session, id, ["input"]) : undefined));
-  const view = $derived(captureView($live.status, { id, name, local: id === LOCAL }, input?.id ?? choices.screen));
+  const view = $derived(captureView($live.status, { id, name, local: id === LOCAL }, input?.id ?? ""));
   let asking = $state(false);
   // After a failure half way the screen is off, and nothing would be asked
   let halfway = $state(false);
@@ -393,6 +402,8 @@
           label: "Continue",
           onclick: () => {
             choose(id === choices.source ? {} : { ...NOTHING, source: id });
+            // So that a reload comes back to this one
+            history.replaceState(history.state, "", wizardHref(id));
             forward();
           },
         };
@@ -419,7 +430,9 @@
   });
 </script>
 
-{#if asked && source}
+{#if asked && gone}
+  <p>That source isn't here any more. <a href="#/sources">Back to the sources</a></p>
+{:else if asked && source}
   <!-- While it saves, nothing else can be pressed: not the choices, nor the ways out -->
   <fieldset disabled={busy} aria-busy={busy}>
     <Wizard
@@ -479,10 +492,8 @@
               not changed.
             </p>
           {/if}
-          {#if !isMapped(zone, surface)}
-            <p class="warning">
-              None of the lights in {zone.name} are mapped to its screen surface yet, so they won't follow the picture.
-            </p>
+          {#if strayLights(zone, surface)}
+            <p class="warning">{strayLights(zone, surface)}</p>
           {/if}
           {#if conflicts.length}
             <ConfirmChange
@@ -528,17 +539,20 @@
         {/if}
       {:else}
         <p>
-          {zone && shows
-            ? `${zone.name} follows the screen of ${name}.`
-            : "No zone shows the screen yet, so nothing is captured. Open this again to choose one."}
+          {outcome(view, { source: name, zone: shows ? zone?.name : undefined, screen: input?.id ?? "" })}
         </p>
         <p class="note">The screen's settings are in Sources, and the zone's scene is in Scenes.</p>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     </Wizard>
   </fieldset>
+{:else if asked && unread}
+  <p role="alert">Couldn't read the sources.</p>
+  <button type="button" class="btn again" onclick={readLocal}>Try again</button>
 {:else if asked}
   <p>There is no source to capture a screen with.</p>
+{:else}
+  <p role="status">Looking for the sources…</p>
 {/if}
 
 <style>

@@ -76,7 +76,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
   6. **Done.**
 
   Turning on start at sign-in joins them with the desktop app ([RB-19](../runbooks/m8-release.md#rb-19-desktop-app)); until then the API [refuses it](../specs/client-api.md#before-their-run-books), so the wizard leaves it out.
-- **The `ms-settings:` link** opens a setting of the computer the browser runs on, so it is a link only in a browser on Windows. Elsewhere the banner names the computer and the setting.
+- **The `ms-settings:` link** opens a setting of the computer the browser runs on, so it is a link only in a browser on Windows that has the page open on loopback. Elsewhere the banner names the computer and the setting.
 - **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped.
 
 ## Responsive and touch rules

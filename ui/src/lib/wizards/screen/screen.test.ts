@@ -6,14 +6,15 @@ import * as wizard from "../wizard";
 import {
   barsText,
   captureView,
-  isMapped,
   onlyScreen,
   opensSettings,
+  outcome,
   picture,
   putScreen,
   screenZones,
   showsScreen,
   stepsFor,
+  strayLights,
   surfaceFor,
   wizardHref,
   wizardSource,
@@ -37,6 +38,7 @@ const zone = (over: object = {}): Zone =>
     type: "screen",
     active: true,
     surfaces: [surface("floor", "canvas.room"), surface("panel", "canvas.screen"), surface("s", "strip.a")],
+    targets: [{ id: "lamp", name: "Lamp" }],
     mappings: [{ id: "m", surface: "panel", target: "lamp" }],
     ...over,
   }) as unknown as Zone;
@@ -139,9 +141,23 @@ describe("the zone", () => {
     expect(surfaceFor(zone({ surfaces: [surface("s", "strip.a")] }), show())).toBeUndefined();
   });
 
-  it("says when no light follows the surface", () => {
-    const tv = zone();
-    expect(tv.surfaces.map((s) => isMapped(tv, s))).toEqual([false, true, false]);
+  it("goes on with the surface that shows it already", () => {
+    const doc = show();
+    putScreen(doc, zone(), "canvas.room", ids());
+    expect(surfaceFor(zone(), doc)?.id).toBe("floor");
+  });
+
+  it("says which lights don't follow the surface", () => {
+    const stray = (over: object, at = 1): string => {
+      const tv = zone(over);
+      return strayLights(tv, tv.surfaces[at] as Zone["surfaces"][number]);
+    };
+    expect(stray({})).toBe("");
+    expect(stray({}, 0)).toMatch(/^None of the lights in TV/);
+    const strip = { id: "strip", name: "Shelf strip" };
+    expect(stray({ targets: [{ id: "lamp", name: "Lamp" }, strip] })).toMatch(
+      /won't follow the picture: Shelf strip\.$/,
+    );
   });
 
   it("has all that capture waits for, or not", () => {
@@ -204,11 +220,24 @@ describe("captureView", () => {
   });
 
   it("says where to answer the operating system", () => {
-    expect(view(status({ state: "waiting_consent" })).text).toMatch(/^This computer's desktop is asking/);
+    expect(view(status({ state: "waiting_consent" })).text).toMatch(
+      /^The desktop of the computer FOLO runs on is asking/,
+    );
     const desk = { id: "local", name: "Desk PC", local: false };
     expect(captureView(live(status({ state: "waiting_consent" })), desk, "one").text).toMatch(
       /^The desktop of Desk PC/,
     );
+  });
+
+  it("claims at the end only what is known", () => {
+    const at = { source: "Desk PC", zone: "TV", screen: "one" };
+    expect(outcome(view(status()), at)).toBe("TV follows the screen of Desk PC.");
+    expect(outcome(view(status({ state: "error", message: "declined" })), at)).toMatch(
+      /is set up to follow.* declined$/,
+    );
+    expect(outcome(view(status()), { ...at, screen: "" })).toMatch(/^No screen is chosen/);
+    expect(outcome(view(status()), { ...at, zone: undefined })).toMatch(/^No zone shows/);
+    expect(captureView(live(status({ state: "off" })), LOCAL, "").text).toMatch(/^No screen is chosen/);
   });
 
   it("passes the reason on", () => {
@@ -295,7 +324,9 @@ describe("zoneNotice", () => {
   });
 });
 
-it("knows a browser that can open Windows' settings", () => {
-  expect(opensSettings("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(true);
-  expect(opensSettings("Mozilla/5.0 (Linux; Android 14; Pixel 7)")).toBe(false);
+it("links to Windows' settings only on the computer they are of", () => {
+  const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+  expect(opensSettings(windows, "127.0.0.1")).toBe(true);
+  expect(opensSettings(windows, "folo.local")).toBe(false);
+  expect(opensSettings("Mozilla/5.0 (Linux; Android 14; Pixel 7)", "localhost")).toBe(false);
 });

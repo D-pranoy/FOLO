@@ -39,7 +39,7 @@ const SETTING = "ms-settings:privacy-graphicscaptureprogrammatic";
 const NO_BARS = { top: 0, bottom: 0, left: 0, right: 0 };
 
 /** A node with a music zone and a TV zone that is off; `report` is what its capture agent says. */
-async function node(page: Page) {
+async function node(page: Page, paired: string[] = []) {
   const state = structuredClone(fixture);
   const [music] = state.zones.zones;
   if (!music) throw new Error("the fixture has no zone");
@@ -77,7 +77,7 @@ async function node(page: Page) {
       screens: [],
     },
   };
-  state.sources.sources = [];
+  state.sources.sources = paired.map((id) => ({ ...structuredClone(local), id, name: id }));
 
   let agent: Record<string, unknown> = { state: "waiting_consent" };
   const sockets = new Set<() => void>();
@@ -126,7 +126,7 @@ async function node(page: Page) {
     }
     if (path === trouble.hold && request.method() !== "GET") await new Promise<void>((go) => (release = go));
     if (path === "/library/items") return route.fulfill({ json: [] });
-    if (path === "/sources/local/inputs") {
+    if (/^\/sources\/[^/]+\/inputs$/.test(path)) {
       const screens = [
         { id: "one", name: "Desk display", width: 2560, height: 1440, primary: true },
         { id: "two", name: "TV", width: 3840, height: 2160, primary: false },
@@ -136,10 +136,11 @@ async function node(page: Page) {
       });
     }
     if (path === "/sources/local" && put) {
-      state.sources.sources = [request.postDataJSON() as Source];
+      const item = request.postDataJSON() as Source;
+      state.sources.sources = [...state.sources.sources.filter((s) => s.id !== item.id), item];
       state.sources.revision++;
       changed();
-      return route.fulfill({ json: state.sources.sources[0] });
+      return route.fulfill({ json: item });
     }
     if (path === "/sources/local") return route.fulfill({ json: source() ?? local });
     if (path === "/sources") return route.fulfill({ json: state.sources });
@@ -374,6 +375,23 @@ test("a declined capture can be asked for again", async ({ page }) => {
       ?.inputs.screens.filter((s) => s.enabled)
       .map((s) => s.id),
   ).toEqual(["one"]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a reload comes back to the source that was picked, and one that is gone is said to be", async ({ page }) => {
+  const server = await node(page, ["desk"]);
+  await page.goto("/#/sources/screen/local");
+  await step(page, "Which computer?");
+  await page.getByRole("button", { name: "desk", exact: true }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await step(page, "Which screen?");
+  await expect(page).toHaveURL(/\/desk$/);
+  await page.reload();
+  await step(page, "Which screen?");
+  await expect(page.getByText("one screen of desk")).toBeVisible();
+
+  await page.goto("/#/sources/screen/gone");
+  await expect(page.getByText("That source isn't here any more.")).toBeVisible();
   expect(server.problems).toEqual([]);
 });
 

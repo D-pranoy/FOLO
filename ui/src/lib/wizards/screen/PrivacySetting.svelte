@@ -1,6 +1,6 @@
 <!--
   Where Windows' privacy setting for screen capture is. The link opens a
-  setting of the computer the browser runs on, so only Windows gets one.
+  setting of the computer the browser runs on, so only that computer gets one.
 -->
 <script lang="ts">
   import { opensSettings } from "./screen";
@@ -19,7 +19,7 @@
   On {source || "the computer FOLO runs on"}, open Settings, Privacy &amp; security, Screenshots and screen recording,
   and allow it.
 </p>
-{#if opensSettings(navigator.userAgent)}
+{#if !source && opensSettings(navigator.userAgent, location.hostname)}
   <a class="btn" href={uri} rel="external">Open the Windows setting</a>
 {/if}
 

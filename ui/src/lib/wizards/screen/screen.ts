@@ -75,10 +75,10 @@ export function screenSurfaces(zone: Zone, show: ShowDocument): Surface[] {
   return zone.surfaces.filter((s) => s.kind === "canvas" && showsOn(scene, s.role));
 }
 
-/** The surface a zone shows a screen on: the TV's, one that shows a screen already, or any canvas. */
+/** The surface a zone shows a screen on: one that does already, the TV's, or any canvas. */
 export function surfaceFor(zone: Zone, show: ShowDocument): Surface | undefined {
   const canvases = zone.surfaces.filter((s) => s.kind === "canvas");
-  return canvases.find((s) => s.role === "canvas.screen") ?? screenSurfaces(zone, show)[0] ?? canvases[0];
+  return screenSurfaces(zone, show)[0] ?? canvases.find((s) => s.role === "canvas.screen") ?? canvases[0];
 }
 
 /** The zones that can show a screen, those made for one first. */
@@ -87,8 +87,17 @@ export const screenZones = (zones: readonly Zone[]): Zone[] =>
     .filter((z) => z.surfaces.some((s) => s.kind === "canvas"))
     .sort((a, b) => Number(b.type === "screen") - Number(a.type === "screen"));
 
-/** Whether a light of the zone takes its colours from the surface. */
-export const isMapped = (zone: Zone, surface: Surface): boolean => zone.mappings.some((m) => m.surface === surface.id);
+/** Which lights won't follow the surface, in words; empty when all of them do. */
+export function strayLights(zone: Zone, surface: Surface): string {
+  const all = zone.targets.length;
+  const stray = zone.targets.filter((t) => !zone.mappings.some((m) => m.surface === surface.id && m.target === t.id));
+  if (!stray.length) return "";
+  if (stray.length === all) {
+    return `None of the lights in ${zone.name} are mapped to its screen surface yet, so they won't follow the picture.`;
+  }
+  const names = stray.map((t) => t.name || t.id).join(", ");
+  return `Not every light in ${zone.name} is mapped to its screen surface. These won't follow the picture: ${names}.`;
+}
 
 /**
  * Whether the zone is on. The document has only its switch: a zone whose lights
@@ -218,7 +227,8 @@ export function captureView(
         label: "Waiting for permission",
         status: "warn",
         text:
-          (source.local ? "This computer's desktop" : `The desktop of ${source.name}`) +
+          // The page may be open on another device, so not "this computer"
+          `The desktop of ${source.local ? "the computer FOLO runs on" : source.name}` +
           " is asking which screen FOLO may capture. Answer there, then go on here.",
         ready: false,
       };
@@ -247,11 +257,24 @@ export function captureView(
       return {
         label: "Off",
         status: "off",
-        text: "Nothing is captured until a zone that is on shows the screen. Go back to choose one.",
+        text: screen
+          ? "Nothing is captured until a zone that is on shows the screen. Go back to choose one."
+          : "No screen is chosen. Go back to choose one.",
         ready: false,
       };
   }
   return { label: "Starting", status: "warn", text: "Starting the capture…", ready: false };
+}
+
+/** What the wizard's end can say for sure. */
+export function outcome(
+  view: CaptureView,
+  { source, zone, screen }: { source: string; zone: string | undefined; screen: string },
+): string {
+  if (!screen) return "No screen is chosen yet, so nothing is captured. Open this again to choose one.";
+  if (!zone) return "No zone shows the screen yet, so nothing is captured. Open this again to choose one.";
+  if (view.ready && view.status !== "off") return `${zone} follows the screen of ${source}.`;
+  return `${zone} is set up to follow the screen of ${source}. ${view.text}`;
 }
 
 const percent = (share: number): string => `${Math.round(share * 100)}%`;
@@ -306,5 +329,9 @@ export function zoneNotice(zone: Zone, show: ShowDocument, live: LiveStatus | nu
   return undefined;
 }
 
-/** Whether `ms-settings:` links do anything in this browser. */
-export const opensSettings = (agent: string): boolean => agent.includes("Windows NT");
+/**
+ * Whether an `ms-settings:` link opens the setting of the computer FOLO runs on:
+ * the browser is on Windows, and on that very computer.
+ */
+export const opensSettings = (agent: string, host: string): boolean =>
+  agent.includes("Windows NT") && ["localhost", "127.0.0.1", "[::1]"].includes(host);
