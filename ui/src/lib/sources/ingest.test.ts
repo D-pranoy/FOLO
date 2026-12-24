@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { askable, choices, drawsOn, endpoint, lastUsed, programsFor, type IngestToken } from "./ingest";
+import { ApiError } from "../api/client";
+import { askable, choices, drawsOn, endpoint, issueFailure, lastUsed, programsFor, type IngestToken } from "./ingest";
 import { sourceName, type Ranked } from "./sources";
 
 const token = (over: Partial<IngestToken> = {}): IngestToken => ({
@@ -45,6 +46,16 @@ describe("asking for a token", () => {
       { id: "main", title: "Desk, TV" },
       { id: "wall", title: "TV · canvas" },
     ]);
+  });
+});
+
+describe("a token that wasn't made", () => {
+  it("says so when the answer was lost, as the token may count already", () => {
+    expect(issueFailure(new ApiError(0, "network", "gone"), "Game")).toMatch(/answer was lost.*Game.*revoke it/);
+    expect(issueFailure(new ApiError(409, "list_full", "full"), "Game")).toMatch(/as many tokens as it can/);
+    expect(issueFailure(new ApiError(404, "not_found", "no such surface"), "Game")).toBe(
+      "Couldn't add Game: no such surface",
+    );
   });
 });
 

@@ -7,8 +7,9 @@
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
   import Ingest from "./Ingest.svelte";
-  import type { IngestToken } from "./ingest";
+  import type { IngestToken, IssuedToken as Issued } from "./ingest";
   import Invite from "./Invite.svelte";
+  import IssuedToken from "./IssuedToken.svelte";
   import Join from "./Join.svelte";
   import Priority from "./Priority.svelte";
   import SourceCard from "./SourceCard.svelte";
@@ -40,9 +41,14 @@
 
   const sources = $derived(listed($saved.doc?.sources ?? [], local));
   let programs = $state.raw<readonly IngestToken[]>([]);
+  // Held here and not in its card, which can fold
+  let issued = $state.raw<Issued | null>(null);
   const startDrag = (): (() => void) => session.drag();
 </script>
 
+{#if issued}
+  <IssuedToken {issued} onhide={() => (issued = null)} />
+{/if}
 {#each sources as source (source.id)}
   <SourceCard {session} {source} {startDrag} />
 {/each}
@@ -55,13 +61,13 @@
     <Invite {session} />
   </Card>
   <Card title="External ingest tokens" key="source-ingest">
-    <Ingest {session} local={false} bind:tokens={programs} />
+    <Ingest {session} local={false} bind:tokens={programs} {issued} onissued={(made) => (issued = made)} />
   </Card>
 {:else if $app.info?.role === "source"}
   <Card title="Join a controller" key="source-join">
     <Join {session} />
   </Card>
   <Card title="Programs on this computer" key="source-ingest">
-    <Ingest {session} local={true} bind:tokens={programs} />
+    <Ingest {session} local={true} bind:tokens={programs} {issued} onissued={(made) => (issued = made)} />
   </Card>
 {/if}

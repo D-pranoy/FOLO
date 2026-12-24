@@ -1,9 +1,11 @@
 // What the "Programs" section works out: tokens for programs that send frames (ADR-0050).
 
+import { ApiError } from "../api/client";
 import type { components } from "../api/schema";
 import type { Ranked } from "./sources";
 
 export type IngestToken = components["schemas"]["IngestTokenInfo"];
+export type IssuedToken = components["schemas"]["IssuedIngestToken"];
 
 /** The most surfaces a token may have. */
 export const MOST_SURFACES = 16;
@@ -37,6 +39,18 @@ export function drawsOn(token: IngestToken, surfaces: readonly Ranked[]): string
 export function lastUsed(token: IngestToken): string {
   if (token.connected) return "Connected";
   return token.last_used ? `Last used ${new Date(token.last_used * 1000).toLocaleString()}` : "Never used";
+}
+
+export function issueFailure(cause: unknown, name: string): string {
+  if (!(cause instanceof ApiError)) return String(cause);
+  switch (cause.code) {
+    case "network":
+      return `FOLO's answer was lost. If ${name} is in the list now, revoke it and add it again: its token can't be shown a second time.`;
+    case "list_full":
+      return "FOLO holds as many tokens as it can, or a surface has as many sources as it can. Remove one that isn't used any more.";
+    default:
+      return `Couldn't add ${name}: ${cause.message}`;
+  }
 }
 
 /** The programs that may be put in a surface's priority list: those allowed to draw on it. */
