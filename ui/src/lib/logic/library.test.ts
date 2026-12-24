@@ -47,7 +47,8 @@ describe("the effects menu", () => {
     expect(groups.find((g) => g.id === "mine")?.entries).toEqual([mine]);
     expect(core.categories.map((c) => c.name)).toEqual([
       "My presets",
-      "LedFx-inspired",
+      // "LedFx-inspired" in the checklist; the name is the pack's
+      "LedFx",
       "Electronic",
       "Hip-hop & R&B",
       "Pop & Rock",
