@@ -7,7 +7,7 @@
   import type { Snippet } from "svelte";
 
   import CodePaste from "../codes/CodePaste.svelte";
-  import { fingerprint, type ConnectCode } from "../codes/link";
+  import type { ConnectCode } from "../codes/link";
   import Ask from "../sources/Ask.svelte";
   import Fingerprint from "../sources/Fingerprint.svelte";
   import type { AskedHere } from "../sources/requests";
@@ -153,9 +153,8 @@
     wizard.store("ask", { on });
   }
   let asked = $state.raw<AskedHere | null>(null);
-  $effect(() => {
-    if (asked?.state === "connected") joined = `Paired with computer ${fingerprint(asked.controller.id)}.`;
-  });
+  // It only lets the setup go on: how it came to it, and how to undo it, stays Ask's to say
+  const paired = $derived(asked?.state === "connected");
 
   function join(code: string): void {
     void attempt(async () => {
@@ -178,7 +177,7 @@
         ? { label: "Turn on the flash limiter for all zones", onclick: turnOn, disabled: busy || !doc }
         : { label: "Continue", onclick: forward };
     }
-    if (step.id === "join" && !joined && !pages.join) return undefined;
+    if (step.id === "join" && !joined && !paired && !pages.join) return undefined;
     if (step.id === "connect" && !pages.connect) return undefined;
     const label = step.id === "welcome" ? "Start" : step.id === "done" ? "Finish" : "Continue";
     return { label, onclick: forward };
@@ -201,7 +200,9 @@
       ? { label: warning.title, onclick: () => move((s, p) => wizard.goTo(s, p, warning.id)) }
       : undefined,
   );
-  const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
+  const skippable = $derived(
+    !!step && !step.required && step.id !== "done" && !(step.id === "join" && (joined || paired)),
+  );
 </script>
 
 {#if step && !paused}
@@ -239,7 +240,9 @@
           <p role="status">{joined}</p>
         {:else if withoutInvite}
           <Ask {session} bind:asked />
-          <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
+          {#if !paired}
+            <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
+          {/if}
         {:else}
           <p>On the controller, open Sources and create an invite. Paste it here.</p>
           <CodePaste kind="join" action="Join" {busy} oncode={(code) => code.kind === "join" && join(code.code)} />

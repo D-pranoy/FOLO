@@ -30,6 +30,7 @@ async function node(page: Page, role: string) {
   const state = read();
   state.info.role = role;
   let asked: Record<string, unknown> | null = null;
+  let owned = false;
   const sent: string[] = [];
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
@@ -59,6 +60,10 @@ async function node(page: Page, role: string) {
       return route.fulfill({ status: 201, json: provider });
     }
     if (path.startsWith("/system/join-request")) {
+      if (method === "DELETE" && owned) {
+        const error = { code: "already_paired", message: "too late to cancel" };
+        return route.fulfill({ status: 409, json: { error } });
+      }
       if (method === "POST" && path.endsWith("/confirm")) {
         asked = { ...asked, state: "connected" };
         return route.fulfill({ status: 204 });
@@ -74,7 +79,15 @@ async function node(page: Page, role: string) {
     return route.fulfill({ json: [] });
   });
   await page.routeWebSocket("**/api/v1/live", () => undefined);
-  return { sent, problems };
+  return {
+    sent,
+    problems,
+    /** The controller is this source's owner now, just before the press that comes next. */
+    own() {
+      owned = true;
+      asked = { ...asked, state: "connected", verification_code: undefined, expires: undefined };
+    },
+  };
 }
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -141,7 +154,9 @@ test("a source joins without an invite, and checks its inputs", async ({ page })
   await button(page, "The codes match").scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
   await button(page, "The codes match").click();
-  await expect(page.getByText("Paired with computer awbf-mb6x-7xzn-qlxu.")).toBeVisible();
+  await expect(page.getByText(/^Paired\. This computer now belongs/)).toBeVisible();
+  await expect(page.getByText("awbf-mb6x-7xzn-qlxu")).toBeVisible();
+  await expect(page.getByText("folo pair reset")).toBeVisible();
   await button(page, "Continue").click();
   await expect(heading(page, "Check inputs")).toBeVisible();
   await expect(page.getByRole("switch", { name: /^Display/ })).toBeAttached();
@@ -223,3 +238,32 @@ test("the warning is one press away in every setup opened again", async ({ page 
   await expect(page.getByText("Photosensitivity warning.")).toBeVisible();
   await expect(button(page, "Turn on the flash limiter for all zones")).toBeVisible();
 });
+
+for (const [press, warns] of [
+  ["Cancel the request", false],
+  ["The codes differ", true],
+] as const) {
+  test(`setup says that "${press}" came too late`, async ({ page }) => {
+    const server = await node(page, "source");
+    await page.goto("/");
+    await button(page, "Start").click();
+    await button(page, "Continue").click();
+    await button(page, "Ask without an invite").click();
+    await page.getByRole("textbox", { name: "Controller's address" }).fill("folo.local:8777");
+    const key = page.getByRole("textbox", { name: "Controller's public key" });
+    await key.fill("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
+    await button(page, "Ask to join").click();
+    await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
+    server.own();
+    await button(page, press).click();
+    const said = page.getByRole("alert");
+    await expect(said).toContainText("Too late to cancel: that controller owns this computer now.");
+    await expect(page.getByText("folo pair reset")).toBeVisible();
+    // Setup may go on, and what it says stays
+    await expect(button(page, "Continue")).toBeVisible();
+    await page.waitForTimeout(1500);
+    await expect(said).toContainText("Too late to cancel");
+    await expect(page.getByText(/someone may be between the two computers/)).toHaveCount(warns ? 1 : 0);
+    expect(server.problems).toEqual([]);
+  });
+}

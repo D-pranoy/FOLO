@@ -68,6 +68,8 @@
     }
     if (mine !== turn) return;
     asked = followAsked(asked, answer);
+    // A code came from the right address: what was left out doesn't matter any more
+    if (asked?.verification_code) cut = false;
     now = Date.now();
   }
 
@@ -125,9 +127,12 @@
 
   /** Clears an ended request away, but not an open one that another window made. */
   async function again(): Promise<void> {
+    const before = asked?.controller.id;
     asked = null;
     await read();
     const current = asked as AskedHere | null;
+    // What was said of the one before isn't about another controller
+    if (current?.controller.id !== before) late = differed = false;
     // One that was paired after all is what there is to see
     if (current && !isOpen(current) && current.state !== "connected") await cancel();
   }
