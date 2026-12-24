@@ -1524,11 +1524,6 @@ async fn no_light_is_driven_until_the_warning_is_answered() {
     assert_eq!(node.stop().await, 0);
 }
 
-async fn zones_revision(node: &Running) -> u64 {
-    let zones = node.get("/api/v1/zones").await.json();
-    zones["revision"].as_u64().unwrap()
-}
-
 /// `PUT` of a zone, with `If-Match` when there is a revision.
 async fn put_zone_at(node: &Running, path: &str, zone: &Value, revision: Option<u64>) -> Answer {
     let revision = revision.map(|revision| revision.to_string());
