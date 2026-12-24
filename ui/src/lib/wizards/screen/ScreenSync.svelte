@@ -29,6 +29,7 @@
   import {
     captureView,
     isMapped,
+    isOn,
     NOTHING,
     onlyScreen,
     putScreen,
@@ -46,6 +47,7 @@
     changedZone,
     swapped,
     takeBack,
+    type Arrangement,
     type Change,
     type ScreenChange,
   } from "./undo";
@@ -196,11 +198,11 @@
   const candidates = $derived(screenZones($zones.doc?.zones ?? []));
   const zone = $derived(
     candidates.find((z) => z.id === choices.zone) ??
-      candidates.find((z) => source && $show.doc && showsScreen(z, $show.doc, source)) ??
+      candidates.find((z) => source && $show.doc && showsScreen(z, $show.doc, source, $live.status)) ??
       candidates[0],
   );
   const surface = $derived(zone && $show.doc ? surfaceFor(zone, $show.doc) : undefined);
-  const shows = $derived(!!zone && !!source && !!$show.doc && showsScreen(zone, $show.doc, source));
+  const shows = $derived(!!zone && !!source && !!$show.doc && showsScreen(zone, $show.doc, source, $live.status));
   let conflicts = $state.raw<string[]>([]);
   const nameOf = (zoneId: string): string => $zones.doc?.zones.find((z) => z.id === zoneId)?.name ?? zoneId;
 
@@ -309,21 +311,21 @@
     void attempt(async () => {
       choose({ zone: to.id });
       conflicts = [];
-      if (!to.active) {
-        // First, as it may be refused: the scene is changed only for a zone that is on
-        let before = $zones.doc ? arrangement($zones.doc) : [];
-        conflicts = await session.run((client) => {
-          if (zones.value) before = arrangement(zones.value);
-          return activate(client, to.id, takeOver);
-        });
-        if (conflicts.length) return;
-        if ($zones.doc) change.on = activation(before, $zones.doc, to.id, holders);
+      // First, as it may be refused: the scene is changed only for a zone that is on. Only the
+      // node knows whether it is, and it changes nothing of one that is.
+      let before: Arrangement = [];
+      conflicts = await session.run((client) => {
+        if (zones.value) before = arrangement(zones.value);
+        return activate(client, to.id, takeOver);
+      });
+      if (conflicts.length) return;
+      if (zones.value && canonical(arrangement(zones.value)) !== canonical(before)) {
+        change.on ??= activation(before, zones.value, to.id, holders);
       }
-      if (!shows) {
-        give(change, to);
-        await saveAll();
-        noteCopy(change);
-      }
+      give(change, to);
+      // Also when this page has it all already: an earlier save may have failed
+      await saveAll();
+      noteCopy(change);
       finished = true;
       forward();
     });
@@ -359,7 +361,11 @@
       case "zone":
         if (!zone) return undefined;
         return {
-          label: shows ? "Continue" : zone.active ? "Show the screen here" : "Turn it on and show the screen",
+          label: shows
+            ? "Continue"
+            : isOn(zone, $live.status)
+              ? "Show the screen here"
+              : "Turn it on and show the screen",
           onclick: () => showHere(false),
           disabled: disabled || conflicts.length > 0,
         };

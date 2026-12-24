@@ -90,14 +90,23 @@ export const screenZones = (zones: readonly Zone[]): Zone[] =>
 /** Whether a light of the zone takes its colours from the surface. */
 export const isMapped = (zone: Zone, surface: Surface): boolean => zone.mappings.some((m) => m.surface === surface.id);
 
+/**
+ * Whether the zone is on. The document has only its switch: a zone whose lights
+ * an earlier one drives is off all the same (docs/specs/client-api.md#zone-activation).
+ */
+export const isOn = (zone: Zone, live: LiveStatus | null): boolean =>
+  zone.active && live?.zones[zone.id]?.active !== false;
+
 /** Whether the zone has all that capture waits for (ADR-0037 D3). */
 export function showsScreen(
   zone: Zone,
   show: ShowDocument,
   source: { id: string; surfaces: readonly string[] },
+  live: LiveStatus | null,
 ): boolean {
   return (
-    zone.active && screenSurfaces(zone, show).some((s) => s.sources[0] === source.id && source.surfaces.includes(s.id))
+    isOn(zone, live) &&
+    screenSurfaces(zone, show).some((s) => s.sources[0] === source.id && source.surfaces.includes(s.id))
   );
 }
 
@@ -273,7 +282,7 @@ export function screenSources(zone: Zone, show: ShowDocument): string[] {
 }
 
 export function zoneNotice(zone: Zone, show: ShowDocument, live: LiveStatus | null): Notice | undefined {
-  if (!live || !zone.active) return undefined;
+  if (!live || !isOn(zone, live)) return undefined;
   const driving = screenSurfaces(zone, show).flatMap((surface) => {
     const up = surface.sources.filter((id) => live.sources[id]?.state === "connected");
     // The first one there is drives the surface, unless they are blended

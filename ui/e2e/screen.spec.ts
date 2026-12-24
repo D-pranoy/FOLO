@@ -83,6 +83,9 @@ async function node(page: Page) {
   const sockets = new Set<() => void>();
   const topics = new Set<string>();
   const activations: unknown[] = [];
+  /** A path whose writes fail; one whose writes wait for `release`. */
+  const trouble = { fail: "", hold: "" };
+  let release: () => void = () => undefined;
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
 
@@ -94,6 +97,7 @@ async function node(page: Page) {
   const wanted = (): string | undefined => {
     const shown =
       tv().active &&
+      !zone(music.id).active &&
       source()?.surfaces.includes("panel") &&
       scene()?.layers_by_role["canvas.screen"]?.some((l) => l.effect.id === "screen");
     return shown ? source()?.inputs.screens.find((s) => s.enabled)?.id : undefined;
@@ -110,6 +114,10 @@ async function node(page: Page) {
     const path = new URL(request.url()).pathname.replace("/api/v1", "");
     const put = request.method() === "PUT";
     if (path === "/state") return route.fulfill({ json: state });
+    if (path === trouble.fail && put) {
+      return route.fulfill({ status: 500, json: { error: { code: "internal", message: "no" } } });
+    }
+    if (path === trouble.hold && request.method() !== "GET") await new Promise<void>((go) => (release = go));
     if (path === "/library/items") return route.fulfill({ json: [] });
     if (path === "/sources/local/inputs") {
       const screens = [
@@ -166,7 +174,12 @@ async function node(page: Page) {
     const asked = new Set<string>();
     const send = (): void => {
       const own = { state: "connected", ...(asked.has("input:local") ? { screen: screen() } : {}) };
-      ws.send(JSON.stringify({ type: "status", data: { sources: { local: own }, zones: {}, providers: {} } }));
+      // Of two zones that are on, the first has the lamp
+      const lit = state.zones.zones.find((z) => z.active)?.id;
+      const zones = Object.fromEntries(
+        state.zones.zones.map((z) => [z.id, { active: z.id === lit, ambient: 0, quiet_s: 0 }]),
+      );
+      ws.send(JSON.stringify({ type: "status", data: { sources: { local: own }, zones, providers: {} } }));
     };
     sockets.add(send);
     ws.onClose(() => sockets.delete(send));
@@ -182,6 +195,8 @@ async function node(page: Page) {
   });
   return {
     state,
+    trouble,
+    release: () => release(),
     source,
     tv,
     scene,
@@ -274,6 +289,40 @@ test("Undo leaves nothing of the setup behind", async ({ page }) => {
   expect(server.tv().surfaces).toEqual(before.zones.zones[1]?.surfaces);
   expect(server.source()?.surfaces).toEqual(["s1"]);
   expect(server.source()?.inputs.screens.filter((s) => s.enabled)).toEqual([]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a failed save is tried again, not passed over", async ({ page }) => {
+  const server = await node(page);
+  server.trouble.fail = "/show";
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: "Use this screen" }).click();
+  await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  await page.getByRole("button", { name: "Take over" }).click();
+  await expect(page.getByRole("alert")).toContainText("couldn't be saved");
+  await step(page, "Which zone shows it?");
+  // Trying again while it still fails doesn't go on either
+  await page.getByRole("button", { name: /^(Continue|Show the screen here)$/ }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await step(page, "Which zone shows it?");
+  server.trouble.fail = "";
+  await page.getByRole("button", { name: /^(Continue|Show the screen here)$/ }).click();
+  await step(page, "Permission to capture");
+  expect(server.scene()?.layers_by_role["canvas.screen"]?.map((l) => l.effect.id)).toEqual(["screen"]);
+  // Undo still knows of the first try
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  await expect.poll(() => server.state.show.scenes.map((s) => s.name)).not.toContain("Screen sync");
+  expect(server.problems).toEqual([]);
+});
+
+test("a zone that is on without its lights asks to take them over", async ({ page }) => {
+  const server = await node(page);
+  server.tv().active = true;
+  await page.goto("/#/sources/screen/local");
+  await showOnTv(page);
+  expect(server.state.zones.zones.map((z) => z.active)).toEqual([false, true]);
+  await expect(page.getByText("Waiting for permission")).toBeVisible();
   expect(server.problems).toEqual([]);
 });
 
