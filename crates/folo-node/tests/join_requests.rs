@@ -121,6 +121,22 @@ impl Node {
         (status, serde_json::from_str(&answer).unwrap_or(Value::Null))
     }
 
+    /// Runs `folo <args>` for this node: its exit status, and what it printed.
+    fn command(&self, home: &Home, args: &[&str]) -> (i32, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_folo"));
+        command.arg("--home").arg(&home.0).current_dir(&home.0);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("FOLO_") {
+                command.env_remove(name);
+            }
+        }
+        command.args(args).args(["--port", &self.port.to_string()]);
+        let output = command.stdin(Stdio::null()).output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8(text).unwrap();
+        (output.status.code().unwrap(), text)
+    }
+
     fn requests(&self) -> Vec<Value> {
         let (status, body) = self.call("GET", "/sources/join-requests", &Value::Null);
         assert_eq!(status, 200);
@@ -351,6 +367,26 @@ fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
     assert_eq!(
         refused(source.call("POST", "/system/controllers/discover", &json!({}))),
         (409, json!("discovery_off"))
+    );
+
+    // The commands give what the API gives, and a script can't confirm a code
+    let printed = controller.command(&homes[0], &["identity"]);
+    assert_eq!(printed.0, 0, "{printed:?}");
+    assert!(printed.1.contains(&folo_identity::fingerprint(id)));
+    assert!(printed.1.contains(&key) && printed.1.contains(&address));
+    let printed = controller.command(&homes[0], &["identity", "--json"]);
+    assert_eq!(serde_json::from_str::<Value>(&printed.1).unwrap(), identity);
+    let (code, printed) = source.command(&homes[2], &["controllers"]);
+    assert!(code == 1 && printed.contains("turned off"), "{printed}");
+    let asking = ["ask", "--address", &address, "--public-key", &key];
+    let (code, printed) = source.command(&homes[2], &asking);
+    assert!(
+        code == 1 && printed.contains("needs a terminal"),
+        "{printed}"
+    );
+    assert_eq!(
+        source.call("GET", "/system/join-request", &Value::Null).0,
+        404
     );
 
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

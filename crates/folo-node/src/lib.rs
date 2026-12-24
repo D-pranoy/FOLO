@@ -8,6 +8,7 @@ pub mod access;
 mod access_tests;
 pub mod api;
 pub mod apply_api;
+pub mod ask_cli;
 pub mod asking;
 pub mod auth_api;
 #[cfg(test)]
