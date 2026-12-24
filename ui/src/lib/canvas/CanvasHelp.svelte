@@ -3,8 +3,10 @@
   import Live from "../components/Live.svelte";
 
   interface Props {
-    /** What the canvas is described by. */
+    /** The canvas is described by this id and, for what the keys move, by it with `-now`. */
     id: string;
+    /** The item and the part the keys move. */
+    now: string;
     hint: string;
     shown: boolean;
     said: string;
@@ -12,10 +14,12 @@
     below?: boolean;
   }
 
-  let { id, hint, shown, said, below = false }: Props = $props();
+  let { id, now, hint, shown, said, below = false }: Props = $props();
 </script>
 
 <p {id} class={["hint", { shown, below }]}>{hint}</p>
+<!-- Read with the canvas, never said by itself -->
+<span id={`${id}-now`} hidden>{now}</span>
 <Live text={said} delay={300} />
 
 <style>

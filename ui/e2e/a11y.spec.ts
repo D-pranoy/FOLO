@@ -105,7 +105,7 @@ test("the arrow keys edit a segment on the spectrum and the track, and are saved
   const { server, layer, layers } = await node(page);
   await page.goto("/#/scenes/edit");
   const canvas = spectrum(page);
-  await expect(canvas).toHaveAccessibleDescription(/^Arrow keys move the box/);
+  await expect(canvas).toHaveAccessibleDescription(/^Arrow keys move the box.* Selected: Bass, whole box$/);
   await canvas.focus();
   await page.keyboard.press("ArrowUp");
   await expect(said(page, "Bass: 25 Hz to 160 Hz, −49.5 to −14.5 dB")).toHaveCount(1);
@@ -114,6 +114,7 @@ test("the arrow keys edit a segment on the spectrum and the track, and are saved
   // Its first part after the whole box is the low edge
   await page.keyboard.press("Enter");
   await expect(said(page, "Bass low edge: 25 Hz")).toHaveCount(1);
+  await expect(canvas).toHaveAccessibleDescription(/Selected: Bass, low edge$/);
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => layer(0)?.params.freq_lo).toBe(25.7);
   await expect(page.getByLabel("Low, Hz")).toHaveValue("25.7");

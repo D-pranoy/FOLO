@@ -57,6 +57,8 @@
     startDrag = noDrag,
   }: Props = $props();
 
+  const PART_NAMES: Record<Part, string> = { move: "whole segment", start: "first LED", end: "last LED" };
+
   const layer = createLayer();
   let readout = $state({ text: "", flip: false });
   let drag: (TrackDrag & { now: Dragged | null }) | null = null;
@@ -287,7 +289,7 @@
     role="application"
     data-segments
     aria-label="Segment track"
-    aria-describedby={help}
+    aria-describedby={`${help} ${help}-now`}
     {@attach canvas.attach}
     onfocus={() => editing.focus(element)}
     onblur={() => {
@@ -307,6 +309,7 @@
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
   <CanvasHelp
     id={help}
+    now={current ? `Selected: ${current.name}, ${PART_NAMES[grip]}` : "Nothing selected"}
     shown={editing.on}
     {said}
     below

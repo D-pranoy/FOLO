@@ -120,7 +120,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 
 **What screen readers hear:**
 - Every button that unfolds something has `aria-expanded` and `aria-controls`.
-- Canvases have a name and a description of their keys. After a key they say what the change came to.
+- Canvases have a name, and a description of their keys and of the item and part those move. After a key they say what the change came to.
 - Status changes (offline and back, a failed save and its recovery, the audio and output status) and messages are polite live regions. A region speaks only once its text has settled, so a held key, a meter or live data never announces at frame rate. "Unsaved" is shown but not spoken, since every edit passes through it.
 - Meters and beat dots are labelled images, never live regions.
 - Sliders with a curved scale say their value, not their position.

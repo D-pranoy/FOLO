@@ -14,6 +14,7 @@
     moveInside,
     movePoint,
     nudgeTarget,
+    partName,
     partsOf,
     toRoom,
     view,
@@ -174,7 +175,7 @@
     tabindex="0"
     role="application"
     aria-label="Map of the zone's lights, seen from above"
-    aria-describedby={help}
+    aria-describedby={`${help} ${help}-now`}
     {@attach canvas.attach}
     onfocus={() => editing.focus(element)}
     onblur={() => {
@@ -191,6 +192,7 @@
   ></canvas>
   <CanvasHelp
     id={help}
+    now={current ? `Selected: ${current.name}, ${partName(current, grip) || "whole light"}` : "Nothing selected"}
     shown={editing.on}
     {said}
     hint="Arrow keys move the light by 5 cm, Shift by 50 cm. Enter picks a point of a line. Page Up and Page Down change the light."

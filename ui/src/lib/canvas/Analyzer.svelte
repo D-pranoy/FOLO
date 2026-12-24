@@ -137,6 +137,8 @@
     hold.drop();
   }
 
+  const current = $derived(segments.find((s) => s.id === selected));
+
   function tell(text: string): void {
     said = text;
     readout = { text, flip: false };
@@ -224,7 +226,7 @@
     role="application"
     data-segments
     aria-label="Spectrum with the segments' frequency and level boxes"
-    aria-describedby={help}
+    aria-describedby={`${help} ${help}-now`}
     {@attach canvas.attach}
     onfocus={() => editing.focus(element)}
     onblur={() => {
@@ -244,6 +246,9 @@
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
   <CanvasHelp
     id={help}
+    now={current
+      ? `Selected: ${current.name}, ${grip === "move" ? "whole box" : PART_LABELS[grip]}`
+      : "Nothing selected"}
     shown={editing.on}
     {said}
     hint="Arrow keys move the box, Shift takes bigger steps. Enter picks an edge or line. Page Up and Page Down change the segment."
