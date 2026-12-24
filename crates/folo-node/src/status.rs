@@ -157,7 +157,7 @@ fn of_files(place: &Place) -> Value {
         worker: None,
         capture: None,
         owner: owner_of(role, &secrets),
-        flash_warning: flash_warning::of_files(data, role, &secrets, &read(Doc::Zones)),
+        flash_warning: flash_warning::of_files(data, role),
     })
 }
 

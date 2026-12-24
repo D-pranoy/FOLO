@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use axum::extract::State as Shared;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use folo_store::{Doc, Store, StoreError, files};
+use folo_store::{Doc, StoreError, files};
 use serde_json::{Value, json};
 
 use crate::access::unix_now;
@@ -40,7 +40,7 @@ pub const WARNING: &str = "Photosensitivity warning. Lights driven by FOLO can f
 enum Stage {
     /// Unanswered: a controller drives no light.
     Held,
-    /// Unanswered, on a setup that drove lights before (D7) or the demo (D19): it goes on.
+    /// Unanswered, and nothing is held: the demo (D19). Never guessed for a home (D7).
     Due,
     Answered,
 }
@@ -101,7 +101,8 @@ impl Answer {
     }
 }
 
-/// The file's answer, `None` without a file.
+/// The file's answer, `None` without a file: nobody has answered, on a new home as on one from
+/// before there was such a file (D6, D7).
 fn read(data: &Path) -> Result<Option<Answer>, String> {
     let path = data.join(FILE);
     match std::fs::read(&path) {
@@ -113,43 +114,6 @@ fn read(data: &Path) -> Result<Option<Answer>, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
-}
-
-/// Where a node without the file stands (D6, D7): one that has an identity
-/// comes from before the file, as [`first_start`] writes it before the
-/// identity is made. With a target it has driven lights.
-fn stage_without_file(secrets: &Value, zones: &Value) -> Stage {
-    let identity = &secrets["identity"]["private_key"];
-    let ran = identity.as_str().is_some_and(|key| !key.is_empty());
-    let mut zones = zones["zones"].as_array().into_iter().flatten();
-    let drives = zones.any(|zone| zone["targets"].as_array().is_some_and(|t| !t.is_empty()));
-    if ran && drives {
-        Stage::Due
-    } else {
-        Stage::Held
-    }
-}
-
-/// Writes the file on a node that has none. It must run before the node
-/// makes its identity, and the node mustn't start when it fails (D4).
-///
-/// # Errors
-///
-/// When `secrets.json` can't be read or the file can't be written.
-pub(crate) fn first_start(store: &Store) -> Result<(), StoreError> {
-    let data = store.dir();
-    // A file that can't be read is there: `open` holds the output
-    if !matches!(read(data), Ok(None)) {
-        return Ok(());
-    }
-    let secrets = folo_store::read_secrets(data)?;
-    let stage = stage_without_file(&secrets, &store.get(Doc::Zones));
-    Answer::none(stage)
-        .write(data)
-        .map_err(|error| StoreError::Io {
-            file: data.join(FILE),
-            error,
-        })
 }
 
 /// Makes a home whose light output isn't held, though nobody has answered:
@@ -186,14 +150,10 @@ impl FlashWarning {
                 Answer::none(Stage::Held)
             }
         };
-        if controller && answer.stage != Stage::Answered {
+        if controller && answer.stage == Stage::Held {
             log::warn!(
-                "{}: open FOLO in a browser, or run `folo flash-warning`",
-                if answer.stage == Stage::Held {
-                    "light output is off until the photosensitivity warning is answered"
-                } else {
-                    "nobody has answered the photosensitivity warning yet"
-                }
+                "light output is off until the photosensitivity warning is answered, once on every \
+                 setup: open FOLO in a browser, or run `folo flash-warning`"
             );
         }
         Self {
@@ -360,10 +320,9 @@ pub(crate) fn after_import(before: Option<&Value>, data: &Path) -> Result<(), St
 }
 
 /// The `FlashWarning` of a node that doesn't run. It reads only.
-pub(crate) fn of_files(data: &Path, role: &str, secrets: &Value, zones: &Value) -> Value {
+pub(crate) fn of_files(data: &Path, role: &str) -> Value {
     let answer = match read(data) {
-        Ok(Some(answer)) => answer,
-        Ok(None) => Answer::none(stage_without_file(secrets, zones)),
+        Ok(answer) => answer.unwrap_or(Answer::none(Stage::Held)),
         Err(why) => {
             eprintln!("{why}");
             Answer::none(Stage::Held)
@@ -522,32 +481,6 @@ mod tests {
         let adr = include_str!("../../../docs/decisions/ADR-0033-flash-limiter-off-by-default.md");
         let quoted = adr.lines().find_map(|line| line.trim().strip_prefix("> "));
         assert_eq!(quoted.unwrap().replace("**", ""), WARNING);
-    }
-
-    #[test]
-    fn only_a_setup_that_ran_with_lights_goes_on() {
-        let (new, ran) = (json!({}), json!({"identity": {"private_key": "k"}}));
-        let lights = zones(&[json!({"id": "a", "targets": [{"id": "t"}]})]);
-        let none = zones(&[json!({"id": "a", "targets": []})]);
-        assert_eq!(stage_without_file(&ran, &lights), Stage::Due);
-        // A legacy studio.json was imported on a first start
-        assert_eq!(stage_without_file(&new, &lights), Stage::Held);
-        assert_eq!(stage_without_file(&ran, &none), Stage::Held);
-        assert_eq!(stage_without_file(&ran, &json!({})), Stage::Held);
-    }
-
-    #[test]
-    fn a_first_start_is_kept_before_there_is_an_identity() {
-        let folder = Folder::new();
-        let store = Store::open(&folder.0).unwrap();
-        first_start(&store).unwrap();
-        // Set up since, still without an answer, and started again
-        let lights = json!({"zones": [{"id": "a", "targets": [{"id": "t"}]}]});
-        store.replace(Doc::Zones, &lights).unwrap();
-        folo_store::write_secrets(&folder.0, &json!({"identity": {"private_key": "k"}}), "")
-            .unwrap();
-        first_start(&store).unwrap();
-        assert!(FlashWarning::open(&folder.0, "controller").held());
     }
 
     #[test]

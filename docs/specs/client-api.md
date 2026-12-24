@@ -159,7 +159,7 @@ Decided in [ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warni
 
 - **`GET /system/flash-warning`** answers a `FlashWarning`, which `/state` and the node's status hold too, as `flash_warning`:
   - `answered`: whether someone answered it
-  - `held`: whether the light output waits for the answer. An unanswered warning doesn't always hold it: not in the demo, on a source, or on a setup that drove lights before the node could hold them.
+  - `held`: whether the light output waits for the answer. An unanswered warning doesn't always hold it: not in the demo, nor on a source.
   - `limiter`: whether the flash limiter was chosen for all zones, those added later included
   - `answered_at`: when it was answered last, in Unix seconds; 0 before that
 - **`POST /system/flash-warning`** with `{limiter}`, which has no default, answers it, or changes the choice. It needs the `admin` [scope](#scopes). The answer is the `FlashWarning` as it is now.

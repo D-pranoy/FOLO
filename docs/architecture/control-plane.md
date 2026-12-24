@@ -147,7 +147,7 @@ A usage error exits with status 2.
 
 **First run:** a node whose data folder has no `zones.json` imports the first `studio.json` it finds, in its home and then in its working directory, with `folo-source migrate-v1` (ADR-0034 D10, [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md) D5).
 
-**Held light output:** a new controller drives no light until the photosensitivity warning is answered ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md), proposed): in the interface, with `folo flash-warning --limiter on|off`, or over the [client API](../specs/client-api.md#the-photosensitivity-warning). It logs a warning at each start until then. No setting, variable or flag answers it. In Docker, run the command with `docker exec`.
+**Held light output:** a controller drives no light until the photosensitivity warning is answered, once, also one that was set up with an earlier version ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md), proposed): in the interface, with `folo flash-warning --limiter on|off`, or over the [client API](../specs/client-api.md#the-photosensitivity-warning). It logs a warning at each start until then. No setting, variable or flag answers it. In Docker, run the command with `docker exec`.
 
 ## Supervision
 

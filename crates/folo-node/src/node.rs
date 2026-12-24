@@ -640,8 +640,6 @@ async fn start(
         import::first_run(&engine, &folders.home, &place.cwd, &folders.data);
     }
     let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
-    // Before there is an identity: that tells an earlier version's home from a new one
-    flash_warning::first_start(&store).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     let identity = Arc::new(ensure_identity(&store)?);
     let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));

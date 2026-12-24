@@ -26,15 +26,17 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 - **D1.** **The node keeps the answer** to the warning: whether it was given, when, and whether the flash limiter was chosen for all zones. It is in `flash-warning.json` in the data folder.
 - **D2.** **A controller holds its light output until the warning is answered.** Held, it sends no frame to any provider, so it starts no target. Everything else works, so a setup can be finished first: providers connect, describe, are paired and administered, the engine renders, and the live channel shows the targets' colours.
 - **D3.** **Requests that light something are refused while it is held,** with `409 output_held`: a zone's `identify` and `test`, and the Hue administration action `light_identify`. Nothing is queued: a pattern doesn't start by itself after the answer.
-- **D4.** **When in doubt, it is held.** A `flash-warning.json` that can't be read, or that holds anything unexpected, counts as unanswered, and the log says so. A node that can't write the file on its first start doesn't start.
+- **D4.** **When in doubt, it is held.** A `flash-warning.json` that can't be read, or that holds anything unexpected, counts as unanswered, and the log says so. No file is unanswered too.
 - **D5.** **The hold ends once and doesn't come back.** No request withdraws an answer, and only a failed import does (D15). Answering again changes the choice only.
 
 ### Which nodes start out held
 
 - **D6.** **A new node is held,** and so is one that imports a legacy `studio.json` on its first start. That is a first run, and the legacy studio never showed the warning.
-- **D7.** **A setup that already ran isn't switched off by an update (provisional).** A node that finds no `flash-warning.json`, but has an identity from an earlier start and a zone with a target, has driven lights before. "Before any light is driven" has passed there, and an update that nobody watches would leave a home dark. Its output goes on, and the interface shows the warning until it is answered.
-  - A new node writes the file before it makes its identity, so a node with an identity and without the file comes from an earlier version.
-  - An earlier node without targets never drove a light: it is held.
+- **D7.** **A setup from before the hold is held too, once (provisional).** "Before any light is driven" may have passed there, but the node can't tell: that it drove lights would need evidence that a node wrote, and no earlier version wrote any.
+  - **What there is proves less.** An identity and a zone with a target are also what a home has whose import was only looked at, with its provider off, whose zones were imported after the update, or that is a source. `led-counts.json` says that a Hyperion was reached, not driven. Guessing would light such a home with no answer.
+  - **Who goes dark:** every controller set up with an earlier build of the rebuild, at its first start with this version, whatever it drives. That is people who run it from a checkout; nothing has been released. Sources and the legacy studio aren't touched.
+  - **What they see:** the lights stay off after the update's restart. The interface opens at the warning, and every page says that the light output is off until it is answered. The log and `folo status` say the same. Zones show as active and providers as connected, so a client that doesn't read `flash_warning` sees nothing wrong. One answer brings the lights back, with every zone as it was.
+  - **The other choice** is a reminder in place of the hold: the output goes on, and the interface asks. The node has a state for it (`due`), so it takes little to change. It needs either the guess above, or a version before this one that notes when it has driven a light.
 - **D8.** **A held node says why.** The log has a warning at each start, `folo status` has a line, and every page of the interface shows it, each with what to do.
 
 ### Answering
@@ -63,14 +65,14 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 - **D17.** **Backups don't hold the answer, and a restore doesn't change it.** A backup restored on another machine may be another home, so that node asks. The same node keeps its answer.
 - **D18.** **A source drives no lights,** so it holds nothing, and its answer is `409 not_a_controller`. Its first run still shows the warning. A source that becomes a controller is held until it is answered there.
 - **D19.** **The demo isn't held,** because it reaches simulated devices only. The warning is unanswered in it, so the interface shows it.
-- **D20.** **The interface uses the node's answer.** While the warning is unanswered it opens at the warning, whatever the browser remembers, and once it is answered no other browser asks. The browser no longer keeps the limiter choice. A choice kept by an earlier build isn't taken over: that node asks (D7).
+- **D20.** **The interface uses the node's answer.** While the warning is unanswered it opens at the warning, whatever the browser remembers, and once it is answered no other browser asks. The browser no longer keeps the limiter choice. A choice kept by an earlier build isn't taken over: that node is held and asks (D7). A zone added there before the answer has no limiter until the answer turns it on.
 
 ## Alternatives considered
 
 | Option | Pros | Cons |
 |---|---|---|
 | Relax ADR-0033 D4 to "when the interface is first opened" | Nothing to build | Lights are driven before anyone saw the warning, always on a node without a screen |
-| Hold running setups too, after the update | One rule for every node | Turns a home's lights off in an unattended update, for people who have lived with them |
+| A setup from before the hold goes on, with a reminder | No home goes dark in an unattended update | Rests on a guess about which homes those are (D7), and lights some that nobody ever answered for |
 | Hold only until the limiter is on | No question to answer | Turns the limiter on by default, which ADR-0033 decided against |
 | The answer in `node.toml`, a variable or a flag | Easy for Docker | Copied with the file, so it answers for people who never saw the warning |
 | The answer in `zones.json` | No new file | Goes into backups and through every zone write; a restore would answer for another home |
@@ -83,6 +85,6 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 - A new node with zones stays dark until someone answers. Scripts that set up a node, and tests that drive a provider, have to answer first.
 - The contract gets `FlashWarning`, `FlashWarningAnswer`, the two requests, and `flash_warning` in the state and the node's status. The client API goes to 1.10.0.
 - A client that turns a limiter off has to send `If-Match`. One that writes whole zones without it is refused where it would have turned a limiter off, and works as before otherwise.
-- Someone who removes `flash-warning.json` from a set-up node by hand gets D7's reminder in place of the hold.
+- An unattended update to this version leaves a home dark until someone answers. The release notes have to say so, before the update.
 - Documents that change: [client API](../specs/client-api.md), [configuration model](../specs/config-model.md), [control plane](../architecture/control-plane.md), [providers](../architecture/providers.md), [user interface](../architecture/ui.md), [capabilities](../architecture/capabilities.md), [security](../architecture/security.md), [testing policy](../process/testing-policy.md) and [run from source](../guides/run-from-source.md).
-- To verify: no provider gets a frame while held; the first frame after an answer with the limiter is limited; each start of D6 and D7; that a damaged file holds; that no restore, import, answer, scene apply or Reset all turns a limiter off, nor a zone write without the field or with an old revision.
+- To verify: no provider gets a frame while held; the first frame after an answer with the limiter is limited; each start of D6 and D7: a new node, an import on a first start, a setup from before; that a damaged file holds; that no restore, import, answer, scene apply or Reset all turns a limiter off, nor a zone write without the field or with an old revision.

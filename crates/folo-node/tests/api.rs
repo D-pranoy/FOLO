@@ -1646,30 +1646,32 @@ async fn a_first_import_after_the_answer_is_limited() {
     assert_eq!(node.stop().await, 0);
 }
 
-/// An update doesn't darken a setup that drove lights before (ADR-0049 D7), but one that was
-/// never answered stays held, however often it starts.
+/// Nothing an earlier version left says that it drove lights, so its setup is held once too
+/// (ADR-0049 D7), and an answer brings the lights back.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_setup_from_before_the_hold_goes_on() {
+async fn a_setup_from_before_the_hold_is_held_once() {
     let _serial = ONE_AT_A_TIME.lock().await;
-    let home = Home::new();
+    let home = Home::lit();
     let node = Running::start(&home, true).await;
     assign_lamp(&node).await;
     assert_eq!(node.stop().await, 0);
 
-    let node = Running::start(&home, false).await;
-    assert_eq!(node.get(FLASH_WARNING).await.json()["held"], true);
-    assert_eq!(node.stop().await, 0);
-
-    // As an earlier version leaves it
+    // As an earlier version leaves it: an identity, a zone with a light and its provider
     std::fs::remove_file(home.0.join("flash-warning.json")).unwrap();
     let (kind, registry) = recorders();
     let node = Running::start_with(&home, true, registry).await;
-    let due = node.get(FLASH_WARNING).await.json();
-    assert_eq!(
-        (&due["answered"], &due["held"]),
-        (&json!(false), &json!(false))
-    );
+    assert_eq!(node.get(FLASH_WARNING).await.json()["held"], true);
     let provider = recorder(&kind).await;
+    // Long enough for many steps with the engine's frames
+    node.wait_for("the engine", |s| {
+        s["workers"]["folo-source"]["state"] == "running"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!lit(&provider.events()), "{:?}", provider.events());
+    let answer = json!({"limiter": false});
+    let answered = node.send_json("POST", FLASH_WARNING, &answer).await;
+    assert_eq!(answered.status, 200);
     recorded(&provider, "the lights", lit).await;
     assert_eq!(node.stop().await, 0);
 }
