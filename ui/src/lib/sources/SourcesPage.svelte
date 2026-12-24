@@ -6,9 +6,11 @@
   import Card from "../components/Card.svelte";
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
+  import Ask from "./Ask.svelte";
   import Invite from "./Invite.svelte";
   import Join from "./Join.svelte";
   import Priority from "./Priority.svelte";
+  import Requests from "./Requests.svelte";
   import SourceCard from "./SourceCard.svelte";
   import { listed, LOCAL } from "./sources";
 
@@ -45,14 +47,21 @@
 {/each}
 
 {#if $app.info?.role === "controller"}
-  <Card title="Priority" key="source-priority">
-    <Priority {session} {sources} />
+  <Card title="Requests" key="source-requests">
+    <Requests {session} />
   </Card>
   <Card title="Add a source" key="source-invite">
     <Invite {session} />
   </Card>
+  <Card title="Priority" key="source-priority">
+    <Priority {session} {sources} />
+  </Card>
 {:else if $app.info?.role === "source"}
   <Card title="Join a controller" key="source-join">
     <Join {session} />
+  </Card>
+  <Card title="Ask to join" key="source-ask">
+    <p>Without an invite: ask a controller, and compare a code on both screens.</p>
+    <Ask {session} />
   </Card>
 {/if}

@@ -69,6 +69,21 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 - **Task wizards:** add WLED, pair Hue, add a source, create a zone, add a device, enable screen sync. The screen-sync wizard includes picking the screen, the operating system's consent step, a black-bar preview, and turning on start at sign-in. The preview is drawn from the black bars the capture agent reports, over the zone's surface; the UI never receives screen frames ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D9). A zone using screen sync shows a banner while the source reports protected content, and a link to the Windows privacy setting when that is what refuses capture.
 - **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped.
 
+## Join requests
+
+The screens of [pairing without an invite](../specs/pairing-and-connect.md#join-request), decided in [ADR-0045](../decisions/ADR-0045-join-request-verification.md). The node decides when there is a code; the UI never makes, guesses or remembers one.
+
+- **Controller, Sources → Requests:** each request with the source's name, fingerprint, platform, code and time left. While the controller takes no more requests, the page says until when, and offers an invite.
+- **Source, Sources → Ask to join:** asks one controller once, each time a person presses the button: never on opening the page, on a reload or after a failure. It shows the code as soon as the node gives it.
+- **The comparison is one component on both screens,** so both show the code alike:
+  - It asks for both screens to be in view, or for a call with someone who sees the other one.
+  - The refusing button comes first. The confirming button isn't styled as the primary one, never gets the focus by itself, and takes no click in the first second, so a double click can't confirm.
+  - Confirming sends the code that is on the screen, never one that was read later.
+- **A request on screen is never replaced.** One that ended stays in its place and says so until it is dismissed, so no other request moves under the pointer. When the source's request gets another code, the screen says that the first one ended.
+- **"The codes differ"** ends the request, and says that someone may be in between and to use an invite.
+- What the other computer says of itself is shown as a stranger's words: as plain text, isolated from the text around it, next to the fingerprint made from its key.
+- The header of every page says when a source asks to join, with a link to the requests.
+
 ## Responsive and touch rules
 
 | Width | Layout |

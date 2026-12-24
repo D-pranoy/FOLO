@@ -32,6 +32,9 @@
   // The zone Home and Scenes show, kept while another section is open
   let picked = $state("");
 
+  /** Sources that ask to join, on any page: a request lasts 10 minutes. */
+  const asking = $derived(Object.values($live.status?.sources ?? {}).filter((s) => s.state === "pending").length);
+
   let reduce = $state(reduceTransparency());
   let palettes = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
 
@@ -80,6 +83,11 @@
     <span class="pills">
       {#if $app.loaded && $live.state !== "online"}
         <Pill label="Offline" status="err" />
+      {/if}
+      {#if asking && !settingUp}
+        <a href={routeHref("sources")}>
+          <Pill label={asking === 1 ? "A source asks to join" : `${asking} sources ask to join`} status="warn" />
+        </a>
       {/if}
       {#if $saveState === "failed"}
         <Pill label="Save failed" status="err" />
