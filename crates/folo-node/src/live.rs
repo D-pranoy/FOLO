@@ -181,7 +181,7 @@ async fn authenticate(
     let Some(ClientMessage::Auth(key)) = ClientMessage::parse(text.as_str()) else {
         return Err("a client key is needed");
     };
-    let checked = node.access.check(node, ip, &key);
+    let checked = node.access.check(node, ip, &key).await;
     checked.map_err(|_| "the client key isn't valid")
 }
 
@@ -743,7 +743,7 @@ async fn session(node: Arc<Node>, mut socket: WebSocket, caller: Caller) {
                 }
             }
             _ = check.tick() => {
-                if !node.access.still_valid(&node, &caller) {
+                if !node.access.still_valid(&node, &caller).await {
                     close(&mut socket, CLOSE_POLICY, "the client key was revoked").await;
                     break;
                 }

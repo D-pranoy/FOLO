@@ -69,7 +69,7 @@ impl std::fmt::Display for JoinError {
             Self::Invite(error) => error.fmt(f),
             Self::Paired(id) => write!(
                 f,
-                "this source is paired with another controller, {}",
+                "this source is paired with another controller, {}; `folo pair reset` makes it forget that one",
                 fingerprint(id)
             ),
             Self::Store(error) => error.fmt(f),
@@ -647,6 +647,63 @@ fn code_of(given: Option<String>) -> std::io::Result<String> {
         .take(2 * MAX_CODE as u64)
         .read_line(&mut line)?;
     Ok(line.trim().to_owned())
+}
+
+/// `folo pair reset`: makes a source forget its controller and any waiting
+/// invite, for when the controller can't release it. The node must be stopped,
+/// so this takes the rights to its files, which nobody has from afar (ADR-0008
+/// D7). 0 when it isn't paired (any more), 1 on a failure, 3 while the node runs.
+#[must_use]
+pub fn reset_command(location: &LocationArgs) -> u8 {
+    let place = match status::place_for(location, None) {
+        Ok(place) => place,
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            return failure.status;
+        }
+    };
+    let folders = &place.folders;
+    // Nothing is made in a home or data folder that isn't there
+    if !folders.home.is_dir() || !folders.data.join("secrets.json").is_file() {
+        println!("not paired: no node has run on {}", folders.home.display());
+        if !location.service {
+            println!("(for a node that runs as a service, add --service)");
+        }
+        return EXIT_OK;
+    }
+    let _lock = match lock::acquire(&folders.lock_file()) {
+        Ok(lock) => lock,
+        Err(lock::LockError::Held(_)) => {
+            eprintln!("a node runs on {}; stop it first", folders.home.display());
+            return EXIT_NOT_HERE;
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            return EXIT_FAILED;
+        }
+    };
+    let mut forgotten = None;
+    let secrets = SecretsFile::in_dir(&folders.data, &folo_store::new_id());
+    let reset = secrets.update(|secrets| {
+        forgotten = secrets
+            .as_object_mut()
+            .and_then(|all| all.remove("pairing"));
+    });
+    if let Err(error) = reset {
+        eprintln!("{error}");
+        return EXIT_FAILED;
+    }
+    match forgotten {
+        None => println!("not paired"),
+        Some(pairing) => match pairing["owner"]["id"].as_str() {
+            Some(id) => println!(
+                "forgot controller {}; unpair this source there too, if it still runs",
+                fingerprint(id)
+            ),
+            None => println!("forgot the invite that was waiting"),
+        },
+    }
+    EXIT_OK
 }
 
 /// `folo join [<code>]`: 0 when paired or still trying, 1 when refused or on a
