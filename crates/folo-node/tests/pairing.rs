@@ -80,7 +80,7 @@ impl Drop for Node {
 }
 
 impl Node {
-    fn start(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
+    fn spawn(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
         let process = folo(&home.0)
             .args(["run", "--role", role, "--port", &port.to_string()])
             .args(["--local-source", "off", "--log-level", "debug"])
@@ -88,19 +88,46 @@ impl Node {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let node = Self { process, port };
-        until("the node answers", || {
-            client::request(port, "GET", "/api/v1/health", None).is_ok()
-        });
+        Self { process, port }
+    }
+
+    fn start(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
+        let node = Self::spawn(home, role, port, variables);
+        assert!(
+            node.is_the_one_that_answers(home),
+            "another node has port {port}"
+        );
         node
     }
 
+    /// A node on any free port.
+    fn anywhere(home: &Home, role: &str) -> Self {
+        loop {
+            let node = Self::spawn(home, role, free_port(), &[]);
+            if node.is_the_one_that_answers(home) {
+                return node;
+            }
+        }
+    }
+
+    /// Whether this node is the one that answers on its port. A test picks a free
+    /// port and lets go of it, so another test's node can have taken it: this one
+    /// ends then, and the test would talk to the other without noticing.
+    fn is_the_one_that_answers(&self, home: &Home) -> bool {
+        let folder = home.0.file_name().unwrap().to_string_lossy();
+        until("the node answers", || {
+            client::request(self.port, "GET", "/api/v1/health", None).is_ok()
+        });
+        let (_, status) = self.call("GET", "/system/status", &Value::Null);
+        status["home"].as_str().unwrap().ends_with(&*folder)
+    }
+
     fn controller(home: &Home) -> Self {
-        Self::start(home, "controller", free_port(), &[])
+        Self::anywhere(home, "controller")
     }
 
     fn source(home: &Home) -> Self {
-        Self::start(home, "source", free_port(), &[])
+        Self::anywhere(home, "source")
     }
 
     fn call(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
