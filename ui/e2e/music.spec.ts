@@ -474,7 +474,10 @@ test("the music panel is that of the source the strip plays", async ({ page }) =
     now.zones.zones[0].surfaces[0].sources = ["bbbbbbbb"];
   });
   await page.goto("/");
-  await page.getByRole("switch", { name: "Read media players" }).uncheck({ force: true });
+  const players = page.getByRole("switch", { name: "Read media players" });
+  // A forced click doesn't notice the bottom navigation over it
+  await players.evaluate((input) => input.scrollIntoView({ block: "center" }));
+  await players.uncheck({ force: true });
   await expect.poll(() => server.source().inputs.media.enabled).toBe(false);
   expect(server.source().id).toBe("bbbbbbbb");
   expect(problems).toEqual([]);

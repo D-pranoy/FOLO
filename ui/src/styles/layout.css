@@ -16,6 +16,11 @@
   }
 }
 
+/* What gets the focus isn't scrolled to a place under the bottom navigation */
+html {
+  scroll-padding-bottom: calc(var(--dock) + var(--gap));
+}
+
 /* Two panes: the content, and what goes beside it. A .wide child spans both. */
 .panes,
 .cards,
