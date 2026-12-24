@@ -186,8 +186,12 @@ async fn accept(
     caller: &Caller,
     version: &str,
 ) -> Result<Response, api::Refusal> {
-    let accepted = version.to_owned();
-    change(node, move |kept| kept.accepted = accepted).await?;
+    let (accepted, own) = (version.to_owned(), node.id.clone());
+    change(node, move |kept| {
+        kept.failed.remove(&own);
+        kept.accepted = accepted;
+    })
+    .await?;
     node.updates.trust_again();
     let id = &node.id;
     let line = format!(
