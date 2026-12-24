@@ -270,7 +270,7 @@ pub async fn answer(node: &Arc<Node>, method: &str, params: &Value) -> Result<Va
                 let keep = move || {
                     work.updates
                         .kept
-                        .change_anyway(|kept| kept.channel = channel)
+                        .change_anyway(|kept| kept.channel = channel);
                 };
                 let _ = tokio::task::spawn_blocking(keep).await;
             }
@@ -403,7 +403,7 @@ mod tests {
         let result = json!({"version": "1.2.0", "result": "rolled_back"});
         let (version, why) = remote.take("update.result", &result).unwrap();
         assert_eq!(version, v("1.2.0"));
-        assert!(!why.is_empty());
+        assert_eq!(why, "It went back to the version before.");
         assert_eq!((remote.activity, &remote.told), (Activity::None, &None));
         let installed = json!({"version": "1.2.0", "result": "installed"});
         assert!(remote.take("update.result", &installed).is_none());

@@ -22,6 +22,7 @@ pub enum Activity {
 
 /// A node, as far as updates go.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent facts of a node
 pub struct Row {
     pub node: String,
     pub role: &'static str,

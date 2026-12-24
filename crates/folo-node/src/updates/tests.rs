@@ -39,6 +39,8 @@ impl Drop for Dir {
 }
 
 type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
+/// What the fake server serves, and what it was asked for.
+type Shared = (Files, Arc<Mutex<Vec<String>>>);
 
 /// GitHub as the node sees it: a list of releases, and their files.
 pub(super) struct Releases {
@@ -54,7 +56,6 @@ impl Releases {
         let files = Files::default();
         let asked = Arc::<Mutex<Vec<String>>>::default();
         let served = (Arc::clone(&files), Arc::clone(&asked));
-        type Shared = (Files, Arc<Mutex<Vec<String>>>);
         let serve = |Served((files, asked)): Served<Shared>, uri: Uri| async move {
             asked.lock().unwrap().push(uri.path().to_owned());
             let file = files.lock().unwrap().get(uri.path()).cloned();
@@ -590,10 +591,10 @@ async fn every_paired_source_has_a_row_and_keeps_its_approval_while_it_is_away()
     let refused = json!([{"node": SOURCE, "code": "not_installable"},
         {"node": "gone", "code": "not_found"}]);
     assert_eq!(answer.body, json!({"approved": [], "refused": refused}));
-    let mut state = setup.node.updates.state();
-    let remote = state.remotes.get_mut(SOURCE).unwrap();
-    remote.installs = true;
-    drop(state);
+    {
+        let mut state = setup.node.updates.state();
+        state.remotes.get_mut(SOURCE).unwrap().installs = true;
+    }
     let answer = setup
         .ask(LOCAL, "POST", "/updates/approve", &[], &NONE)
         .await;
