@@ -41,8 +41,8 @@ export const toScreen = (v: View, p: { x: number; y: number }): [number, number]
 
 /** Inside the room, snapped. */
 export const toRoom = (v: View, x: number, y: number): { x: number; y: number } => ({
-  x: tidy(clamp((x - v.cx) / v.scale, -v.bounds.x / 2, v.bounds.x / 2)),
-  y: tidy(clamp((v.cy - y) / v.scale, -v.bounds.y / 2, v.bounds.y / 2)),
+  x: tidy(clamp((x - v.cx) / v.scale, -reach(v.bounds.x), reach(v.bounds.x))),
+  y: tidy(clamp((v.cy - y) / v.scale, -reach(v.bounds.y), reach(v.bounds.y))),
 });
 
 const add = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z });
@@ -97,7 +97,8 @@ export function hitZone(
 
 /** The target moved by `dx`, `dy` metres, every point of it together. */
 export function moveTarget(target: Target, dx: number, dy: number): Target {
-  const shift = (p: Vec3): Vec3 => ({ ...p, x: tidy(p.x + dx), y: tidy(p.y + dy) });
+  // Along a side it doesn't move on, nothing is rounded: that could put it through a wall
+  const shift = (p: Vec3): Vec3 => ({ ...p, x: dx ? tidy(p.x + dx) : p.x, y: dy ? tidy(p.y + dy) : p.y });
   const g = target.geometry;
   if (g.kind === "point") return { ...target, geometry: { ...g, position: shift(g.position) } };
   if (g.kind === "line") {
@@ -110,13 +111,14 @@ export function moveTarget(target: Target, dx: number, dy: number): Target {
 }
 
 /**
- * How much of `by` keeps `values` within `half` of the middle; what is outside
- * may only come back. A light longer than the room can't be in it whole, so it
+ * How much of `by` keeps `values` between the walls, on the 5 cm steps; what is
+ * outside may only come back. A light longer than the room can't be in it whole, so it
  * moves freely as long as some of it stays in.
  */
-function inside(values: readonly number[], by: number, half: number): number {
+function inside(values: readonly number[], by: number, side: number): number {
+  const half = reach(side);
   const [low, high] = [Math.min(...values), Math.max(...values)];
-  const [least, most] = high - low > 2 * half ? [-half - high, half - low] : [-half - low, half - high];
+  const [least, most] = high - low > side ? [-half - high, half - low] : [-half - low, half - high];
   return by > 0 ? Math.min(by, Math.max(0, most)) : Math.max(by, Math.min(0, least));
 }
 
@@ -129,12 +131,12 @@ export function moveInside(target: Target, dx: number, dy: number, bounds: Bound
     inside(
       points.map((p) => p.x),
       dx,
-      bounds.x / 2,
+      bounds.x,
     ),
     inside(
       points.map((p) => p.y),
       dy,
-      bounds.y / 2,
+      bounds.y,
     ),
   );
 }

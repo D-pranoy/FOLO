@@ -439,6 +439,21 @@ describe("a light moved by key or number", () => {
     expect(path(placeAt(line, 0, { x: -9, y: 1 }, odd))[0]).toEqual([-2.1, 1]);
   });
 
+  it("passes no wall in a room off the 10 cm grid", () => {
+    const odd = { x: 4.25, y: 4.25, z: 2.5 };
+    const at = (x: number, y: number): Target =>
+      ({ ...line, geometry: { kind: "point", position: { x, y, z: 1 } } }) as unknown as Target;
+    expect(path(nudgeTarget(at(2.1, 0), -1, right, odd))).toEqual([[2.1, 0]]);
+    expect(path(moveInside(at(0, 0), 9, -9, odd))).toEqual([[2.1, -2.1]]);
+    // On the wall itself, off the 5 cm steps: moving along it doesn't round it through
+    expect(path(moveInside(at(2.125, 0), 0, 1, odd))).toEqual([[2.125, 1]]);
+    const v = view(448, 448, odd);
+    expect(toRoom(v, 9999, 9999)).toEqual({ x: 2.1, y: -2.1 });
+    // One that only just fits stays put
+    const tight = { ...line, geometry: { ...line.geometry, path: [-2.11, 2.11].map((x) => ({ x, y: 1, z: 1 })) } };
+    expect(path(moveInside(tight as Target, 1, 0, odd))).toEqual(path(tight as Target));
+  });
+
   it("longer than the room moves on, by drag and by key, while some of it stays in", () => {
     const long = moveTarget(
       { ...line, geometry: { ...line.geometry, path: [-2.5, 2.5].map((x) => ({ x, y: 1, z: 1 })) } } as Target,
