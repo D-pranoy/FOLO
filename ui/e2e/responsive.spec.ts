@@ -588,6 +588,32 @@ test.describe("Home on a phone", () => {
     expect(server.zone().active).toBe(false);
   });
 
+  test("says which zone's lights they are when there are more", async ({ page }) => {
+    const server = await node(page);
+    const zones = server.now.zones.zones;
+    zones.push({ ...structuredClone(zones[0]), id: "cccccccc", name: "Desk" });
+    // Two of one name are told apart as in the list
+    zones.push({ ...structuredClone(zones[0]), id: "dddddddd" });
+    await settled(page, "home");
+    await expect(page.getByRole("switch", { name: "Lights in Music", exact: true })).toBeVisible();
+    await expect(page.getByText("Lights in Music", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /^Desk / }).tap();
+    await expect(page.getByRole("switch", { name: "Lights in Desk", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /^Music 2 / }).tap();
+    await expect(page.getByRole("switch", { name: "Lights in Music 2", exact: true })).toBeVisible();
+  });
+
+  test("says that the lights couldn't be switched", async ({ page }) => {
+    await node(page);
+    await page.route("**/deactivate", (route) =>
+      route.fulfill({ status: 500, json: { error: { code: "internal", message: "no answer" } } }),
+    );
+    await settled(page, "home");
+    await page.getByRole("switch", { name: "Lights" }).tap();
+    await expect(page.getByText("Couldn't switch the lights: no answer")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Lights" })).toBeChecked();
+  });
+
   test("opens a zone's scenes in one tap, with effects to choose from", async ({ page }) => {
     const server = await node(page);
     server.now.zones.zones.push({ ...structuredClone(server.now.zones.zones[0]), id: "cccccccc", name: "Desk" });
@@ -601,6 +627,22 @@ test.describe("Home on a phone", () => {
     const name = page.getByText("Strobe", { exact: true });
     expect(await name.evaluate((text) => text.scrollWidth - text.clientWidth)).toBeLessThanOrEqual(0);
   });
+});
+
+test("the gallery names each effect and its source on a desktop", async ({ page }) => {
+  await node(page);
+  await page.setViewportSize(SIZES.desktop.viewport);
+  await settled(page, "gallery");
+  await unfold(page);
+  for (const [name, source] of [
+    ["Strobe", "Effect"],
+    ["EDM festival", "Genre"],
+  ] as const) {
+    const entry = page.getByRole("button", { name: new RegExp(`^Apply ${name}`) });
+    await expect(entry.getByText(source, { exact: true })).toBeVisible();
+    const text = entry.getByText(name, { exact: true });
+    expect(await text.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+  }
 });
 
 test.describe("with a mouse", () => {
@@ -670,7 +712,7 @@ async function faint(page: Page, root = "body"): Promise<string[]> {
         const { x, y, width, height } = range.getBoundingClientRect();
         if (width < 4 || x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight) continue;
         const seen = document.elementFromPoint(x + width / 2, y + height / 2);
-        if (!seen || !(of.contains(seen) || seen.contains(of))) continue;
+        if (!of.contains(seen)) continue;
         let alpha = 1;
         for (let up: Element | null = of; up; up = up.parentElement) alpha *= Number(getComputedStyle(up).opacity);
         const [r = 0, g = 0, b = 0, a = 1] = (getComputedStyle(of).color.match(/[\d.]+/g) ?? []).map(Number);
@@ -695,9 +737,9 @@ async function faint(page: Page, root = "body"): Promise<string[]> {
 
 test.describe("text on the glass", () => {
   test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
-  test.skip(({ browserName }) => browserName !== "chromium", "only Chromium can be told to show the glass");
 
-  test("is readable over the page's brightest colours", async ({ page }, info) => {
+  test("is readable over the page's brightest colours", async ({ page, browserName }, info) => {
+    test.skip(browserName !== "chromium", "only Chromium can be told to show the glass");
     await node(page);
     const shot = (name: string) =>
       page.screenshot({ path: `screenshots/responsive/${info.project.name}-phone-glass-${name}.png` });
@@ -713,8 +755,10 @@ test.describe("text on the glass", () => {
     expect.soft(await faint(page), "the bar").toEqual([]);
 
     // And over white, which a cover can be
-    const whiten = () =>
-      page.addStyleTag({ content: "main::after { content: ''; position: fixed; inset: 0; background: #fff }" });
+    const whiten = (z = 0) =>
+      page.addStyleTag({
+        content: `main::after { content: ''; position: fixed; inset: 0; z-index: ${z}; background: #fff }`,
+      });
     await whiten();
     expect.soft(await faint(page, "nav"), "the bar over white").toEqual([]);
 
@@ -735,10 +779,46 @@ test.describe("text on the glass", () => {
     await page.waitForTimeout(300);
     await shot("menu");
     expect.soft(await faint(page), "the menu").toEqual([]);
+    // Over the bottom bar too, which would darken the sheet's end
+    await whiten(50);
+    expect.soft(await faint(page, "dialog[open]"), "the menu over white").toEqual([]);
     await page.getByRole("button", { name: "Edit" }).tap();
-    await whiten();
     await page.waitForTimeout(300);
     expect.soft(await faint(page, "dialog[open]"), "the inspector over white").toEqual([]);
+    const remove = page.getByRole("dialog").getByRole("button", { name: "Delete" });
+    await remove.scrollIntoViewIfNeeded();
+    await expect(remove).toBeInViewport({ ratio: 1 });
+    expect.soft(await faint(page, "dialog[open]"), "the inspector's end over white").toEqual([]);
+  });
+
+  test("is readable where nothing is blurred", async ({ page }) => {
+    await node(page);
+    await settled(page, "zone-setup");
+    // As in a browser that says it can blur and doesn't
+    const sharp = "*, ::backdrop { -webkit-backdrop-filter: none !important; backdrop-filter: none !important }";
+    await page.addStyleTag({ content: sharp });
+    await page.getByRole("button", { name: "Pink" }).evaluate((swatch) => {
+      const { top, height } = swatch.getBoundingClientRect();
+      scrollTo(0, scrollY + top + height / 2 - (innerHeight - 20));
+    });
+    expect.soft(await faint(page, "nav"), "the bar over swatches").toEqual([]);
+
+    await settled(page, "editor");
+    await page.addStyleTag({ content: sharp });
+    // The page's own text and swatches, moved up behind the sheet's
+    await page.evaluate(() => scrollTo(0, 150));
+    await page.getByRole("button", { name: "Select Mids" }).click({ button: "right" });
+    await page.waitForTimeout(300);
+    expect.soft(await faint(page, "dialog[open]"), "the menu").toEqual([]);
+    await page.getByRole("button", { name: "Edit" }).tap();
+    await page.waitForTimeout(300);
+    expect.soft(await faint(page, "dialog[open]"), "the inspector").toEqual([]);
+    // Black and white stripes are as sharp as a page can be
+    await page.addStyleTag({
+      content:
+        "main::after { content: ''; position: fixed; inset: 0; z-index: 50; background: repeating-linear-gradient(#fff 0 3px, #000 3px 6px) }",
+    });
+    expect.soft(await faint(page, "dialog[open]"), "the inspector over stripes").toEqual([]);
   });
 });
 

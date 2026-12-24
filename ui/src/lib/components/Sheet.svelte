@@ -125,7 +125,7 @@
   }
 
   dialog::backdrop {
-    background: rgba(6, 4, 14, 0.75);
+    background: rgba(6, 4, 14, 0.6);
   }
 
   .glass {
@@ -134,7 +134,7 @@
     width: 100%;
     max-height: 85vh;
     max-height: 85dvh;
-    background: var(--glass);
+    background: linear-gradient(var(--glass-over), var(--glass-over)), var(--glass);
     border: 1px solid var(--glass-line);
     border-width: 1px 0 0;
     border-radius: var(--radius) var(--radius) 0 0;
