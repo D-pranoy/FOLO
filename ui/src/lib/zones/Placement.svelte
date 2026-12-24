@@ -7,6 +7,7 @@
   import type { Session } from "../stores/session";
   import { heightOf, heights, reverse, rotate, setHeight } from "./fixes";
   import type { Target } from "./lights";
+  import LightPosition from "./LightPosition.svelte";
 
   let { session, zone }: { session: Session; zone: Zone } = $props();
 
@@ -48,6 +49,9 @@
 </div>
 
 {#if current}
+  {#key current.id}
+    <LightPosition light={current} bounds={zone.bounds} onchange={put} />
+  {/key}
   <label class="row">
     <span>Height (m)</span>
     <input
