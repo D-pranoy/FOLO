@@ -105,9 +105,13 @@
       }))
       .filter((g) => g.entries.length || (!terms && g.id === "mine")),
   );
-  // Without a choice of theirs: mine, and where the playing effect is
+  // Without a choice of theirs: mine, and where the playing effect is, or else the first with any
+  const playing = $derived(groups.filter((g) => g.entries.some((e) => active.has(e.ref))));
   const shownOpen = $derived(
-    open ?? ["mine", ...groups.filter((g) => g.entries.some((e) => active.has(e.ref))).map((g) => g.id)],
+    open ?? [
+      "mine",
+      ...(playing.length ? playing : groups.filter((g) => g.entries.length).slice(0, 1)).map((g) => g.id),
+    ],
   );
 
   const itemPath = (id: string) => ({ path: { pack: SAVED_PACK, type: "scenes", item: id } }) as const;

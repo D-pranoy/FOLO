@@ -24,7 +24,7 @@ Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and host
 
 | Section | Contents |
 |---|---|
-| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, output on/off. Then zones with their active scene and source, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
+| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, and the **Lights** switch (the output on/off). Then zones with their active scene and source, each with a link to its scenes, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
 | **Zones** | Zone list and editor: placement, surfaces, Hue sync, **reactive mode and ambient light** (colour, solid or breathe, brightness, "switch after", on pause) |
 | **Scenes** | Gallery, apply to a zone, macros, **Edit** (the advanced editor) |
 | **Sources** | Sources and their **inputs**: the audio input (listen to output, input or app; meters, stats, gain, auto level), screens, media session. Pairing, per-surface priority, external ingest tokens. |
@@ -89,7 +89,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
   - On a zoomed map, dragging empty floor pans.
   - Zoom out, zoom in and Fit buttons do the same without a gesture, centred on the selected item.
 - **Steppers** next to sliders on coarse pointers. Holding one repeats it.
-- **Phones:** everything is editable, but the phone layout is optimised for control. The advanced editor defaults to lists and sliders, and nothing requires the canvases:
+- **Phones:** everything is editable, but the phone layout is optimised for control. On Home, the Lights switch comes first and stands apart from the audio mode, whose Off leaves the ambient light on, and a zone's scenes are one tap away. The advanced editor defaults to lists and sliders, and nothing requires the canvases:
   - The segment list comes first. Tapping a segment opens its inspector in a sheet.
   - The spectrum and the LED track are folded below it until they are opened.
 

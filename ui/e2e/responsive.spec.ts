@@ -565,3 +565,33 @@ test.describe("a number being typed on a phone", () => {
     await expect.poll(() => server.param("Mids", "freq_hi")).toBe(4000);
   });
 });
+
+test.describe("Home on a phone", () => {
+  test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
+
+  test("turns the lights off with the first control, apart from the audio mode", async ({ page }) => {
+    const server = await node(page);
+    await settled(page, "home");
+    const lights = page.getByRole("switch", { name: "Lights" });
+    const mode = page.getByText("Audio reactive", { exact: true });
+    await expect(lights).toBeChecked();
+    await expect(lights).toBeInViewport({ ratio: 1 });
+    await expect(mode).toBeInViewport({ ratio: 1 });
+    expect((await box(lights)).y).toBeLessThan((await box(mode)).y);
+    await lights.tap();
+    await expect(lights).not.toBeChecked();
+    await expect(page.getByText("Lights off")).toBeVisible();
+    expect(server.zone().active).toBe(false);
+  });
+
+  test("opens a zone's scenes in one tap, with effects to choose from", async ({ page }) => {
+    const server = await node(page);
+    server.now.zones.zones.push({ ...structuredClone(server.now.zones.zones[0]), id: "cccccccc", name: "Desk" });
+    await settled(page, "home");
+    await page.getByRole("link", { name: "Scenes for Desk" }).tap();
+    await expect(page).toHaveURL(/#\/scenes$/);
+    const zones = page.getByRole("group", { name: "Zone" });
+    await expect(zones.getByRole("button", { name: "Desk" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: /^Apply / }).first()).toBeInViewport({ ratio: 1 });
+  });
+});

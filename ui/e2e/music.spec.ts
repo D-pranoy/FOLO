@@ -423,10 +423,10 @@ test("the zone's mode, brightness, output and ambient light are saved", async ({
   await expect(percent).toHaveValue("95");
   await expect.poll(() => server.zone()?.surfaces[0]?.master).toBeCloseTo(0.893, 2);
 
-  const output = page.getByRole("button", { name: "Output", exact: true });
+  const output = page.getByRole("switch", { name: "Lights" });
   await output.click();
-  await expect(output).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByText("Output off")).toBeVisible();
+  await expect(output).not.toBeChecked();
+  await expect(page.getByText("Lights off")).toBeVisible();
 
   await page.waitForTimeout(500);
   await page.screenshot({ path: `screenshots/${info.project.name}-zone.png`, fullPage: true });

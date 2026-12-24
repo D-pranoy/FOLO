@@ -6,6 +6,7 @@
   import Card from "../components/Card.svelte";
   import Panel from "../components/Panel.svelte";
   import Segmented from "../components/Segmented.svelte";
+  import { routeHref } from "../logic/routes";
   import { uniqueName } from "../logic/segments";
   import type { Session } from "../stores/session";
 
@@ -62,6 +63,14 @@
             <strong>{names[i]?.name}</strong>
             <span>{playing(each)}</span>
           </button>
+          <a
+            class="btn"
+            href={routeHref("scenes")}
+            aria-label={`Scenes for ${names[i]?.name}`}
+            onclick={() => (picked = each.id)}
+          >
+            Scenes
+          </a>
         </li>
       {/each}
     </ul>
@@ -97,13 +106,26 @@
     list-style: none;
   }
 
+  li {
+    display: flex;
+    gap: 8px;
+  }
+
+  a {
+    display: flex;
+    flex: none;
+    align-items: center;
+    text-decoration: none;
+  }
+
   button {
     display: flex;
+    flex: 1;
     flex-wrap: wrap;
     align-items: baseline;
     align-content: center;
     gap: 10px;
-    width: 100%;
+    min-width: 0;
     min-height: 48px;
     text-align: left;
   }
