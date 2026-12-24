@@ -218,24 +218,66 @@ fn a_build_that_cant_trust_a_release_asks_for_none_and_says_so() {
     assert!(!updates.begin_check(Channel::Stable));
 }
 
+/// A minute passes since the last check.
+fn a_minute_later(updates: &Updates) {
+    let mut state = updates.state();
+    let (at, on) = state.last.unwrap();
+    state.last = Some((at.checked_sub(CHECK_AT_MOST_EVERY).unwrap(), on));
+}
+
 #[tokio::test]
-async fn a_node_checks_at_most_once_a_minute_but_for_another_channel() {
+async fn a_node_checks_at_most_once_a_minute() {
     let (dir, releases) = (Dir::new(), Releases::new().await);
     let updates = releases.service(&dir.0, "1.1.0");
     assert!(!updates.begin_check(Channel::Stable), "nobody asked");
-    let mut begun = Vec::new();
-    for channel in [Channel::Stable, Channel::Stable, Channel::Beta] {
-        updates.check_now();
-        let begins = updates.begin_check(channel);
-        if begins {
-            updates.check(channel).await;
-        }
-        begun.push(begins);
-    }
-    assert_eq!(begun, [true, false, true]);
-    assert_eq!(releases.asked(), 2);
+    updates.check_now();
+    assert!(updates.begin_check(Channel::Stable));
+    updates.check(Channel::Stable).await;
+    updates.check_now();
+    assert!(!updates.begin_check(Channel::Stable));
+    assert!(!updates.state().wanted, "the last check answers this");
+    // Another channel needs a check of its own, but no sooner
+    updates.check_now();
+    assert!(!updates.begin_check(Channel::Beta));
+    a_minute_later(&updates);
+    assert!(updates.begin_check(Channel::Beta));
+    assert_eq!(releases.asked(), 1);
     updates.hold("not now");
     assert_eq!(updates.why_not().as_deref(), Some("not now"));
+}
+
+#[tokio::test]
+async fn a_node_goes_no_further_than_the_others_can_follow() {
+    let (dir, releases) = (Dir::new(), Releases::new().await);
+    let updates = releases.service(&dir.0, "1.1.0");
+    for (version, link) in [
+        ("1.2.0", "1.8"),
+        ("1.3.0", "1.8"),
+        ("1.4.0", "1.9"),
+        ("2.0.0", "2.0"),
+    ] {
+        releases.publish(version, link);
+    }
+    updates.check(Channel::Stable).await;
+    assert_eq!(
+        outcome(&updates).0.as_deref(),
+        Some("2.0.0"),
+        "alone it may"
+    );
+    let step = Basis {
+        channel: Channel::Stable,
+        reach: Some((1, 8)),
+    };
+    updates.check(step).await;
+    assert_eq!(outcome(&updates).0.as_deref(), Some("1.3.0"));
+    let beyond = updates.state().beyond.clone().unwrap();
+    assert_eq!(beyond.to_string(), "2.0.0");
+    // Passing a release over isn't falling back from one that fails its check
+    releases.tamper("1.4.0");
+    updates.check(step).await;
+    let (found, message) = outcome(&updates);
+    assert_eq!(found, None);
+    assert!(message.contains("1.4.0 is refused"), "{message}");
 }
 
 // ---------------------------------------------------------------- the API
@@ -570,7 +612,10 @@ async fn with_source(version: &str) -> (Setup, Releases) {
         Ok::<_, folo_store::StoreError>(crate::api::with_list(document, SOURCES, all))
     });
     added.unwrap();
-    setup.node.updates.linked(SOURCE, &json!("1.0.0"));
+    setup
+        .node
+        .updates
+        .linked(SOURCE, &json!("1.0.0"), &json!(["1.7", "1.6"]));
     (setup, releases)
 }
 
@@ -875,5 +920,43 @@ async fn approving_all_leaves_out_what_was_skipped() {
         .ask(LOCAL, "POST", "/updates/approve", &[], &named)
         .await;
     assert_eq!(one.body["approved"], json!([OWN]));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_controller_refuses_what_would_cut_off_its_sources_and_offers_the_step_between() {
+    let (setup, releases) = with_source("1.2.0").await;
+    let node = &setup.node;
+    releases.publish("1.3.0", "1.9");
+    // Found while it had no sources
+    node.updates.check(Channel::Stable).await;
+    let first = async || {
+        let table = setup.ask(LOCAL, "GET", "/updates", &[], &NONE).await;
+        table.body["nodes"][0].clone()
+    };
+    assert_eq!(first().await["available"], "1.3.0");
+    let path = format!("/updates/{OWN}/approve");
+    let refused = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+    refused.is(409, "cuts_off_sources");
+    // With them it finds the step between, and says why
+    let kept = node.updates.kept.now();
+    node.updates.check(node.updates.basis(node, &kept)).await;
+    let row = first().await;
+    assert_eq!(row["available"], "1.2.0");
+    assert!(
+        row["message"]
+            .as_str()
+            .unwrap()
+            .contains("1.3.0 is out too"),
+        "{row}"
+    );
+    let approved = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+    assert_eq!(approved.status, StatusCode::ACCEPTED);
+    // An older source holds it back further
+    let reach = |node: &Node| node.updates.basis(node, &kept).reach;
+    assert_eq!(reach(node), Some((1, 8)));
+    node.updates
+        .linked(SOURCE, &json!("1.0.0"), &json!(["1.6", "1.5"]));
+    assert_eq!(reach(node), Some((1, 7)));
     setup.stop().await;
 }

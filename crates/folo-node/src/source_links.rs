@@ -614,7 +614,8 @@ async fn handshake(
     let welcome = channel.seal(welcome.to_string().as_bytes()).ok()?;
     let sent = send(socket, welcome).await;
     if sent && admitted.is_ok() {
-        node.updates.linked(&id, &said["node"]["version"]);
+        node.updates
+            .linked(&id, &said["node"]["version"], &said["version"]);
     }
     (sent && admitted.is_ok()).then_some((channel, id))
 }

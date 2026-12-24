@@ -18,7 +18,7 @@ Date: 2026-12-24
 
 - **D1. Requests.** The node asks `api.github.com` for the list of releases, then `github.com` for the manifest and its signature, over HTTPS only, redirects included. It makes the files' addresses itself from the version, and uses none that the list contains, since the list isn't signed. The requests carry the user agent `FOLO` and nothing about the node.
 - **D2. Nothing to trust, nothing asked.** A node whose build has no update public key refuses every update, so it doesn't ask. Neither does one without an install-type marker, nor the demo. The node's `message` in the update table says why.
-- **D3. On demand** means at once, but at most one check a minute: a request within a minute of the last check gets that check's result.
+- **D3. On demand** means at once, but at most one check a minute, also after a change of channel: a request within a minute of the last check gets that check's result.
 - **D4. A failed check** (no network, say) keeps the update found before. A release that fails its verification takes it away: the node doesn't fall back to an older release (ADR-0047 D9).
 
 ### Approvals
@@ -50,6 +50,14 @@ Date: 2026-12-24
 
 - **D20. An install the node can't update,** because a package manager does, its files are read-only or its launcher didn't start it, is told so before anyone approves: `installs` is false, `message` has the instructions, and an approval is refused. The node finds out when it finds the update, without downloading anything.
 
+### Nodes that skipped releases (provisional)
+
+- **D21. No update cuts off a source.** A release speaks two source-link versions: its own and the minor version before. A controller with paired sources therefore refuses a release whose source link is more than one minor version ahead of what any of them speaks, or of another major version: with `cuts_off_sources`, in every mode. It says so in the table, and offers the newest release in between instead. A source goes one minor version at a time too, so it finds the version its controller stops at. So all of them reach the newest release in steps: the controller, its sources, the controller again.
+  - A source that hasn't linked since the controller started counts as speaking what the controller does.
+  - A controller without paired sources goes straight to the newest release.
+  - The source link of a release comes from its verified manifest. Passing a verified release over is no falling back: one that fails its check still ends the search (ADR-0047 D9). A check reads at most 20 manifests.
+  - **Provisional:** a new major version has no release in between, so a controller with sources never installs one by itself. The release that brings one needs a decision of its own.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |
@@ -65,5 +73,6 @@ Date: 2026-12-24
 
 - An urgent fix waits for the window too. An admin who can't wait turns the window off.
 - A controller that doesn't update itself (deb, rpm, AUR, Docker) still checks, so its sources can update when the protocol stays the same. One without a marker (a build from source) doesn't check, so its sources wait until it runs their version.
-- A controller that jumps two minor source-link versions at once no longer understands its sources, and can't update them ([updates](../architecture/updates.md#flow) step 3). Releases that change the protocol have to keep that in mind.
+- A paired source that is one source-link version behind and can't be updated holds its controller back until it is updated by hand or unpaired. The table says so.
+- Releases in between have to stay on the releases page, with their manifests.
 - The node needs time-zone data. It is built in (`jiff`), so a name means the same on Windows, Linux and in a container.

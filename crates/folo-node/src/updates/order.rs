@@ -22,11 +22,31 @@ pub struct Order {
     pub speaks: Option<(u32, u32)>,
 }
 
-/// The newest source-link version this build speaks, `(major, minor)`.
+/// A source-link version, `(major, minor)`.
+#[must_use]
+pub fn link_version(text: &str) -> Option<(u32, u32)> {
+    let (major, minor) = text.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// The newest source-link version this build speaks.
 #[must_use]
 pub fn speaks() -> Option<(u32, u32)> {
-    let (major, minor) = REMOTE_VERSIONS[0].split_once('.')?;
-    Some((major.parse().ok()?, minor.parse().ok()?))
+    link_version(REMOTE_VERSIONS[0])
+}
+
+/// The newest source link an update may speak without cutting off a node that
+/// speaks `peer`: a release also speaks the minor version before its own, and
+/// no other major version (docs/specs/README.md#versioning).
+#[must_use]
+pub fn reach_from(peer: (u32, u32)) -> (u32, u32) {
+    (peer.0, peer.1.saturating_add(1))
+}
+
+/// Whether a release that speaks `source_link` is within `reach`.
+#[must_use]
+pub fn within(source_link: (u32, u32), reach: Option<(u32, u32)>) -> bool {
+    reach.is_none_or(|(major, minor)| source_link.0 == major && source_link.1 <= minor)
 }
 
 impl Order {
@@ -100,6 +120,20 @@ mod tests {
         let mut kept = Kept::default();
         kept.approved.insert("n".into(), version.into());
         (row, kept)
+    }
+
+    #[test]
+    fn an_update_may_go_one_minor_version_of_the_link_further() {
+        let reach = Some(reach_from((1, 7)));
+        for (source_link, is) in [
+            ((1, 6), true),
+            ((1, 8), true),
+            ((1, 9), false),
+            ((2, 0), false),
+        ] {
+            assert_eq!(within(source_link, reach), is, "{source_link:?}");
+            assert!(within(source_link, None));
+        }
     }
 
     #[test]

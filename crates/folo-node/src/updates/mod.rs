@@ -37,11 +37,11 @@ use crate::access::unix_now;
 use crate::api::{SOURCES, list};
 use crate::node::Node;
 use apply::{Applier, Next};
-use feed::{Failed, Feed, Look};
+use feed::{Failed, Feed, Look, Seen};
 use install::{Job, Trial};
 use kept::{Kept, KeptFile};
 use link::Remote;
-use order::{Order, speaks};
+use order::{Order, reach_from, speaks, within};
 use table::{Activity, Row, tidy};
 
 /// How often the service looks at what has changed without being woken.
@@ -59,11 +59,31 @@ struct Own {
     keys: Result<TrustedKeys, UpdateError>,
 }
 
+/// What a check goes by, besides the node itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Basis {
+    channel: Channel,
+    /// The newest source link the update may speak.
+    reach: Option<(u32, u32)>,
+}
+
+impl From<Channel> for Basis {
+    /// As a controller without sources.
+    fn from(channel: Channel) -> Self {
+        Self {
+            channel,
+            reach: None,
+        }
+    }
+}
+
 /// What the service knows, in memory.
 #[derive(Default)]
 struct State {
     /// The verified update this node may go to.
     found: Option<Update>,
+    /// The newest release, when it is beyond this node's reach.
+    beyond: Option<ReleaseVersion>,
     /// Why the last check failed.
     message: String,
     /// What is wrong with the version that runs, since its trial.
@@ -76,8 +96,8 @@ struct State {
     wanted: bool,
     /// A check is under way.
     checking: bool,
-    /// When the last check began, and on which channel.
-    last: Option<(Instant, Channel)>,
+    /// When the last check began, and what it went by.
+    last: Option<(Instant, Basis)>,
     /// What this node is doing with its update.
     activity: Activity,
     job: Option<Job>,
@@ -218,12 +238,13 @@ impl Updates {
                 .as_ref()
                 .map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), ToString::to_string),
             available: state.found.as_ref().map(|found| found.version.clone()),
+            cuts_off: self.cuts_off(node, &state),
             ordered: state.ordered.is_some()
                 && state.ordered == state.found.as_ref().map(|found| found.version.clone()),
             install_type,
             installs: self.installs(&state),
             activity: state.activity,
-            message: self.message(&state),
+            message: self.message(self.cuts_off(node, &state), &state),
             checked: state.checked,
         }
     }
@@ -251,6 +272,7 @@ impl Updates {
                 linked,
                 current: remote.current,
                 available: remote.available,
+                cuts_off: false,
                 ordered: false,
                 install_type: remote.install_type,
                 installs: remote.installs,
@@ -363,17 +385,43 @@ impl Updates {
         (state.changes, events)
     }
 
-    /// The channel this node follows. What was found on another one is
-    /// forgotten where this one doesn't offer it, and looked for again.
-    fn channel(&self, node: &Node, kept: &Kept) -> Channel {
+    /// The newest source link this node's update may speak without cutting a
+    /// node off (ADR-0052 D21): a source goes one step at a time, so that its
+    /// controller can lead; a controller goes as far as all its sources can
+    /// follow, and anywhere without sources.
+    fn reach(&self, node: &Node, state: &State) -> Option<(u32, u32)> {
+        let own = speaks()?;
+        if node.role != "controller" {
+            return Some(reach_from(own));
+        }
+        let sources = node.store.get(Doc::Sources);
+        let paired = list(&sources, SOURCES).iter().filter(|source| {
+            let key = source["public_key"].as_str();
+            key.is_some_and(|key| !key.is_empty())
+        });
+        // One that hasn't linked since the start speaks what this node does
+        let speaks = paired.map(|source| {
+            let id = source["id"].as_str().unwrap_or_default();
+            let known = state.remotes.get(id).and_then(|remote| remote.speaks);
+            known.unwrap_or(own)
+        });
+        speaks.min().map(reach_from)
+    }
+
+    /// What this node's checks go by now. When that has changed since the last
+    /// one, it looks again; what the channel doesn't offer any more goes.
+    fn basis(&self, node: &Node, kept: &Kept) -> Basis {
         let channel = if node.role == "controller" {
             kept.policy.channel
         } else {
             kept.channel
         };
         let mut state = self.state();
-        if state.last.is_some_and(|(_, on)| on != channel) && state.activity != Activity::Installing
-        {
+        let basis = Basis {
+            channel,
+            reach: self.reach(node, &state),
+        };
+        if state.last.is_some_and(|(_, on)| on != basis) && state.activity != Activity::Installing {
             state.wanted = true;
             if let (Some(found), Some(current)) = (&state.found, &self.own.version)
                 && !channel.offers(&found.version, current)
@@ -381,25 +429,31 @@ impl Updates {
                 state.found = None;
             }
         }
-        channel
+        basis
     }
 
-    /// Begins a check when one is wanted and due.
-    fn begin_check(&self, channel: Channel) -> bool {
+    /// Begins a check when one is wanted and due: at most one a minute,
+    /// whatever has changed. A check on a new basis then waits its turn.
+    fn begin_check(&self, basis: impl Into<Basis>) -> bool {
+        let basis = basis.into();
         let mut state = self.state();
         // What it installs stays what was found
         let busy = state.checking || state.activity == Activity::Installing;
         if !state.wanted || busy {
             return false;
         }
-        state.wanted = false;
-        let recent = state
-            .last
-            .is_some_and(|(at, on)| on == channel && at.elapsed() < CHECK_AT_MOST_EVERY);
-        if recent || self.why_not().is_some() {
+        if self.why_not().is_some() {
+            state.wanted = false;
             return false;
         }
-        state.last = Some((Instant::now(), channel));
+        if let Some((at, on)) = state.last
+            && at.elapsed() < CHECK_AT_MOST_EVERY
+        {
+            state.wanted = on != basis;
+            return false;
+        }
+        state.wanted = false;
+        state.last = Some((Instant::now(), basis));
         state.checking = true;
         true
     }
@@ -427,23 +481,49 @@ impl Updates {
             && install_type.is_some_and(InstallType::updates_itself)
     }
 
+    /// Whether what was found would cut off sources, some of which came later.
+    fn cuts_off(&self, node: &Node, state: &State) -> bool {
+        let found = state.found.as_ref();
+        found.is_some_and(|found| !within(found.source_link, self.reach(node, state)))
+    }
+
     /// What a person should know of this node's updates.
-    fn message(&self, state: &State) -> String {
+    fn message(&self, cuts_off: bool, state: &State) -> String {
         if let Some(why) = self.why_not() {
             return why;
         }
         if let Some(why) = &state.unwell {
             return why.clone();
         }
-        let by_hand = state.by_hand.as_ref().filter(|_| state.found.is_some());
-        match by_hand {
-            Some(how) if state.message.is_empty() => how.clone(),
-            _ => state.message.clone(),
+        if !state.message.is_empty() {
+            return state.message.clone();
         }
+        let mut parts = Vec::new();
+        if let (Some(how), true) = (&state.by_hand, state.found.is_some()) {
+            parts.push(how.clone());
+        }
+        if cuts_off {
+            parts.push(
+                "This version couldn't talk to the paired sources any more, so it can't be installed yet."
+                    .into(),
+            );
+        }
+        match (&state.beyond, &state.found) {
+            (Some(beyond), Some(found)) => parts.push(format!(
+                "FOLO {beyond} is out too, but nodes that work together can't skip that far. First comes {}, on the controller and then on its sources.",
+                found.version
+            )),
+            (Some(beyond), None) => parts.push(format!(
+                "FOLO {beyond} is out, but it couldn't talk to the other paired nodes, and there is no version in between. Update the paired sources first. Or unpair them, update every node by hand, and pair them again."
+            )),
+            (None, _) => {}
+        }
+        limited(&parts.join("\n"))
     }
 
     /// Looks for a newer release, and keeps what comes of it.
-    async fn check(&self, channel: Channel) {
+    async fn check(&self, basis: impl Into<Basis>) {
+        let Basis { channel, reach } = basis.into();
         let outcome = match (&self.own.keys, &self.own.version, &self.own.install_type) {
             (Ok(keys), Some(current), Ok(Some(install_type))) => {
                 let look = Look {
@@ -451,26 +531,32 @@ impl Updates {
                     current,
                     channel,
                     install_type: *install_type,
+                    reach,
                 };
                 self.feed.look(&look).await
             }
             // `begin_check` lets none of these through
-            _ => Ok(None),
+            _ => Ok(Seen::default()),
         };
         let by_hand = match &outcome {
-            Ok(Some(update)) => self.by_hand(&update.version).await,
+            Ok(Seen {
+                update: Some(update),
+                ..
+            }) => self.by_hand(&update.version).await,
             _ => None,
         };
         let mut state = self.state();
         state.checking = false;
         state.checked = unix_now();
         state.message = match outcome {
-            Ok(found) => {
-                match &found {
-                    Some(update) => log::info!("FOLO {} is available", update.version),
-                    None => log::info!("FOLO is up to date"),
+            Ok(Seen { update, beyond }) => {
+                match (&update, &beyond) {
+                    (Some(update), _) => log::info!("FOLO {} is available", update.version),
+                    (None, Some(beyond)) => log::warn!("FOLO {beyond} is out of reach"),
+                    (None, None) => log::info!("FOLO is up to date"),
                 }
-                state.found = found;
+                state.found = update;
+                state.beyond = beyond;
                 state.by_hand = by_hand;
                 String::new()
             }
@@ -481,6 +567,7 @@ impl Updates {
             Err(Failed::Refused(why)) => {
                 log::error!("an update was refused: {why}");
                 state.found = None;
+                state.beyond = None;
                 limited(&format!("An update was refused: {why}."))
             }
         };
@@ -554,10 +641,10 @@ async fn step(node: &Arc<Node>) {
             log::warn!("updates.json can't be written: {why}");
         }
     }
-    let channel = updates.channel(node, &kept);
-    if updates.begin_check(channel) {
+    let basis = updates.basis(node, &kept);
+    if updates.begin_check(basis) {
         let node = Arc::clone(node);
-        tokio::spawn(async move { node.updates.check(channel).await });
+        tokio::spawn(async move { node.updates.check(basis).await });
     }
     if !Updates::on_trial(node).await {
         let (own, kept) = (updates.own_row(node), updates.kept.now());

@@ -37,6 +37,10 @@ impl Refusal {
                 StatusCode::CONFLICT,
                 "this node doesn't install updates itself",
             ),
+            Self::CutsOffSources => (
+                StatusCode::CONFLICT,
+                "the sources of this controller couldn't link to that version",
+            ),
             Self::NotifyOnly => (StatusCode::CONFLICT, "the update policy only shows updates"),
             Self::Installing => (StatusCode::CONFLICT, "the update is being installed"),
         };

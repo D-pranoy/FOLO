@@ -28,7 +28,7 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifes
    - a maintenance window, for either: a daily time in which installing may start
 
    Admins approve per node or in bulk, in the UI or through an admin-scoped client. An approval is for one version. A version that failed isn't tried again until it is approved again.
-3. **Order.** When the source-link protocol version changes, the controller updates first: an approved source waits until then, and the update table says so. Controllers support sources of the same major version and up to one minor version older.
+3. **Order.** When the source-link protocol version changes, the controller updates first: an approved source waits until then, and the update table says so. Nodes that skipped releases go in steps, so that no source is cut off. Controllers support sources of the same major version and up to one minor version older.
 4. **Apply.** The node downloads, verifies the signature and checksum, and applies the update for its install type (table below).
 5. **Health.** After restarting, the node must report healthy within 120 seconds. Otherwise:
    - archive-based installs roll back automatically

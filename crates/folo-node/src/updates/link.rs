@@ -8,7 +8,7 @@ use folo_supervisor::{RequestError, RpcError};
 use folo_update::{Channel, InstallType, ReleaseVersion};
 use serde_json::{Value, json};
 
-use super::order::Order;
+use super::order::{Order, link_version};
 use super::table::{Activity, Row};
 use super::{Kept, Updates, limited};
 use crate::access::unix_now;
@@ -30,6 +30,8 @@ pub(super) struct Remote {
     pub activity: Activity,
     pub message: String,
     pub checked: u64,
+    /// The newest source link it speaks, as it said when it linked last.
+    pub speaks: Option<(u32, u32)>,
     /// The newest of the link's messages taken.
     seen: u64,
     /// The version it was told to install.
@@ -66,13 +68,17 @@ fn refusal(code: i64, message: &str) -> RpcError {
 // ---------------------------------------------------------------- the controller
 
 impl Updates {
-    /// The source `id` has linked, and runs `version`. What it was doing is
+    /// The source `id` has linked, runs `version` and speaks the source links
+    /// in `speaks`. What it was doing is
     /// over: it tells again.
-    pub fn linked(&self, id: &str, version: &Value) {
+    pub fn linked(&self, id: &str, version: &Value, speaks: &Value) {
+        let speaks = speaks.as_array().into_iter().flatten();
+        let speaks = speaks.filter_map(|v| link_version(v.as_str()?)).max();
         let mut state = self.state();
         let before = state.remotes.remove(id).unwrap_or_default();
         let remote = Remote {
             current: plain(version, MAX_VERSION),
+            speaks: speaks.or(before.speaks),
             seen: before.seen,
             channel: before.channel.filter(|_| !before.unanswered),
             check: before.check,
@@ -366,7 +372,7 @@ impl Updates {
             if let Ok(Some(install_type)) = &self.own.install_type {
                 available["install_type"] = json!(install_type.id());
             }
-            let message = self.message(&state);
+            let message = self.message(false, &state);
             if !message.is_empty() {
                 available["message"] = json!(message);
             }

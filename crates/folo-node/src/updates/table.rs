@@ -34,6 +34,8 @@ pub struct Row {
     pub current: String,
     /// The verified update it may go to.
     pub available: Option<ReleaseVersion>,
+    /// Its update would cut off sources of this controller (ADR-0052 D21).
+    pub cuts_off: bool,
     /// This node is a source, and its owner approved this update.
     pub ordered: bool,
     pub install_type: Option<InstallType>,
@@ -52,6 +54,8 @@ pub enum Refusal {
     /// The node's update is this version, not the one named.
     OtherVersion(String),
     NotInstallable,
+    /// This controller's sources couldn't link to that version.
+    CutsOffSources,
     /// The policy only shows updates.
     NotifyOnly,
     /// Too late to skip it.
@@ -67,6 +71,7 @@ impl Refusal {
             Self::UpToDate => "up_to_date",
             Self::OtherVersion(_) => "other_version",
             Self::NotInstallable => "not_installable",
+            Self::CutsOffSources => "cuts_off_sources",
             Self::NotifyOnly => "notify_only",
             Self::Installing => "installing",
         }
@@ -84,7 +89,7 @@ impl Row {
     /// Whether its update has been approved, and neither skipped nor failed since.
     #[must_use]
     pub fn approved(&self, kept: &Kept) -> bool {
-        if self.available.is_none() || !self.installs {
+        if self.available.is_none() || !self.installs || self.cuts_off {
             return false;
         }
         // What this node keeps from a time as a controller says nothing now
@@ -137,6 +142,9 @@ impl Row {
         }
         if !self.installs {
             return Err(Refusal::NotInstallable);
+        }
+        if self.cuts_off {
+            return Err(Refusal::CutsOffSources);
         }
         Ok(())
     }

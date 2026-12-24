@@ -8,8 +8,10 @@ use std::time::Duration;
 use folo_provider_hue::trust;
 use folo_update::{
     Channel, InstallType, MANIFEST_FILE, MANIFEST_SIGNATURE_FILE, MAX_MANIFEST_BYTES,
-    MAX_SIGNATURE_BYTES, ReleaseVersion, TrustedKeys, Update, newest, parse_releases,
+    MAX_SIGNATURE_BYTES, ReleaseVersion, TrustedKeys, Update, offered, parse_releases,
 };
+
+use super::order::within;
 
 /// The project's page, where its releases are.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -19,6 +21,8 @@ const USER_AGENT: &str = "FOLO";
 const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 /// How long each request may take, its answer included.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How many releases a check reads when the newest ones are out of reach.
+const MAX_MANIFESTS: usize = 20;
 /// GitHub sends a release's files from another host.
 const REDIRECTS: usize = 5;
 
@@ -31,12 +35,23 @@ pub enum Failed {
     Refused(String),
 }
 
+/// What a check found.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// The update this node may go to; `None` when there is none.
+    pub update: Option<Update>,
+    /// The newest release, when its source link is beyond this node's reach.
+    pub beyond: Option<ReleaseVersion>,
+}
+
 /// What a check goes by.
 pub struct Look<'a> {
     pub keys: &'a TrustedKeys,
     pub current: &'a ReleaseVersion,
     pub channel: Channel,
     pub install_type: InstallType,
+    /// The newest source link the update may speak (order.rs); any without one.
+    pub reach: Option<(u32, u32)>,
 }
 
 /// Where the releases are.
@@ -81,13 +96,15 @@ impl Feed {
         format!("{}/v{version}/{file}", self.files)
     }
 
-    /// The update the newest release holds for this node, or `None` when it is
-    /// up to date.
+    /// The update for this node: the newest release within its reach, and the
+    /// newest one beyond it. A release is only ever passed over for its
+    /// source link, which its verified manifest names: one that fails a check
+    /// ends the search (ADR-0047 D9).
     ///
     /// # Errors
     ///
     /// [`Failed`]
-    pub async fn look(&self, look: &Look<'_>) -> Result<Option<Update>, Failed> {
+    pub async fn look(&self, look: &Look<'_>) -> Result<Seen, Failed> {
         let http = self.client().await.map_err(Failed::Unreachable)?;
         let get = |url: String, limit| {
             let http = http.clone();
@@ -95,25 +112,31 @@ impl Feed {
         };
         let list = get(self.list.clone(), MAX_LIST_BYTES).await?;
         let releases = parse_releases(&list).map_err(|why| Failed::Unreachable(why.to_string()))?;
-        let Some(release) = newest(&releases, look.channel, look.current) else {
-            return Ok(None);
-        };
-        let version = &release.version;
-        let manifest = get(self.address(version, MANIFEST_FILE), MAX_MANIFEST_BYTES).await?;
-        let signature = self.address(version, MANIFEST_SIGNATURE_FILE);
-        let signature = get(signature, MAX_SIGNATURE_BYTES).await?;
-        Update::from_manifest(
-            &manifest,
-            &String::from_utf8_lossy(&signature),
-            look.keys,
-            version,
-            look.current,
-            look.channel,
-            look.install_type,
-            std::env::consts::ARCH,
-        )
-        .map(Some)
-        .map_err(|why| Failed::Refused(format!("version {version} is refused: {why}")))
+        let mut seen = Seen::default();
+        let offered = offered(&releases, look.channel, look.current);
+        for release in offered.into_iter().take(MAX_MANIFESTS) {
+            let version = &release.version;
+            let manifest = get(self.address(version, MANIFEST_FILE), MAX_MANIFEST_BYTES).await?;
+            let signature = self.address(version, MANIFEST_SIGNATURE_FILE);
+            let signature = get(signature, MAX_SIGNATURE_BYTES).await?;
+            let update = Update::from_manifest(
+                &manifest,
+                &String::from_utf8_lossy(&signature),
+                look.keys,
+                version,
+                look.current,
+                look.channel,
+                look.install_type,
+                std::env::consts::ARCH,
+            )
+            .map_err(|why| Failed::Refused(format!("version {version} is refused: {why}")))?;
+            if within(update.source_link, look.reach) {
+                seen.update = Some(update);
+                break;
+            }
+            seen.beyond.get_or_insert(update.version);
+        }
+        Ok(seen)
     }
 
     /// Made for each check: they are a day apart, and the system's
