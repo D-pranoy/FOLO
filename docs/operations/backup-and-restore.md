@@ -45,21 +45,21 @@ Do this right after making it, while what it holds still exists.
    tar.exe -tf "<file>.zip"
    ```
 
-   On Linux, `unzip -t "<file>.zip"` also tests every part.
+   On Linux, use `unzip -t "<file>.zip"`, which also tests every part.
 2. The list must have `folo-backup.json`, `zones.json`, `show.json`, `providers.json` and `sources.json`. Your saved presets are under `library/local/my-presets/`.
 3. Look into one, on Windows with `tar.exe -xOf "<file>.zip" zones.json` and on Linux with `unzip -p "<file>.zip" zones.json`. You should see the names of your zones.
+4. On Windows, also test every part: extract the file into a new, empty folder, with `tar.exe -xf "<file>.zip" -C "<empty folder>"`. It must end without an error.
 
 If a step fails, the backup is no good: make a new one before you go on. Keep the file on another disk or computer.
 
 ## Restore a backup
 
 1. **[Make a backup](#make-a-backup) of what is there now, and [check it](#check-a-backup).** A restore can't be undone in any other way.
-2. **System → Backup and restore**, choose the file, press **Restore** and confirm.
-3. **Check the flash limiter,** if anyone in the room needs it. It is now as it was in the backup, so a zone where you turned it on since may have it off. Open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+2. **If someone there is sensitive to flashing light,** switch the lights off at the wall, or let them leave the room, until step 4 is done. Zones that were on in the backup are on right after the restore.
+3. **System → Backup and restore**, choose the file, press **Restore** and confirm.
+4. **Check the flash limiter,** if anyone in the room needs it. It is now as it was in the backup, so a zone where you turned it on since may have it off. Open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
-Zones that were on in the backup are on now, so lights may start at once. If someone there is sensitive to flashing light, switch the lights off at the wall, or let them leave the room, until step 3 is done.
-
-Step 2 from a script:
+Step 3 from a script:
 
 ```
 curl.exe -H "Content-Type: application/zip" --data-binary "@<file>.zip" "http://127.0.0.1:8778/api/v1/system/restore"
@@ -82,8 +82,9 @@ Keep the old computer's folders until the new controller works.
 2. Install FOLO on the new computer, start it once, and restore.
 3. Check the flash limiter, as after any restore.
 4. Pair Hue bridges again, and enter Hyperion tokens and WLED PINs again.
-5. Make new client keys.
-6. **On each source,** stop the node, run [`folo pair reset`](recover-a-source.md#reset-the-pairing), and start it again. Then give it a new invite. Without the reset, a source refuses the new controller, because it still belongs to the old one.
+5. On the new controller, [turn on remote access](../guides/remote-access.md#turn-on-remote-access), restart it, and allow its port in the firewall. A backup doesn't hold this setting, and without it new keys and invites hold no address that another device can reach.
+6. Make new client keys.
+7. **On each source,** stop the node, run [`folo pair reset`](recover-a-source.md#reset-the-pairing), and start it again. Then give it a new invite. Without the reset, a source refuses the new controller, because it still belongs to the old one.
 
 **With everything.** The new node then *is* the old one: sources and keys work on.
 1. Stop the old node.
@@ -95,6 +96,8 @@ This copy holds every secret, so treat it like a password. **Never run both.** S
 ## When the node doesn't start
 
 An error that names a `.json` file means that the file is damaged, or from a newer FOLO. The node never changes such a file.
+
+**Did you run a newer FOLO on this folder before?** Then nothing is damaged: run the newer version again. Go on only if that isn't it.
 
 **Is it `secrets.json`?** Then don't follow the steps below. This file is in no backup. If you have a copy of it, put that in its place. Without one, move the damaged file away and start the node. It makes a new identity. Then:
 - Pair Hue bridges again, and enter Hyperion tokens and WLED PINs again.

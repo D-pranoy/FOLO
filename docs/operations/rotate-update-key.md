@@ -16,6 +16,14 @@ The key is a minisign key in the form that [Tauri's updater](https://v2.tauri.ap
 
 Never put the private key or its password in the repository, an issue, a chat or a log.
 
+**To check which key signed a file,** use [minisign](https://jedisct1.github.io/minisign/). Tauri's `.sig` and public key files are minisign's own files in base64, so decode them first:
+
+```
+base64 -d <file>.sig > file.minisig
+base64 -d <public key file> > key.pub
+minisign -V -p key.pub -x file.minisig -m <file>
+```
+
 ## Make the first key
 
 1. On a trusted computer, make a key pair with a password, using the Tauri command line's `signer generate`. You get a private key file and a public key file.

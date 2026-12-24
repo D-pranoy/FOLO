@@ -4,7 +4,7 @@ Status: Accepted
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 
-**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**. Do this on the controller: its zones have the limiter, whichever computer draws them.
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**. Do this on the controller: its zones have the limiter, whichever computer draws them.
 
 One computer is the **controller**: it drives the lights. Another computer can be a **source**: it listens to its own sound, draws the scenes and sends the colours to the controller. Its sound never leaves it.
 
@@ -17,6 +17,8 @@ The commands and addresses here use port **8778**, as in [Run FOLO from source](
 1. On the controller, [turn on remote access](remote-access.md#turn-on-remote-access), and restart it.
 2. Allow its port through the firewall, as that page says.
 
+Both computers can use port 8778. Only two nodes on **one** computer need a port and a home folder each.
+
 A source needs no open port. It always calls the controller, and its own page answers on the source itself only.
 
 ## 2. Start the source
@@ -24,7 +26,7 @@ A source needs no open port. It always calls the controller, and its own page an
 On the second computer:
 
 ```
-folo --role source
+folo --role source --port 8778
 ```
 
 To make this last, put `role = "source"` in the `node.toml` in its home folder. If this computer was a controller before, its zones and devices are kept, and sleep while it is a source.
@@ -35,7 +37,7 @@ To make this last, put `role = "source"` in the `node.toml` in its home folder. 
 2. Copy the link to the second computer. **Treat it like a password.** Whoever uses it first can send light to your zones.
 3. On the second computer, do one of these:
    - open its page, `http://127.0.0.1:8778/`, and paste the link under **Sources → Join a controller**
-   - run `folo join`, and paste the link when it asks. This keeps the link out of the shell's history
+   - run `folo join --port 8778`, and paste the link when it asks. This keeps the link out of the shell's history
    - start the node with the link in the variable `FOLO_JOIN`. It is used once, and ignored after that
 
 The controller's **Sources** page then lists the new source as **Connected**. From now on the two find each other again after a restart.

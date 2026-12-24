@@ -4,7 +4,7 @@ Status: Accepted
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 
-**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
 FOLO's WLED and Hyperion support was tested with simulated devices. Read the [safety rules](../process/testing-policy.md#live-device-safety-rules) before the first try.
 
@@ -47,7 +47,7 @@ Hyperion needs an API token when FOLO runs on another computer, or when its loca
 
 **Not built yet:** FOLO's page can't take the first token, because it can only ask a Hyperion that already lets it in. Make a token in Hyperion's own page, and write it into FOLO's `secrets.json` as `token`, as below.
 
-Later, while the old token still works, you can enter a new one in **Settings on the device**.
+Later, while the old token still works, you can enter a new one in **Settings on the device**. Some versions of Hyperion don't let FOLO show the field: then write the token by hand again.
 
 ## A token or PIN by hand
 

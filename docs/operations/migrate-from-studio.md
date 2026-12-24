@@ -45,7 +45,7 @@ If a first run can't import the file, the node starts empty and its log says why
 
 1. Make a second copy of `studio.json`. In this copy, set `hyperion.enabled` to `false`.
 2. Import that copy on purpose, into a new home folder, and start the node. No light comes on.
-3. Open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+3. Open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 4. In **Devices**, switch on **Use it** for Hyperion. The lights start now.
 
 ## What you get
@@ -64,7 +64,7 @@ If a first run can't import the file, the node starts empty and its log says why
 
 1. Start the node, and open its page.
 2. **Home** should list "Default" with "From the studio", and "Output on".
-3. **Turn the flash limiter on** if anyone needs it. An import always leaves it off. Open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+3. **Turn the flash limiter on** if anyone needs it. An import always leaves it off. Open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 4. Play music, and compare with what you know.
 5. If the strip stays dark, see [troubleshooting](../guides/troubleshooting.md#a-dark-strip-and-everything-else-works).
 
@@ -74,13 +74,14 @@ Stop the node and start the studio. Its file is as you left it.
 
 ## Start over in the node
 
-This puts zones, scenes, presets, keys and pairings out of use, so keep the old folders.
+This puts zones, scenes, presets, keys, pairings and the settings in `node.toml` out of use, so keep the old folders.
 
 1. [Make a backup](backup-and-restore.md#make-a-backup) and [check it](backup-and-restore.md#check-a-backup).
 2. Note the folders that `folo status` shows as `home` and `data`. Then stop the node.
 3. **If `studio.json` or `studio.json.v1.bak` is in one of them, move both files out,** to a folder of your own. They are your originals. Never delete them.
 4. **Rename** the home folder, for example to `folo-old`, and the data folder if it is another one. Don't delete them.
-5. Start the node, or import again. It makes new folders.
-6. On each source, run [`folo pair reset`](recover-a-source.md#reset-the-pairing), and join again: the node has a new identity now.
+5. Start the node from a folder that has no `studio.json` in it, or import again on purpose. It makes new folders. Started beside a `studio.json`, it imports that at once, with the flash limiter off.
+6. If you use sources or other devices, [turn on remote access](../guides/remote-access.md#turn-on-remote-access), restart it, and allow its port in the firewall. Then make new client keys.
+7. On each source, run [`folo pair reset`](recover-a-source.md#reset-the-pairing), and join again: the node has a new identity now.
 
 Once everything works, you can delete the renamed folders. Look into them once more first: no `studio.json` of yours may be in there.

@@ -25,7 +25,7 @@ Until the sign-in page exists, another **computer** can open FOLO through SSH, i
 ssh -L 8778:127.0.0.1:8778 <user>@<controller>
 ```
 
-Then open `http://127.0.0.1:8778/` there. FOLO takes you for someone at the controller itself, so you can change everything.
+Then open `http://127.0.0.1:8778/` there. If that computer runs FOLO itself, for example as a source, its port 8778 is taken: write `-L 8779:127.0.0.1:8778`, and open `http://127.0.0.1:8779/`. FOLO takes you for someone at the controller itself, so you can change everything.
 
 ## Turn on remote access
 

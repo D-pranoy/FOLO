@@ -62,9 +62,10 @@ Replacing these keys isn't enough then. The copy also holds the controller's ide
 
 1. On the old controller, [make a backup](backup-and-restore.md#make-a-backup) and [check it](backup-and-restore.md#check-a-backup). It holds no secrets. Then stop the node.
 2. On a clean computer, start a node with an empty home folder, and [restore](backup-and-restore.md#restore-a-backup) the backup. It has an identity of its own.
-3. **On each source,** stop the node, run [`folo pair reset`](recover-a-source.md#reset-the-pairing), start it, and give it an invite from the new controller. Don't leave one out: until its reset, a source still trusts whoever has the copied identity.
-4. Make new client keys.
-5. Make the copied device keys useless, on the devices:
+3. On the new controller, [turn on remote access](../guides/remote-access.md#turn-on-remote-access), restart it, and allow its port in the firewall. The backup doesn't hold this setting, and without it new keys and invites hold no address that another device can reach.
+4. **On each source,** stop the node, run [`folo pair reset`](recover-a-source.md#reset-the-pairing), start it, and give it an invite from the new controller. Don't leave one out: until its reset, a source still trusts whoever has the copied identity.
+5. Make new client keys.
+6. Make the copied device keys useless, on the devices:
    - **Hyperion:** delete the old token in Hyperion's own page, and make a new one.
    - **WLED:** change the settings PIN.
    - **Hue:** pair the bridge again. FOLO can't cancel its old key: that key works until it is removed on the bridge itself.

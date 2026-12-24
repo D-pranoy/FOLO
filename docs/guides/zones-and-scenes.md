@@ -12,7 +12,7 @@ Status: Accepted
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 
-Many scenes flash quickly. **The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**. A zone with a strip also has the switch **Limit flashes in all zones** in the card **Settings** at the bottom of **Home**; open the card first. A zone you make later starts without the limiter, unless you turned it on in the setup of the same browser.
+Many scenes flash quickly. **The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**. A zone with a strip also has the switch **Limit flashes in all zones** in the card **Settings** at the bottom of **Home**; open the card first. A zone you make later starts without the limiter, unless you turned it on in the setup of the same browser.
 
 When you open FOLO's page for the first time, a short setup shows this warning, and says where to find things.
 
