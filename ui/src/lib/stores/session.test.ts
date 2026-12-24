@@ -17,6 +17,7 @@ function fakeNode() {
     sources: { schema_version: 2, revision: 1, server_id: "a", sources: [] },
     effects: [],
     system: {},
+    flash_warning: { answered: false, held: true, limiter: false, answered_at: 0 },
   } as unknown as State;
   const log: string[] = [];
   /** Refuses reading the whole state, and nothing else. */
@@ -55,6 +56,9 @@ function fakeNode() {
       else if (path === "/zones/z" && method === "PUT") {
         state.zones = { ...state.zones, revision: state.zones.revision + 1, zones: [body] };
         answer = body;
+      } else if (path === "/system/flash-warning") {
+        state.flash_warning = { answered: true, held: false, limiter: body.limiter, answered_at: 1 };
+        answer = state.flash_warning;
       } else if (path === "/show/reset") {
         state.show = { ...state.show, default_scene: "reset", revision: state.show.revision + 1 };
         answer = {};
@@ -495,5 +499,26 @@ describe("the live topics", () => {
     const { live, session } = await setup();
     expect(live.subscribe).toHaveBeenCalledWith("status");
     session.stop();
+  });
+});
+
+describe("the photosensitivity warning", () => {
+  it("is answered after this page's edits are saved, and the zones are read back", async () => {
+    const { node, session } = await setup();
+    expect(get(session.app).flashWarning?.held).toBe(true);
+    session.zones.edit("z", (doc) => {
+      if (doc.zones[0]) doc.zones[0].name = "Shelf";
+    });
+    await session.answerWarning(true);
+    expect(node.log).toEqual(["PUT /zones/z", "GET /zones", "POST /system/flash-warning", "GET /state"]);
+    expect(get(session.app).flashWarning).toEqual({ answered: true, held: false, limiter: true, answered_at: 1 });
+  });
+
+  it("follows an answer given elsewhere", async () => {
+    const { node, session, handlers } = await setup();
+    node.state.flash_warning = { answered: true, held: false, limiter: false, answered_at: 2 };
+    handlers.configChanged?.({ document: "system", revision: 1 });
+    await settle();
+    expect(get(session.app).flashWarning?.answered).toBe(true);
   });
 });

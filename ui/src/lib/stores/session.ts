@@ -14,6 +14,7 @@ import {
 } from "../api/live";
 import type {
   ConfigChanged,
+  FlashWarning,
   Levels,
   LiveEvent,
   LiveStatus,
@@ -43,6 +44,8 @@ export interface AppSnapshot {
   info: State["info"] | null;
   effects: State["effects"];
   system: State["system"] | null;
+  /** The photosensitivity warning, which a controller's light output waits for (ADR-0049). */
+  flashWarning: FlashWarning | null;
 }
 
 export interface LiveSnapshot {
@@ -73,7 +76,22 @@ export function createSession(options: SessionOptions = {}) {
   let checking = false;
   let checkAgain = false;
 
-  let appNow: AppSnapshot = { loaded: false, error: null, info: null, effects: [], system: null };
+  let appNow: AppSnapshot = {
+    loaded: false,
+    error: null,
+    info: null,
+    effects: [],
+    system: null,
+    flashWarning: null,
+  };
+  /** The parts of the state that aren't documents. */
+  const rest = (state: State): Partial<AppSnapshot> => ({
+    error: null,
+    info: state.info,
+    effects: state.effects,
+    system: state.system,
+    flashWarning: state.flash_warning,
+  });
   const app = writable(appNow);
   const setApp = (change: Partial<AppSnapshot>): void => app.set((appNow = { ...appNow, ...change }));
 
@@ -169,7 +187,7 @@ export function createSession(options: SessionOptions = {}) {
     try {
       const state = await client.get("/state");
       if (run !== generation) return;
-      setApp({ error: null, info: state.info, effects: state.effects, system: state.system });
+      setApp(rest(state));
       const moved: DocumentName[] = [];
       let reason: ReloadReason = "changed";
       NAMES.forEach((name, i) => {
@@ -197,7 +215,7 @@ export function createSession(options: SessionOptions = {}) {
       const state = await client.get("/state");
       if (run !== generation) return;
       NAMES.forEach((name, i) => all[i]?.offer(state[name]));
-      setApp({ loaded: true, error: null, info: state.info, effects: state.effects, system: state.system });
+      setApp({ loaded: true, ...rest(state) });
       live.start();
     } catch (cause) {
       if (run !== generation) return;
@@ -211,6 +229,46 @@ export function createSession(options: SessionOptions = {}) {
     if (states.includes("failed")) return "failed";
     return states.includes("unsaved") ? "unsaved" : "saved";
   });
+
+  /**
+   * A request that changes documents other than by editing them (add,
+   * delete, activate, apply, reset). With every document's writes held back,
+   * pending edits are saved first, except in the documents `drop` names,
+   * whose edits it replaces; after the action every document is read back.
+   */
+  async function run<T>(action: (client: Client) => Promise<T>, drop: DocumentName[] = []): Promise<T> {
+    const dropped = drop.map((name) => documents[name]);
+    const kept = all.filter((_, i) => !drop.includes(NAMES[i] as DocumentName));
+    // Before waiting, so that no queued save sends what is being replaced
+    for (const document of dropped) document.drop();
+    const releases: (() => void)[] = [];
+    try {
+      for (const document of all) releases.push(await document.lock());
+      // An edit can reach a document while another one is being saved
+      while (kept.some((d) => d.pending)) {
+        for (const document of kept) {
+          if (!(await document.save())) {
+            throw new ApiError(0, "unsaved", "there are changes that couldn't be saved");
+          }
+        }
+      }
+      for (const document of dropped) document.drop();
+      const sent = all.map((d) => d.editSequence);
+      try {
+        return await action(client);
+      } finally {
+        try {
+          const state = await client.get("/state");
+          NAMES.forEach((name, i) => all[i]?.respond(state[name], sent[i] ?? 0));
+        } catch {
+          // Dropped documents stay stale, so releasing them starts a check
+          // that repeats until it reads them; the live channel tells of others
+        }
+      }
+    } finally {
+      for (const release of releases) release();
+    }
+  }
 
   return {
     client,
@@ -258,44 +316,17 @@ export function createSession(options: SessionOptions = {}) {
       await Promise.all(all.filter((d) => d.saveState === "failed").map((d) => d.retry()));
     },
 
+    run,
+
     /**
-     * A request that changes documents other than by editing them (add,
-     * delete, activate, apply, reset). With every document's writes held back,
-     * pending edits are saved first, except in the documents `drop` names,
-     * whose edits it replaces; after the action every document is read back.
+     * Answers the photosensitivity warning on the node, which then drives its
+     * lights. With `limiter` the node limits every zone, now and later: this
+     * page's edits are saved before and the zones read back after, so that none
+     * of them can take the limiter away again.
      */
-    async run<T>(action: (client: Client) => Promise<T>, drop: DocumentName[] = []): Promise<T> {
-      const dropped = drop.map((name) => documents[name]);
-      const kept = all.filter((_, i) => !drop.includes(NAMES[i] as DocumentName));
-      // Before waiting, so that no queued save sends what is being replaced
-      for (const document of dropped) document.drop();
-      const releases: (() => void)[] = [];
-      try {
-        for (const document of all) releases.push(await document.lock());
-        // An edit can reach a document while another one is being saved
-        while (kept.some((d) => d.pending)) {
-          for (const document of kept) {
-            if (!(await document.save())) {
-              throw new ApiError(0, "unsaved", "there are changes that couldn't be saved");
-            }
-          }
-        }
-        for (const document of dropped) document.drop();
-        const sent = all.map((d) => d.editSequence);
-        try {
-          return await action(client);
-        } finally {
-          try {
-            const state = await client.get("/state");
-            NAMES.forEach((name, i) => all[i]?.respond(state[name], sent[i] ?? 0));
-          } catch {
-            // Dropped documents stay stale, so releasing them starts a check
-            // that repeats until it reads them; the live channel tells of others
-          }
-        }
-      } finally {
-        for (const release of releases) release();
-      }
+    async answerWarning(limiter: boolean): Promise<void> {
+      const flashWarning = await run((c) => c.post("/system/flash-warning", { body: { limiter } }));
+      setApp({ flashWarning });
     },
   };
 }

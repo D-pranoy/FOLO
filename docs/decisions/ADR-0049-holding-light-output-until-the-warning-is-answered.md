@@ -27,7 +27,7 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 - **D2.** **A controller holds its light output until the warning is answered.** Held, it sends no frame to any provider, so it starts no target. Everything else works, so a setup can be finished first: providers connect, describe, are paired and administered, the engine renders, and the live channel shows the targets' colours.
 - **D3.** **Requests that light something are refused while it is held,** with `409 output_held`: a zone's `identify` and `test`, and the Hue administration action `light_identify`. Nothing is queued: a pattern doesn't start by itself after the answer.
 - **D4.** **When in doubt, it is held.** A `flash-warning.json` that can't be read, or that holds anything unexpected, counts as unanswered, and the log says so. A node that can't write the file on its first start doesn't start.
-- **D5.** **The hold ends once and doesn't come back.** There is no request that withdraws an answer. Answering again changes the choice only.
+- **D5.** **The hold ends once and doesn't come back.** No request withdraws an answer, and only a failed import does (D15). Answering again changes the choice only.
 
 ### Which nodes start out held
 
@@ -49,9 +49,9 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 ### The limiter never turns off by itself (ADR-0033 D6)
 
 - **D13.** No answer turns a limiter off.
-- **D14.** **A restore never turns one off.** A zone that is limited now stays limited when the backup has it without. A restored zone that isn't there now is limited when the choice is "all zones".
-- **D15.** `folo config import` on a node whose choice is "all zones" turns the limiter on in the imported zones. If that can't be saved, the answer is forgotten and the output is held again.
-- **D16.** Turning a zone's limiter off stays possible, by an admin, in that zone. The node doesn't turn it on again.
+- **D14.** **A restore never turns one off.** A zone that is limited now stays limited when the backup has it, by its id, without. A restored zone that isn't there now is limited when the choice is "all zones".
+- **D15.** **`folo config import` follows the same rule** as a restore. When the imported zones can't be limited, the answer is forgotten and the output is held again.
+- **D16.** Turning a zone's limiter off stays possible, by an admin, in that zone. The node doesn't turn it on again. A document edited by hand and reloaded is taken as it is written.
 
 ### The other cases
 

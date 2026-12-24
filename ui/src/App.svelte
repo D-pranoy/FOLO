@@ -17,6 +17,7 @@
   import { createSession } from "./lib/stores/session";
   import { toast } from "./lib/stores/toasts";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
+  import HeldOutput from "./lib/wizards/HeldOutput.svelte";
 
   const session = createSession({
     onNotice: ({ reason }) =>
@@ -89,6 +90,10 @@
       {/if}
     </span>
   </header>
+
+  {#if $app.info?.role === "controller" && $app.flashWarning}
+    <HeldOutput warning={$app.flashWarning} {...settingUp ? {} : { onreview: () => firstRun?.review() }} />
+  {/if}
 
   {#if $app.loaded}
     <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
