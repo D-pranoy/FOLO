@@ -2,7 +2,7 @@
 //! a controller advertises itself over mDNS while other machines can reach it,
 //! and a source looks for its controller when that has moved.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, Network, find};
 
@@ -13,8 +13,11 @@ use crate::server::local_name;
 /// The most addresses tried after one search. Anyone on the LAN can answer it.
 const MAX_FOUND: usize = 32;
 
+/// The most addresses of one name that are tried, as many as one answer holds.
+const MAX_PLACES: usize = 16;
+
 /// Where mDNS runs: this crate's own tests stay off the LAN.
-const NETWORK: Network = if cfg!(test) {
+pub(crate) const NETWORK: Network = if cfg!(test) {
     Network::LOOPBACK
 } else {
     Network::LAN
@@ -38,6 +41,52 @@ pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String>
     // The operating system would look a `.local` name up on the LAN
     addresses.retain(|address| !cfg!(test) || !address.contains(".local:"));
     addresses
+}
+
+/// Where to dial an `address` that a search found. Whoever answered decides what
+/// its name resolves to, so that is held to the same rule as an IP address in
+/// the answer: only what is on the LAN is left. The name is looked up once, and
+/// what comes back is to be dialled, never the name: a second lookup could give
+/// something else.
+///
+/// # Errors
+///
+/// When the name can't be looked up, or nothing it leads to may be dialled.
+pub async fn places<F>(
+    address: &str,
+    network: Network,
+    look_up: impl FnOnce(String) -> F,
+) -> Result<Vec<SocketAddr>, String>
+where
+    F: Future<Output = std::io::Result<Vec<IpAddr>>>,
+{
+    let parts = address.rsplit_once(':');
+    let (host, port) = parts
+        .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
+        .ok_or("it isn't an address")?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let ips = if let Ok(ip) = host.parse() {
+        vec![ip]
+    } else {
+        let found = look_up(host.to_owned()).await;
+        found.map_err(|why| format!("its name can't be looked up: {why}"))?
+    };
+    let places: Vec<SocketAddr> = ips
+        .into_iter()
+        .filter(|ip| network.allows(*ip))
+        .take(MAX_PLACES)
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect();
+    if places.is_empty() {
+        return Err("it doesn't lead to an address on the LAN".into());
+    }
+    Ok(places)
+}
+
+/// What the operating system says a name resolves to.
+pub async fn look_up(host: String) -> std::io::Result<Vec<IpAddr>> {
+    let found = tokio::net::lookup_host((host, 0)).await?;
+    Ok(found.map(|place| place.ip()).collect())
 }
 
 /// One address of each answer in turn, so an answer with many keeps no other
@@ -158,6 +207,48 @@ mod tests {
         let found = in_turn(&answers, &["a0".to_owned()]);
         assert_eq!(found[..5], ["b0", "real0", "a1", "b1", "real1"]);
         assert_eq!(found.len(), MAX_FOUND);
+    }
+
+    /// The addresses left of a name that resolves to `ips`, or of an IP address.
+    async fn left(address: &str, network: Network, ips: &[&str]) -> Result<Vec<String>, String> {
+        let ips: Vec<IpAddr> = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+        let places = places(address, network, |_| async { Ok(ips) }).await?;
+        Ok(places.iter().map(SocketAddr::to_string).collect())
+    }
+
+    #[tokio::test]
+    async fn a_name_in_an_answer_leads_only_to_the_lan() {
+        for elsewhere in [
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "0.0.0.0",
+            "203.0.113.9",
+            "2001:db8::1",
+            "::ffff:192.168.1.5",
+            "fe80::1",
+            "224.0.0.251",
+        ] {
+            let name = left("evil.local:80", Network::LAN, &[elsewhere]).await;
+            assert!(name.is_err(), "a name for {elsewhere}: {name:?}");
+            let ip = folo_pairing::invite::address(elsewhere, 80).unwrap();
+            let ip = left(&ip, Network::LAN, &[]).await;
+            assert!(ip.is_err(), "{ip:?}");
+        }
+        let mixed = ["127.0.0.1", "192.168.1.5", "203.0.113.9", "fd00::5", "::1"];
+        assert_eq!(
+            left("tv.local:8777", Network::LAN, &mixed).await.unwrap(),
+            ["192.168.1.5:8777", "[fd00::5]:8777"]
+        );
+        let many: Vec<String> = (0..40).map(|n| format!("10.0.0.{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let kept = left("tv.local:8777", Network::LAN, &many).await.unwrap();
+        assert_eq!(kept.len(), MAX_PLACES);
+        assert!(left("tv.local:8777", Network::LAN, &[]).await.is_err());
+        let failed = places("tv.local:8777", Network::LAN, |_| async {
+            Err(std::io::ErrorKind::NotFound.into())
+        });
+        assert!(failed.await.is_err());
     }
 
     /// For real, on loopback alone: nothing reaches the LAN.

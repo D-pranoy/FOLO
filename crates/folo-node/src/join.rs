@@ -4,6 +4,7 @@
 //! never goes to the log or into an error.
 
 use std::io::{BufRead as _, IsTerminal as _, Read as _};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use folo_discovery::Network;
 use folo_identity::{Identity, fingerprint, node_id};
 use folo_pairing::invite::{Invite, InviteError, MAX_CODE, MAX_NAME, Secret, is_address};
 use folo_pairing::noise::{Channel, Initiator, MAX_MESSAGE};
@@ -24,6 +26,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::handshake::client::Request as ClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -144,6 +147,16 @@ const FOUND_APART: Duration = Duration::from_millis(100);
 
 /// A connection on which the controller has proved its key.
 type Proven = (Socket, Channel);
+
+/// Where a search found the controller.
+struct Found {
+    /// The address as the search gave it, perhaps with a name.
+    given: String,
+    /// The IP address and port that were dialled. Only this is kept: the name
+    /// could lead elsewhere next time.
+    address: String,
+    proven: Proven,
+}
 
 /// How one dial ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -363,10 +376,12 @@ impl Joiner {
     ) -> Option<Reached> {
         let until = Instant::now() + FOUND_TIME;
         let mut left = found;
-        while let Some((address, proven)) = first_proven(node, target.key, &left, until).await {
-            left.retain(|other| *other != address);
+        while let Some(found) = first_proven(node, target.key, &left, until).await {
+            left.retain(|other| *other != found.given);
+            let address = found.address;
             let mut addresses = vec![address.clone()];
-            addresses.extend(target.addresses.iter().cloned());
+            let known = target.addresses.iter().filter(|known| **known != address);
+            addresses.extend(known.cloned());
             addresses.truncate(MAX_ADDRESSES);
             let moved = Target {
                 key: target.key,
@@ -376,7 +391,7 @@ impl Joiner {
                 moved: true,
             };
             let ended = self
-                .reached(node, &moved, &address, join, Some(proven))
+                .reached(node, &moved, &address, join, Some(found.proven))
                 .await;
             if ended.is_some() {
                 return ended;
@@ -504,23 +519,51 @@ impl Joiner {
         target: &Target,
         address: &str,
     ) -> Result<(Socket, Channel), String> {
-        let mut request = format!("ws://{address}/api/v1/source-link")
-            .into_client_request()
-            .map_err(|_| "it isn't an address")?;
-        let subprotocol = SUBPROTOCOL.parse().map_err(|_| "no subprotocol")?;
-        request
-            .headers_mut()
-            .insert("Sec-WebSocket-Protocol", subprotocol);
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
+        let (request, config) = opening(address)?;
         let dialled = tokio_tungstenite::connect_async_with_config(request, Some(config), true);
-        let (mut socket, _) = timeout(HANDSHAKE_TIMEOUT, dialled)
+        let (socket, _) = timeout(HANDSHAKE_TIMEOUT, dialled)
             .await
             .map_err(|_| "it didn't answer in time")?
             .map_err(|error| error.to_string())?;
-        let (initiator, first) = Initiator::start(self.identity.secret_key(), &target.key)
-            .map_err(|error| error.to_string())?;
+        self.handshake(socket, &target.key).await
+    }
+
+    /// [`connect`](Self::connect) for an address that a search found, which
+    /// anyone can have sent: only to what [`discovery::places`] leaves of it.
+    /// With the address that was dialled.
+    async fn connect_found<F>(
+        &self,
+        key: &[u8; 32],
+        address: &str,
+        network: Network,
+        look_up: impl FnOnce(String) -> F,
+    ) -> Result<(String, Proven), String>
+    where
+        F: Future<Output = std::io::Result<Vec<IpAddr>>>,
+    {
+        let dialled = async {
+            let places = discovery::places(address, network, look_up).await?;
+            let stream = TcpStream::connect(&places[..]).await;
+            let stream = stream.map_err(|error| error.to_string())?;
+            stream.set_nodelay(true).map_err(|e| e.to_string())?;
+            let place = stream.peer_addr().map_err(|e| e.to_string())?.to_string();
+            let (request, config) = opening(&place)?;
+            let stream = MaybeTlsStream::Plain(stream);
+            tokio_tungstenite::client_async_with_config(request, stream, Some(config))
+                .await
+                .map(|(socket, _)| (place, socket))
+                .map_err(|error| error.to_string())
+        };
+        let (place, socket) = timeout(HANDSHAKE_TIMEOUT, dialled)
+            .await
+            .map_err(|_| "it didn't answer in time")??;
+        Ok((place, self.handshake(socket, key).await?))
+    }
+
+    /// The Noise handshake with whoever holds the private half of `key`.
+    async fn handshake(&self, mut socket: Socket, key: &[u8; 32]) -> Result<Proven, String> {
+        let (initiator, first) =
+            Initiator::start(self.identity.secret_key(), key).map_err(|error| error.to_string())?;
         send(&mut socket, first).await?;
         let not_it = "it isn't the controller this source trusts, or it refused the handshake";
         let answer = next(&mut socket).await.map_err(|_| not_it)?;
@@ -543,31 +586,46 @@ impl Joiner {
     }
 }
 
-/// Dials these addresses side by side: the first where the handshake proves the
-/// controller's key, with its connection. `None` when there is none by `until`.
+/// The request that opens the source link at `address`, and the socket's limits.
+fn opening(address: &str) -> Result<(ClientRequest, WebSocketConfig), String> {
+    let mut request = format!("ws://{address}/api/v1/source-link")
+        .into_client_request()
+        .map_err(|_| "it isn't an address")?;
+    let subprotocol = SUBPROTOCOL.parse().map_err(|_| "no subprotocol")?;
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", subprotocol);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    Ok((request, config))
+}
+
+/// Dials these addresses, which a search found, side by side: the first where
+/// the handshake proves the controller's key, with its connection. `None` when
+/// there is none by `until`.
 async fn first_proven(
     node: &Arc<Node>,
     key: [u8; 32],
     addresses: &[String],
     until: Instant,
-) -> Option<(String, Proven)> {
+) -> Option<Found> {
     let mut dials = JoinSet::new();
     let mut wait = Duration::ZERO;
     for address in addresses {
-        let (node, address) = (Arc::clone(node), address.clone());
+        let (node, given) = (Arc::clone(node), address.clone());
         dials.spawn(async move {
             tokio::time::sleep(wait).await;
-            let target = Target {
-                key,
-                name: String::new(),
-                addresses: Vec::new(),
-                invite: None,
-                moved: true,
-            };
-            match node.joiner.connect(&target, &address).await {
-                Ok(proven) => Some((address, proven)),
+            let (joiner, network) = (&node.joiner, discovery::NETWORK);
+            let dialled = joiner.connect_found(&key, &given, network, discovery::look_up);
+            match dialled.await {
+                Ok((address, proven)) => Some(Found {
+                    given,
+                    address,
+                    proven,
+                }),
                 Err(why) => {
-                    log::info!("the controller isn't at {address}, which a search found: {why}");
+                    log::info!("the controller isn't at {given}, which a search found: {why}");
                     None
                 }
             }
@@ -845,6 +903,8 @@ pub fn command(location: &LocationArgs, port: Option<String>, code: Option<Strin
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use folo_protocol::generated::Hello;
 
     use super::*;
@@ -1087,11 +1147,107 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A resolver that whoever answered a search controls: every lookup gives
+    /// the next of `answers`, and the last one again after that.
+    struct Fickle {
+        answers: Vec<Vec<IpAddr>>,
+        lookups: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Fickle {
+        fn new(answers: &[&[&str]]) -> Self {
+            let ips = |answer: &&[&str]| answer.iter().map(|ip| ip.parse().unwrap()).collect();
+            Self {
+                answers: answers.iter().map(ips).collect(),
+                lookups: 0.into(),
+            }
+        }
+
+        async fn look_up(&self, _: String) -> std::io::Result<Vec<IpAddr>> {
+            let before = self.lookups.fetch_add(1, Ordering::Relaxed);
+            Ok(self.answers[before.min(self.answers.len() - 1)].clone())
+        }
+    }
+
+    /// The name in an answer is dialled only where the LAN rule lets it lead,
+    /// and only where the one lookup said.
+    #[tokio::test]
+    async fn a_found_name_is_dialled_only_where_its_one_lookup_may_lead() {
+        let dir = std::env::temp_dir().join(format!("folo-names-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let me = Identity::generate().unwrap();
+        let key = *me.public_key_bytes();
+        let (door, real) = listen().await;
+        let port = real.rsplit(':').next().unwrap().to_owned();
+        let name = format!("evil.local:{port}");
+        let dial = async |network, names: &Fickle| {
+            let look_up = |host| names.look_up(host);
+            let dialled = node.joiner.connect_found(&key, &name, network, look_up);
+            dialled.await.map(|(place, _)| place)
+        };
+
+        // This computer, the internet, or both: nothing is dialled
+        for answer in [
+            &["127.0.0.1"][..],
+            &["203.0.113.9"],
+            &["203.0.113.9", "127.0.0.1", "::1"],
+        ] {
+            let refused = dial(Network::LAN, &Fickle::new(&[answer])).await;
+            assert!(refused.unwrap_err().contains("on the LAN"), "{answer:?}");
+        }
+        let knocked = timeout(Duration::from_millis(200), door.accept()).await;
+        assert!(knocked.is_err(), "nobody came to the door");
+
+        // Loopback stands in for the LAN from here on. The public address isn't
+        // dialled, and what a second lookup would say doesn't matter
+        let served = tokio::spawn(async move { prove(&door, &me).await.is_some() });
+        let names = Fickle::new(&[&["203.0.113.9", "127.0.0.1"], &["203.0.113.9"]]);
+        assert_eq!(dial(Network::LOOPBACK, &names).await, Ok(real));
+        assert_eq!(names.lookups.load(Ordering::Relaxed), 1);
+        assert!(served.await.unwrap());
+
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is kept is the address that was dialled, so linking again looks no
+    /// name up. `localhost` is the one name that never leaves the computer.
+    #[tokio::test]
+    async fn a_found_name_is_kept_as_the_address_it_led_to() {
+        let dir = std::env::temp_dir().join(format!("folo-kept-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let me = Identity::generate().unwrap();
+        let old = "127.0.0.1:1";
+        let owner = json!({
+            "id": me.node_id(), "name": "TV", "public_key": me.public_key(), "addresses": [old],
+        });
+        node.joiner
+            .store(move |secrets| secrets["pairing"] = json!({"owner": owner}))
+            .await;
+        let target = node.joiner.target().await.unwrap().unwrap();
+        let (door, real) = listen().await;
+        let served = tokio::spawn(controller(door, me));
+        let found = vec![real.replace("127.0.0.1", "localhost")];
+        let ended = node.joiner.dial_found(&node, &target, found, 0).await;
+        assert_eq!(ended, Some(Reached::Linked));
+        let secrets = node.joiner.secrets.try_read().unwrap();
+        assert_eq!(secrets["pairing"]["owner"]["addresses"], json!([real, old]));
+        served.await.unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The whole way, over mDNS on loopback: the known address is dead, and
     /// someone else answers for the controller's key beside it. Returns the
     /// addresses kept at the end, and the old, the forged and the real one.
     async fn search(enabled: bool) -> (Value, [String; 3]) {
-        use folo_discovery::{Advert, Advertiser, Network};
+        use folo_discovery::{Advert, Advertiser};
         let dir = std::env::temp_dir().join(format!("folo-search-{}", folo_store::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let toml = format!("role = \"source\"\n[discovery]\nenabled = {enabled}\n");
