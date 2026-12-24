@@ -296,7 +296,11 @@ def test_the_interface_has_the_packages_of_its_source_maps(tmp_path: Path) -> No
     ]
     (tmp_path / 'a.js.map').write_text(json.dumps({'sources': sources}))
     found = notices.bundled_packages(tmp_path.glob('*.js.map'))
-    assert found == {'svelte', '@scope/name', 'inner'}
+    assert found == {
+        'node_modules/svelte',
+        'node_modules/@scope/name',
+        'node_modules/a/node_modules/inner',
+    }
     with pytest.raises(NoticesError, match='--ui-maps'):
         notices.bundled_packages([])
 
@@ -395,7 +399,7 @@ def sources(tmp_path: Path) -> Sources:
         lock=lock,
         wheels=wheels,
         npm={'node_modules/svelte': {'version': '5.0.0', 'license': 'MIT'}},
-        bundled={'svelte'},
+        bundled={'node_modules/svelte'},
         toolchain='1.99.0',
         root=tmp_path,
     )
@@ -540,8 +544,9 @@ def test_the_image_has_the_base_whose_texts_were_read(tmp_path: Path) -> None:
     assert notices.image_problems(make_config(), dockerfile) == []
     dockerfile.write_text('FROM base@sha256:1\n')
     assert notices.image_problems(make_config(), dockerfile) == []
-    dockerfile.write_text('FROM base@sha256:2\n')
-    assert len(notices.image_problems(make_config(), dockerfile)) == 1
+    for text in ('FROM base@sha256:2\n', 'FROM base@sha256:1 AS a\nFROM other\n# base@sha256:1\n'):
+        dockerfile.write_text(text)
+        assert len(notices.image_problems(make_config(), dockerfile)) == 1
 
 
 def test_a_changed_text_and_a_new_crate_are_drift(sources: Sources, tmp_path: Path) -> None:

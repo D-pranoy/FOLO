@@ -759,15 +759,17 @@ def this_system() -> str:
 
 
 def bundled_packages(maps: Iterable[Path]) -> set[str]:
-    """The npm packages whose code is in a build, by its source maps."""
+    """The npm packages whose code is in a build: their places in package-lock.json."""
     found: set[str] = set()
     count = 0
     for path in maps:
         count += 1
         for source in json.loads(path.read_text(encoding='utf-8'))['sources']:
-            if '/node_modules/' in source.replace('\\', '/'):
-                inside = source.replace('\\', '/').rpartition('/node_modules/')[2].split('/')
-                found.add('/'.join(inside[:2] if inside[0].startswith('@') else inside[:1]))
+            _, first, inside = source.replace('\\', '/').partition('/node_modules/')
+            if first:
+                # A package can have others of its own: a/node_modules/b isn't the b beside a
+                match = re.match(r'(?:.*/node_modules/)?(?:@[^/]+/)?[^/]+', inside)
+                found.add(f'node_modules/{match[0] if match else inside}')
     if not count:
         raise NoticesError('--ui-maps: no .js.map files (build with `vite build --sourcemap`)')
     return found
@@ -916,12 +918,13 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
 
     bundled = sources.bundled
     if bundled is None:
-        bundled = {part.name for part in before.parts if part.section == UI}
-    for name in bundled:
-        package = sources.npm.get(f'node_modules/{name}')
+        bundled = {f'node_modules/{part.name}' for part in before.parts if part.section == UI}
+    for place in bundled:
+        package = sources.npm.get(place)
         if package is None:
-            raise NoticesError(f'{name}: in the interface, but not in package-lock.json')
-        folder = sources.root / 'ui' / 'node_modules' / name
+            raise NoticesError(f'{place}: in the interface, but not in package-lock.json')
+        name = place.rpartition('node_modules/')[2]
+        folder = sources.root / 'ui' / place
         version, licence = package['version'], package.get('license', 'none stated')
         files = sources.finder.package(name, folder)
         texts = own_or_named(name, version, list(files.values()), ALL)
@@ -1076,7 +1079,9 @@ def image_problems(config: Config, dockerfile: Path) -> list[str]:
     """Whether the image is built on the base whose texts were read."""
     if not dockerfile.is_file():
         return []  # RB-22 adds it
-    if config.image in dockerfile.read_text(encoding='utf-8'):
+    # Only the last stage is distributed
+    stages = re.findall(r'(?im)^FROM\s+(?:--\S+\s+)*(\S+)', dockerfile.read_text(encoding='utf-8'))
+    if stages and stages[-1] == config.image:
         return []
     return [f'{dockerfile.name}: not built on {config.image}, whose texts are in the notices']
 
@@ -1262,6 +1267,11 @@ def write_or_check(args: argparse.Namespace, config: Config) -> int:
     result = assemble(sources, config, before, keep_gaps=not generate)
     wanted = head.rstrip('\n') + '\n\n' + render(result.notices, source_offers(config))
     failures = problems(result.notices, config) + offer_problems(config)
+    failures += [
+        f'Text {name}: changed by hand in {NOTICES.name}'
+        for name, body in before.texts.items()
+        if text_id(body) != name and not generate
+    ]
     failures += source_problems(config, sources.lock, ROOT)
     failures += sorted(set(sources.finder.unknown))
     failures += program_problems([*sources.rust.programs, *other_programs(ROOT)], config)

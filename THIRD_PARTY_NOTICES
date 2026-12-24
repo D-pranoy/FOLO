@@ -1,6 +1,6 @@
 # Third-party notices
 
-FOLO is MIT-licensed ([LICENSE](LICENSE)). Code copied or ported into FOLO from other projects is limited to compatible licences and recorded here ([ADR-0023](docs/decisions/ADR-0023-legacy-code-and-licensing.md) D4). What FOLO's programs are built with, and what comes with them, follows under [Dependencies](#dependencies), with every licence text.
+FOLO is MIT-licensed ([LICENSE](LICENSE)). Code copied or ported into FOLO from other projects is limited to compatible licences and recorded here ([ADR-0023](docs/decisions/ADR-0023-legacy-code-and-licensing.md) D4). What FOLO's programs are built with, and what comes with them, follows under [Dependencies](#dependencies), with their licence texts.
 
 ## Hyperion.NG
 
