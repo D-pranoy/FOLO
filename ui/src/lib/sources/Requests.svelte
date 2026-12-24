@@ -81,7 +81,9 @@
   let reader: ReturnType<typeof repeat> | undefined;
   $effect(() => {
     const waiting = (): boolean => shown.some((each) => !isOver(each) || settling(each));
-    reader = repeat(read, () => (waiting() ? WAITING_MS : IDLE_MS));
+    // With nothing to wait for, the live channel is enough
+    const rests = (): boolean => told && !pending && !unread && !limitedUntil;
+    reader = repeat(read, () => (waiting() ? WAITING_MS : rests() ? null : IDLE_MS));
     return reader.stop;
   });
 
@@ -92,8 +94,11 @@
       .map(([id]) => id)
       .join(),
   );
+  /** The node tells of its sources, so also of a new one that waits. */
+  const told = $derived($live.state === "online" && !!$live.status?.sources);
   $effect(() => {
-    if (pending) reader?.now();
+    // Without the channel it goes on asking by itself
+    if (pending || !told) reader?.now();
   });
 
   async function answer(each: Shown, what: string, act: () => Promise<unknown>): Promise<void> {

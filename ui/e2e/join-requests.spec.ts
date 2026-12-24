@@ -262,10 +262,38 @@ const found = (id: string, name: string, addresses: string[], key = "A") => ({
   last_seen: 0,
 });
 
+test("with nobody asking the page rests, and the live channel names who asks", async ({ page }) => {
+  await page.clock.install();
+  let requests: Asks[] = [];
+  let reads = 0;
+  const { problems } = await node(page, "controller", (_method, path) => {
+    if (path !== "/sources/join-requests") return null;
+    reads++;
+    return { json: { requests } };
+  });
+  let tell: (sources: object) => void = () => undefined;
+  await page.routeWebSocket("**/api/v1/live", (ws) => {
+    tell = (sources) => ws.send(JSON.stringify({ type: "status", data: { sources, zones: {}, providers: {} } }));
+    ws.onMessage(() => tell({}));
+  });
+  await page.goto("/#/sources");
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  await page.clock.runFor(10_000);
+  const before = reads;
+  for (let i = 0; i < 6; i++) await page.clock.runFor(5000);
+  expect(reads).toBe(before);
+
+  requests = [asks("k3xq", "Desk PC", "012345")];
+  tell({ k3xq2mfaq7tc4pzr: { state: "pending" } });
+  await expect(page.getByRole("group", { name: "Request of computer k3xq-2mfa-q7tc-4pzr" })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
 /** A source whose controller answers with `012345`. */
 async function asking(page: Page) {
   let asked: Record<string, unknown> | null = null;
   let owned = false;
+  let codes = true;
   const sent: [string, string, unknown][] = [];
   const { problems } = await node(page, "source", (method, path, body) => {
     if (!path.startsWith("/system/join-request")) return null;
@@ -274,8 +302,7 @@ async function asking(page: Page) {
       asked = {
         controller: { id: "awbfmb6x7xznqlxu", name: "Living room" },
         state: "pending",
-        verification_code: "012345",
-        expires: soon(),
+        ...(codes ? { verification_code: "012345", expires: soon() } : {}),
       };
     } else if (method === "POST" && asked) {
       asked = { ...asked, state: "confirmed" };
@@ -294,6 +321,8 @@ async function asking(page: Page) {
     sent,
     problems,
     set: (change: Record<string, unknown>) => (asked = { ...asked, ...change }),
+    /** No address has answered yet, so there is no code. */
+    silent: () => (codes = false),
     /** The controller is this source's owner now. */
     own() {
       owned = true;
@@ -428,7 +457,9 @@ test("a search that fails, and an entry that can't be reached, say why", async (
   await button(page, "Look again").click();
   await expect(rows).toHaveCount(0);
   await say();
+  server.silent();
   await button(page, "Ask awbf-mb6x-7xzn-qlxu to join").click();
+  await expect.poll(() => server.sent.length).toBe(1);
   server.set({ state: "failed", verification_code: undefined, expires: undefined, message: "it answers nowhere" });
   await expect(page.getByText(/The request ended: it answers nowhere/)).toBeVisible();
   await expect(page.getByText(/the right one may be missing/)).toBeVisible();
