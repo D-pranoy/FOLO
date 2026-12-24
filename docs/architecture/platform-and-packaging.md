@@ -70,7 +70,8 @@ System services start the node with `--service`, which picks the service folders
 
 - These installs update themselves: an update adds a folder to `versions/` and the launcher changes over ([archive install](../specs/archive-install.md)). Where the node may only read its folder, as `folo-controller.service` may only read `/usr/lib/folo`, an admin updates it.
 - The portable archive must not be released before the node looks for `portable.ini` beside the launcher, which is part of RB-17: it would lose its data folder.
-- **The check** refuses everything else. That includes files the freeze shouldn't have left in `_internal/` (the installer's files with the repository's path, `.env`, tests, sources), text files there that hold a folder of the building computer, programs for another system or architecture, links that lead outside or through another link, names that Windows doesn't take, and libraries that are neither in the archive nor certain to be on the system ([Linux](#linked-libraries), [Windows](#windows-runtime-libraries)).
+- **The check** refuses everything else. That includes files the freeze shouldn't have left in `_internal/` (the installer's files with the repository's path, `.env`, tests, sources), text files there that hold a folder of the building computer, programs and modules that aren't 64-bit ones for the archive's system and architecture, links that lead outside or through another link, names that Windows doesn't take, and libraries that are neither in the archive nor certain to be on the system ([Linux](#linked-libraries), [Windows](#windows-runtime-libraries)).
+  - **What it doesn't see:** delay-loaded DLLs, libraries that a program loads while it runs (libpulse, a dependency of every package, and libEGL, which the capture agent can do without), and a system library that is there but too old, such as glibc.
   - A package that the engine starts to use is added to `PACKAGES` in the script.
   - The check doesn't look for paths inside programs: Rust puts the folder of cargo's registry into panic messages ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline) step 1).
 - The same programs give the same bytes: files belong to root and carry the time in `SOURCE_DATE_EPOCH`, which a release sets to its commit's.
@@ -120,7 +121,7 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
   - The checksums in the repository are zeros, so it refuses to build until a release's are filled in.
   - A beta's version loses its hyphen, which pacman doesn't allow: `1.2.0-beta.1` becomes `1.2.0beta.1`.
 - **AppImage:** start at sign-in uses an XDG entry with the `$APPIMAGE` path, with a warning if the file moves. It links the system's libpipewire.
-- Builds are compiled on Ubuntu 22.04 runners for a low glibc baseline. Provisional ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md), Proposed): the capture agent alone is built on Ubuntu 24.04, so screen capture needs glibc 2.39 and PipeWire 1.0. Older systems run FOLO without it.
+- Builds are compiled on Ubuntu 22.04 runners for a low glibc baseline. Provisional ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md), Proposed): the capture agent alone is built on Ubuntu 24.04, so screen capture needs PipeWire 1.0 and is expected to need a glibc of up to 2.39, which is not measured yet. Older systems run FOLO without it.
 
 ### Linked libraries
 

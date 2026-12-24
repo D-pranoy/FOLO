@@ -5,6 +5,7 @@ stand-ins for the programs. CI builds one from the real ones as well.
 
 from __future__ import annotations
 
+import configparser
 import gzip
 import hashlib
 import io
@@ -91,8 +92,10 @@ class Built:
         for name in (archives.SCHEMA, self.module):
             self.add(name)
 
-    def add(self, name: str, data: bytes = b'{}') -> None:
-        """A file of the frozen engine."""
+    def add(self, name: str, data: bytes | None = None) -> None:
+        """A file of the frozen engine; a module, by its name, is one for this system."""
+        if data is None:
+            data = program(self.kind, self.arch) if archives.MODULE.fullmatch(name) else b'{}'
         path = self.engine / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -315,6 +318,24 @@ def test_check_refuses(
         archives.check(path)
 
 
+def test_check_refuses_a_link_of_another_owner(tmp_path: Path) -> None:
+    path = Built(tmp_path, LINUX).build()
+    owner = 0
+
+    def change(info: tarfile.TarInfo, data: bytes) -> tuple[tarfile.TarInfo, bytes]:
+        if info.name.endswith('core.so'):
+            info.type, info.linkname = tarfile.SYMTYPE, '../folo_source/contracts/folo.schema.json'
+            info.uid, data = owner, b''
+        return info, data
+
+    repack(path, change)
+    archives.check(path)
+    owner = 1000
+    repack(path, change)
+    with pytest.raises(ArchiveError, match=r'core\.so: not owned by root'):
+        archives.check(path)
+
+
 @pytest.mark.parametrize('target', ['../../../x', '/etc/passwd', 'missing'])
 def test_check_refuses_a_link(tmp_path: Path, target: str) -> None:
     path = Built(tmp_path, LINUX).build()
@@ -466,6 +487,42 @@ def test_a_windows_program_that_needs_the_visual_c_runtime(tmp_path: Path) -> No
     built.node.write_bytes(pe(0x8664, *system, 'VCRUNTIME140.dll'))
     with pytest.raises(ArchiveError, match=r'folo\.exe: needs vcruntime140\.dll, which is neither'):
         built.build()
+
+
+ELF32 = b'\x7fELF\x01\x01\x01'.ljust(18, b'\0') + struct.pack('<H', 3) + bytes(100)
+
+
+@pytest.mark.parametrize(
+    ('kind', 'data'),
+    [
+        (LINUX, b''),
+        (LINUX, b'/* a linker script */'),
+        (LINUX, ELF32),
+        (LINUX, elf(archives.ELF_MACHINES['arm64'])),
+        (LINUX, pe(archives.PE_MACHINES['x64'])),
+        (HEADLESS, b''),
+        (HEADLESS, pe(0xAA64)),
+        (HEADLESS, pe(0x14C)),
+        (HEADLESS, elf(archives.ELF_MACHINES['x64'])),
+    ],
+)
+def test_a_module_that_python_could_not_load(tmp_path: Path, kind: Kind, data: bytes) -> None:
+    built = Built(tmp_path, kind)
+    built.add(built.module, data)
+    system = 'Windows' if kind.windows else 'Linux'
+    with pytest.raises(ArchiveError, match=rf'numpy/core\.\w+: not a program for {system} x64'):
+        built.build()
+    assert list(built.out.iterdir()) == []
+
+
+def test_the_controllers_unit_never_stops_trying() -> None:
+    unit = archives.ROOT / 'packaging/linux/systemd/system/folo-controller.service'
+    settings = configparser.ConfigParser(strict=False, interpolation=None)
+    settings.read_string(unit.read_text(encoding='utf-8'))
+    assert settings['Unit']['StartLimitIntervalSec'] == '0'
+    assert settings['Service']['Restart'] == 'on-failure'
+    # Only these two won't get better by themselves
+    assert settings['Service']['RestartPreventExitStatus'] == '2 3'
 
 
 def test_the_libraries_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

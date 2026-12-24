@@ -16,6 +16,9 @@ the version in versions/.
   1980-01-01, the first date a zip can hold.
 - `check` reads an archive and fails on anything the layout doesn't have, and on a
   program that needs a library neither in it nor in packaging/*/libraries.txt.
+  It sees the libraries that the system loads at the start. It doesn't see
+  delay-loaded DLLs, libraries that a program loads while it runs (libpulse,
+  libEGL), or that a library is there but too old (glibc's symbol versions).
 - `libraries` does that last check for programs that are in no archive yet.
 - `sums` writes SHA256SUMS for every file in a folder, as `sha256sum -c` reads it.
   It refuses a folder with folders in it.
@@ -86,6 +89,8 @@ INTERNAL = {
         ),
     }.items()
 }
+# The compiled modules and libraries among them
+MODULE = re.compile(r'.+\.(?:pyd|dll|so(?:\.[0-9.]+)?)', re.I)
 # A folder of the computer that built it, in a text file
 LOCAL_PATH = re.compile(rb'file:/|/(?:home|Users)/[^/\s]+/|[A-Za-z]:[\\/]+Users[\\/]')
 # Names and characters that Windows can't have, which updates refuse on every system
@@ -203,7 +208,7 @@ def parse_name(name: str) -> tuple[Kind, str, str]:
 
 
 def check_program(name: str, head: bytes, kind: Kind, arch: str) -> None:
-    """Fails unless `head` starts a program for the archive's system and architecture."""
+    """Fails unless `head` starts a 64-bit program or library for the archive's system."""
     machine: int | None = None
     if kind.windows:
         wanted = PE_MACHINES[arch]
@@ -272,7 +277,10 @@ def read_name(data: bytes, start: int) -> str:
 
 
 def needed_libraries(name: str, data: bytes) -> tuple[str, ...]:
-    """The libraries a program or module links. Those it loads later aren't among them."""
+    """The libraries a program or module links.
+
+    Not among them: delay-loaded DLLs, and what it loads by name while it runs.
+    """
     read = {b'\x7fE': elf_libraries, b'MZ': pe_libraries}.get(data[:2])
     try:
         return tuple(read(data)) if read else ()
@@ -572,6 +580,9 @@ def check(path: Path, name: str | None = None) -> None:
         if inside in programs and member.mode != 0o755:
             raise ArchiveError(f'{inside}: not executable')
     check_links(found, beside)
+    for inside, member in found.items():
+        if member.link is None and MODULE.fullmatch(inside.removeprefix(internal)):
+            check_program(inside, member.head, kind, arch)
     check_libraries(found, programs, kind.windows)
 
 
