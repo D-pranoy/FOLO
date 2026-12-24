@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import json
 import re
 import struct
 import subprocess
@@ -20,28 +21,55 @@ from pathlib import Path
 import pytest
 
 from scripts import archives
-from scripts.archives import KINDS, ArchiveError, Kind
+from scripts.archives import KINDS, ArchiveError, Kind, Programs
 
 LINUX = KINDS['linux-headless']
 HEADLESS = KINDS['windows-headless']
 PORTABLE = KINDS['windows-portable']
 
 
-def elf(machine: int) -> bytes:
-    return b'\x7fELF\x02\x01\x01'.ljust(18, b'\0') + struct.pack('<H', machine) + bytes(100)
+def elf(machine: int, *needed: str, address: int = 0x1000) -> bytes:
+    """A 64-bit ELF file with no code: its headers and the libraries it needs."""
+    names, offsets = b'\0', list[int]()
+    for name in needed:
+        offsets.append(len(names))
+        names += name.encode() + b'\0'
+    at = 64 + 2 * 56  # after the ELF header and two program headers
+    entries = [(1, offset) for offset in offsets] + [(5, address + at), (0, 0)]
+    dynamic = b''.join(struct.pack('<qQ', *entry) for entry in entries)
+    size = at + len(names) + len(dynamic)
+    header = b'\x7fELF\x02\x01\x01'.ljust(16, b'\0')
+    header += struct.pack('<HHIQQQIHHHHHH', 3, machine, 1, 0, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    for kind, start, length in ((1, 0, size), (2, at + len(names), len(dynamic))):
+        where = address + start
+        header += struct.pack('<IIQQQQQQ', kind, 4, start, where, where, length, length, 8)
+    return header + names + dynamic
 
 
-def pe(machine: int) -> bytes:
-    return (
-        b'MZ'.ljust(0x3C, b'\0')
-        + struct.pack('<I', 0x80)
-        + bytes(0x40)
-        + (b'PE\0\0' + struct.pack('<H', machine) + bytes(100))
-    )
+def pe(machine: int, *needed: str) -> bytes:
+    """A 64-bit Windows program with no code: its headers and the DLLs it needs."""
+    names, offsets = b'', list[int]()
+    table = 20 * (len(needed) + 1)
+    for name in needed:
+        offsets.append(0x1000 + table + len(names))
+        names += name.encode() + b'\0'
+    imports = b''.join(struct.pack('<12xII', offset, 0) for offset in offsets) + bytes(20)
+    data = imports + names
+    optional = struct.pack('<H106xI', 0x20B, 16) + struct.pack('<8xII', 0x1000, table)
+    optional = optional.ljust(240, b'\0')
+    header = b'MZ'.ljust(0x3C, b'\0') + struct.pack('<I', 0x40)
+    header += b'PE\0\0' + struct.pack('<HH12xHH', machine, 1, len(optional), 0x22) + optional
+    start = len(header) + 40
+    header += struct.pack('<8sIIII16x', b'.rdata', len(data), 0x1000, len(data), start)
+    return header + data
 
 
 def program(kind: Kind, arch: str) -> bytes:
-    return pe(archives.PE_MACHINES[arch]) if kind.windows else elf(archives.ELF_MACHINES[arch])
+    return (
+        pe(archives.PE_MACHINES[arch], 'KERNEL32.dll')
+        if kind.windows
+        else elf(archives.ELF_MACHINES[arch], 'libc.so.6')
+    )
 
 
 class Built:
@@ -55,10 +83,16 @@ class Built:
         self.write(node)
         self.write(agent)
         self.write(f'folo-source/{engine}')
-        for name in (archives.SCHEMA, '_internal/numpy/core.bin'):
-            path = self.engine / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b'{}')
+        self.launcher: Path | None = None
+        self.module = '_internal/numpy/core.' + ('pyd' if kind.windows else 'so')
+        for name in (archives.SCHEMA, self.module):
+            self.add(name)
+
+    def add(self, name: str, data: bytes = b'{}') -> None:
+        """A file of the frozen engine."""
+        path = self.engine / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 
     def write(self, name: str) -> None:
         path = self.engine.parent / name
@@ -66,9 +100,8 @@ class Built:
         path.write_bytes(program(self.kind, self.arch) + name.encode())
 
     def build(self, version: str = '1.2.0', arch: str | None = None) -> Path:
-        return archives.build(
-            self.kind, arch or self.arch, version, self.node, self.engine, self.agent, self.out
-        )
+        built = Programs(self.node, self.engine, self.agent, self.launcher)
+        return archives.build(self.kind, arch or self.arch, version, built, self.out)
 
 
 def contents(path: Path) -> dict[str, bytes]:
@@ -94,7 +127,8 @@ def contents(path: Path) -> dict[str, bytes]:
     ],
 )
 def test_the_layout(tmp_path: Path, kind: Kind, arch: str, name: str) -> None:
-    path = Built(tmp_path, kind, arch).build()
+    built = Built(tmp_path, kind, arch)
+    path = built.build()
     assert path.name == name
     assert [p.name for p in path.parent.iterdir()] == [name]
     archives.check(path)
@@ -104,7 +138,7 @@ def test_the_layout(tmp_path: Path, kind: Kind, arch: str, name: str) -> None:
         f'folo{end}',
         f'folo-source{end}',
         f'folo-capture{end}',
-        '_internal/numpy/core.bin',
+        built.module,
         archives.SCHEMA,
         'LICENSE',
         'THIRD_PARTY_NOTICES',
@@ -207,12 +241,12 @@ def test_an_engine_with_a_file_the_layout_does_not_know(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform == 'win32', reason='links need a privilege on Windows')
 def test_links_of_the_engine(tmp_path: Path) -> None:
     built = Built(tmp_path, LINUX)
-    link = built.engine / '_internal' / 'core.bin'
-    link.symlink_to('numpy/core.bin')
+    link = built.engine / '_internal' / 'core.so'
+    link.symlink_to('numpy/core.so')
     path = built.build()
     with tarfile.open(path) as tar:
-        info = tar.getmember('folo_1.2.0_linux_x64/_internal/core.bin')
-        assert (info.issym(), info.linkname) == (True, 'numpy/core.bin')
+        info = tar.getmember('folo_1.2.0_linux_x64/_internal/core.so')
+        assert (info.issym(), info.linkname) == (True, 'numpy/core.so')
     link.unlink()
     link.symlink_to('../../../secret')
     with pytest.raises(ArchiveError, match='links outside'):
@@ -238,11 +272,12 @@ def repack(
         ('LICENSE', 'name', 'elsewhere/LICENSE', 'outside the folder'),
         ('LICENSE', 'name', 'folo_1.2.0_linux_x64/../LICENSE', 'outside the folder'),
         ('LICENSE', 'name', 'folo_1.2.0_linux_x64/studio.json', 'missing: LICENSE'),
-        ('_internal/numpy/core.bin', 'name', 'folo_1.2.0_linux_x64/x', 'not in the layout: x'),
-        ('_internal/numpy/core.bin', 'name', 'folo_1.2.0_linux_x64/folo', 'twice'),
-        ('_internal/numpy/core.bin', 'mode', 0o4755, 'mode 4755'),
-        ('_internal/numpy/core.bin', 'uid', 1000, 'not owned by root'),
-        ('_internal/numpy/core.bin', 'type', tarfile.FIFOTYPE, 'neither a file'),
+        ('LICENSE', 'name', 'folo_1.2.0_linux_x64/aux.txt', 'Windows does not take'),
+        ('_internal/numpy/core.so', 'name', 'folo_1.2.0_linux_x64/x', 'not in the layout: x'),
+        ('_internal/numpy/core.so', 'name', 'folo_1.2.0_linux_x64/folo', 'twice'),
+        ('_internal/numpy/core.so', 'mode', 0o4755, 'mode 4755'),
+        ('_internal/numpy/core.so', 'uid', 1000, 'not owned by root'),
+        ('_internal/numpy/core.so', 'type', tarfile.FIFOTYPE, 'neither a file'),
         ('folo', 'mode', 0o644, 'folo: not executable'),
     ],
 )
@@ -263,18 +298,155 @@ def test_check_refuses(
         archives.check(path)
 
 
-@pytest.mark.parametrize('target', ['../../x', '/etc/passwd', 'missing'])
+@pytest.mark.parametrize('target', ['../../../x', '/etc/passwd', 'missing'])
 def test_check_refuses_a_link(tmp_path: Path, target: str) -> None:
     path = Built(tmp_path, LINUX).build()
 
     def change(info: tarfile.TarInfo, data: bytes) -> tuple[tarfile.TarInfo, bytes]:
-        if info.name.endswith('core.bin'):
+        if info.name.endswith('core.so'):
             info.type, info.linkname, data = tarfile.SYMTYPE, target, b''
         return info, data
 
     repack(path, change)
     with pytest.raises(ArchiveError, match='links'):
         archives.check(path)
+
+
+def add_members(path: Path, *members: tuple[str, str | bytes]) -> None:
+    """Writes the tar again with more files, or links where the content is a text."""
+    with tarfile.open(path) as tar:
+        old = [(info, (tar.extractfile(info) or io.BytesIO()).read()) for info in tar]
+    with tarfile.open(path, 'w:gz') as tar:
+        for info, data in old:
+            tar.addfile(info, io.BytesIO(data))
+        for name, content in members:
+            info = tarfile.TarInfo(f'folo_1.2.0_linux_x64/{name}')
+            if isinstance(content, str):
+                info.type, info.linkname = tarfile.SYMTYPE, content
+                tar.addfile(info)
+            else:
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+
+
+def test_check_refuses_links_that_only_look_right(tmp_path: Path) -> None:
+    inside = '_internal/numpy'
+    path = Built(tmp_path / 'a', LINUX).build()
+    # As a text it leads to core.so, but through d it leads outside
+    add_members(path, (f'{inside}/a/d.so', '../..'), (f'{inside}/a/l.so', 'd.so/../numpy/core.so'))
+    with pytest.raises(ArchiveError, match='links through another link'):
+        archives.check(path)
+    path = Built(tmp_path / 'b', LINUX).build()
+    add_members(path, (f'{inside}/d.so', '../numpy'), (f'{inside}/d.so/x.so', b''))
+    with pytest.raises(ArchiveError, match='stored below a link'):
+        archives.check(path)
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'folo_source-1.2.0.dist-info/direct_url.json',
+        'folo_source-1.2.0.dist-info/uv_cache.json',
+        'folo_source-1.2.0.dist-info/RECORD',
+        'numpy-2.5.4.dist-info/DELVEWHEEL',
+        '.env',
+        '.git/config',
+        'numpy/.env',
+        'numpy/tests/test_core.py',
+        'folo_source/cli.py',
+        'studio.json',
+        'surprise/module.so',
+        'setuptools/_vendor/jaraco/text/Lorem ipsum.txt',
+    ],
+)
+@pytest.mark.parametrize('kind', [LINUX, HEADLESS])
+def test_a_stray_file_of_the_freeze(tmp_path: Path, kind: Kind, name: str) -> None:
+    built = Built(tmp_path, kind)
+    built.add(f'_internal/{name}')
+    with pytest.raises(ArchiveError, match=f'not in the layout: _internal/{re.escape(name)}'):
+        built.build()
+    assert list(built.out.iterdir()) == []
+
+
+def test_what_the_freeze_makes(tmp_path: Path) -> None:
+    both = [
+        'base_library.zip',
+        'folo_source-0.0.1.dev274+gf54e686a1.dist-info/METADATA',
+        'numpy-2.5.4.dist-info/licenses/numpy/random/LICENSE.md',
+        'websockets-17.3.dist-info/METADATA',
+    ]
+    windows = ['python313.dll', '_ssl.pyd', 'numpy.libs/msvcp140-a4.dll', 'winrt/_winrt.pyd']
+    linux = [
+        'libpython3.13.so.1.0',
+        'libstdc++.so.6',
+        '_cffi_backend.cpython-313-x86_64-linux-gnu.so',
+        'python3.13/lib-dynload/_ssl.cpython-313-x86_64-linux-gnu.so',
+        'numpy.libs/libgfortran-040039e1.so.5.0.0',
+        'dbus_fast/_private/marshaller.cpython-313-x86_64-linux-gnu.so',
+    ]
+    for kind, names in ((HEADLESS, both + windows), (LINUX, both + linux)):
+        built = Built(tmp_path / kind.id, kind)
+        for name in names:
+            built.add(f'_internal/{name}')
+        built.build()
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        b'{"url":"file:///D:/Projects/FOLO"}',
+        b'/home/runner/work/FOLO',
+        b'C:\\Users\\someone\\FOLO',
+        b'/Users/someone/FOLO',
+    ],
+)
+def test_a_local_path_in_a_text_file(tmp_path: Path, text: bytes) -> None:
+    built = Built(tmp_path, LINUX)
+    built.add('_internal/numpy-2.5.4.dist-info/METADATA', b'Home: ' + text)
+    with pytest.raises(ArchiveError, match='METADATA: holds a local path'):
+        built.build()
+
+
+@pytest.mark.parametrize('kind', [LINUX, HEADLESS, PORTABLE])
+def test_a_first_install_with_the_launcher(tmp_path: Path, kind: Kind) -> None:
+    built = Built(tmp_path, kind)
+    built.launcher = tmp_path / 'folo-launcher'
+    built.launcher.write_bytes(program(kind, 'x64') + b'launcher')
+    path = built.build('1.2.0-beta.1')
+    archives.check(path)
+
+    folder = path.name.removesuffix('.zip').removesuffix('.tar.gz')
+    files = {name.removeprefix(f'{folder}/'): data for name, data in contents(path).items()}
+    node, engine, agent = kind.programs
+    version = 'versions/1.2.0-beta.1'
+    assert files[node].endswith(b'launcher')
+    assert files[f'{version}/{node}'].endswith(node.encode())
+    assert json.loads(files['launcher.json']) == {
+        'format': 1,
+        'program': node,
+        'current': '1.2.0-beta.1',
+    }
+    beside = {engine, agent, node, built.module, archives.SCHEMA}
+    beside |= {'install-type', 'LICENSE', 'THIRD_PARTY_NOTICES'}
+    assert {n for n in files if n.startswith('versions/')} == {f'{version}/{n}' for n in beside}
+    top = {name for name in files if not name.startswith('versions/')}
+    assert top == {node, 'launcher.json', *kind.top_files}
+
+    built.launcher.write_bytes(b'#!/bin/sh')
+    with pytest.raises(ArchiveError, match='folo-launcher: not a program'):
+        built.build()
+
+
+def test_sums_refuses_a_folder(tmp_path: Path) -> None:
+    (tmp_path / 'a.deb').write_bytes(b'a')
+    archives.write_sums(tmp_path)
+    archives.write_sums(tmp_path)  # its own file doesn't count
+    (tmp_path / 'SHA256SUMS').unlink()
+    (tmp_path / 'rpm').mkdir()
+    (tmp_path / 'rpm' / 'b.rpm').write_bytes(b'b')
+    with pytest.raises(ArchiveError, match='rpm: not a file'):
+        archives.write_sums(tmp_path)
+    assert not (tmp_path / 'SHA256SUMS').exists()
 
 
 def test_check_refuses_another_marker(tmp_path: Path) -> None:
@@ -292,18 +464,6 @@ def test_check_refuses_two_names_windows_takes_for_one(tmp_path: Path) -> None:
         archive.writestr(info, b'')
     with pytest.raises(ArchiveError, match='twice'):
         archives.check(path)
-
-
-def test_sums_refuses_a_folder(tmp_path: Path) -> None:
-    (tmp_path / 'a.deb').write_bytes(b'a')
-    archives.write_sums(tmp_path)
-    archives.write_sums(tmp_path)  # its own file doesn't count
-    (tmp_path / 'SHA256SUMS').unlink()
-    (tmp_path / 'rpm').mkdir()
-    (tmp_path / 'rpm' / 'b.rpm').write_bytes(b'b')
-    with pytest.raises(ArchiveError, match='rpm: not a file'):
-        archives.write_sums(tmp_path)
-    assert not (tmp_path / 'SHA256SUMS').exists()
 
 
 def test_the_command_line(tmp_path: Path) -> None:

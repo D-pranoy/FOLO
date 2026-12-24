@@ -15,6 +15,8 @@ docs/architecture/platform-and-packaging.md#archives. Standard library only.
 - `check` reads an archive and fails on anything the layout doesn't have.
 - `sums` writes SHA256SUMS for every file in a folder, as `sha256sum -c` reads it.
   It refuses a folder with folders in it.
+- With `--launcher`, `build` makes the layout of docs/specs/archive-install.md, which
+  updates itself; without it, an install that is only told about updates.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
 import os
 import posixpath
 import re
@@ -42,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SUMS = 'SHA256SUMS'
 MARKER = 'install-type'
 PORTABLE = 'portable.ini'
+LAUNCHER = 'launcher.json'
 SCHEMA = '_internal/folo_source/contracts/folo.schema.json'
 FIRST_ZIP_TIME = 315532800  # 1980-01-01T00:00:00Z
 HEADER = 4096  # bytes of a program that are read to see what it was built for
@@ -53,6 +57,35 @@ PORTABLE_TEXT = """\
 
 # The version of a release (ADR-0019 D2)
 VERSION = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-beta\.(?:0|[1-9]\d*))?'
+
+# What the freeze puts into `_internal/` (packaging/folo-source.spec). A new
+# dependency of the engine is added here; anything else is a stray file.
+PACKAGES = r'(?:dbus_fast|lz4|numpy|numpy\.libs|PIL|pillow\.libs|websockets|winrt)'
+INTERNAL = {
+    windows: re.compile(
+        '|'.join(
+            (
+                r'base_library\.zip',
+                r'folo_source/contracts/folo\.schema\.json',
+                r'[A-Za-z0-9_.]+-[^/]+\.dist-info/(?:METADATA|LICENSE[^/]*|licenses/.+)',
+                *extensions,
+            )
+        )
+    )
+    for windows, extensions in {
+        True: (r'[^/]+\.(?:pyd|dll)', PACKAGES + r'/(?:.+/)?[^/]+\.(?:pyd|dll)'),
+        False: (
+            r'(?:python3\.\d+/)?(?:lib-dynload/)?[^/]+\.so(?:\.[0-9.]+)?',
+            PACKAGES + r'/(?:.+/)?[^/]+\.so(?:\.[0-9.]+)?',
+        ),
+    }.items()
+}
+# A folder of the computer that built it, in a text file
+LOCAL_PATH = re.compile(rb'file:/|/(?:home|Users)/[^/\s]+/|[A-Za-z]:[\\/]+Users[\\/]')
+# Names and characters that Windows can't have, which updates refuse on every system
+RESERVED = re.compile(
+    r'(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\..*)?|.*[<>:"|?*\\\x00-\x1f].*|.*[. ]', re.I
+)
 
 # e_machine of an ELF program, Machine of a PE program
 ELF_MACHINES = {'x64': 62, 'arm64': 183}
@@ -91,13 +124,18 @@ class Kind:
         return tuple(name + end for name in ('folo', 'folo-source', 'folo-capture'))
 
     @property
-    def extras(self) -> dict[str, bytes]:
-        """The files that don't depend on what was built."""
-        files = {
+    def version_files(self) -> dict[str, bytes]:
+        """The files beside the node that don't depend on what was built."""
+        return {
             'LICENSE': (ROOT / 'LICENSE').read_bytes(),
             'THIRD_PARTY_NOTICES': (ROOT / 'THIRD_PARTY_NOTICES').read_bytes(),
             MARKER: f'{self.id}\n'.encode(),
         }
+
+    @property
+    def top_files(self) -> dict[str, bytes]:
+        """The files that stay in the archive's folder, whatever version runs."""
+        files: dict[str, bytes] = {}
         if self.portable:
             files[PORTABLE] = PORTABLE_TEXT.encode()
         if not self.windows:
@@ -109,6 +147,11 @@ class Kind:
             ):
                 files[path] = (linux / path).read_bytes()
         return files
+
+    def launcher_file(self, version: str) -> bytes:
+        """`launcher.json` of a first install (docs/specs/archive-install.md)."""
+        content = {'format': 1, 'program': self.programs[0], 'current': version}
+        return (json.dumps(content, indent=2) + '\n').encode()
 
 
 KINDS = {
@@ -188,24 +231,42 @@ def engine_members(engine: Path) -> Iterator[tuple[str, Member]]:
                 yield inside, Member(path, 0o755 if executable else 0o644)
 
 
-def collect(kind: Kind, arch: str, node: Path, engine: Path, agent: Path) -> dict[str, Member]:
+@dataclass(frozen=True)
+class Programs:
+    """What was built. With the launcher the archive is a first install that updates itself."""
+
+    node: Path
+    engine: Path  # the frozen engine's folder
+    agent: Path
+    launcher: Path | None = None
+
+
+def collect(kind: Kind, arch: str, version: str, built: Programs) -> dict[str, Member]:
     """Everything that goes into the archive, by its path in the archive's folder."""
-    _, engine_name, _ = kind.programs
-    if not engine.is_dir():
-        raise ArchiveError(f'{engine}: no folder of a frozen engine')
-    members = dict(engine_members(engine))
-    if engine_name not in members:
-        raise ArchiveError(f'{engine}: has no {engine_name}')
-    if unknown := sorted({path.split('/')[0] for path in members} - {engine_name, '_internal'}):
-        raise ArchiveError(f'{engine}: unexpected {", ".join(unknown)}')
-    for name, program in zip(kind.programs, (node, engine / engine_name, agent), strict=True):
+    node_name, engine_name, _ = kind.programs
+    if not built.engine.is_dir():
+        raise ArchiveError(f'{built.engine}: no folder of a frozen engine')
+    beside = dict(engine_members(built.engine))
+    if engine_name not in beside:
+        raise ArchiveError(f'{built.engine}: has no {engine_name}')
+    if unknown := sorted({path.split('/')[0] for path in beside} - {engine_name, '_internal'}):
+        raise ArchiveError(f'{built.engine}: unexpected {", ".join(unknown)}')
+    programs = (built.node, built.engine / engine_name, built.agent)
+    beside |= {n: Member(path, 0o755) for n, path in zip(kind.programs, programs, strict=True)}
+    beside |= {name: Member(data) for name, data in kind.version_files.items()}
+    top = {name: Member(data) for name, data in kind.top_files.items()}
+    if built.launcher is None:
+        members = beside | top
+    else:
+        members = {f'versions/{version}/{name}': member for name, member in beside.items()} | top
+        members[node_name] = Member(built.launcher, 0o755)
+        members[LAUNCHER] = Member(kind.launcher_file(version))
+        programs = (*programs, built.launcher)
+    for program in programs:
         if not program.is_file():
             raise ArchiveError(f'{program}: no such file')
         with program.open('rb') as file:
             check_program(str(program), file.read(HEADER), kind, arch)
-        members[name] = Member(program, 0o755)
-    for name, data in kind.extras.items():
-        members[name] = Member(data)
     return dict(sorted(members.items()))
 
 
@@ -260,15 +321,13 @@ def write_zip(path: Path, folder: str, members: Mapping[str, Member], when: int)
                         shutil.copyfileobj(file, out)
 
 
-def build(
-    kind: Kind, arch: str, version: str, node: Path, engine: Path, agent: Path, out: Path
-) -> Path:
+def build(kind: Kind, arch: str, version: str, built: Programs, out: Path) -> Path:
     """Writes the archive into `out` and gives its path."""
     if arch not in kind.arches:
         raise ArchiveError(f'{kind.id}: not built for {arch}')
     if not re.fullmatch(VERSION, version):
         raise ArchiveError(f'{version}: not a release version (1.2.0 or 1.2.0-beta.1)')
-    members = collect(kind, arch, node, engine, agent)
+    members = collect(kind, arch, version, built)
     when = source_time()
     out.mkdir(parents=True, exist_ok=True)
     path = out / kind.file(version, arch)
@@ -292,27 +351,31 @@ class Found:
     sha256: str
     mode: int
     link: str | None = None
+    local_path: str | None = None  # a folder of the building computer, in a text file
 
 
 def read_member(file: IO[bytes], mode: int) -> Found:
-    head = file.read(HEADER)
-    digest = hashlib.sha256(head)
-    while block := file.read(1 << 20):
-        digest.update(block)
-    return Found(head, digest.hexdigest(), mode)
+    data = file.read()
+    path = None if b'\0' in data[:HEADER] else LOCAL_PATH.search(data)
+    return Found(
+        data[:HEADER],
+        hashlib.sha256(data).hexdigest(),
+        mode,
+        local_path=path[0].decode('utf-8', 'replace') if path else None,
+    )
 
 
 def read_tar(path: Path) -> Iterator[tuple[str, Found]]:
     with tarfile.open(path, 'r:gz') as tar:
         for info in tar:
+            if info.uid or info.gid:
+                raise ArchiveError(f'{info.name}: not owned by root')
             if info.issym():
                 yield info.name, Found(b'', '', info.mode, info.linkname)
                 continue
             file = tar.extractfile(info) if info.isreg() else None
             if file is None:
                 raise ArchiveError(f'{info.name}: neither a file nor a symbolic link')
-            if info.uid or info.gid:
-                raise ArchiveError(f'{info.name}: not owned by root')
             yield info.name, read_member(file, info.mode)
 
 
@@ -326,45 +389,85 @@ def read_zip(path: Path) -> Iterator[tuple[str, Found]]:
                 yield info.filename, read_member(file, stat.S_IMODE(mode))
 
 
-def check(path: Path, name: str | None = None) -> None:
-    """Fails unless the archive has the layout of its name, or of `name`."""
-    kind, version, arch = parse_name(name or path.name)
-    folder = kind.folder(version, arch)
+def read_archive(path: Path, kind: Kind, folder: str) -> dict[str, Found]:
+    """The members by their path in the archive's one folder, with names every system takes."""
     found: dict[str, Found] = {}
     seen: set[str] = set()
     for full, member in (read_zip if kind.windows else read_tar)(path):
         top, _, inside = full.partition('/')
         parts = inside.split('/')
-        if top != folder or '\\' in full or any(part in ('', '.', '..') for part in parts):
+        if top != folder or any(part in ('', '.', '..') for part in parts):
             raise ArchiveError(f'{full}: outside the folder {folder}')
+        if any(RESERVED.fullmatch(part) for part in parts):
+            raise ArchiveError(f'{full}: a name that Windows does not take')
         # Windows would write two names that differ only in case into one file
         if (key := inside.lower() if kind.windows else inside) in seen:
             raise ArchiveError(f'{full}: in the archive twice')
         seen.add(key)
         found[inside] = member
+    return found
 
-    extras = kind.extras
-    expected = {*kind.programs, *extras}
-    if missing := sorted((expected | {SCHEMA}) - set(found)):
+
+def check_links(found: Mapping[str, Found], inside_of: str) -> None:
+    """Every link leads to something in the version's own folder, and through no other link."""
+    links = {name for name, member in found.items() if member.link is not None}
+    folders = {str(parent) for name in found for parent in PurePosixPath(name).parents}
+    for name in found:
+        if links & {str(parent) for parent in PurePosixPath(name).parents}:
+            raise ArchiveError(f'{name}: stored below a link')
+    for name in links:
+        target = found[name].link or ''
+        leads = check_link(name, target)
+        # `link/..` isn't the folder the text says
+        at = PurePosixPath(name).parent
+        for part in PurePosixPath(target).parts:
+            if str(at) in links:
+                raise ArchiveError(f'{name}: links through another link, {target}')
+            at = at.parent if part == '..' else at / part
+        if not leads.startswith(inside_of) or (leads not in found and leads not in folders):
+            raise ArchiveError(f'{name}: links to {target}, which is not there')
+
+
+def check(path: Path, name: str | None = None) -> None:
+    """Fails unless the archive has the layout of its name, or of `name`."""
+    kind, version, arch = parse_name(name or path.name)
+    found = read_archive(path, kind, kind.folder(version, arch))
+
+    # With a launcher, the version's files are in a folder of their own
+    beside = f'versions/{version}/' if LAUNCHER in found else ''
+    programs = [beside + program for program in kind.programs]
+    fixed = {beside + name: data for name, data in kind.version_files.items()} | kind.top_files
+    if beside:
+        programs.append(kind.programs[0])
+        fixed[LAUNCHER] = kind.launcher_file(version)
+    internal = f'{beside}_internal/'
+
+    if missing := sorted({*programs, *fixed, beside + SCHEMA} - set(found)):
         raise ArchiveError(f'missing: {", ".join(missing)}')
-    if unknown := sorted(p for p in found if p not in expected and not p.startswith('_internal/')):
+    if unknown := sorted(
+        name
+        for name in found
+        if name not in programs
+        and name not in fixed
+        and not (
+            name.startswith(internal)
+            and INTERNAL[kind.windows].fullmatch(name.removeprefix(internal))
+        )
+    ):
         raise ArchiveError(f'not in the layout: {", ".join(unknown)}')
-    for inside, data in extras.items():
+    for inside, data in fixed.items():
         if found[inside].sha256 != hashlib.sha256(data).hexdigest():
             raise ArchiveError(f'{inside}: not the content it should have')
-    for program in kind.programs:
+    for program in programs:
         check_program(program, found[program].head, kind, arch)
-
-    folders = {str(parent) for p in found for parent in PurePosixPath(p).parents}
     for inside, member in found.items():
-        if member.link is not None:
-            leads = check_link(inside, member.link)
-            if leads not in found and leads not in folders:
-                raise ArchiveError(f'{inside}: links to {member.link}, which is not there')
-        elif member.mode not in (0o644, 0o755):
+        if inside not in fixed and member.local_path:
+            raise ArchiveError(f'{inside}: holds a local path, {member.local_path}')
+        if member.link is None and member.mode not in (0o644, 0o755):
             raise ArchiveError(f'{inside}: has the mode {member.mode:o}')
-        elif inside in kind.programs and member.mode != 0o755:
+        if inside in programs and member.mode != 0o755:
             raise ArchiveError(f'{inside}: not executable')
+    check_links(found, beside)
 
 
 def write_sums(folder: Path) -> Path:
@@ -396,6 +499,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     build_args.add_argument(
         '--engine', required=True, type=Path, help='the frozen engine, a folder'
     )
+    build_args.add_argument(
+        '--launcher',
+        type=Path,
+        help='the folo-launcher program: the archive is then a first install that updates itself',
+    )
     build_args.add_argument('--out', required=True, type=Path, help='the folder to write into')
     check_args = commands.add_parser('check', help='check the layout of archives')
     check_args.add_argument('archives', nargs='+', type=Path)
@@ -409,9 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     KINDS[args.type],
                     args.arch,
                     args.version,
-                    args.node,
-                    args.engine,
-                    args.agent,
+                    Programs(args.node, args.engine, args.agent, args.launcher),
                     args.out,
                 )
             )

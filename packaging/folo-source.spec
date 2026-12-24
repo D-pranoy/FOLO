@@ -51,4 +51,16 @@ exe = EXE(  # noqa: F821
     name='folo-source',
     console=True,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name='folo-source')  # noqa: F821
+
+
+def shipped(name):
+    """Of a package's metadata: METADATA and licences. The other files are the installer's,
+    and some hold paths of the computer the package was built or installed on."""
+    _, found, file = name.replace('\\', '/').partition('.dist-info/')
+    return not found or file == 'METADATA' or file.startswith(('licenses/', 'LICENSE'))
+
+
+# Left out here and not in `datas`, because PyInstaller also adds the engine's own
+# metadata by itself: it sees that the engine asks for its version.
+files = [entry for entry in a.datas if shipped(entry[0])]
+coll = COLLECT(exe, a.binaries, files, name='folo-source')  # noqa: F821
