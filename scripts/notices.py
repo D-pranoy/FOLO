@@ -8,7 +8,8 @@ is still missing, is in packaging/notices.toml. Standard library only.
     uv run python scripts/notices.py check --ui-maps <folder>      # fail when it is out of date
     uv run python scripts/notices.py engine build/folo-source      # compare it with a freeze
 
-- The Rust crates come from `cargo tree`, for each system FOLO is built for: what the
+- Every program the repository builds is named in notices.toml, as shipped or not. The
+  Rust crates come from `cargo tree`, for each system FOLO is built for: what the
   programs link, and the macros whose output they contain. Their texts are in cargo's
   registry, and the standard library's are in the toolchain.
 - The engine's packages come from uv.lock. A package with compiled code has a wheel, and
@@ -64,8 +65,6 @@ SYSTEMS = {
     'linux-arm64': ('aarch64-unknown-linux-gnu',),
     'image': ('x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'),
 }
-NODE_AND_AGENT = ('folo-node', 'folo-capture')
-PROGRAMS = {system: NODE_AND_AGENT for system in SYSTEMS} | {'image': ('folo-node',)}
 # As they are built: Linux's capture agent with its portal, the image without the agent
 WORKSPACE = ['--workspace', '--features=folo-capture/portal']
 BUILDS = {system: WORKSPACE for system in SYSTEMS} | {'image': ['--package=folo-node']}
@@ -382,6 +381,8 @@ class Config:
     python_files: tuple[str, ...]  # its compiled files that the notices cover
     image: str  # the base of the container image
     left_out: tuple[tuple[str, str], ...]  # files that look like a licence, by component
+    shipped: Mapping[str, tuple[str, ...]]  # the programs, with their systems
+    not_shipped: tuple[str, ...]  # programs of the repository that stay in it
     sources: tuple[Source, ...]
 
 
@@ -437,6 +438,8 @@ def load_config(path: Path = CONFIG, deny: Path = ROOT / 'deny.toml') -> Config:
             for entry in raw.get('not_a_licence', ())
             for file in entry['files']
         ),
+        shipped={name: tuple(ships) for name, ships in raw['programs']['shipped'].items()},
+        not_shipped=tuple(raw['programs']['not_shipped']),
         sources=tuple(
             Source(
                 entry.get('file', ''),
@@ -508,23 +511,60 @@ class Rust:
     crates: dict[tuple[str, str], tuple[str, ...]]  # the systems of each crate
     builds: dict[str, tuple[str, tuple[str, ...]]]  # build tools: version and systems
     packages: dict[tuple[str, str], Mapping[str, Any]]
+    programs: tuple[str, ...]  # every program the workspace builds
     registry: Path | None
     docs: Path  # the toolchain's own notices
 
 
-def read_rust(built_by: Iterable[str], offline: bool, call: Callable[..., str] = run) -> Rust:
+def workspace_programs(packages: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """The programs the workspace's crates build, and the crate of each."""
+    return {
+        target['name']: package['name']
+        for package in packages
+        if not package['source']
+        for target in package['targets']
+        if 'bin' in target['kind']
+    }
+
+
+def other_programs(root: Path) -> list[str]:
+    """What the repository builds programs from beside the workspace: freezes and an app."""
+    found = [*root.glob('packaging/*.spec'), *root.glob('packaging/**/tauri.conf.json')]
+    found += root.glob('shell/**/Cargo.toml')
+    return sorted(path.relative_to(root).as_posix() for path in found)
+
+
+def program_problems(programs: Iterable[str], config: Config) -> list[str]:
+    """Programs nobody has said are shipped or not, and names of programs that are gone."""
+    there = set(programs)
+    listed = {*config.shipped, *config.not_shipped}
+    found = [
+        f'{name}: neither shipped nor not_shipped in [programs] of {CONFIG.name}'
+        for name in sorted(there - listed)
+    ]
+    return found + [f'{name}: in [programs], but not built' for name in sorted(listed - there)]
+
+
+def read_rust(
+    shipped: Mapping[str, Sequence[str]],
+    built_by: Iterable[str],
+    offline: bool,
+    call: Callable[..., str] = run,
+) -> Rust:
     extra = ['--offline'] if offline else []
     raw = json.loads(
         call(['cargo', 'metadata', '--locked', '--all-features', '--format-version=1', *extra])
     )
     packages = {(p['name'], p['version']): p for p in raw['packages']}
+    programs = workspace_programs(raw['packages'])
     ships: dict[tuple[str, str], list[str]] = defaultdict(list)
     builds: dict[str, tuple[str, tuple[str, ...]]] = {}
     for system, targets in SYSTEMS.items():
+        crates = [programs[name] for name in programs if system in shipped.get(name, ())]
         for target in targets:
             command = ['cargo', 'tree', '--locked', '--prefix=depth', *BUILDS[system]]
             command += [f'--target={target}', *extra]
-            for crate in tree_crates(call([*command, '--edges=normal']), PROGRAMS[system]):
+            for crate in tree_crates(call([*command, '--edges=normal']), crates):
                 if system not in ships[crate]:
                     ships[crate].append(system)
             built = call([*command, '--edges=normal,build'])
@@ -538,6 +578,7 @@ def read_rust(built_by: Iterable[str], offline: bool, call: Callable[..., str] =
         crates={crate: tuple(systems) for crate, systems in ships.items()},
         builds=builds,
         packages=packages,
+        programs=tuple(programs),
         registry=folders[0] if folders else None,
         docs=Path(call(['rustc', '--print=sysroot']).strip()) / 'share' / 'doc' / 'rust',
     )
@@ -1087,7 +1128,7 @@ def read_sources(args: argparse.Namespace, config: Config) -> Sources:
     built_by = {native.built_by for native in config.natives if native.built_by}
     lock = tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8'))
     finder = Finder(config.left_out)
-    rust = read_rust(sorted(built_by), args.offline)
+    rust = read_rust(config.shipped, sorted(built_by), args.offline)
     page = rust.docs / 'COPYRIGHT-library.html'
     toolchain = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text(encoding='utf-8'))
     npm = json.loads((ROOT / 'ui' / 'package-lock.json').read_text(encoding='utf-8'))
@@ -1130,6 +1171,7 @@ def write_or_check(args: argparse.Namespace, config: Config) -> int:
     failures = problems(result.notices, config)
     failures += source_problems(config, sources.lock, ROOT)
     failures += sorted(set(sources.finder.unknown))
+    failures += program_problems([*sources.rust.programs, *other_programs(ROOT)], config)
     failures += image_problems(config, ROOT / 'docker' / 'Dockerfile')
     report(
         'Kept as they are in the file, because their text is not on this computer',

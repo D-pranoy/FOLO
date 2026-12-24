@@ -82,6 +82,38 @@ def test_a_program_that_is_gone_is_an_error() -> None:
         notices.tree_crates(TREE, ('folo-node', 'folo-other'))
 
 
+WORKSPACE = [
+    {
+        'name': crate,
+        'version': '0.0.0',
+        'source': None,
+        'manifest_path': f'/home/me/folo/crates/{crate}/Cargo.toml',
+        'targets': [{'name': program, 'kind': ['bin']}, {'name': crate, 'kind': ['lib']}],
+    }
+    for crate, program in (
+        ('folo-node', 'folo'),
+        ('folo-capture', 'folo-capture'),
+        ('xtask', 'xtask'),
+    )
+]
+
+
+def test_a_new_program_is_not_overlooked(tmp_path: Path) -> None:
+    config = make_config()
+    assert notices.program_problems(['folo', 'xtask'], config) == []
+    assert notices.program_problems(['folo', 'xtask', 'folo-launcher'], config) == [
+        'folo-launcher: neither shipped nor not_shipped in [programs] of notices.toml'
+    ]
+    assert notices.program_problems(['xtask'], config) == ['folo: in [programs], but not built']
+    for file in ('packaging/folo-new.spec', 'shell/src-tauri/Cargo.toml'):
+        (tmp_path / file).parent.mkdir(parents=True)
+        (tmp_path / file).write_text('')
+    assert notices.other_programs(tmp_path) == [
+        'packaging/folo-new.spec',
+        'shell/src-tauri/Cargo.toml',
+    ]
+
+
 def test_cargo_is_asked_for_every_system_and_gives_the_systems_of_a_crate() -> None:
     calls: list[list[str]] = []
 
@@ -89,7 +121,8 @@ def test_cargo_is_asked_for_every_system_and_gives_the_systems_of_a_crate() -> N
         calls.append(command)
         if command[1] == 'metadata':
             package = {'name': 'clap', 'version': '4.0.0', 'source': 'registry'}
-            return json.dumps({'packages': [package | {'manifest_path': '/reg/clap-4.0.0/C.toml'}]})
+            package['manifest_path'] = '/reg/clap-4.0.0/C.toml'
+            return json.dumps({'packages': [package, *WORKSPACE]})
         if command[0] == 'rustc':
             return '/toolchain\n'
         windows = any('windows' in argument for argument in command)
@@ -97,7 +130,9 @@ def test_cargo_is_asked_for_every_system_and_gives_the_systems_of_a_crate() -> N
             return TREE + '1[build-dependencies]\n1openssl-src v300.6.1+3.6.3\n'
         return TREE.replace('1clap', '1schannel v0.1.0\n1clap') if windows else TREE
 
-    rust = notices.read_rust(['openssl-src'], offline=True, call=call)
+    shipped = {'folo': EVERYWHERE, 'folo-capture': ('windows-x64', 'linux-x64', 'linux-arm64')}
+    rust = notices.read_rust(shipped, ['openssl-src'], offline=True, call=call)
+    assert rust.programs == ('folo', 'folo-capture', 'xtask')
     assert rust.crates['serde', '1.0.0'] == EVERYWHERE
     assert rust.crates['clap', '4.0.0'] == ('windows-x64', 'linux-x64', 'linux-arm64')
     assert rust.crates['schannel', '0.1.0'] == ('windows-x64',)
@@ -303,6 +338,8 @@ def make_config(**changes: Any) -> Config:
         'python_files': ('_ssl.pyd',),
         'image': 'base@sha256:1',
         'left_out': (),
+        'shipped': {'folo': EVERYWHERE},
+        'not_shipped': ('xtask',),
         'sources': (),
     }
     return Config(**(settings | changes))
@@ -349,6 +386,7 @@ def sources(tmp_path: Path) -> Sources:
             {('clap', '4.0.0'): EVERYWHERE},
             {},
             {('clap', '4.0.0'): manifest},
+            ('folo', 'xtask'),
             crate.parent,
             tmp_path / 'docs',
         ),

@@ -14,6 +14,19 @@ accept = [
   "LicenseRef-public-domain",
 ]
 
+# ---- Every program the repository can build: the workspace's binaries, the PyInstaller
+# specs, and the desktop app's manifest once there is one. One that is in neither list
+# fails the check, so that what it is built with isn't forgotten.
+
+[programs.shipped]
+folo = ["windows-x64", "linux-x64", "linux-arm64", "image"]
+folo-capture = ["windows-x64", "linux-x64", "linux-arm64"]
+"packaging/folo-source.spec" = ["windows-x64", "linux-x64", "linux-arm64"]
+
+[programs.not_shipped]
+xtask = "the generator of the contracts' Rust types"
+"packaging/folo-studio.spec" = "the old studio, frozen in CI only to see that it can be"
+
 # ---- Licences, or the lack of one, that need a decision. `settled` turns true when the
 # project's owner has accepted it.
 
