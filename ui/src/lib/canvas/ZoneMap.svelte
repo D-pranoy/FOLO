@@ -19,6 +19,7 @@
     type Reference,
     type Target,
   } from "./zonemap";
+  import { scrollsPage } from "./touch";
   import { cameraAt, createPinch, MAX_MAP_ZOOM, wheelFactor, type Point } from "./zoom";
   import ZoomBar from "./ZoomBar.svelte";
 
@@ -140,8 +141,8 @@
   function end(event: PointerEvent): void {
     pinch.up(event.pointerId);
     if (pan?.id === event.pointerId) {
-      // A press that didn't move deselects
-      if (!pan.moved) onselect(null);
+      // A press that didn't move deselects; one the page scrolled with is cancelled
+      if (!pan.moved && event.type === "pointerup") onselect(null);
       pan = null;
     }
     if (!hold.owns(event.pointerId)) return;
@@ -160,6 +161,7 @@
   bind:this={element}
   aria-label="Map of the zone's lights, seen from above"
   {@attach canvas.attach}
+  {@attach scrollsPage(() => hold.busy || pinch.pinching || (!!pan && camera.zoom > 1))}
   onpointerdown={down}
   onpointermove={move}
   onpointerup={end}
@@ -174,6 +176,6 @@
     display: block;
     width: 100%;
     height: clamp(280px, 45vh, 520px);
-    touch-action: none;
+    touch-action: pan-y;
   }
 </style>

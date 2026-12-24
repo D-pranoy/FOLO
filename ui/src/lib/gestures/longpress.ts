@@ -34,6 +34,8 @@ export function createPress(ms: number = LONG_PRESS_MS) {
       if (from?.id === id && Math.hypot(x - from.x, y - from.y) > PRESS_SLOP) cancel();
     },
     cancel,
+    /** This finger is down, has stayed put and hasn't fired yet: lifted now, it is a tap. */
+    waiting: (id: number): boolean => from?.id === id,
     /** Forgets the last press: another kind of pointer is in use. */
     reset(): void {
       cancel();

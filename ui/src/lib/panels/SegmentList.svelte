@@ -77,7 +77,7 @@
 </script>
 
 {#if !segments.length}
-  <p class="empty">No segments yet. Use Add segment or Auto split, or drag on the LED track or the spectrum.</p>
+  <p class="empty">No segments yet. Use Add segment or Auto split, or draw one on the LED track or the spectrum.</p>
 {/if}
 <ul>
   {#each segments as segment (segment.id)}

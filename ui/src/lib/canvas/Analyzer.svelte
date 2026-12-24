@@ -2,6 +2,7 @@
 <script lang="ts">
   import { coarse } from "../layout";
   import { createLayer, createDrawing, fitCanvas } from "../render/canvas";
+  import { createPress } from "../gestures/longpress";
   import { clamp, type Segment } from "../logic/segment";
   import {
     boxFromDrag,
@@ -22,6 +23,7 @@
   import type { Feed } from "./feed";
   import { fmtHz, tolerance } from "./paint";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
+  import { scrollsPage } from "./touch";
 
   interface Props {
     segments: readonly Segment[];
@@ -45,6 +47,9 @@
   const hold = createHold();
   // Leaving the page mid-drag ends it too
   $effect(() => hold.drop);
+  /** A finger on an empty part: it scrolls the page, and draws once held. */
+  const press = createPress();
+  $effect(() => press.cancel);
   let element: HTMLCanvasElement;
 
   const sizes = (): Geometry => geometry(element.clientWidth, element.clientHeight);
@@ -71,11 +76,19 @@
   }
 
   function down(event: PointerEvent): void {
-    if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
+    if (event.button !== 0 || hold.busy) return;
     const { x, y } = localPos(event);
     const hit = hitAnalyzer(sizes(), segments, selected, feed.levels(), x, y, tolerance(event.pointerType));
+    const create = (): void => {
+      if (hold.take(event.pointerId, startDrag)) creating = { sx: x, sy: y, x, y };
+    };
+    if (!hit && event.pointerType === "touch") {
+      press.down(event.pointerId, event.clientX, event.clientY, create);
+      return;
+    }
     capture(event);
     if (hit) {
+      if (!hold.take(event.pointerId, startDrag)) return;
       onselect(hit.segment.id);
       drag = {
         part: hit.part,
@@ -85,12 +98,11 @@
         y,
       };
       if (hit.part === "move") element.style.cursor = "grabbing";
-    } else {
-      creating = { sx: x, sy: y, x, y };
-    }
+    } else create();
   }
 
   function move(event: PointerEvent): void {
+    press.move(event.pointerId, event.clientX, event.clientY);
     if (hold.busy && !hold.owns(event.pointerId)) return;
     const { x, y } = localPos(event);
     const g = sizes();
@@ -110,6 +122,7 @@
   }
 
   function end(event: PointerEvent): void {
+    if (press.waiting(event.pointerId)) press.cancel();
     if (!hold.owns(event.pointerId)) return;
     element.style.cursor = "crosshair";
     if (drag) {
@@ -119,7 +132,7 @@
       const { sx, sy, x, y } = creating;
       creating = null;
       const box = boxFromDrag(sizes(), sx, sy, x, y);
-      if (box) oncreate(box);
+      if (box && event.type !== "pointercancel") oncreate(box);
     }
     hold.drop();
   }
@@ -136,6 +149,7 @@
     bind:this={element}
     aria-label="Spectrum with the segments' frequency and level boxes"
     {@attach canvas.attach}
+    {@attach scrollsPage(() => hold.busy)}
     onpointerdown={down}
     onpointermove={move}
     onpointerup={end}
@@ -157,7 +171,7 @@
     width: 100%;
     height: 100%;
     cursor: crosshair;
-    touch-action: none;
+    touch-action: pan-y;
   }
 
   .readout {

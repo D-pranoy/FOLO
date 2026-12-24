@@ -11,11 +11,14 @@ test("a press that stays put fires once, and says so for its click", () => {
   const fire = vi.fn();
   press.down(1, 10, 10, fire);
   press.move(1, 14, 12);
+  expect(press.waiting(1)).toBe(true);
+  expect(press.waiting(2)).toBe(false);
   vi.advanceTimersByTime(LONG_PRESS_MS - 1);
   expect(fire).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
   expect(fire).toHaveBeenCalledOnce();
   expect(press.fired).toBe(true);
+  expect(press.waiting(1)).toBe(false);
   // The next press is a tap again
   press.down(1, 10, 10, fire);
   press.cancel();

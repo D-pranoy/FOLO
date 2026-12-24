@@ -25,7 +25,7 @@
   }
 
   /* A long press opens a menu or an info sheet, not the browser's own */
-  :root:root :is(button, summary, a.btn, [data-long-press]) {
+  :root:root :is(button, summary, a.btn, canvas, [data-long-press]) {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;

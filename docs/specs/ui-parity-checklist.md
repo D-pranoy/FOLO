@@ -71,7 +71,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
   - dB rounded to 0.5 and kept at least 1 dB apart.
   - Move scales both frequencies by one factor and shifts both dB lines together.
   - Hits drags use the base frozen at pointer-down.
-- [ ] Drag on empty space creates a segment (at least 8 px wide; dB from the box, or −60/−25 when it spans under 6 dB).
+- [ ] Drag on empty space creates a segment (at least 8 px wide; dB from the box, or −60/−25 when it spans under 6 dB). **New:** [on touch](../architecture/ui.md#responsive-and-touch-rules), after a press and hold.
 - [ ] The readout flips sides past 55% of the width.
 - [ ] The static grid is cached offscreen.
 
@@ -90,7 +90,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
   - vertical position picks the row; other segments don't move during the drag
   - readout "name · LED a–b (len) · row r"
   - **New:** [pinch and pan](../architecture/ui.md#responsive-and-touch-rules); drags work the same at any zoom
-- [ ] Dragging on empty space creates a segment on that row (at least 2 LEDs). A click without movement deselects.
+- [ ] Dragging on empty space creates a segment on that row (at least 2 LEDs). A click without movement deselects. **New:** [on touch](../architecture/ui.md#responsive-and-touch-rules), after a press and hold.
 - [ ] **Lane algorithms:**
   - `computeLanes`, `settleLanes` and `pinLanes`, as today
   - **Fix:** the fallback differs between hit-testing and drawing

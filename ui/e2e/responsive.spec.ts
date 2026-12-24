@@ -782,3 +782,90 @@ test.describe("sheets on a phone", () => {
     expect((await box(up.first())).y).toBe((await box(down.first())).y);
   });
 });
+
+test.describe("one finger on a canvas", () => {
+  test.use({ viewport: SIZES.tablet.viewport, hasTouch: true, isMobile: true });
+  test.skip(({ browserName }) => browserName !== "chromium", "touch is driven through the Chrome protocol");
+
+  const rows = (page: Page) => page.getByRole("button", { name: /^Select / });
+  const scrolled = (page: Page) => page.evaluate(() => scrollY);
+  /** The canvas's box, once it is in the middle of the screen. */
+  async function middle(canvas: Locator) {
+    await canvas.evaluate((element) => element.scrollIntoView({ block: "center" }));
+    return box(canvas);
+  }
+  /** A finger that lands, waits and then moves by steps. */
+  async function swipe(page: Page, from: [number, number], by: [number, number], wait = 0): Promise<void> {
+    const touch = await fingers(page);
+    await touch(from);
+    await page.waitForTimeout(wait);
+    for (let step = 1; step <= 6; step++) await touch([from[0] + (by[0] * step) / 6, from[1] + (by[1] * step) / 6]);
+    await touch();
+  }
+
+  test("scrolls the page from an empty part, and draws after a hold", async ({ page }) => {
+    const server = await node(page);
+    await settled(page, "editor");
+    const spectrum = page.getByLabel("Spectrum with the segments' frequency and level boxes");
+    const track = page.getByLabel("Segment track");
+    for (const [canvas, at, across] of [
+      // Under the boxes' thresholds and over their ceilings there is nothing
+      [spectrum, [0.5, 0.06], [120, 60]],
+      [track, [0.5, 0.8], [120, 0]],
+    ] as const) {
+      const { x, y, width, height } = await middle(canvas);
+      const from: [number, number] = [x + width * at[0], y + height * at[1]];
+      const before = await scrolled(page);
+      await swipe(page, from, [6, -200]);
+      await expect.poll(() => scrolled(page)).toBeGreaterThan(before + 50);
+      // Sideways neither scrolls nor draws
+      await middle(canvas);
+      await swipe(page, from, [150, 0]);
+      await page.waitForTimeout(300);
+      await expect(rows(page)).toHaveCount(3);
+      await expect(page.getByRole("button", { name: "Select Bass" })).toHaveAttribute("aria-pressed", "true");
+
+      await middle(canvas);
+      const still = await scrolled(page);
+      await swipe(page, from, [...across], 700);
+      await expect(rows(page)).toHaveCount(4);
+      expect(await scrolled(page)).toBe(still);
+      // Back to three, with Bass picked
+      await page.getByRole("button", { name: "Delete", exact: true }).tap();
+      await page.getByRole("button", { name: "Confirm delete" }).tap();
+      await expect(rows(page)).toHaveCount(3);
+      await page.getByRole("button", { name: "Select Bass" }).tap();
+    }
+    await expect.poll(() => server.segments()).toEqual(["Bass", "Mids", "Highs"]);
+  });
+
+  test("still drags what it lands on, and pans only a zoomed map", async ({ page }) => {
+    const server = await node(page);
+    await settled(page, "editor");
+    const track = await middle(page.getByLabel("Segment track"));
+    let still = await scrolled(page);
+    // Down a row
+    await swipe(page, [track.x + track.width * 0.5, track.y + 16], [0, 40]);
+    await expect.poll(() => server.now.show.scenes[0].layers_by_role["strip.main"][1].lane).toBe(1);
+    expect(await scrolled(page)).toBe(still);
+
+    await settled(page, "zone-setup");
+    const left = page.getByRole("button", { name: "Left lamp" });
+    await left.tap();
+    const map = page.getByLabel("Map of the zone's lights, seen from above");
+    // The page is only just taller than the screen
+    await page.addStyleTag({ content: "main { padding-bottom: 900px }" });
+    let floor = await middle(map);
+    still = await scrolled(page);
+    const from = (): [number, number] => [floor.x + floor.width / 2, floor.y + floor.height / 2 + 40];
+    await swipe(page, from(), [0, -200]);
+    await expect.poll(() => scrolled(page)).toBeGreaterThan(still + 50);
+    await expect(left).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByRole("group", { name: "Zoom the map" }).getByRole("button", { name: "Zoom in" }).tap();
+    floor = await middle(map);
+    still = await scrolled(page);
+    await swipe(page, from(), [0, -100]);
+    expect(await scrolled(page)).toBe(still);
+  });
+});

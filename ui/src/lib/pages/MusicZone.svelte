@@ -147,7 +147,7 @@
     try {
       await session.run((client) => client.post(path, { path: { id: zone.id } }));
     } catch (cause) {
-      toast(`Couldn't switch the output: ${(cause as Error).message}`);
+      toast(`Couldn't switch the lights: ${(cause as Error).message}`);
     }
   }
 
@@ -401,7 +401,7 @@
       />
     {/key}
   {:else}
-    <p>Pick a segment from the list, or drag on the LED track or the spectrum to create one.</p>
+    <p>Pick a segment from the list, or draw one on the LED track or the spectrum.</p>
   {/if}
 {/snippet}
 

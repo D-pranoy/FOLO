@@ -188,7 +188,10 @@ export function drawTrackLayer(
     ctx.fillStyle = "#5f5d78";
     ctx.textBaseline = "middle";
     ctx.font = "12px system-ui, sans-serif";
-    ctx.fillText("Drag here to add a segment, or drop one here for a new row", width / 2, emptyY + LANE_H / 2);
+    const hint = model.touch
+      ? "Hold, then drag, to add a segment"
+      : "Drag here to add a segment, or drop one here for a new row";
+    ctx.fillText(hint, width / 2, emptyY + LANE_H / 2);
   }
 
   for (const seg of model.segments) {

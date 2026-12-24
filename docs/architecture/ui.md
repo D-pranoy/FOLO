@@ -83,10 +83,15 @@ The inspector is **generated from each effect's parameter schema**, so effects t
   - Double-click resets (gain, beat timing) become reset buttons.
   - Tooltips open as an info sheet on a long press.
 - **Long-press menus** repeat actions that have a visible control elsewhere, and never hold one of their own. A right click and the keyboard's menu key open the same menu.
+- **One finger on a canvas** (spectrum, track, zone map):
+  - A swipe that starts on an empty part scrolls the page. It never draws, moves or selects anything. A tap there deselects, on the track and the map.
+  - Drawing a new segment takes a deliberate start: press and hold for half a second, then drag. The Add segment button does it without the canvas.
+  - A finger that lands on a segment, a handle or a light drags it, as before.
+  - On a zoomed map the empty floor pans instead of scrolling. At 1.0× there is nothing to pan, so it scrolls.
+  - A mouse and a pen draw at once, and never scroll.
 - **Pinch and pan** on the zone map and the track:
   - Two fingers zoom and pan. So does the wheel with Ctrl (a trackpad's pinch), at the pointer.
   - A second finger always starts the pinch. It ends the first one's drag, puts back what that had moved, and leaves the selection as it was.
-  - On a zoomed map, dragging empty floor pans.
   - Zoom out, zoom in and Fit buttons do the same without a gesture, centred on the selected item.
 - **Steppers** next to sliders on coarse pointers. Holding one repeats it.
 - **Phones:** everything is editable, but the phone layout is optimised for control. On Home, the Lights switch comes first and stands apart from the audio mode, whose Off leaves the ambient light on, and a zone's scenes are one tap away. The advanced editor defaults to lists and sliders, and nothing requires the canvases:

@@ -2,6 +2,7 @@
 <script lang="ts">
   import { coarse } from "../layout";
   import { createLayer, createDrawing, fitCanvas } from "../render/canvas";
+  import { createPress } from "../gestures/longpress";
   import type { Segment } from "../logic/segment";
   import type { Feed } from "./feed";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
@@ -23,6 +24,7 @@
     type TrackModel,
     WHOLE,
   } from "./track";
+  import { scrollsPage } from "./touch";
   import { createPinch, fitSpan, maxSpanZoom, spanAt, wheelFactor, wheelPan } from "./zoom";
   import ZoomBar from "./ZoomBar.svelte";
 
@@ -63,6 +65,9 @@
   $effect(() => hold.drop);
   let element: HTMLCanvasElement;
   const pinch = createPinch();
+  /** A finger on an empty part: it scrolls the page, and draws once held. */
+  const press = createPress();
+  $effect(() => press.cancel);
   /** What was selected when the first finger landed. */
   let kept: string | null = null;
   let zoomed = $state.raw(WHOLE);
@@ -94,6 +99,7 @@
 
   /** Two fingers zoom instead: what the first had begun is taken back. */
   function abandon(): void {
+    press.cancel();
     if (drag?.now) onchange(drag.original);
     drag = null;
     dragLanes = creating = null;
@@ -130,24 +136,33 @@
     const { x, y } = localPos(event);
     if (event.pointerType === "touch" && pinch.down(event.pointerId, { x, y })) return abandon();
     kept = selected;
-    if (!hold.take(event.pointerId, startDrag)) return;
+    if (hold.busy) return;
     const g = leds();
     const now = computeLanes(segments);
     const hit = hitTrack(g, now, segments, selected, x, y, event.pointerType === "touch");
+    const create = (): void => {
+      if (!hold.take(event.pointerId, startDrag)) return;
+      const led = g.index(x);
+      creating = { a: led, b: led, row: laneAt(y, now.count), lanes: now };
+      readout = { text: `LED ${led}`, flip: x > element.clientWidth * 0.55 };
+    };
+    if (!hit && event.pointerType === "touch") {
+      press.down(event.pointerId, event.clientX, event.clientY, create);
+      return;
+    }
     capture(event);
     if (hit) {
+      if (!hold.take(event.pointerId, startDrag)) return;
       onselect(hit.segment.id);
       drag = { part: hit.part, original: { ...hit.segment }, base: now, x, now: null };
       dragLanes = now;
-    } else {
-      const led = g.index(x);
-      creating = { a: led, b: led, row: laneAt(y, now.count), lanes: now };
-    }
+    } else create();
   }
 
   function move(event: PointerEvent): void {
     const { x, y } = localPos(event);
     const g = leds();
+    press.move(event.pointerId, event.clientX, event.clientY);
     const two = pinch.move(event.pointerId, { x, y });
     if (two) return zoomTo(span.zoom * two.factor, g.at(two.from.x), two.to.x);
     if (pinch.pinching || (hold.busy && !hold.owns(event.pointerId))) return;
@@ -172,6 +187,10 @@
 
   function end(event: PointerEvent): void {
     pinch.up(event.pointerId);
+    if (press.waiting(event.pointerId)) {
+      press.cancel();
+      if (event.type === "pointerup") onselect(null);
+    }
     if (!hold.owns(event.pointerId)) return;
     element.style.cursor = "crosshair";
     if (drag) {
@@ -183,7 +202,8 @@
       const { a, b, row, lanes: base } = creating;
       creating = null;
       // A press that didn't move deselects
-      if (Math.abs(b - a) < 1) onselect(null);
+      if (event.type === "pointercancel") readout = { text: "", flip: false };
+      else if (Math.abs(b - a) < 1) onselect(null);
       else oncreate({ start: Math.min(a, b), end: Math.max(a, b), lane: row }, settle(segments, base, null));
     }
     hold.drop();
@@ -202,6 +222,7 @@
     style:height={`${height}px`}
     aria-label="Segment track"
     {@attach canvas.attach}
+    {@attach scrollsPage(() => hold.busy || pinch.pinching)}
     onpointerdown={down}
     onpointermove={move}
     onpointerup={end}
@@ -229,7 +250,7 @@
     display: block;
     width: 100%;
     cursor: crosshair;
-    touch-action: none;
+    touch-action: pan-y;
   }
 
   .readout {
