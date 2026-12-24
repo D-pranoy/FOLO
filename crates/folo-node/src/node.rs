@@ -652,7 +652,7 @@ async fn start(
     let identity = Arc::new(ensure_identity(&store)?);
     let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    access::ensure_master(&role, &place.folders.data);
+    let first_start = access::ensure_master(&role, &place.folders.data);
     let (listeners, listen) = bind(&place.layered, listener).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
@@ -709,7 +709,28 @@ async fn start(
         fingerprint(&node.id),
         node.role
     );
+    if first_start && !HAS_LOCAL_SOURCE {
+        for step in first_steps(&node) {
+            log::info!("{step}");
+        }
+    }
     Ok((node, listeners, home_lock))
+}
+
+/// What someone who starts a controller-only node for the first time does next
+/// (RB-22 step 4). It says how to read the admin key and never holds it, since
+/// a container's log goes to many places (ADR-0044 D2, ADR-0055 D5).
+fn first_steps(node: &Node) -> Vec<String> {
+    let port = node.listen.port();
+    let mut steps = vec![
+        "first start, step 1: read the admin key with `folo token show`; in a container, `docker exec <container> folo token show`".to_owned(),
+        format!("first start, step 2: open http://<this machine>:{port} and give it that key; other machines need one, and so do requests to a published container port"),
+        "first start, step 3: create an invite for each computer that plays or shows something, on the Sources page or with POST /api/v1/sources/invites, and give it to `folo join` there".to_owned(),
+    ];
+    if node.listen.ip().is_loopback() {
+        steps.push("remote access is off, so only this machine (or this container) reaches the node: FOLO_REMOTE_ACCESS_ENABLED=on lets the LAN in".to_owned());
+    }
+    steps
 }
 
 /// The role the settings give the node.

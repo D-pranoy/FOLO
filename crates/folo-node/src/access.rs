@@ -676,26 +676,27 @@ fn write_master(path: &Path) -> std::io::Result<Zeroizing<String>> {
     Ok(key)
 }
 
-/// Makes a controller's master admin key when its data folder has none. The node runs
-/// without one too, so a failure is only logged.
-pub fn ensure_master(role: &str, data: &Path) {
+/// Makes a controller's master admin key when its data folder has none, and says
+/// whether it did. The node runs without one too, so a failure is only logged.
+pub fn ensure_master(role: &str, data: &Path) -> bool {
     if role != "controller" {
-        return;
+        return false;
     }
     let path = data.join(MASTER_FILE);
     let made = match read_master(&path) {
         // Whoever could read it since it was made can't any more
         Ok(Some(_)) => match files::restrict(&path) {
-            Ok(()) => return,
+            Ok(()) => return false,
             Err(error) => Err(error),
         },
         Ok(None) => write_master(&path).map(drop),
         Err(error) => Err(error),
     };
-    match made {
+    match &made {
         Ok(()) => log::info!("made the master admin key; `folo token show` prints it"),
         Err(error) => log::error!("the master admin key's file can't be used: {error}"),
     }
+    made.is_ok()
 }
 
 /// `folo token show|rotate`: works on the file, whether or not the node runs.

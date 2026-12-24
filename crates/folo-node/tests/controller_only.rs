@@ -97,6 +97,17 @@ fn it_runs_as_a_controller_and_starts_no_worker() {
 
     let log = std::fs::read_to_string(home.0.join("logs/folo.log")).unwrap();
     assert!(log.contains("local_source.enabled is ignored"), "{log}");
+
+    // The first start says how to go on; the key is in no log (ADR-0055 D5)
+    assert!(
+        log.contains("docker exec <container> folo token show"),
+        "{log}"
+    );
+    assert!(log.contains("remote access is off"), "{log}");
+    let shown = folo(&home.0, &["token", "show"]).output().unwrap();
+    let key = String::from_utf8(shown.stdout).unwrap();
+    assert!(key.starts_with("folo_c_"), "a key");
+    assert!(!log.contains(key.trim()) && !log.contains("folo_c_"));
 }
 
 #[test]
