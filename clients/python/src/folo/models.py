@@ -295,6 +295,26 @@ class FlashLimiter(TypedDict):
     enabled: bool
 
 
+# The answer to the photosensitivity warning, which a controller waits for before it drives a light
+# (ADR-0049).
+class FlashWarning(TypedDict):
+    answered: bool
+    # Whether the light output waits for the answer.
+    held: bool
+    # Whether the flash limiter was chosen for all zones, those added later included.
+    limiter: bool
+    # When it was answered last, in Unix seconds; 0 before that.
+    answered_at: int
+
+
+# That the photosensitivity warning was read, and the choice about the flash limiter. There is no
+# default: the choice is the person's.
+class FlashWarningAnswer(TypedDict):
+    # true turns the flash limiter on in every zone, and in those added later. false leaves every
+    # zone as it is.
+    limiter: bool
+
+
 # Primaries as CIE xy; the defaults are sRGB's.
 class Gamut(TypedDict):
     red: XY
@@ -725,6 +745,7 @@ class NodeStatus(TypedDict):
     # Worker name (folo-source, folo-capture): its state.
     workers: dict[str, WorkerStatus]
     providers: list[ProviderStatus]
+    flash_warning: FlashWarning
 
 
 class NodeSummary(TypedDict):
@@ -1125,6 +1146,7 @@ class State(TypedDict):
     sources: SourcesDocument
     effects: list[EffectInfo]
     system: SystemSettings
+    flash_warning: FlashWarning
 
 
 class Subscribe(TypedDict):

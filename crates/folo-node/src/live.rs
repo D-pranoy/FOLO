@@ -280,6 +280,8 @@ struct Client {
     sent: HashMap<(String, String, u16), u64>,
     /// The revision of each document as last told.
     revisions: HashMap<&'static str, u64>,
+    /// The answers to the photosensitivity warning told (ADR-0049 D9).
+    warning_seen: u64,
     /// The newest library event told (ADR-0038 D28).
     library_seen: u64,
 }
@@ -287,6 +289,7 @@ struct Client {
 impl Client {
     fn new(node: &Node) -> Self {
         let mut client = Self {
+            warning_seen: node.flash_warning.changes(),
             library_seen: node.library.last_event(),
             ..Self::default()
         };
@@ -349,6 +352,12 @@ impl Client {
                 let data = json!({"document": name, "revision": revision});
                 out.push(text(&json!({"type": "config_changed", "data": data})));
             }
+        }
+        let answers = node.flash_warning.changes();
+        if answers != self.warning_seen {
+            self.warning_seen = answers;
+            let data = json!({"document": "system", "revision": answers});
+            out.push(text(&json!({"type": "config_changed", "data": data})));
         }
         for event in node.library.events_since(self.library_seen) {
             self.library_seen = event.seq;

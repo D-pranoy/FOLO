@@ -17,10 +17,13 @@
   import { createSession } from "./lib/stores/session";
   import { toast } from "./lib/stores/toasts";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
+  import HeldOutput from "./lib/wizards/HeldOutput.svelte";
 
   const session = createSession({
     onNotice: ({ reason }) =>
       toast(reason === "restarted" ? "Reloaded: the controller restarted" : "Reloaded: changed elsewhere"),
+    onLimiterKept: () =>
+      toast("The flash limiter is still on: the zones changed elsewhere. Switch it again if you want."),
   });
   const { app, live, saveState } = session;
 
@@ -29,6 +32,7 @@
   let subroute = $state(subrouteOf(location.hash));
   let firstRun = $state<FirstRun>();
   let settingUp = $state(false);
+  let leftWarning = $state(false);
   // The zone Home and Scenes show, kept while another section is open
   let picked = $state("");
 
@@ -90,8 +94,12 @@
     </span>
   </header>
 
+  {#if $app.info?.role === "controller" && $app.flashWarning}
+    <HeldOutput warning={$app.flashWarning} {...leftWarning ? { onreview: () => firstRun?.review() } : {}} />
+  {/if}
+
   {#if $app.loaded}
-    <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
+    <FirstRun bind:this={firstRun} bind:open={settingUp} bind:left={leftWarning} {session} />
   {/if}
 
   <!-- The first run has the page to itself -->

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.9.0
+  version: 1.10.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -103,7 +103,7 @@ paths:
     put:
       tags: [zones]
       operationId: putZone
-      summary: Replace a zone (clamped)
+      summary: Replace a zone (clamped); turning its flash limiter off needs If-Match (ADR-0049 D22)
       parameters: [{$ref: '#/components/parameters/IfMatch'}]
       requestBody: {$ref: '#/components/requestBodies/Zone'}
       responses:
@@ -727,6 +727,26 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/System'}
         default: {$ref: '#/components/responses/Error'}
+  /system/flash-warning:
+    get:
+      tags: [system]
+      operationId: getFlashWarning
+      summary: Whether the photosensitivity warning was answered, and whether the light output waits for it
+      responses:
+        '200': {$ref: '#/components/responses/FlashWarning'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [system]
+      operationId: answerFlashWarning
+      summary: Answer the photosensitivity warning, which releases the light output (ADR-0049)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/FlashWarningAnswer'}
+      responses:
+        '200': {$ref: '#/components/responses/FlashWarning'}
+        default: {$ref: '#/components/responses/Error'}
   /system/status:
     get:
       tags: [system]
@@ -1098,6 +1118,11 @@ components:
       content:
         application/json:
           schema: {$ref: 'schema/api.json#/$defs/UpdatePolicy'}
+    FlashWarning:
+      description: The photosensitivity warning's state.
+      content:
+        application/json:
+          schema: {$ref: 'schema/api.json#/$defs/FlashWarning'}
     System:
       description: The system settings.
       content:

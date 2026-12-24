@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, Failure, LocationArgs, Place, locate};
 use crate::node::Node;
-use crate::{client, lock};
+use crate::{client, flash_warning, lock};
 
 /// What a status is made of.
 struct Parts<'a> {
@@ -33,6 +33,8 @@ struct Parts<'a> {
     capture: Option<WorkerStatus>,
     /// The owner controller's id, in the source role.
     owner: String,
+    /// The photosensitivity warning's state (ADR-0049).
+    flash_warning: Value,
 }
 
 fn build(parts: &Parts<'_>) -> Value {
@@ -85,6 +87,7 @@ fn build(parts: &Parts<'_>) -> Value {
         "pairing": {"owner": parts.owner, "sources": paired},
         "workers": workers,
         "providers": providers,
+        "flash_warning": parts.flash_warning,
     })
 }
 
@@ -118,6 +121,7 @@ pub fn of_running(node: &Node) -> Value {
         worker: Some(node.supervisor.status()),
         capture: Some(node.capture.status()),
         owner,
+        flash_warning: node.flash_warning.view(),
     })
 }
 
@@ -153,6 +157,7 @@ fn of_files(place: &Place) -> Value {
         worker: None,
         capture: None,
         owner: owner_of(role, &secrets),
+        flash_warning: flash_warning::of_files(data, role),
     })
 }
 
@@ -240,7 +245,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, as_json: bool) -> 
 /// `folo status` for people.
 fn human(status: &Value) -> String {
     let text = |key: &str| status[key].as_str().unwrap_or_default().to_owned();
-    let id = text("id");
+    let (id, role) = (text("id"), text("role"));
     let mut out = format!(
         "FOLO node {} ({}): {}\n",
         text("version"),
@@ -283,6 +288,15 @@ fn human(status: &Value) -> String {
     let owner = status["pairing"]["owner"].as_str().unwrap_or_default();
     if !owner.is_empty() {
         line(&mut out, "owner", fingerprint(owner));
+    }
+    // A source drives no lights, so nobody has to answer there
+    if role == "controller" {
+        let state = flash_warning::in_words(&status["flash_warning"]);
+        line(&mut out, "warning", state.to_owned());
+        if status["flash_warning"]["answered"] != true {
+            let how = "open FOLO in a browser, or run `folo flash-warning`";
+            line(&mut out, "", how.to_owned());
+        }
     }
     for (name, label) in [(WORKER, "engine"), (CAPTURE_WORKER, "capture")] {
         if let Some(worker) = status["workers"].get(name) {

@@ -236,6 +236,16 @@ async fn control_keys_reach_everyday_use_only() {
         refused.is(403, "insufficient_scope");
     }
 
+    // Anyone may see that the light output is held, and an admin releases it (ADR-0049 D10)
+    let (warning, off) = ("/system/flash-warning", json!({"limiter": false}));
+    let shown = setup.with_key(&control, "GET", warning, &NONE).await;
+    assert_eq!(shown.body["held"], true, "{}", shown.body);
+    let refused = setup.with_key(&control, "POST", warning, &off).await;
+    refused.is(403, "insufficient_scope");
+    assert!(setup.node.flash_warning.held());
+    let answered = setup.with_key(&admin, "POST", warning, &off).await;
+    assert_eq!(answered.body["held"], false, "{}", answered.body);
+
     // A zone's everyday settings, but not its devices nor its flash limiter
     let path = format!("/zones/{}", made.body["id"].as_str().unwrap());
     let mut zone = made.body.clone();
@@ -253,7 +263,12 @@ async fn control_keys_reach_everyday_use_only() {
         answer.is(403, "insufficient_scope");
         let answer = setup.with_key(&admin, "PUT", &path, &changed).await;
         assert_eq!(answer.status, StatusCode::OK);
-        setup.with_key(&admin, "PUT", &path, &zone).await;
+        // Back, the limiter off again too, which takes the zones' revision (ADR-0049 D22)
+        let revision = setup.node.store.get(folo_store::Doc::Zones)["revision"].to_string();
+        let bearer = format!("Bearer {admin}");
+        let headers = [("authorization", &*bearer), ("if-match", &*revision)];
+        let answer = setup.ask(LAN, "PUT", &path, &headers, &zone).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
     setup.stop().await;
 }

@@ -60,9 +60,10 @@
         "providers": {"$ref": "providers.json"},
         "sources": {"$ref": "sources.json"},
         "effects": {"type": "array", "items": {"$ref": "#/$defs/EffectInfo"}},
-        "system": {"$ref": "#/$defs/SystemSettings"}
+        "system": {"$ref": "#/$defs/SystemSettings"},
+        "flash_warning": {"$ref": "#/$defs/FlashWarning"}
       },
-      "required": ["info", "zones", "show", "providers", "sources", "effects", "system"],
+      "required": ["info", "zones", "show", "providers", "sources", "effects", "system", "flash_warning"],
       "additionalProperties": false
     },
     "EffectInfo": {
@@ -498,6 +499,27 @@
       "required": ["installed", "running"],
       "additionalProperties": false
     },
+    "FlashWarning": {
+      "description": "The answer to the photosensitivity warning, which a controller waits for before it drives a light (ADR-0049).",
+      "type": "object",
+      "properties": {
+        "answered": {"type": "boolean"},
+        "held": {"description": "Whether the light output waits for the answer.", "type": "boolean"},
+        "limiter": {"description": "Whether the flash limiter was chosen for all zones, those added later included.", "type": "boolean"},
+        "answered_at": {"description": "When it was answered last, in Unix seconds; 0 before that.", "type": "integer", "minimum": 0}
+      },
+      "required": ["answered", "held", "limiter", "answered_at"],
+      "additionalProperties": false
+    },
+    "FlashWarningAnswer": {
+      "description": "That the photosensitivity warning was read, and the choice about the flash limiter. There is no default: the choice is the person's.",
+      "type": "object",
+      "properties": {
+        "limiter": {"description": "true turns the flash limiter on in every zone, and in those added later. false leaves every zone as it is.", "type": "boolean"}
+      },
+      "required": ["limiter"],
+      "additionalProperties": false
+    },
     "NodeStatus": {
       "description": "What `folo status --json` prints (docs/architecture/control-plane.md#status-and-health). Loopback only.",
       "type": "object",
@@ -515,9 +537,10 @@
         "overrides": {"description": "The deployment overrides, with their sources.", "type": "array", "items": {"$ref": "#/$defs/NodeOverride"}, "maxItems": 64},
         "pairing": {"$ref": "#/$defs/PairingStatus"},
         "workers": {"description": "Worker name (folo-source, folo-capture): its state.", "type": "object", "additionalProperties": {"$ref": "#/$defs/WorkerStatus"}},
-        "providers": {"type": "array", "items": {"$ref": "#/$defs/ProviderStatus"}, "maxItems": 256}
+        "providers": {"type": "array", "items": {"$ref": "#/$defs/ProviderStatus"}, "maxItems": 256},
+        "flash_warning": {"$ref": "#/$defs/FlashWarning"}
       },
-      "required": ["running", "id", "version", "role", "launch", "mode", "home", "data", "log", "listen", "overrides", "pairing", "workers", "providers"],
+      "required": ["running", "id", "version", "role", "launch", "mode", "home", "data", "log", "listen", "overrides", "pairing", "workers", "providers", "flash_warning"],
       "additionalProperties": false
     },
     "NodeOverride": {

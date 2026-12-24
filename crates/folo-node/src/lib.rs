@@ -19,6 +19,7 @@ pub mod clients_api;
 pub mod defaults;
 pub mod demo;
 mod discovery;
+pub mod flash_warning;
 pub mod hue_sync;
 pub mod import;
 pub mod join;

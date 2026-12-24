@@ -98,7 +98,7 @@ class Operations(Transport):
         if_match: int | None = None,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> models.Zone:
-        """Replace a zone (clamped)."""
+        """Replace a zone (clamped); turning its flash limiter off needs If-Match (ADR-0049 D22)."""
         return await self._fetch_json(
             'PUT',
             (
@@ -1024,6 +1024,41 @@ class Operations(Transport):
         return await self._fetch_json(
             'PUT',
             ('system',),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def get_flash_warning(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.FlashWarning:
+        """
+        Whether the photosensitivity warning was answered, and whether the light output waits for
+        it.
+        """
+        return await self._fetch_json(
+            'GET',
+            (
+                'system',
+                'flash-warning',
+            ),
+            timeout=timeout,
+        )
+
+    async def answer_flash_warning(
+        self,
+        body: models.FlashWarningAnswer,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.FlashWarning:
+        """Answer the photosensitivity warning, which releases the light output (ADR-0049)."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'system',
+                'flash-warning',
+            ),
             timeout=timeout,
             body=body,
         )

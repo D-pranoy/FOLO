@@ -16,6 +16,7 @@ use folo_store::{Doc, files};
 use serde_json::Value;
 
 use crate::apply_api;
+use crate::flash_warning;
 use crate::hue_sync;
 use crate::node::Node;
 use crate::output;
@@ -140,6 +141,8 @@ fn civil(days: u64) -> (u64, u64, u64) {
 /// The errors of `POST /system/restore`.
 pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     let _alone = RESTORES.lock().unwrap_or_else(PoisonError::into_inner);
+    // No answer to the photosensitivity warning limits zones that are about to be replaced
+    let _unanswered = node.flash_warning.no_answers();
     let restored = backup::read(bytes)?;
     node.library.check_backup(&restored)?;
     let mut documents = documents_of(&restored)?;
@@ -152,18 +155,28 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
     keep_pairings(node, &mut documents);
     let staging = data.join(RESTORE_DIR);
     let result = stage(&staging, &restored).and_then(|()| {
-        node.store.restore(documents, |files| {
-            stage_documents(&data, files)?;
-            // From the marker on the restore is binding: a move that fails now is
-            // finished at the next start, and the node goes on with the backup's
-            // state in memory so a later write can't undo the moves already made
-            node.library.replace_all(&restored.packs, || {
-                if let Err(error) = move_into_place(&data, false) {
-                    log::error!("restore: a move failed, the next start finishes it: {error}");
+        node.store.restore(
+            documents,
+            |store, documents| {
+                // Under the store's lock: a limiter turned on a moment ago stays on
+                let all = node.flash_warning.limits_new_zones();
+                for (_, zones) in documents.iter_mut().filter(|(doc, _)| *doc == Doc::Zones) {
+                    flash_warning::keep_limiters(&store.get(Doc::Zones), all, zones);
                 }
-                Ok(())
-            })
-        })
+            },
+            |files| {
+                stage_documents(&data, files)?;
+                // From the marker on the restore is binding: a move that fails now is
+                // finished at the next start, and the node goes on with the backup's
+                // state in memory so a later write can't undo the moves already made
+                node.library.replace_all(&restored.packs, || {
+                    if let Err(error) = move_into_place(&data, false) {
+                        log::error!("restore: a move failed, the next start finishes it: {error}");
+                    }
+                    Ok(())
+                })
+            },
+        )
     });
     if let Err(error) = &result {
         if data.join(MARKER).exists() {
@@ -475,6 +488,44 @@ mod tests {
         assert_eq!(fs::read(&saved).unwrap(), br#"{"revision": 6}"#);
         assert!(!data.join(MARKER).exists() && !staging.exists());
         fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// An admin turns a limiter on after the restore has read the zones and before it replaces
+    /// them (ADR-0049 D14).
+    #[tokio::test]
+    async fn a_limiter_turned_on_while_a_restore_is_prepared_stays_on() {
+        let data = std::env::temp_dir().join(format!("folo-late-{}", folo_store::new_id()));
+        fs::create_dir_all(&data).unwrap();
+        let node = crate::node::for_tests(&data, "");
+        let zones = |on: bool| serde_json::json!({"zones": [{"id": "z", "flash_limiter": {"enabled": on}}]});
+        node.store.replace(Doc::Zones, &zones(false)).unwrap();
+        let (_, bytes) = backup(&node).unwrap();
+        let staged = data.join(RESTORE_DIR).join(LED_COUNTS);
+        let (writing, is_writing) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            let write = threads.spawn(|| {
+                node.store.update(Doc::Zones, |_| {
+                    writing.send(()).unwrap();
+                    // The restore is as far as it comes before it waits for this write
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while !staged.is_file() {
+                        assert!(std::time::Instant::now() < deadline, "nothing is staged");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Ok::<_, folo_store::StoreError>(zones(true))
+                })
+            });
+            is_writing.recv().unwrap();
+            restore(&node, &bytes).unwrap();
+            write.join().unwrap().unwrap();
+        });
+        let on_disk = folo_store::read(&data, Doc::Zones).unwrap();
+        for document in [&*node.store.get(Doc::Zones), &on_disk] {
+            assert_eq!(document["zones"][0]["flash_limiter"]["enabled"], true);
+        }
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        let _ = fs::remove_dir_all(&data);
     }
 
     /// A data folder with a complete `restore/`, and a way to write into both.

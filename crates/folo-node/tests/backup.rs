@@ -1018,3 +1018,39 @@ async fn a_restore_takes_a_body_over_the_json_limit() {
     );
     assert_eq!(node.stop().await, 0);
 }
+
+/// A restore turns no flash limiter off and leaves the warning's answer alone (ADR-0049 D14
+/// and D17).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_turns_no_limiter_off() {
+    let home = Home::new();
+    let node = Node::start(&home).await;
+    let post = async |path: &str, body: &Value| {
+        let bytes = body.to_string().into_bytes();
+        node.call("POST", path, Some("application/json"), bytes)
+            .await
+    };
+    for name in ["here", "gone"] {
+        let made = post("/api/v1/zones", &json!({"id": name, "name": name})).await;
+        assert_eq!(made.status, 201);
+    }
+    let backup = node.get("/api/v1/system/backup").await.body;
+    let answered = post("/api/v1/system/flash-warning", &json!({"limiter": true})).await;
+    assert_eq!(answered.status, 200);
+    let gone = node.call(
+        "DELETE",
+        "/api/v1/zones/gone",
+        Some("application/json"),
+        Vec::new(),
+    );
+    assert_eq!(gone.await.status, 204);
+    let restored = node.call("POST", "/api/v1/system/restore", Some(ZIP), backup);
+    assert_eq!(restored.await.status, 204);
+    for name in ["here", "gone"] {
+        let zone = node.get(&format!("/api/v1/zones/{name}")).await.json();
+        assert_eq!(zone["flash_limiter"]["enabled"], true, "{name}");
+    }
+    let now = node.get("/api/v1/system/flash-warning").await.json();
+    assert_eq!(now, answered.json());
+    assert_eq!(node.stop().await, 0);
+}

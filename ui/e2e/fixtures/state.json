@@ -577,5 +577,11 @@
       "installed": false,
       "running": false
     }
+  },
+  "flash_warning": {
+    "answered": true,
+    "held": false,
+    "limiter": false,
+    "answered_at": 1766600000
   }
 }

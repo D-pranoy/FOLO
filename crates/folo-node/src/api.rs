@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
 use crate::defaults;
+use crate::flash_warning;
 use crate::hue_sync::{self, SyncError};
 use crate::node::Node;
 use crate::output::{ProviderAbsent, TestRefused};
@@ -32,7 +33,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.9.0";
+pub const CLIENT_API_VERSION: &str = "1.10.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -114,6 +115,7 @@ pub async fn state(State(node): Shared) -> Json<Value> {
         "sources": doc(Doc::Sources),
         "effects": EFFECTS.clone(),
         "system": system_of(&node),
+        "flash_warning": node.flash_warning.view(),
     }))
 }
 
@@ -261,6 +263,8 @@ pub(crate) enum Refused {
     Store(StoreError),
     /// `If-Match` named another revision than the document's.
     Stale(u64),
+    /// Turning a zone's flash limiter off without naming the current revision, which is this.
+    LimiterOff(u64),
     NotFound,
     /// The list holds as many items as its schema allows.
     Full,
@@ -299,13 +303,12 @@ impl Refused {
                 &why.to_string(),
             ),
             Self::Stale(revision) => {
-                let body = json!({"error": {
-                    "code": "revision_mismatch",
-                    "message": "the document changed since that revision",
-                    "details": {"revision": revision},
-                }});
-                (StatusCode::PRECONDITION_FAILED, Json(body)).into_response()
+                revision_mismatch(revision, "the document changed since that revision")
             }
+            Self::LimiterOff(revision) => revision_mismatch(
+                revision,
+                "turning a flash limiter off needs If-Match with the zones' current revision",
+            ),
             Self::NotFound => error(StatusCode::NOT_FOUND, "not_found", "no such item"),
             Self::Answered(body) => Json(body).into_response(),
             Self::Full => error(
@@ -338,6 +341,16 @@ impl Refused {
             Self::Raw(response) => *response,
         }
     }
+}
+
+/// `412`, with the document's revision.
+fn revision_mismatch(revision: u64, message: &str) -> Response {
+    let body = json!({"error": {
+        "code": "revision_mismatch",
+        "message": message,
+        "details": {"revision": revision},
+    }});
+    (StatusCode::PRECONDITION_FAILED, Json(body)).into_response()
 }
 
 /// The longest `If-Match` the API reads (`IfMatch` in specs/openapi.yaml).
@@ -478,6 +491,11 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
         if let Some(fill) = items.defaults {
             fill(&body, &mut item, &mut folo_store::new_id);
         }
+        // Chosen for all zones (ADR-0049 D9); asked under the store's lock, so that a zone made
+        // while the warning is answered is limited here or by the answer
+        if items.doc == Doc::Zones && node.flash_warning.limits_new_zones() {
+            item["flash_limiter"] = json!({"enabled": true});
+        }
         let taken = |id: &Value| list(document, items).iter().any(|i| &i["id"] == id);
         while taken(&item["id"]) {
             item["id"] = Value::String(folo_store::new_id());
@@ -504,6 +522,28 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
 /// the limiter that protects people (docs/specs/client-api.md#scopes).
 const ADMIN_FIELDS: [&str; 3] = ["targets", "hue_sync", "flash_limiter"];
 
+/// Keeps `zone`, a clamped `sent` that replaces `stored`, from turning the flash limiter off by an
+/// oversight (ADR-0049 D21, D22): a body that doesn't say keeps the zone's own, and one that turns
+/// it off needs `If-Match`. [`check_revision`] has refused an outdated one before.
+fn keep_limiter(
+    headers: &HeaderMap,
+    document: &Value,
+    stored: &Value,
+    sent: &Value,
+    zone: &mut Value,
+) -> Result<(), Refused> {
+    if !sent["flash_limiter"]["enabled"].is_boolean() {
+        zone["flash_limiter"] = stored["flash_limiter"].clone();
+    }
+    let on = |zone: &Value| zone["flash_limiter"]["enabled"] == true;
+    if on(stored) && !on(zone) && if_match(headers) == IfMatch::Absent {
+        return Err(Refused::LimiterOff(
+            document["revision"].as_u64().unwrap_or(0),
+        ));
+    }
+    Ok(())
+}
+
 /// `PUT`: replaces the item with that id, which keeps the id in the path.
 /// `add` adds it when there is none. Without `admin`, [`ADMIN_FIELDS`] must stay as they are.
 fn put_item(
@@ -515,7 +555,7 @@ fn put_item(
     add: bool,
     admin: bool,
 ) -> Response {
-    let body = match read_json(body) {
+    let sent = match read_json(body) {
         Ok(body) => body,
         Err(refused) => return *refused,
     };
@@ -523,7 +563,7 @@ fn put_item(
         check_revision(headers, document)?;
         // Clamped as an item first, so a body that isn't one is refused
         // rather than dropped from the list with the item it replaces
-        let mut body = clamp(items.definition, &body, &mut folo_store::new_id).map_err(|e| {
+        let mut body = clamp(items.definition, &sent, &mut folo_store::new_id).map_err(|e| {
             StoreError::Structural {
                 file: items.doc.file().into(),
                 why: e.to_string(),
@@ -536,11 +576,20 @@ fn put_item(
             body["public_key"] = pinned.unwrap_or_else(|| Value::String(String::new()));
         }
         let mut all = list(document, items).to_vec();
-        match all.iter().position(|item| item["id"] == id) {
+        let place = all.iter().position(|item| item["id"] == id);
+        let mut limiter = Ok(());
+        if let Some(at) = place.filter(|_| items.doc == Doc::Zones) {
+            limiter = keep_limiter(headers, document, &all[at], &sent, &mut body);
+        }
+        match place {
             Some(at) if !admin && ADMIN_FIELDS.iter().any(|f| all[at][*f] != body[*f]) => {
                 return Err(Refused::Raw(Box::new(access::insufficient_scope())));
             }
-            Some(at) => all[at] = body,
+            Some(at) => {
+                // After the scope: a control key can't do it with any revision
+                limiter?;
+                all[at] = body;
+            }
             None if add && all.len() >= room(items) => return Err(Refused::Full),
             None if add => all.push(body),
             None => return Err(Refused::NotFound),
@@ -745,6 +794,7 @@ fn test_request_of(body: Body) -> Result<(Pattern, String, f64), Refusal> {
 fn start_test(node: &Node, zone: &str, pattern: Pattern, target: &str, seconds: f64) -> Response {
     match node.output.test(node, zone, target, pattern, seconds) {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(TestRefused::Held) => flash_warning::output_held(),
         Err(TestRefused::UnknownZone) => error(StatusCode::NOT_FOUND, "not_found", "no such zone"),
         Err(TestRefused::UnknownTarget(target)) => error(
             StatusCode::NOT_FOUND,
@@ -889,6 +939,10 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
     let Some(kind) = kind else {
         return error(StatusCode::NOT_FOUND, "not_found", "no such provider");
     };
+    // The light itself blinks (ADR-0049 D3)
+    if action == "light_identify" && method == AdminMethod::Change && node.flash_warning.held() {
+        return flash_warning::output_held();
+    }
     let provider = match node.output.provider(node, id) {
         Ok(provider) => provider,
         Err(ProviderAbsent::NotImplemented) => {

@@ -7,6 +7,8 @@
 //! are set, and does nothing otherwise. It publishes what `config.apply`
 //! asks for and answers the requests the API forwards.
 
+mod support;
+
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener as StdListener;
@@ -17,9 +19,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use folo_node::cli::{LocationArgs, RunArgs};
 use folo_protocol::generated::{
-    DiscoveredDevice, EffectInfo, Info, InputList, LiveLevelsMessage, LiveStatusMessage, LogLines,
-    MediaState, NodeStatus, ProviderInstance, ProviderInstanceKind, ProviderSecrets, State,
-    SystemSettings, Zone, ZoneActivation,
+    DiscoveredDevice, EffectInfo, FlashWarning, Info, InputList, LiveLevelsMessage,
+    LiveStatusMessage, LogLines, MediaState, NodeStatus, ProviderInstance, ProviderInstanceKind,
+    ProviderSecrets, State, SystemSettings, Zone, ZoneActivation,
 };
 use folo_provider::testing::{Event, Op, RecordingKind, RecordingProvider};
 use folo_provider::{
@@ -213,8 +215,29 @@ async fn engine(url: &str, token: &str) -> i32 {
     }
 }
 
+/// The engine's `migrate-v1 <studio.json> <folder>`, when the node asks for it: one zone with a
+/// light and no flash limiter. A studio.json that says `killed` ends it after the zones.
+fn fake_migration() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(at) = args.iter().position(|arg| arg == "migrate-v1") else {
+        return false;
+    };
+    let (studio, data) = (&args[at + 1], PathBuf::from(&args[at + 2]));
+    let zones = json!({"schema_version": 2, "zones": [{
+        "id": "imported", "name": "Default", "targets": [{"id": "strip", "kind": "line"}],
+    }]});
+    std::fs::write(data.join("zones.json"), zones.to_string()).unwrap();
+    if std::fs::read_to_string(studio).unwrap().contains("killed") {
+        std::process::exit(1);
+    }
+    true
+}
+
 #[test]
 fn fake_engine_streaming() {
+    if fake_migration() {
+        return;
+    }
     let (Ok(url), Ok(token)) = (
         std::env::var("FOLO_SOURCE_LINK"),
         std::env::var("FOLO_SOURCE_TOKEN"),
@@ -240,6 +263,13 @@ impl Home {
         let path = std::env::temp_dir().join(format!("folo-api-test-{}", folo_store::new_id()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
+    }
+
+    /// One whose node drives its lights: the photosensitivity warning is answered.
+    fn lit() -> Self {
+        let home = Self::new();
+        support::answer_the_warning(&home.0);
+        home
     }
 }
 
@@ -514,7 +544,7 @@ async fn the_node_and_its_catalog(node: &Running) {
     conforms::<Info>(&info, "/info");
     assert_eq!(
         info["contracts"],
-        json!({"client_api": "1.9.0", "source_link": "1.6", "config": 2})
+        json!({"client_api": "1.10.0", "source_link": "1.6", "config": 2})
     );
 
     let effects = node.get("/api/v1/effects").await.json();
@@ -1293,7 +1323,7 @@ fn lamp_bytes(event: &Event) -> Option<Vec<u8>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_engines_frames_drive_a_provider_end_to_end() {
     let _serial = ONE_AT_A_TIME.lock().await;
-    let home = Home::new();
+    let home = Home::lit();
     let kind = std::sync::Arc::new(RecordingKind::new(
         ProviderInstanceKind::Hyperion,
         Vec::new(),
@@ -1372,12 +1402,338 @@ async fn the_engines_frames_drive_a_provider_end_to_end() {
     assert_eq!(events.last(), Some(&Event::Disconnect));
 }
 
+const FLASH_WARNING: &str = "/api/v1/system/flash-warning";
+
+fn recorders() -> (std::sync::Arc<RecordingKind>, Registry) {
+    let kind = RecordingKind::new(ProviderInstanceKind::Hyperion, Vec::new());
+    let kind = std::sync::Arc::new(kind);
+    let mut registry = Registry::new();
+    registry.register(kind.clone());
+    (kind, registry)
+}
+
+/// Whether the provider was asked to light anything.
+fn lit(events: &[Event]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, Event::Start(_) | Event::Send { .. }))
+}
+
+/// A new node drives no light until the photosensitivity warning is answered (ADR-0049 D2, D3
+/// and D9): the rest works, and the answer limits every zone before it releases the output.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_light_is_driven_until_the_warning_is_answered() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let (kind, registry) = recorders();
+    let node = Running::start_with(&home, true, registry).await;
+    let zone_id = assign_lamp(&node).await;
+    let provider = recorder(&kind).await;
+
+    // The target's colours come on the live channel, so the output has taken many steps
+    let url = format!("ws://127.0.0.1:{}/api/v1/live", node.port);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let topics = json!({"subscribe": ["status", "target:lamp"]});
+    socket
+        .send(Message::Text(topics.to_string().into()))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut frames = 0;
+    while frames < 5 {
+        assert!(Instant::now() < deadline, "no target frames");
+        if let Message::Binary(_) = next(&mut socket).await {
+            frames += 1;
+        }
+    }
+    let held = json!({"answered": false, "held": true, "limiter": false, "answered_at": 0});
+    assert_eq!(node.get(FLASH_WARNING).await.json(), held);
+    assert_eq!(
+        node.get("/api/v1/state").await.json()["flash_warning"],
+        held
+    );
+    for pattern in ["identify", "test"] {
+        let path = format!("/api/v1/zones/{zone_id}/{pattern}");
+        let refused = node.send_json("POST", &path, &json!({})).await;
+        assert_eq!(
+            (refused.status, refused.code()),
+            (409, json!("output_held"))
+        );
+    }
+    let blink = "/api/v1/providers/rec/admin/light_identify";
+    let refused = node.send_json("POST", blink, &json!({})).await;
+    assert_eq!(
+        (refused.status, refused.code()),
+        (409, json!("output_held"))
+    );
+    assert!(!lit(&provider.events()), "{:?}", provider.events());
+
+    // No choice is no answer
+    for body in [
+        json!({}),
+        json!([]),
+        json!({"limiter": "yes"}),
+        json!({"limiter": null}),
+        json!({"limiter": true, "more": 1}),
+    ] {
+        let refused = node.send_json("POST", FLASH_WARNING, &body).await;
+        assert_eq!(refused.status, 400, "{body}");
+    }
+    assert_eq!(node.get(FLASH_WARNING).await.json(), held);
+
+    let answer = node
+        .send_json("POST", FLASH_WARNING, &json!({"limiter": true}))
+        .await;
+    assert_eq!(answer.status, 200);
+    let answer = answer.json();
+    conforms::<FlashWarning>(&answer, "a flash warning");
+    assert_eq!(
+        (&answer["answered"], &answer["held"], &answer["limiter"]),
+        (&json!(true), &json!(false), &json!(true))
+    );
+    recorded(&provider, "the lights", lit).await;
+    let zone = node.get(&format!("/api/v1/zones/{zone_id}")).await.json();
+    assert_eq!(zone["flash_limiter"]["enabled"], true);
+    // Clients are told
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "no config_changed");
+        if let Message::Text(text) = next(&mut socket).await {
+            let message: Value = serde_json::from_str(&text).unwrap();
+            if message["type"] == "config_changed" && message["data"]["document"] == "system" {
+                break;
+            }
+        }
+    }
+    // A zone added later is limited, whatever its body says; switched off, it stays off
+    let new = json!({"name": "New", "flash_limiter": {"enabled": false}});
+    let path = format!("/api/v1/zones/{}", add_zone(&node, &new).await);
+    let mut added = node.get(&path).await.json();
+    assert_eq!(added["flash_limiter"]["enabled"], true);
+    added["flash_limiter"]["enabled"] = json!(false);
+    let revision = zones_revision(&node).await;
+    let off = put_zone_at(&node, &path, &added, Some(revision)).await;
+    assert_eq!(off.status, 200);
+    assert_eq!(node.stop().await, 0);
+
+    // The next start neither asks again nor limits it again
+    let node = Running::start(&home, false).await;
+    assert_eq!(node.get(FLASH_WARNING).await.json(), answer);
+    let kept = node.get(&path).await.json();
+    assert_eq!(kept["flash_limiter"]["enabled"], false);
+    assert_eq!(node.stop().await, 0);
+}
+
+/// `PUT` of a zone, with `If-Match` when there is a revision.
+async fn put_zone_at(node: &Running, path: &str, zone: &Value, revision: Option<u64>) -> Answer {
+    let revision = revision.map(|revision| revision.to_string());
+    let mut headers = vec![("Content-Type", "application/json")];
+    if let Some(revision) = &revision {
+        headers.push(("If-Match", revision));
+    }
+    node.call("PUT", path, &headers, Some(&zone.to_string()))
+        .await
+}
+
+/// No write turns a zone's flash limiter off by an oversight (ADR-0033 D6, ADR-0049 D21 and
+/// D22): not a body without it, not an old copy, not a scene apply and not Reset all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limiter_is_turned_off_on_purpose_only() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::lit();
+    let node = Running::start(&home, true).await;
+    let path = format!("/api/v1/zones/{}", assign_lamp(&node).await);
+    let limited = async || {
+        let zone = node.get(&path).await.json();
+        zone["flash_limiter"]["enabled"].as_bool().unwrap()
+    };
+    // As an old page has it
+    let old = node.get(&path).await.json();
+    assert_eq!(old["flash_limiter"]["enabled"], false);
+    let before = zones_revision(&node).await;
+    let mut on = old.clone();
+    on["flash_limiter"]["enabled"] = json!(true);
+    assert_eq!(put_zone_at(&node, &path, &on, None).await.status, 200);
+    assert!(limited().await);
+
+    // A body that doesn't say, in whatever way, keeps it and changes the rest
+    for (i, unsaid) in [
+        None,
+        Some(json!(null)),
+        Some(json!({})),
+        Some(json!({"enabled": null})),
+        Some(json!({"enabled": "false"})),
+        Some(json!({"enabled": 0})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut zone = old.clone();
+        zone["name"] = json!(format!("Desk {i}"));
+        zone.as_object_mut().unwrap().remove("flash_limiter");
+        if let Some(unsaid) = &unsaid {
+            zone["flash_limiter"] = unsaid.clone();
+        }
+        let answer = put_zone_at(&node, &path, &zone, None).await;
+        assert_eq!(answer.status, 200, "{unsaid:?}");
+        assert_eq!(answer.json()["name"], zone["name"]);
+        assert!(limited().await, "{unsaid:?}");
+    }
+
+    // The old copy says off: refused whole, without a revision and with the one it had
+    let now = zones_revision(&node).await;
+    for revision in [None, Some(before)] {
+        let refused = put_zone_at(&node, &path, &old, revision).await;
+        assert_eq!(refused.status, 412, "{revision:?}");
+        assert_eq!(refused.code(), "revision_mismatch");
+        assert_eq!(refused.json()["error"]["details"]["revision"], now);
+        assert_eq!(zones_revision(&node).await, now);
+        assert!(limited().await);
+    }
+
+    // Applying a scene, and Reset all with a surface to put back
+    let zone = node.get(&path).await.json();
+    let apply = json!({"zone": zone["id"]});
+    let scene = "/api/v1/scenes/folo%2Fcore%3Adefault/apply";
+    assert_eq!(node.send_json("POST", scene, &apply).await.status, 200);
+    assert!(limited().await);
+    let mut dimmed = zone.clone();
+    dimmed["surfaces"][0]["master"] = json!(0.5);
+    assert_eq!(put_zone_at(&node, &path, &dimmed, None).await.status, 200);
+    let reset = node
+        .send_json("POST", "/api/v1/show/reset", &json!({}))
+        .await;
+    assert_eq!(reset.status, 200);
+    let after = node.get(&path).await.json();
+    assert_eq!(after["surfaces"][0]["master"].as_f64(), Some(1.0));
+    assert_eq!(after["flash_limiter"]["enabled"], true);
+
+    // On purpose, with the current revision
+    let mut off = after.clone();
+    off["flash_limiter"]["enabled"] = json!(false);
+    let current = zones_revision(&node).await;
+    let answer = put_zone_at(&node, &path, &off, Some(current)).await;
+    assert_eq!(answer.status, 200);
+    assert!(!limited().await);
+    // Off already: nothing to protect, so no revision is asked for
+    assert_eq!(put_zone_at(&node, &path, &off, None).await.status, 200);
+    assert_eq!(node.stop().await, 0);
+}
+
+/// The limiter chosen for all zones before there was any reaches those a later start imports
+/// (ADR-0049 D15).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_import_after_the_answer_is_limited() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let node = Running::start(&home, false).await;
+    let answer = json!({"limiter": true});
+    let answered = node.send_json("POST", FLASH_WARNING, &answer).await;
+    assert_eq!(answered.status, 200);
+    assert_eq!(node.stop().await, 0);
+    assert!(!home.0.join("zones.json").exists());
+
+    std::fs::write(home.0.join("studio.json"), "{}").unwrap();
+    let node = Running::start(&home, false).await;
+    let zone = node.get("/api/v1/zones/imported").await.json();
+    assert_eq!(zone["flash_limiter"]["enabled"], true, "{zone}");
+    assert_eq!(node.get(FLASH_WARNING).await.json(), answered.json());
+    assert_eq!(node.stop().await, 0);
+}
+
+/// An import that ends after it wrote the zones leaves the output held, though the warning was
+/// answered (ADR-0049 D15).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_that_was_killed_leaves_the_output_held() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::lit();
+    std::fs::write(home.0.join("studio.json"), "killed").unwrap();
+    for _ in 0..2 {
+        let node = Running::start(&home, false).await;
+        let zone = node.get("/api/v1/zones/imported").await.json();
+        assert_eq!(zone["flash_limiter"]["enabled"], false, "{zone}");
+        assert_eq!(node.get(FLASH_WARNING).await.json()["held"], true);
+        assert_eq!(node.stop().await, 0);
+    }
+}
+
+/// The answer, a save of the zone and a change of its provider at the same moment: whichever
+/// comes first, the output isn't left held and the provider that stays gets its frames.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_beside_other_writes_releases_the_output() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let (kind, registry) = recorders();
+    let node = Running::start_with(&home, true, registry).await;
+    let path = format!("/api/v1/zones/{}", assign_lamp(&node).await);
+    let first = recorder(&kind).await;
+    let mut zone = node.get(&path).await.json();
+    zone["name"] = json!("Shelf");
+    let changed = json!({"id": "rec", "name": "Recorder", "kind": "hyperion", "rate_hz": 30, "settings": {"kind": "hyperion"}});
+    let answer = json!({"limiter": true});
+    let (answered, saved, put) = tokio::join!(
+        node.send_json("POST", FLASH_WARNING, &answer),
+        node.send_json("PUT", &path, &zone),
+        node.send_json("PUT", "/api/v1/providers/rec", &changed),
+    );
+    // A zone save that was sent with the limiter off, after the answer turned it on, is refused
+    assert_eq!((answered.status, put.status), (200, 200));
+    assert!([200, 412].contains(&saved.status), "{}", saved.status);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let second = loop {
+        if let [_, second] = &kind.created()[..] {
+            break std::sync::Arc::clone(second);
+        }
+        assert!(Instant::now() < deadline, "no second provider");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    recorded(&second, "the lights", lit).await;
+    recorded(&first, "the first provider's end", |events| {
+        events.last() == Some(&Event::Disconnect)
+    })
+    .await;
+    let now = node.get(&path).await.json();
+    assert_eq!(now["flash_limiter"]["enabled"], true);
+    assert_eq!(node.get(FLASH_WARNING).await.json()["held"], false);
+    assert_eq!(node.stop().await, 0);
+}
+
+/// Nothing an earlier version left says that it drove lights, so its setup is held once too
+/// (ADR-0049 D7), and an answer brings the lights back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_from_before_the_hold_is_held_once() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::lit();
+    let node = Running::start(&home, true).await;
+    assign_lamp(&node).await;
+    assert_eq!(node.stop().await, 0);
+
+    // As an earlier version leaves it: an identity, a zone with a light and its provider
+    std::fs::remove_file(home.0.join("flash-warning.json")).unwrap();
+    let (kind, registry) = recorders();
+    let node = Running::start_with(&home, true, registry).await;
+    assert_eq!(node.get(FLASH_WARNING).await.json()["held"], true);
+    let provider = recorder(&kind).await;
+    // Long enough for many steps with the engine's frames
+    node.wait_for("the engine", |s| {
+        s["workers"]["folo-source"]["state"] == "running"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!lit(&provider.events()), "{:?}", provider.events());
+    let answer = json!({"limiter": false});
+    let answered = node.send_json("POST", FLASH_WARNING, &answer).await;
+    assert_eq!(answered.status, 200);
+    recorded(&provider, "the lights", lit).await;
+    assert_eq!(node.stop().await, 0);
+}
+
 /// Test patterns run on a zone's targets, go through the adapters to the provider, and are
 /// refused with 409 `target_busy` on a target another active zone drives.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_patterns_reach_the_provider_and_busy_targets_are_refused() {
     let _serial = ONE_AT_A_TIME.lock().await;
-    let home = Home::new();
+    let home = Home::lit();
     let kind = std::sync::Arc::new(RecordingKind::new(
         ProviderInstanceKind::Hyperion,
         Vec::new(),
@@ -1635,7 +1991,7 @@ async fn discovery_and_administration_go_through_the_registry() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_or_disabled_provider_releases_its_targets_first() {
     let _serial = ONE_AT_A_TIME.lock().await;
-    let home = Home::new();
+    let home = Home::lit();
     let kind = std::sync::Arc::new(RecordingKind::new(
         ProviderInstanceKind::Hyperion,
         Vec::new(),

@@ -322,17 +322,20 @@ impl Store {
     /// Replaces documents as a restore does: each gets the next revision and
     /// this server's id, and `place` is given their files' bytes to put in
     /// the folder itself. No document is written and none changes meanwhile;
-    /// when `place` fails they stay as they were.
+    /// when `place` fails they stay as they were. `amend` may change them first, with the
+    /// documents they replace: no write comes in between.
     ///
     /// # Errors
     ///
     /// What `place` returns.
     pub fn restore<E>(
         &self,
-        documents: Vec<(Doc, Value)>,
+        mut documents: Vec<(Doc, Value)>,
+        amend: impl FnOnce(&Self, &mut Vec<(Doc, Value)>),
         place: impl FnOnce(&[(Doc, Vec<u8>)]) -> Result<(), E>,
     ) -> Result<(), E> {
         let _changing = locked(&self.shared.changing);
+        amend(self, &mut documents);
         // The order of the writer, so a write in flight finishes first
         let _writing = locked(&self.shared.writing);
         let mut state = locked(&self.shared.state);
@@ -654,6 +657,33 @@ mod tests {
             Err(Refused::Store(StoreError::Structural { .. }))
         ));
         assert_eq!(store.get(Doc::Zones)["revision"], seen + 1);
+    }
+
+    #[test]
+    fn a_restore_is_amended_with_the_documents_it_replaces() {
+        let dir = TempDir::new();
+        let store = Store::open(&dir.0).unwrap();
+        let named = |name: &str| json!({"zones": [{"id": "z", "name": name}]});
+        let restored = parse(Doc::Zones, named("backup").to_string().as_bytes()).unwrap();
+        // Written after the restore was prepared
+        store.replace(Doc::Zones, &named("newest")).unwrap();
+        let mut placed = Vec::new();
+        store
+            .restore(
+                vec![(Doc::Zones, restored)],
+                |store, documents| {
+                    assert_eq!(store.get(Doc::Zones)["zones"][0]["name"], "newest");
+                    documents[0].1["zones"][0]["name"] = json!("amended");
+                },
+                |files| {
+                    placed = files[0].1.clone();
+                    Ok::<_, StoreError>(())
+                },
+            )
+            .unwrap();
+        assert_eq!(store.get(Doc::Zones)["zones"][0]["name"], "amended");
+        let placed: Value = serde_json::from_slice(&placed).unwrap();
+        assert_eq!(placed["zones"][0]["name"], "amended");
     }
 
     #[test]

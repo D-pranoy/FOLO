@@ -35,6 +35,8 @@ Every request goes through these checks in order. The first that fails answers:
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
 | The body fits the limit | 413 `body_too_large` |
 
+**Held light output:** while the [photosensitivity warning](#the-photosensitivity-warning) isn't answered, requests that light something get 409 `output_held`.
+
 Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`) answer others with 403 `loopback_only`.
 
 ### Documents
@@ -46,6 +48,7 @@ The zones, show, providers and sources documents are read and written through th
 - `PUT /zones/{id}`, `PUT /providers/{id}` and `PUT /sources/{id}` replace the item with that id, which keeps the id in the path. There is none: 404 `not_found`.
 - `DELETE /zones/{id}` and `DELETE /providers/{id}` remove it (204), or answer 404 `not_found`.
 - **`If-Match`** names the revision of the document the item is in, as `12` or `"12"`, at most 32 characters (a longer one matches no revision). When the document has moved on, the write is refused with 412 `revision_mismatch` and the current revision in `details.revision`.
+- **The flash limiter of a zone** is never turned off by an oversight ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D21 and D22, proposed). `PUT /zones/{id}` without a `true` or `false` in `flash_limiter.enabled` keeps the zone's own. One that turns a limiter off needs `If-Match` with the current revision, else it gets 412 `revision_mismatch` as well.
 - A body that isn't JSON (only spaces, say) gets 400 `bad_body`; one with a [structural error](config-model.md#clamping-rules) gets 422 `structural_error`.
 - Each write gives the document its next revision and sends `config_changed` on the [live channel](#live-websocket). When zones, the show or the sources change, the node sends its engine the new configuration ([control plane](../architecture/control-plane.md#supervision)).
 
@@ -135,6 +138,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/updates/{node}/approve`, `/skip` | POST | Approvals |
 | `/updates/policy` | GET, PUT | The update policy |
 | `/system` | GET, PUT | Remote access, start at sign-in and service status (start at sign-in and service are loopback only) |
+| `/system/flash-warning` | GET, POST | The photosensitivity warning's state, and [answering it](#the-photosensitivity-warning) |
 | `/system/status` | GET | The node's status, `NodeStatus`, as `folo status --json` prints it ([control plane](../architecture/control-plane.md#status-and-health)); loopback only |
 | `/system/join` | POST | Join a controller with an invite, as `folo join` does ([joining](#source-invites-and-joining)); loopback only |
 | `/system/join-request`, `/system/join-request/confirm` | GET, POST, DELETE | Ask a controller without an invite ([joining](#source-invites-and-joining)); loopback only |
@@ -148,6 +152,22 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 - **`/info`:** `name` is the computer's host name. `contracts` holds the client API's version, the newest source-link version the node speaks and the configuration's `schema_version`. `capabilities` lists the optional features the node has.
 - **`/effects`:** the built-in effects as the contract lists them (`x-folo-effects` in the show schema), each `params_schema` with its references resolved so it stands alone ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D3).
 - **`/system/logs`:** the newest `lines` records of the node's log (`folo.log` and its rotated files), oldest first. `source` is `folo-source` for the effect engine's records and `node` for the node's own; the levels `warning` and `critical` read `warn` and `error`.
+
+### The photosensitivity warning
+
+Decided in [ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) (proposed). A controller holds its light output until someone has answered the photosensitivity warning.
+
+- **`GET /system/flash-warning`** answers a `FlashWarning`, which `/state` and the node's status hold too, as `flash_warning`:
+  - `answered`: whether someone answered it
+  - `held`: whether the light output waits for the answer. An unanswered warning doesn't always hold it: not in the demo, nor on a source.
+  - `limiter`: whether the flash limiter was chosen for all zones, those added later included
+  - `answered_at`: when it was answered last, in Unix seconds; 0 before that
+- **`POST /system/flash-warning`** with `{limiter}`, which has no default, answers it, or changes the choice. It needs the `admin` [scope](#scopes). The answer is the `FlashWarning` as it is now.
+  - `true` turns the limiter on in every zone, before the output is released, and in each zone added from then on, whatever its body says. An admin can turn it off again in a zone.
+  - `false` leaves the limiter of every zone as it is.
+  - Every client gets `config_changed` for `system`. When zones changed, they get it for `zones` too.
+  - Errors: 400 `bad_body`; 409 `not_a_controller` on a source; 500 `internal` when the answer or the zones can't be saved. The output then stays as it was.
+- **While it is held,** `POST /zones/{id}/identify` and `/test`, and the administration action `light_identify`, get 409 `output_held`. Nothing starts later by itself. Everything else works, and the `target:<id>` topics show what the lights would.
 
 ### Hue pairing
 
@@ -214,7 +234,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D21.
 Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both need `admin` from RB-15.
 - **Sources in a backup:** a restore brings their settings back, not their access. A source keeps its key only when the same key is paired at that moment; any other comes back unpaired, with an empty `public_key`, until it gets a new invite. Sources paired since the backup was made aren't in it, and are unpaired. A restore whose files couldn't all be moved is finished at the node's next start; documents changed in between stay as they are, so an unpairing lasts, and with them the LED counts and the bases of scenes applied in between. Packs become the backup's. The node doesn't start while one of them can't be read.
 - **`GET /system/backup`** answers a zip archive (`folo-backup-<UTC date and time>.zip`): `folo-backup.json` (a `BackupManifest`), `zones.json`, `show.json`, `providers.json`, `sources.json`, the installed and local packs under `library/` in their canonical form, the bases of applied scenes under `applied/`, and `led-counts.json` when the node has one ([ADR-0039](../decisions/ADR-0039-following-a-changed-led-count.md) D5). `secrets.json`, `clients.json`, `node.toml` and the built-in packs are never in it.
-- **`POST /system/restore`** (`application/zip`, at most 256 MB) checks the whole archive first: at most 10,000 entries and 512 MB uncompressed, only the paths a backup holds, the manifest and its hashes, every document, and every pack as an install checks it, in the folder its `id` names ([ADR-0038](../decisions/ADR-0038-content-library.md) D27). A failure gets 422 `structural_error` (`details`: `path`, `reason`), or 422 `incompatible` for a newer `format` or `schema_version`, and changes nothing. Then the four documents, the installed and local packs, the bases and the LED counts (empty when the backup has none) become exactly the backup's, each document with its next revision and this node's `server_id`; secrets, clients and `node.toml` stay. The answer is 204, after `config_changed` for each document and `event {kind: library, state: restored}`.
+- **`POST /system/restore`** (`application/zip`, at most 256 MB) checks the whole archive first: at most 10,000 entries and 512 MB uncompressed, only the paths a backup holds, the manifest and its hashes, every document, and every pack as an install checks it, in the folder its `id` names ([ADR-0038](../decisions/ADR-0038-content-library.md) D27). A failure gets 422 `structural_error` (`details`: `path`, `reason`), or 422 `incompatible` for a newer `format` or `schema_version`, and changes nothing. Then the four documents, the installed and local packs, the bases and the LED counts (empty when the backup has none) become exactly the backup's, each document with its next revision and this node's `server_id`; secrets, clients, `node.toml` and the answer to the [photosensitivity warning](#the-photosensitivity-warning) stay. The flash limiter is the exception in the zones: one that is on now stays on, and a zone that isn't there now gets it when it was chosen for all zones. The answer is 204, after `config_changed` for each document and `event {kind: library, state: restored}`.
 
 ### Test patterns
 

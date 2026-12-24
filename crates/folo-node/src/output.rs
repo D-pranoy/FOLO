@@ -122,6 +122,8 @@ pub enum TestRefused {
     UnknownTarget(String),
     /// Another active zone drives these targets (`409 target_busy`).
     Busy(Vec<String>),
+    /// The photosensitivity warning isn't answered (`409 output_held`).
+    Held,
 }
 
 impl Output {
@@ -173,8 +175,12 @@ impl Output {
     }
 
     /// One step: the configuration if it changed, what the engine sent, the core's step, the
-    /// frames to the senders and the live data.
+    /// frames to the senders and the live data. While the light output is held (ADR-0049 D2)
+    /// every sender gets the empty frame, which starts nothing; the live data goes on.
     pub fn step(&self, node: &Node) {
+        // Before the zones are read: an answer limits them first and releases the output last,
+        // so a step that finds it released has the limiters too
+        let held = node.flash_warning.held();
         let mut core = locked(&self.core);
         self.configure(node, &mut core);
         let now = self.now_us();
@@ -195,6 +201,7 @@ impl Output {
                 let frame = out
                     .frames
                     .remove(id)
+                    .filter(|_| !held)
                     .unwrap_or_else(|| ElementFrame::new(now, Vec::new()));
                 running.sender.submit(frame);
             }
@@ -530,7 +537,8 @@ impl Output {
     /// Runs a test pattern on `target` of `zone` (all of its targets when empty) for `seconds`.
     ///
     /// # Errors
-    /// [`TestRefused`]: an unknown zone or target, or targets another active zone drives.
+    /// [`TestRefused`]: an unknown zone or target, targets another active zone drives, or light
+    /// output that is held.
     pub fn test(
         &self,
         node: &Node,
@@ -539,6 +547,9 @@ impl Output {
         pattern: Pattern,
         seconds: f64,
     ) -> Result<(), TestRefused> {
+        if node.flash_warning.held() {
+            return Err(TestRefused::Held);
+        }
         let mut core = locked(&self.core);
         // The core knows the zones as they are now, a zone written a moment ago too
         self.configure(node, &mut core);

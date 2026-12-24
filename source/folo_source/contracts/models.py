@@ -666,6 +666,49 @@ class FlashLimiter(BaseModel):
     enabled: bool = False
 
 
+class FlashWarning(BaseModel):
+    """
+    The answer to the photosensitivity warning, which a controller waits for before it drives a light (ADR-0049).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    answered: bool
+    held: Annotated[
+        bool, Field(description='Whether the light output waits for the answer.')
+    ]
+    limiter: Annotated[
+        bool,
+        Field(
+            description='Whether the flash limiter was chosen for all zones, those added later included.'
+        ),
+    ]
+    answered_at: Annotated[
+        int,
+        Field(
+            description='When it was answered last, in Unix seconds; 0 before that.',
+            ge=0,
+        ),
+    ]
+
+
+class FlashWarningAnswer(BaseModel):
+    """
+    That the photosensitivity warning was read, and the choice about the flash limiter. There is no default: the choice is the person's.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    limiter: Annotated[
+        bool,
+        Field(
+            description='true turns the flash limiter on in every zone, and in those added later. false leaves every zone as it is.'
+        ),
+    ]
+
+
 class Health(BaseModel):
     """
     Liveness only: no configuration.
@@ -2905,6 +2948,7 @@ class NodeStatus(BaseModel):
         Field(description='Worker name (folo-source, folo-capture): its state.'),
     ]
     providers: Annotated[list[ProviderStatus], Field(max_length=256)]
+    flash_warning: FlashWarning
 
 
 class PackManifest(BaseModel):
@@ -3980,3 +4024,4 @@ class State(BaseModel):
     sources: SourcesDocument
     effects: list[EffectInfo]
     system: SystemSettings
+    flash_warning: FlashWarning
