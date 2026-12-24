@@ -286,7 +286,7 @@ mod tests {
         };
         for controller in own {
             assert_eq!(controller["name"], "Living room[2J");
-            let key = keys.iter().find(|key| controller["id"] == node_id(*key));
+            let key = keys.iter().find(|key| controller["id"] == node_id(key));
             assert_eq!(
                 controller["public_key"],
                 URL_SAFE_NO_PAD.encode(key.unwrap())
