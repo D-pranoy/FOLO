@@ -65,7 +65,12 @@ pub fn first_run(engine: &EngineCommand, home: &Path, cwd: &Path, data: &Path) {
     // The warning may have been answered before there were zones (ADR-0049 D15)
     let imported = flash_warning::around_import(data, || migrate(engine, &studio, data));
     match imported {
-        Ok(()) => log::info!("imported {}", studio.display()),
+        Ok(held) => {
+            log::info!("imported {}", studio.display());
+            if let Some(why) = held {
+                log::warn!("{why}");
+            }
+        }
         Err(why) => log::error!("importing {} failed: {why}", studio.display()),
     }
 }
@@ -110,12 +115,15 @@ pub fn command(location: &LocationArgs, path: Option<PathBuf>) -> u8 {
     let imported =
         flash_warning::around_import(&folders.data, || migrate(&engine, &studio, &folders.data));
     match imported {
-        Ok(()) => {
+        Ok(held) => {
             println!(
                 "imported {} into {}",
                 studio.display(),
                 folders.data.display()
             );
+            if let Some(why) = held {
+                eprintln!("{why}");
+            }
             EXIT_OK
         }
         Err(why) => {

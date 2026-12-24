@@ -40,8 +40,8 @@ pub const WARNING: &str = "Photosensitivity warning. Lights driven by FOLO can f
 enum Stage {
     /// Unanswered: a controller drives no light.
     Held,
-    /// Unanswered, and nothing is held: the demo (D19). Never guessed for a home (D7).
-    Due,
+    /// Unanswered, and nothing is held: the demo's home only (D19).
+    Demo,
     Answered,
 }
 
@@ -68,7 +68,7 @@ impl Answer {
     fn of(value: &Value) -> Option<Self> {
         let stage = match value["state"].as_str()? {
             "held" => Stage::Held,
-            "due" => Stage::Due,
+            "demo" => Stage::Demo,
             "answered" => Stage::Answered,
             _ => return None,
         };
@@ -82,7 +82,7 @@ impl Answer {
     fn write(self, data: &Path) -> io::Result<()> {
         let state = match self.stage {
             Stage::Held => "held",
-            Stage::Due => "due",
+            Stage::Demo => "demo",
             Stage::Answered => "answered",
         };
         let value =
@@ -119,7 +119,7 @@ fn read(data: &Path) -> Result<Option<Answer>, String> {
 /// Makes a home whose light output isn't held, though nobody has answered:
 /// the demo's, which has simulated devices only (D19).
 pub(crate) fn seed_demo(data: &Path) -> io::Result<()> {
-    Answer::none(Stage::Due).write(data)
+    Answer::none(Stage::Demo).write(data)
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -295,7 +295,9 @@ pub(crate) fn keep_limiters(now: &Value, all: bool, next: &mut Value) -> bool {
 
 /// Runs `migrate`, which replaces the documents in `data`, with the light output held (D15): it
 /// is held on disk before anything is written, and the answer is put back once the imported zones
-/// are limited and saved. Whatever ends the import before that leaves the output held.
+/// are limited and saved. Whatever ends the import before that leaves the output held. So does a
+/// limiter of the replaced zones that can't be read: the zones are imported then, and what to
+/// tell the person is returned.
 ///
 /// # Errors
 ///
@@ -303,7 +305,7 @@ pub(crate) fn keep_limiters(now: &Value, all: bool, next: &mut Value) -> bool {
 pub(crate) fn around_import(
     data: &Path,
     migrate: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     // Without one that can be read, the output is held already
     let answer = read(data).ok().flatten();
     let release = |answer: Option<Answer>| match answer {
@@ -312,8 +314,8 @@ pub(crate) fn around_import(
             .map_err(|e| format!("{FILE} can't be written: {e}")),
         _ => Ok(()),
     };
-    let before = folo_store::read(data, Doc::Zones).ok();
     let written = zones_file(data);
+    let (before, all_known) = limiters_before(data, written.as_deref());
     if let Some(answer) = answer.filter(|answer| answer.stage != Stage::Held) {
         let held = Answer {
             stage: Stage::Held,
@@ -332,9 +334,32 @@ pub(crate) fn around_import(
         return Err(still_held(&why));
     }
     let all = answer.is_some_and(|answer| answer.limiter);
-    limit_imported(before.as_ref(), all, data)
-        .and_then(|()| release(answer))
-        .map_err(|why| still_held(&why))
+    limit_imported(&before, all, data).map_err(|why| still_held(&why))?;
+    if !all_known {
+        return Ok(Some(still_held(
+            "the zones there were can't be read, so which of them had the flash limiter on isn't known",
+        )));
+    }
+    release(answer).map_err(|why| still_held(&why))?;
+    Ok(None)
+}
+
+/// The zones an import is about to replace, as far as their limiters can be read, and whether all
+/// of them can. `file` is [`zones_file`]'s. A document the node can't use (damaged, or from a
+/// newer FOLO) is read as it stands.
+fn limiters_before(data: &Path, file: Option<&[u8]>) -> (Value, bool) {
+    if let Ok(zones) = folo_store::read(data, Doc::Zones) {
+        return (zones, true);
+    }
+    let raw: Value = file
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or_default();
+    let known = raw["zones"].as_array().is_some_and(|zones| {
+        let readable =
+            |zone: &Value| zone["id"].is_string() && zone["flash_limiter"]["enabled"].is_boolean();
+        zones.iter().all(readable)
+    });
+    (raw, known)
 }
 
 fn still_held(why: &str) -> String {
@@ -350,9 +375,9 @@ fn zones_file(data: &Path) -> Option<Vec<u8>> {
 }
 
 /// [`keep_limiters`] for the zones an import wrote over `before`.
-fn limit_imported(before: Option<&Value>, all: bool, data: &Path) -> Result<(), String> {
+fn limit_imported(before: &Value, all: bool, data: &Path) -> Result<(), String> {
     let mut zones = folo_store::read(data, Doc::Zones).map_err(|e| e.to_string())?;
-    if keep_limiters(before.unwrap_or(&Value::Null), all, &mut zones) {
+    if keep_limiters(before, all, &mut zones) {
         let path = data.join(Doc::Zones.file());
         files::write_atomic(&path, &folo_store::encode(&zones), false)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -534,6 +559,8 @@ mod tests {
             "[]",
             r#"{"state": "answered"}"#,
             r#"{"state": "yes", "limiter": false, "answered_at": 1}"#,
+            // Unmerged builds let a setup from before the hold go on with this
+            r#"{"state": "due", "limiter": false, "answered_at": 0}"#,
             r#"{"state": "answered", "limiter": "no", "answered_at": 1}"#,
         ] {
             std::fs::write(folder.0.join(FILE), damaged).unwrap();
@@ -627,6 +654,40 @@ mod tests {
             let now = folo_store::read(&folder.0, Doc::Zones).unwrap();
             assert_eq!(limited(&now), [limit], "{chosen} {before:?}");
             assert!(!held(&folder.0));
+        }
+    }
+
+    /// The node doesn't start on such a file, which is when a person imports again.
+    #[test]
+    fn an_import_over_zones_that_cant_be_read_keeps_what_it_can_and_holds_the_rest() {
+        // From a newer FOLO, but every limiter can be read; one can't; nothing can
+        let newer = |zones: Value| json!({"schema_version": 99, "zones": zones}).to_string();
+        let on = zone("strip", true);
+        for (before, limit, holds) in [
+            (newer(json!([on])), true, false),
+            (newer(json!([zone("strip", false)])), false, false),
+            (newer(json!([on, {"id": "b"}])), true, true),
+            (
+                newer(json!([{"id": "strip", "flash_limiter": "on"}])),
+                false,
+                true,
+            ),
+            (newer(json!({"strip": on})), false, true),
+            (r#"{"zones": [{"id": "strip", "fla"#.to_owned(), false, true),
+            (String::new(), false, true),
+        ] {
+            let folder = answered(false);
+            std::fs::write(folder.0.join("zones.json"), &before).unwrap();
+            assert!(folo_store::read(&folder.0, Doc::Zones).is_err(), "{before}");
+            let told = around_import(&folder.0, || {
+                write_zone(&folder.0);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(told.is_some(), holds, "{before}");
+            assert_eq!(held(&folder.0), holds, "{before}");
+            let now = folo_store::read(&folder.0, Doc::Zones).unwrap();
+            assert_eq!(limited(&now), [limit], "{before}");
         }
     }
 
