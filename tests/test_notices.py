@@ -609,6 +609,42 @@ def test_a_release_is_stopped_by_gaps_decisions_and_packs(tmp_path: Path) -> Non
     assert notices.open_points(Notices(), make_config(), tmp_path / 'none') == []
 
 
+def test_a_licence_that_asks_for_source_cannot_be_settled_without_an_offer(tmp_path: Path) -> None:
+    def config(settled: bool, offer: str) -> Config:
+        decision = notices.Decision(
+            gap('libuuid'),
+            ('LGPL-2.1-or-later',),
+            settled,
+            'this',
+            'that',
+            ('libuuid 1.0.3',),
+            offer,
+        )
+        return make_config(decisions=(decision,))
+
+    open_point = 'no source offer: libuuid: libuuid 1.0.3'
+    assert open_point in notices.open_points(Notices(), config(False, ''), tmp_path)
+    assert open_point in notices.open_points(Notices(), config(True, ''), tmp_path)
+    assert len(notices.offer_problems(config(True, ''))) == 1
+    offered = config(True, 'in the release, as libuuid-1.0.3.tar.gz')
+    assert notices.open_points(Notices(), offered, tmp_path) == []
+    assert notices.offer_problems(offered) == []
+    document = notices.render(Notices(), notices.source_offers(offered))
+    assert '- **libuuid:** in the release, as libuuid-1.0.3.tar.gz' in document
+    assert notices.parse(document) == Notices()
+
+
+def test_copyleft_parts_name_the_source_they_oblige_to() -> None:
+    # An exception (WITH) can free a part from that; one for a file of its own is open
+    for decision in notices.load_config().decisions:
+        copyleft = any(
+            licence.startswith(('GPL', 'LGPL', 'MPL')) and ' WITH ' not in licence
+            for licence in decision.licences
+        )
+        if copyleft or decision.matcher.part == 'GCC runtime library (in numpy)':
+            assert decision.source_of, decision.matcher.part
+
+
 # ---- A frozen engine
 
 

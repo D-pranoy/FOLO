@@ -207,7 +207,7 @@ class Finder:
 # ---- The file
 
 
-def render(notices: Notices) -> str:
+def render(notices: Notices, offers: Sequence[tuple[str, str]] = ()) -> str:
     """The generated half of the file."""
     out = [MARKER, '']
     for section in SECTIONS:
@@ -221,6 +221,9 @@ def render(notices: Notices) -> str:
             texts = ', '.join(part.texts) or MISSING
             out.append(f'| {part.name} | {part.version} | {part.licence} | {ships} | {texts} |')
         out.append('')
+    if offers:
+        out += ['## Source code', '', 'What some of the licences ask to be offered:', '']
+        out += [f'- **{name}:** {offer}' for name, offer in offers] + ['']
     out += ['## Licence texts', '']
     users: dict[str, list[str]] = defaultdict(list)
     for part in sorted(notices.parts, key=lambda p: (p.name.lower(), p.version)):
@@ -341,6 +344,8 @@ class Decision:
     settled: bool
     requires: str = ''  # what accepting it obliges to
     instead: str = ''  # what could be done to not need it
+    source_of: tuple[str, ...] = ()  # the source that has to be given with it
+    offer: str = ''  # where that source is, for whoever gets FOLO
 
 
 @dataclass(frozen=True)
@@ -411,6 +416,8 @@ def load_config(path: Path = CONFIG, deny: Path = ROOT / 'deny.toml') -> Config:
                 entry['settled'],
                 entry['requires'],
                 entry['instead'],
+                tuple(entry.get('source_of', ())),
+                entry.get('offer', ''),
             )
             for entry in raw.get('decision', ())
         ),
@@ -1074,6 +1081,19 @@ def image_problems(config: Config, dockerfile: Path) -> list[str]:
     return [f'{dockerfile.name}: not built on {config.image}, whose texts are in the notices']
 
 
+def source_offers(config: Config) -> list[tuple[str, str]]:
+    return [(each.matcher.part, each.offer) for each in config.decisions if each.offer]
+
+
+def offer_problems(config: Config) -> list[str]:
+    """Decisions called settled although the source they oblige to isn't offered."""
+    return [
+        f'{each.matcher.part}: settled, but its source is not offered: {", ".join(each.source_of)}'
+        for each in config.decisions
+        if each.settled and each.source_of and not each.offer
+    ]
+
+
 def open_points(notices: Notices, config: Config, packs: Path) -> list[str]:
     """What stops a release: the gaps, the decisions, and built-in content that isn't free."""
     found: list[str] = []
@@ -1086,6 +1106,10 @@ def open_points(notices: Notices, config: Config, packs: Path) -> list[str]:
                 f'to decide: {decision.matcher.part}, {" and ".join(decision.licences)}: '
                 f'{decision.matcher.why} Requires: {decision.requires}. '
                 f'Instead: {decision.instead}.'
+            )
+        if decision.source_of and not decision.offer:
+            found.append(
+                f'no source offer: {decision.matcher.part}: {", ".join(decision.source_of)}'
             )
     for path in sorted(packs.glob('*/*/folo-pack.json')):
         pack = json.loads(path.read_text(encoding='utf-8'))
@@ -1236,8 +1260,8 @@ def write_or_check(args: argparse.Namespace, config: Config) -> int:
     before = parse(document)
     sources = read_sources(args, config)
     result = assemble(sources, config, before, keep_gaps=not generate)
-    wanted = head.rstrip('\n') + '\n\n' + render(result.notices)
-    failures = problems(result.notices, config)
+    wanted = head.rstrip('\n') + '\n\n' + render(result.notices, source_offers(config))
+    failures = problems(result.notices, config) + offer_problems(config)
     failures += source_problems(config, sources.lock, ROOT)
     failures += sorted(set(sources.finder.unknown))
     failures += program_problems([*sources.rust.programs, *other_programs(ROOT)], config)

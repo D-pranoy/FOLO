@@ -20,6 +20,9 @@ xtask = "the generator of the contracts' Rust types"
 # doesn't allow. `part` is what it is about, with * for any. `facts` says what is known,
 # without advice; `requires` what accepting obliges to; `instead` what could be done to not
 # need it. `settled` turns true only when the project's owner has accepted it.
+# `source_of` names the source that has to be given with it. `offer` is the text that says
+# where that source is: it is printed into THIRD_PARTY_NOTICES, and a decision that needs
+# one can't be settled without it.
 
 [[decision]]
 part = "PyInstaller"
@@ -36,6 +39,8 @@ settled = false
 facts = "On Windows it is compiled into numpy's OpenBLAS. On Linux it is a whole library in a file of its own, numpy.libs/libgfortran-*.so. The exception allows distributing programs that GCC combined with the runtime under any licence. Whether it also frees a distributor of the separate file from GPL-3.0's terms for that file is open."
 requires = "a person's reading of the exception for the Linux file; without that, GPL-3.0 for libgfortran: its licence, and its complete source or an offer of it"
 instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for), or against the system's OpenBLAS and libgfortran"
+source_of = ["GCC's libgfortran, of the version numpy's build used"]
+offer = ""
 
 [[decision]]
 part = "libquadmath (in numpy)"
@@ -44,6 +49,8 @@ settled = false
 facts = "numpy's wheel for linux-x64 brings it as a file of its own, which libgfortran loads. The engine's folder allows replacing that file. No offer of its source has been written."
 requires = "its licence (in this file), leaving it replaceable, and its complete source from the same place or a written offer of it"
 instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for); Linux on arm64 doesn't have it"
+source_of = ["GCC's libquadmath, of the version numpy's build used"]
+offer = ""
 
 [[decision]]
 part = "libuuid (in Python)"
@@ -52,6 +59,11 @@ settled = false
 facts = "One of its files, randutils.c, is under the GNU Lesser General Public License, without a version; the first of that name is 2.1. libuuid 1.0.3 is linked statically into libpython3.13.so of uv's Python for Linux, so nobody can replace it as a file. python-build-standalone publishes libuuid.a and the object files of that build in its full archives. FOLO names neither them nor the source yet."
 requires = "what LGPL-2.1 section 6 asks of a statically linked library: its licence, its complete source, and the object files with which a user can link libpython again with a changed libuuid, or a written offer of them"
 instead = "a Python that isn't linked with libuuid: another distribution's, or one of FOLO's own build without the _uuid module. Leaving _uuid out of the freeze doesn't change libpython"
+source_of = [
+  "libuuid 1.0.3",
+  "the object files of python-build-standalone 20261009, to link libpython again",
+]
+offer = ""
 
 [[decision]]
 part = "base-files (image)"
@@ -60,6 +72,8 @@ settled = false
 facts = "Debian's system files in the image's base. FOLO isn't linked to them; the image distributes them. No offer of their source has been written, and Debian's servers are somebody else's."
 requires = "GPL-2.0 for the package: its licence (in this file), and its complete source from the same place or a written offer, valid for three years"
 instead = "an image without this package: FROM scratch, with only the files the node needs"
+source_of = ["base-files 13.8+deb13u8"]
+offer = ""
 
 [[decision]]
 part = "netbase (image)"
@@ -68,6 +82,8 @@ settled = false
 facts = "Debian's lists of protocols and services in the image's base. The rest is as for base-files."
 requires = "as for base-files"
 instead = "an image without this package: FROM scratch, with only the files the node needs"
+source_of = ["netbase 6.5"]
+offer = ""
 
 [[decision]]
 part = "ca-certificates (image)"
@@ -76,6 +92,8 @@ settled = false
 facts = "Mozilla's list of root certificates, under MPL-2.0, and Debian's scripts around it, under GPL-2.0. The node reads the certificates to check the Hue cloud. No offer of the source has been written."
 requires = "MPL-2.0: telling where the source of the list is; GPL-2.0 for the scripts: as for base-files"
 instead = "an image with only the certificate file, which leaves MPL-2.0, or certificates from the host"
+source_of = ["ca-certificates 20250419+deb13u1"]
+offer = ""
 
 [[decision]]
 part = "Microsoft Visual C++ runtime"
