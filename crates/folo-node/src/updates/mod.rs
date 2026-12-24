@@ -309,9 +309,14 @@ impl Updates {
 
     /// What approved updates wait for now.
     fn order(&self, kept: &Kept) -> Order {
-        let found = self.state().found.clone();
+        let (found, settled) = {
+            let state = self.state();
+            let well = state.trial.is_none() && state.unwell.is_none();
+            (state.found.clone(), well && self.leave.borrow().is_none())
+        };
         let window = &kept.policy.window;
         Order {
+            settled,
             window_open: window.open(Timestamp::now(), &TimeZone::system()),
             running: self.own.version.clone(),
             found: found.map(|found| (found.version, found.source_link)),

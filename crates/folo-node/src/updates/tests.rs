@@ -761,7 +761,10 @@ async fn a_new_version_proves_itself_or_the_admin_hears_of_it() {
         });
         let setup = Setup::updating(toml, |dir| releases.service(dir, "1.1.0").applying(applier));
         Updates::after_start(&setup.node).await;
+        let settled = || setup.node.updates.order(&Kept::default()).settled;
+        assert!(!settled(), "on trial");
         step(&setup.node).await;
+        assert_eq!(settled(), result == "installed");
         assert_eq!(own(&setup).await["message"], message);
         let ended = setup.node.updates.state().result.clone().unwrap();
         assert_eq!(ended["result"], result, "{toml}");

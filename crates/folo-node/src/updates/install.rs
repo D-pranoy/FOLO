@@ -130,6 +130,7 @@ impl Updates {
                 Err(_) => log::error!("the update can't be confirmed"),
             }
             // The launcher goes back by itself, and the next start tells
+            node.updates.state().unwell = Some("The update couldn't be confirmed.".into());
             return false;
         } else if Instant::now() >= trial.until {
             let back = tokio::task::spawn_blocking(move || applier.unhealthy()).await;

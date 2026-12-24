@@ -9,6 +9,9 @@ use super::table::{Activity, Row};
 
 /// What the order goes by.
 pub struct Order {
+    /// This node's own version has proved itself: it isn't on trial, about to
+    /// go back, or known not to run properly.
+    pub settled: bool,
     /// Updates may start installing now.
     pub window_open: bool,
     /// The version this node runs.
@@ -53,7 +56,8 @@ impl Order {
         if !row.linked {
             return "offline";
         }
-        if row.remote && self.controller_first(version) {
+        // A controller that may still go back mustn't take its sources along
+        if row.remote && (!self.settled || self.controller_first(version)) {
             return "controller";
         }
         if !self.window_open {
@@ -74,6 +78,7 @@ mod tests {
     /// A controller at 1.1.0 that speaks 1.7, and has found `found`.
     fn order(found: Option<(&str, (u32, u32))>) -> Order {
         Order {
+            settled: true,
             window_open: true,
             running: Some(v("1.1.0")),
             found: found.map(|(version, link)| (v(version), link)),
@@ -122,6 +127,17 @@ mod tests {
         // A source that lags behind may always catch up
         let (behind, kept) = approved(true, "1.1.0");
         assert_eq!(order(None).waits_for(&behind, &kept), "");
+    }
+
+    #[test]
+    fn sources_wait_while_the_controller_may_still_go_back() {
+        let (row, kept) = approved(true, "1.1.0");
+        let mut order = order(None);
+        assert_eq!(order.waits_for(&row, &kept), "");
+        order.settled = false;
+        assert_eq!(order.waits_for(&row, &kept), "controller");
+        let (own, kept) = approved(false, "1.2.0");
+        assert_eq!(order.waits_for(&own, &kept), "");
     }
 
     #[test]

@@ -34,7 +34,7 @@ Date: 2026-12-24
 
 ### Order
 
-- **D13. Controller first.** The controller lets a source go to a version when that is no newer than its own, or when its own check has verified that version and it has the same source-link version (major and minor) as the controller speaks. Otherwise the source's approval waits until the controller has updated. A version the controller knows nothing about therefore waits.
+- **D13. Controller first.** The controller lets a source go to a version when that is no newer than its own, or when its own check has verified that version and it has the same source-link version (major and minor) as the controller speaks. Otherwise the source's approval waits until the controller has updated. A version the controller knows nothing about therefore waits. So does every source while the controller's own new version is on trial or doesn't run properly: it may still go back, and must not leave its sources ahead of it.
 - **D14. An approval that must wait is accepted**, and the table says what it waits for: `controller`, `window` or `offline`. Admins can approve everything at once and leave the order to the controller. Approvals survive its restart.
 
 ### Over the source link
