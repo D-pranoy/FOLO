@@ -375,7 +375,12 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
     },
   });
   await page.goto(`/#/zones/${(node.zone() as { id: string }).id}`);
-  const reference = () => node.zone().reference as { kind: string; position: object; orientation: { yaw: number } };
+  const reference = () =>
+    node.zone().reference as {
+      kind: string;
+      position: { x: number; y: number; z: number };
+      orientation: { yaw: number };
+    };
   await page
     .getByRole("group", { name: "The room is arranged around" })
     .getByRole("button", { name: "Where you sit" })
@@ -391,9 +396,13 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
   // 73 px a metre at 340 px high
   await page.mouse.move(x + 73, y + 73, { steps: 4 });
   await page.mouse.up();
-  await expect.poll(() => reference().position).toEqual({ x: 1, y: -1, z: 0 });
+  // The map snaps to 5 cm, and where its middle lies on the screen decides which step it is
+  const off = ({ x: east, y: north }: { x: number; y: number }) => Math.max(Math.abs(east - 1), Math.abs(north + 1));
+  await expect.poll(() => off(reference().position)).toBeLessThan(0.051);
+  const placed = { ...reference().position };
+  expect(placed.z).toBe(0);
   await page.getByRole("button", { name: "TV", exact: true }).first().click();
-  await expect.poll(() => reference()).toMatchObject({ kind: "tv", position: { x: 1, y: -1, z: 1 } });
+  await expect.poll(() => reference()).toMatchObject({ kind: "tv", position: { ...placed, z: 1 } });
   await page.getByLabel("Turned, °").fill("90");
   await page.getByLabel("Turned, °").press("Enter");
   await expect.poll(() => reference().orientation.yaw).toBe(90);
@@ -425,7 +434,9 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
   // The canvas still goes where the TV goes
   await page.getByLabel("Turned, °").fill("0");
   await page.getByLabel("Turned, °").press("Enter");
-  await expect.poll(() => canvas().origin).toMatchObject({ x: 0.2, y: -1 });
+  const from = (point: { x: number; y: number }) =>
+    Math.max(Math.abs(point.x - (placed.x - 0.8)), Math.abs(point.y - placed.y));
+  await expect.poll(() => from(canvas().origin)).toBeLessThan(0.001);
 
   await page.getByRole("button", { name: "Test on the lights…" }).click();
   await page.getByRole("button", { name: "Light them" }).click();
