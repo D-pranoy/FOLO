@@ -37,11 +37,15 @@ pub(crate) fn version_folder(root: &Path, version: &ReleaseVersion) -> PathBuf {
 
 /// Takes a lock file, for as long as the result lives.
 pub(crate) fn lock(path: &Path) -> Result<Option<File>, ApplyError> {
-    let file = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    let mut options = File::options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        // On Linux whoever can read a file can hold its lock
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),

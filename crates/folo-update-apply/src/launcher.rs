@@ -3,12 +3,13 @@
 //! watches its trial and goes back to the version before.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use folo_update::ReleaseVersion;
 use tokio::process::{Child, Command};
-use tokio::time::Instant;
 
 use crate::folders::{is_program, lock, version_folder};
 use crate::state::{LAUNCHER_FILE, State};
@@ -87,20 +88,29 @@ impl Launcher {
     ///
     /// When there is no version it can start.
     pub async fn run(&self, args: &[OsString]) -> Result<i32, ApplyError> {
-        // A second launcher must not end the trial that the first one watches
-        let lock = match lock(&self.root.join(LOCK_FILE)) {
-            Ok(lock) => lock,
-            // A folder this user can't write to: another user's install
+        let mut stop = Stop::new()?;
+        // A command such as `folo status` never counts as the node: it takes
+        // no lock, and nothing of a trial
+        if !runs_the_node(args) {
+            return self.run_unwatched(args, &mut stop).await;
+        }
+        let _lock = match self.lock().await {
+            Ok(Some(lock)) => Some(lock),
+            // A second launcher must not end the trial that the first watches
+            Ok(None) => {
+                log::warn!("launcher: another launcher runs, so this node isn't watched");
+                return self.run_unwatched(args, &mut stop).await;
+            }
+            Err(ApplyError::Io(why)) if why.kind() == ErrorKind::PermissionDenied => {
+                log::warn!("launcher: this is another user's install: {why}");
+                return self.run_unwatched(args, &mut stop).await;
+            }
+            // On a full disk, say. A bad version still has to be left behind
             Err(why) => {
-                log::debug!("launcher: no lock: {why}");
+                log::error!("launcher: no lock: {why}");
                 None
             }
         };
-        if lock.is_none() || !runs_the_node(args) {
-            let state = self.state()?;
-            let child = self.start(&state, &state.current, args, false)?;
-            return Ok(watch(child, None).await?.code.unwrap_or(1));
-        }
         let mut state = self.state()?;
         loop {
             if state.trial.as_ref().is_some_and(|trial| trial.started) {
@@ -110,10 +120,14 @@ impl Launcher {
             let trial = self.begin_trial(&mut state);
             let on_trial = trial == Begun::Yes;
             let version = state.current.clone();
+            // Between two versions nobody else hears a request to stop
+            if stop.was_asked().await {
+                return Ok(1);
+            }
             let ended = match self.start(&state, &version, args, true) {
                 Ok(child) => {
-                    let limit = on_trial.then(|| (self, &version, Instant::now() + self.health));
-                    watch(child, limit).await?
+                    let limit = on_trial.then(|| (self, &version, self.health));
+                    watch(child, limit, &mut stop).await?
                 }
                 Err(why) if on_trial => {
                     log::error!("launcher: {version} can't be started: {why}");
@@ -158,6 +172,26 @@ impl Launcher {
             }
             return Ok(code);
         }
+    }
+
+    /// Takes the lock, and tries again for a moment: a launcher that is just
+    /// ending may still hold it. `None` when another one keeps it.
+    async fn lock(&self) -> Result<Option<File>, ApplyError> {
+        let path = self.root.join(LOCK_FILE);
+        for _ in 0..20 {
+            if let Some(lock) = lock(&path)? {
+                return Ok(Some(lock));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(None)
+    }
+
+    /// Starts the current version once, with no part in any trial.
+    async fn run_unwatched(&self, args: &[OsString], stop: &mut Stop) -> Result<i32, ApplyError> {
+        let state = self.state()?;
+        let child = self.start(&state, &state.current, args, false)?;
+        Ok(watch(child, None, stop).await?.code.unwrap_or(1))
     }
 
     fn state(&self) -> Result<State, ApplyError> {
@@ -244,13 +278,13 @@ impl Launcher {
     }
 }
 
-/// Waits for the program to end. During a trial (`limit`), one that hasn't
-/// reported healthy in time is stopped.
+/// Waits for the program to end. During a trial (`limit`: the version, and
+/// how long it has), one that hasn't reported healthy in time is stopped.
 async fn watch(
     mut child: Child,
-    mut limit: Option<(&Launcher, &ReleaseVersion, Instant)>,
+    mut limit: Option<(&Launcher, &ReleaseVersion, Duration)>,
+    stop: &mut Stop,
 ) -> Result<Ended, ApplyError> {
-    let mut stop = Stop::new()?;
     let id = child.id();
     let mut on_purpose = false;
     loop {
@@ -258,17 +292,23 @@ async fn watch(
             status = child.wait() => {
                 return Ok(Ended { code: status?.code(), on_purpose });
             }
-            () = stop.asked(id) => on_purpose = true,
-            () = tokio::time::sleep(LOOK.min(until(limit.as_ref()))), if limit.is_some() => {
-                let Some((launcher, version, end)) = &limit else { continue };
+            asked = stop.asked() => {
+                on_purpose = true;
+                asked.pass_on(id);
+            }
+            () = tokio::time::sleep(LOOK), if limit.is_some() => {
+                let Some((launcher, version, left)) = &mut limit else { continue };
+                // The looks are counted, not the time: a computer that slept
+                // in between would come back past the limit
+                *left = left.saturating_sub(LOOK);
                 // Unreadable for a moment is not a healthy report, and neither is
                 // a trial that is gone because someone else went back
                 if launcher
                     .state()
-                    .is_ok_and(|state| state.trial.is_none() && state.current == *version)
+                    .is_ok_and(|state| state.trial.is_none() && state.current == **version)
                 {
                     limit = None;
-                } else if Instant::now() >= *end {
+                } else if left.is_zero() {
                     log::warn!("launcher: no healthy report in time");
                     child.kill().await?;
                     limit = None;
@@ -278,48 +318,79 @@ async fn watch(
     }
 }
 
-fn until(limit: Option<&(&Launcher, &ReleaseVersion, Instant)>) -> Duration {
-    limit.map_or(LOOK, |(_, _, end)| {
-        end.saturating_duration_since(Instant::now())
-    })
+/// What asked for the stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Ctrl+C, which reaches the program by itself.
+    Interrupt,
+    /// The termination signal, which is passed on.
+    #[cfg(unix)]
+    Terminate,
 }
 
-/// Requests to stop. The launcher outlives them and waits for the program:
-/// a Ctrl+C reaches the program by itself, and a termination signal is
-/// passed on.
+impl Asked {
+    fn pass_on(self, id: Option<u32>) {
+        #[cfg(unix)]
+        if self == Self::Terminate {
+            let pid = id.and_then(|id| i32::try_from(id).ok());
+            if let Some(pid) = pid.and_then(rustix::process::Pid::from_raw) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = id;
+    }
+}
+
+/// Requests to stop, heard for as long as the launcher runs: it outlives them
+/// and waits for the program.
+#[cfg(unix)]
 struct Stop {
-    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
 }
 
+#[cfg(windows)]
+struct Stop {
+    interrupt: tokio::signal::windows::CtrlC,
+}
+
 impl Stop {
-    // `Result` only for the signal handler of Unix
-    #[cfg_attr(windows, allow(clippy::unnecessary_wraps))]
+    #[cfg(unix)]
+    fn new() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    #[cfg(windows)]
     fn new() -> std::io::Result<Self> {
         Ok(Self {
-            #[cfg(unix)]
-            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+            interrupt: tokio::signal::windows::ctrl_c()?,
         })
     }
 
     #[cfg(unix)]
-    async fn asked(&mut self, id: Option<u32>) {
+    async fn asked(&mut self) -> Asked {
         tokio::select! {
-            Ok(()) = tokio::signal::ctrl_c() => {}
-            _ = self.terminate.recv() => {
-                let pid = id.and_then(|id| i32::try_from(id).ok());
-                if let Some(pid) = pid.and_then(rustix::process::Pid::from_raw) {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-                }
-            }
+            _ = self.interrupt.recv() => Asked::Interrupt,
+            _ = self.terminate.recv() => Asked::Terminate,
         }
     }
 
-    #[cfg(not(unix))]
-    async fn asked(&mut self, _id: Option<u32>) {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
-        }
+    #[cfg(windows)]
+    async fn asked(&mut self) -> Asked {
+        self.interrupt.recv().await;
+        Asked::Interrupt
+    }
+
+    /// Whether someone has asked and no program has heard it.
+    async fn was_asked(&mut self) -> bool {
+        tokio::time::timeout(Duration::ZERO, self.asked())
+            .await
+            .is_ok()
     }
 }
 

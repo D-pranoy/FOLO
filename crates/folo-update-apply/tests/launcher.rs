@@ -349,6 +349,28 @@ fn a_second_launcher_leaves_the_trial_alone() {
     assert_eq!(read_state(&root)["trial"]["started"], true);
 }
 
+/// `folo status` while a trial is open and no node runs: it takes no lock,
+/// so a node started meanwhile is watched, and it ends no trial.
+#[test]
+fn a_command_is_not_the_node() {
+    let root = install(&on_trial(true), &[("1.1.0", "report"), ("1.2.0", "crash")]);
+    let run = |command: &str| {
+        let mut args = args();
+        args.push(OsString::from(command));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(Launcher::new(root.to_path_buf()).run(&args))
+            .unwrap()
+    };
+    // The test program takes the word as one more name of a test to run
+    assert_eq!(run("status"), 9);
+    assert!(!root.join("launcher.lock").exists());
+    assert_eq!(starts(&root), ["1.2.0"]);
+    assert_eq!(read_state(&root)["trial"]["started"], true);
+}
+
 /// The program itself, as the packages will have it.
 #[test]
 fn the_launcher_program_starts_the_current_version() {
