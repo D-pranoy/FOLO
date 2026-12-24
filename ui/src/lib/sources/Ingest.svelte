@@ -102,7 +102,8 @@
 <p class="note">
   {#if local}
     A program on this computer can send its own frames for the surfaces your controller assigned here. They replace this
-    computer's effects while they arrive.
+    computer's effects while they arrive. Tokens tell programs apart, but don't keep any out: every program on this
+    computer can use FOLO without a key, and could make its own.
   {:else}
     A program outside FOLO, such as a game or a script, can draw on the surfaces you choose. It starts last in their
     priority, and you can move it up there.

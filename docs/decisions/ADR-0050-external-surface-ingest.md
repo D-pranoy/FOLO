@@ -54,6 +54,7 @@ Date: 2026-12-24
 ### Local ingest on a source
 
 - **D18.** `GET /api/v1/ingest/local` works in the source role only (403 `not_a_source` on a controller, whose own endpoint serves loopback too). It takes clients from loopback that use a loopback name, and answers any other with 403 `loopback_only`, whatever token they have, before it looks at the token. The token is a `local` one, made with the same requests on the source.
+  - **A `local` token doesn't protect against programs on that computer.** It tells them apart, so that one can be taken away. Loopback clients need no key ([ADR-0009](ADR-0009-client-access.md) D4), so any program there, of any user, can already use the whole local API. It can therefore make itself a token and replace the frames of every surface assigned to the source, and make another when that one is revoked. The audit log and the token list on the source show it; the controller sees one source, as before.
 - **D19.** A `local` token isn't bound to surface ids: the controller assigns a source its surfaces and may change them at any time. It reaches the surfaces assigned to this source now, and no others.
 - **D20.** **What it feeds:** while a surface has a fresh local frame, the node sends that to its controller **in place of the engine's** for the surface. With several programs on one surface, the token made first wins. The controller sees one source, as before.
   - The node numbers what it sends so that a change between the engine and a program never goes back in sequence.
@@ -84,4 +85,5 @@ Date: 2026-12-24
 - `clients.json` gains `ingest_tokens`. An older node drops the list, which revokes the tokens.
 - The client API gains three requests and two WebSocket endpoints answer, all additions. The machine-readable contract of the ingest channels loses signal frames, which nothing ever took.
 - Tokens cross the LAN over plain HTTP, as client keys do ([ADR-0009](ADR-0009-client-access.md) D7). Someone who captures one can draw on its surfaces until it is revoked, and nothing else.
+- **Open, for the owner to decide:** whether local ingest gets a setting in `node.toml` that turns it off. Until then it is there on every source, and is used once a program has a token.
 - **Provisional, for the owner to confirm:** a new token goes last in the priority (D4); a program counts as active however dark its frames are (D16); a local program replaces the engine's frames rather than feeding a layer (D20).

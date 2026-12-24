@@ -48,5 +48,6 @@ Status: Accepted · Implementation: Partial (owner-only secrets, the local link'
   - Non-Signify bridges (for example diyHue) use trust-on-first-use pinning after the user confirms.
 - **Client key scopes:** `control` (everyday use) and `admin` (configuration, pairing, updates, packs). Updates and pairing need `admin`; the [client API](../specs/client-api.md#scopes) lists what `control` may do, and a request it doesn't list needs `admin` ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D3).
 - **Ingest tokens** open the ingest endpoints only, from loopback too, and no other key opens those. They are stored hashed and shown once. Local ingest on a source takes loopback clients only (ADR-0050).
+- **Any program on a source's own computer can send frames there.** Loopback clients need no key, so it can make itself a local ingest token, and another when that one is revoked. The token tells programs apart; it doesn't protect the source's surfaces from them, as nothing protects the node's API from programs on its own computer (ADR-0050 D18).
 - **The master admin key** is in a file of its own, `master-key`, with the permissions of `secrets.json` (ADR-0044 D2).
 - **Audit:** requests that need `admin` and change something, logins and decisions on pairing requests leave an `audit:` line in the node's log, without bodies or keys (ADR-0044 D7).
