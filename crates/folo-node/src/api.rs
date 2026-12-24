@@ -20,6 +20,7 @@ use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
 use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::access::{self, Caller};
 use crate::defaults;
@@ -32,7 +33,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.9.0";
+pub const CLIENT_API_VERSION: &str = "1.10.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -82,6 +83,22 @@ pub async fn effects() -> Json<Value> {
     Json(EFFECTS.clone())
 }
 
+/// The revision of the remote access setting (docs/specs/client-api.md#changing-the-system-settings).
+/// `node.toml` counts no changes, so it is worked out from the setting itself:
+/// it holds over a restart, and a setting that was changed and changed back is
+/// the one that was seen. 53 bits, so that JavaScript reads it exactly.
+fn remote_revision(enabled: bool, hosts: &Value) -> u64 {
+    let digest = Sha256::digest(json!([enabled, hosts]).to_string());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(first) >> 11
+}
+
+/// The setting's revision now, as [`system_of`] shows it.
+pub(crate) fn system_revision(node: &Node) -> u64 {
+    system_of(node)["revision"].as_u64().unwrap_or(0)
+}
+
 /// `GET /system`: remote access as it is set, and what waits for a restart
 /// (docs/specs/client-api.md#changing-the-system-settings). The desktop app
 /// and the service don't exist yet (#before-their-run-books).
@@ -93,6 +110,7 @@ pub(crate) fn system_of(node: &Node) -> Value {
     let enabled = remote.enabled != waiting.contains(&"remote_access.enabled");
     let service = node.place.service;
     json!({
+        "revision": remote_revision(enabled, &json!(remote.allowed_hosts)),
         "remote_access": {"enabled": enabled, "allowed_hosts": remote.allowed_hosts},
         "start_at_sign_in": false,
         "service": {"installed": service, "running": service},
@@ -345,7 +363,7 @@ const IF_MATCH_MAX: usize = 32;
 
 /// What `If-Match` asks for.
 #[derive(Debug, PartialEq, Eq)]
-enum IfMatch {
+pub(crate) enum IfMatch {
     /// No `If-Match`: the last writer wins.
     Absent,
     /// The revision the writer last saw, as `12` or `"12"`.
@@ -354,7 +372,7 @@ enum IfMatch {
     Unreadable,
 }
 
-fn if_match(headers: &HeaderMap) -> IfMatch {
+pub(crate) fn if_match(headers: &HeaderMap) -> IfMatch {
     let Some(value) = headers.get(header::IF_MATCH) else {
         return IfMatch::Absent;
     };

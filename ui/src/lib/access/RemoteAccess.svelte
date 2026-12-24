@@ -7,7 +7,7 @@
   import Switch from "../components/Switch.svelte";
   import type { Session } from "../stores/session";
   import { toast } from "../stores/toasts";
-  import { saveFailure, waitsForRestart, type RemoteAccess, type SystemInfo } from "./clients";
+  import { saveFailure, waitsForRestart, type SystemInfo } from "./clients";
   import {
     applyDraft,
     changes,
@@ -31,13 +31,14 @@
 
   let draft = $state.raw<Draft>(NO_DRAFT);
   /** The setting the draft was made on, which stays put while the person edits. */
-  let started = $state.raw<RemoteAccess | null>(null);
+  let started = $state.raw<SystemInfo | null>(null);
   /** What somebody else changed meanwhile. */
   let moved = $state.raw<readonly string[]>([]);
   let busy = $state(false);
   let failed = $state("");
 
-  const base = $derived(started ?? system.remote_access);
+  const from = $derived(started ?? system);
+  const base = $derived(from.remote_access);
   const wanted = $derived(withDraft(base, draft));
   const typed = $derived(draft.hosts ?? base.allowed_hosts.join("\n"));
   const bad = $derived(draft.hosts === null ? [] : readHosts(draft.hosts).bad);
@@ -45,7 +46,7 @@
   const risky = $derived(cutsOff(base, wanted, { hostname: location.hostname, local }));
 
   function edit(change: Partial<Draft>): void {
-    started ??= system.remote_access;
+    started ??= system;
     draft = { ...draft, ...change };
   }
 
@@ -56,7 +57,9 @@
   }
 
   async function apply(): Promise<void> {
-    const mine = base;
+    // Only remote access is this form's: the rest is as the node has it now
+    const { start_at_sign_in, service } = system;
+    const mine = { ...from, start_at_sign_in, service };
     busy = true;
     failed = "";
     try {
@@ -64,9 +67,9 @@
       if ("moved" in result) {
         // Shown, not sent: the person decides again, on what holds now
         const latest = result.moved.remote_access;
-        moved = difference(mine, latest);
-        draft = rebase(mine, latest, draft);
-        started = latest;
+        moved = difference(mine.remote_access, latest);
+        draft = rebase(mine.remote_access, latest, draft);
+        started = result.moved;
       } else {
         reset();
         toast(waitsForRestart(result.saved) ? "Saved. Restart FOLO to apply it" : "Saved");
@@ -74,7 +77,6 @@
     } catch (cause) {
       failed = saveFailure(cause);
     } finally {
-      // No live message tells of it
       await session.refresh();
       busy = false;
     }

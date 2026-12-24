@@ -78,6 +78,10 @@ describe("a request for a key", () => {
     expect(decisionFailure(new ApiError(404, "not_found", "nothing here"), true)).toContain("has ended");
   });
 
+  it("says that another took its place", () => {
+    expect(decisionFailure(new ApiError(409, "request_replaced", "no"), true)).toContain("nothing was decided");
+  });
+
   it("may have been approved although the answer was lost", () => {
     expect(decisionFailure(new ApiError(0, "network", ""), true)).toContain("may have access now");
     expect(decisionFailure(new ApiError(0, "network", ""), false)).not.toContain("may have access");

@@ -65,8 +65,8 @@ async function admin(page: Page) {
   const told = {
     clients: [client("tab", "Kitchen tablet", "control")],
     requests: [
-      { id: "constructor", name: "Home Assistant", address: "192.168.1.9", expires: now + 170 },
-      { id: "Zz19-other", name: "Stranger", address: "192.168.1.66", expires: now + 100 },
+      { id: "constructor", name: "Home Assistant", address: "192.168.1.9", expires: now + 170, instance: "1-a" },
+      { id: "Zz19-other", name: "Stranger", address: "192.168.1.66", expires: now + 100, instance: "2-b" },
     ],
     decided: [] as unknown[],
     saved: [] as unknown[],
@@ -75,6 +75,8 @@ async function admin(page: Page) {
     elsewhere: null as null | { enabled: boolean; allowed_hosts: string[] },
     problems: [] as string[],
   };
+  let revision = 1;
+  own.system = { ...own.system, revision };
   page.on("pageerror", (error) => told.problems.push(error.message));
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -99,22 +101,30 @@ async function admin(page: Page) {
     if (path === "/auth/requests") return route.fulfill({ json: told.requests });
     const [, id, verb] = /^\/auth\/requests\/([^/]+)\/(approve|reject)$/.exec(path) ?? [];
     if (id) {
+      const { instance } = body as { instance?: string };
+      if (!told.requests.some((r) => r.id === id && r.instance === instance)) {
+        return route.fulfill({ status: 409, json: { error: { code: "request_replaced", message: "another" } } });
+      }
       told.decided.push({ id, verb, ...body });
       told.requests = told.requests.filter((r) => r.id !== id);
       return route.fulfill({ status: 204 });
     }
     if (path === "/system" && told.elsewhere) {
-      own.system = { ...own.system, remote_access: told.elsewhere };
+      own.system = { ...own.system, remote_access: told.elsewhere, revision: ++revision };
       told.elsewhere = null;
     }
     if (path === "/system" && method === "GET") return route.fulfill({ json: own.system });
     if (path === "/system" && method === "PUT") {
+      if (request.headers()["if-match"] !== String(revision)) {
+        const error = { code: "revision_mismatch", message: "changed", details: { revision } };
+        return route.fulfill({ status: 412, json: { error } });
+      }
       if (told.fixed) {
         const details = { setting: "remote_access.enabled", by: "FOLO_REMOTE_ACCESS" };
         return route.fulfill({ status: 409, json: { error: { code: "overridden", message: "fixed", details } } });
       }
       told.saved.push(body);
-      own.system = { ...own.system, ...body, restart_required: ["remote_access.enabled"] };
+      own.system = { ...own.system, ...body, restart_required: ["remote_access.enabled"], revision: ++revision };
       return route.fulfill({ json: own.system });
     }
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not found" } } });
@@ -233,8 +243,8 @@ test("approves and rejects devices that ask", async ({ page }) => {
   await button(page, "Reject Zz19-other").click();
   await expect(page.getByText("No device is asking.")).toBeVisible();
   expect(server.decided).toEqual([
-    { id: "constructor", verb: "approve", scope: "control" },
-    { id: "Zz19-other", verb: "reject" },
+    { id: "constructor", verb: "approve", scope: "control", instance: "1-a" },
+    { id: "Zz19-other", verb: "reject", instance: "2-b" },
   ]);
 });
 
@@ -411,12 +421,20 @@ test("another request with the same id gets neither the click nor the pick", asy
   await group.getByRole("button", { name: "Admin" }).dispatchEvent("click");
   await approve.dispatchEvent("click");
   await expect(approve).toHaveAccessibleName("Same id there? constructor");
-  server.requests = [{ ...first, address: "192.168.1.66", expires: first.expires + 5 }];
+  server.requests = [{ ...first, address: "192.168.1.66", expires: first.expires + 5, instance: "3-c" }];
   // The list is read again when the page comes back into view
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(group).toContainText("192.168.1.66", SOON);
   await expect(approve).toHaveAccessibleName("Approve constructor", SOON);
   await expect(group.getByRole("button", { name: "Everyday use" })).toHaveAttribute("aria-pressed", "true");
+
+  // Replaced again before the page has read the list: the node refuses, and says so
+  server.requests = [{ ...first, address: "192.168.1.77", instance: "4-d" }];
+  await approve.dispatchEvent("click");
+  await page.waitForTimeout(700);
+  await approve.dispatchEvent("click");
+  await expect(page.getByRole("alert")).toContainText("Another request has taken this one's place");
+  await expect(group).toContainText("192.168.1.77");
   expect(server.decided).toEqual([]);
 });
 

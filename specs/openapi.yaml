@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.9.0
+  version: 1.10.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -719,6 +719,10 @@ paths:
       tags: [system]
       operationId: putSystem
       summary: Start at sign-in and the service are loopback only
+      description: >-
+        If-Match names the revision of the remote access setting. Without it the last writer wins,
+        but calling off a switch-off that waits for its restart is refused as outdated.
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
       requestBody:
         required: true
         content:
@@ -935,6 +939,10 @@ paths:
     post:
       tags: [auth]
       operationId: rejectClientKeyRequest
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/RejectRequest'}
       responses:
         '204': {description: Rejected.}
         default: {$ref: '#/components/responses/Error'}

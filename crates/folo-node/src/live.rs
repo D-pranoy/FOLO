@@ -25,6 +25,7 @@ use tokio::time::MissedTickBehavior;
 use zeroize::Zeroizing;
 
 use crate::access::Caller;
+use crate::api;
 use crate::node::Node;
 use crate::server::{error, not_a_websocket};
 use crate::zones;
@@ -64,6 +65,9 @@ const DOCUMENTS: [(Doc, &str); 5] = [
     (Doc::Sources, "sources"),
     (Doc::Clients, "clients"),
 ];
+
+/// What `config_changed` calls the remote access setting.
+const SYSTEM: &str = "system";
 
 /// What a connection wants of each source.
 type Wants = BTreeMap<String, Wanted>;
@@ -293,6 +297,7 @@ impl Client {
         for (doc, name) in DOCUMENTS {
             client.revisions.insert(name, revision(node, doc));
         }
+        client.revisions.insert(SYSTEM, api::system_revision(node));
         client
     }
 
@@ -343,8 +348,9 @@ impl Client {
     /// Everything that changed since the last update, newest data only.
     fn update(&mut self, node: &Node) -> Vec<Message> {
         let mut out = Vec::new();
-        for (doc, name) in DOCUMENTS {
-            let revision = revision(node, doc);
+        let documents = DOCUMENTS.map(|(doc, name)| (name, revision(node, doc)));
+        let system = (SYSTEM, api::system_revision(node));
+        for (name, revision) in documents.into_iter().chain([system]) {
             if self.revisions.insert(name, revision) != Some(revision) {
                 let data = json!({"document": name, "revision": revision});
                 out.push(text(&json!({"type": "config_changed", "data": data})));
@@ -798,6 +804,32 @@ mod tests {
         }
         assert!(Topic::parse(&format!("zone:{}", "z".repeat(64))).is_some());
         assert!(Topic::parse(&format!("zone:{}", "z".repeat(65))).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_changed_remote_access_setting_is_told_of() {
+        use crate::access_tests::{LOCAL, REMOTE, Setup};
+
+        let setup = Setup::new(REMOTE);
+        let mut client = Client::new(&setup.node);
+        let mut told = || -> Vec<Value> {
+            let messages = client.update(&setup.node).into_iter();
+            messages
+                .filter_map(|message| match message {
+                    Message::Text(text) => serde_json::from_str(text.as_str()).ok(),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(told(), Vec::<Value>::new());
+        let mut wanted = setup.ask(LOCAL, "GET", "/system", &[], &Value::Null).await;
+        wanted.body["remote_access"]["enabled"] = json!(false);
+        let now = setup.ask(LOCAL, "PUT", "/system", &[], &wanted.body).await;
+        assert_eq!(now.status, StatusCode::OK, "{}", now.body);
+        let data = json!({"document": "system", "revision": now.body["revision"]});
+        assert_eq!(told(), [json!({"type": "config_changed", "data": data})]);
+        assert_eq!(told(), Vec::<Value>::new());
+        setup.stop().await;
     }
 
     #[test]

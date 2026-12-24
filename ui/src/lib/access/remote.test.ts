@@ -1,55 +1,68 @@
 import { describe, expect, it } from "vitest";
 
-import { mockNode } from "../devices/mock-node";
+import { createClient } from "../api/client";
 import type { RemoteAccess, SystemInfo } from "./clients";
 import { applyDraft, changes, cutsOff, difference, NO_DRAFT, readHosts, rebase, withDraft } from "./remote";
 
 const ON: RemoteAccess = { enabled: true, allowed_hosts: ["tv.example"] };
 const OFF: RemoteAccess = { ...ON, enabled: false };
 
-/** A node whose setting somebody else may have changed. */
-function node(remote_access: RemoteAccess) {
-  let system: SystemInfo = { remote_access, start_at_sign_in: true, service: { installed: true, running: true } };
-  return mockNode({
-    "GET /system": () => system,
-    "PUT /system": ({ body }) => (system = body as SystemInfo),
-  });
+const system = (remote_access: RemoteAccess, revision: number): SystemInfo => ({
+  remote_access,
+  start_at_sign_in: true,
+  service: { installed: true, running: true },
+  revision,
+});
+
+/** A node at `now`, which refuses a write that names another revision. */
+function node(now: SystemInfo) {
+  const matches: (string | undefined)[] = [];
+  const fetch = async (_: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (init?.method !== "PUT") return Response.json(now);
+    const match = (init.headers as Record<string, string>)["If-Match"];
+    matches.push(match);
+    if (match !== String(now.revision)) {
+      const error = { code: "revision_mismatch", message: "changed", details: { revision: now.revision } };
+      return Response.json({ error }, { status: 412 });
+    }
+    now = { ...(JSON.parse(String(init.body)) as SystemInfo), revision: 3 };
+    return Response.json(now);
+  };
+  return { client: createClient({ fetch }), matches, now: () => now };
 }
 
 describe("applying a change of remote access", () => {
   it("doesn't undo a switch-off this page hasn't seen", async () => {
     // The page read it while it was on; another admin has switched it off since
-    const { client, sent } = node(OFF);
+    const latest = system(OFF, 2);
+    const t = node(latest);
     const draft = { ...NO_DRAFT, hosts: "tv.example\nlights.example" };
-    expect(await applyDraft(client, ON, draft)).toMatchObject({ moved: { remote_access: OFF } });
-    expect(sent.map(({ method }) => method)).toEqual(["GET"]);
+    expect(await applyDraft(t.client, system(ON, 1), draft)).toEqual({ moved: latest });
+    expect(t.now()).toEqual(latest);
 
     // On top of the newest setting, only the name is a change
     const again = rebase(ON, OFF, draft);
     expect(again).toEqual({ enabled: null, hosts: "tv.example\nlights.example" });
-    await applyDraft(client, OFF, again);
-    expect(sent.at(-1)?.body).toMatchObject({
-      remote_access: { enabled: false, allowed_hosts: ["tv.example", "lights.example"] },
-    });
+    expect(await applyDraft(t.client, latest, again)).toHaveProperty("saved");
+    expect(t.matches).toEqual(["1", "2"]);
+    expect(t.now().remote_access).toEqual({ enabled: false, allowed_hosts: ["tv.example", "lights.example"] });
   });
 
   it("doesn't take away a name this page hasn't seen", async () => {
     const latest = { enabled: true, allowed_hosts: ["tv.example", "lights.example"] };
-    const { client, sent } = node(latest);
+    const t = node(system(latest, 2));
     const draft = { ...NO_DRAFT, hosts: "new.example" };
-    expect(await applyDraft(client, ON, draft)).toHaveProperty("moved");
-    expect(sent).toHaveLength(1);
+    expect(await applyDraft(t.client, system(ON, 1), draft)).toHaveProperty("moved");
+    expect(t.now().remote_access).toEqual(latest);
     expect(rebase(ON, latest, draft).hosts).toBe("lights.example\nnew.example");
   });
 
-  it("sends the change, with the rest as the node has it now", async () => {
-    const { client, sent } = node(ON);
-    expect(await applyDraft(client, ON, { ...NO_DRAFT, enabled: false })).toHaveProperty("saved");
-    expect(sent.at(-1)?.body).toEqual({
-      remote_access: OFF,
-      start_at_sign_in: true,
-      service: { installed: true, running: true },
-    });
+  it("sends the change with the rest as it is, and passes other refusals on", async () => {
+    const t = node(system(ON, 1));
+    expect(await applyDraft(t.client, system(ON, 1), { ...NO_DRAFT, enabled: false })).toHaveProperty("saved");
+    expect(t.now()).toEqual(system(OFF, 3));
+    const broken = createClient({ fetch: () => Promise.reject(new TypeError("gone")) });
+    await expect(applyDraft(broken, system(ON, 1), NO_DRAFT)).rejects.toMatchObject({ code: "network" });
   });
 });
 

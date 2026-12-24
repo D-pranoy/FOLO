@@ -358,6 +358,9 @@ impl<'de> ::serde::Deserialize<'de> for ApplyResultZone {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveRequest {
+    ///The instance of the request that was seen.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub instance: ::std::option::Option<ApproveRequestInstance>,
     ///The new key's scope.
     #[serde(default = "defaults::approve_request_scope")]
     pub scope: ApproveRequestScope,
@@ -365,8 +368,63 @@ pub struct ApproveRequest {
 impl ::std::default::Default for ApproveRequest {
     fn default() -> Self {
         Self {
+            instance: Default::default(),
             scope: defaults::approve_request_scope(),
         }
+    }
+}
+///The instance of the request that was seen.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ApproveRequestInstance(::std::string::String);
+impl ::std::ops::Deref for ApproveRequestInstance {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApproveRequestInstance> for ::std::string::String {
+    fn from(value: ApproveRequestInstance) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ApproveRequestInstance {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApproveRequestInstance {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApproveRequestInstance {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ApproveRequestInstance {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 ///The new key's scope.
@@ -4471,6 +4529,9 @@ pub struct ClientKeyRequest {
     pub expires: u64,
     ///The request id its user sees.
     pub id: ClientKeyRequestId,
+    ///Names this one request, for a decision on it: an id can come back with another request.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub instance: ::std::option::Option<ClientKeyRequestInstance>,
     pub name: ClientKeyRequestName,
 }
 ///Where the request came from.
@@ -4570,6 +4631,60 @@ impl ::std::convert::TryFrom<::std::string::String> for ClientKeyRequestId {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for ClientKeyRequestId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Names this one request, for a decision on it: an id can come back with another request.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ClientKeyRequestInstance(::std::string::String);
+impl ::std::ops::Deref for ClientKeyRequestInstance {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ClientKeyRequestInstance> for ::std::string::String {
+    fn from(value: ClientKeyRequestInstance) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ClientKeyRequestInstance {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ClientKeyRequestInstance {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ClientKeyRequestInstance {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ClientKeyRequestInstance {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -16661,6 +16776,68 @@ impl ::std::convert::From<RectRegion> for Region {
         Self::RectRegion(value)
     }
 }
+///`RejectRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RejectRequest {
+    ///The instance of the request that was seen.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub instance: ::std::option::Option<RejectRequestInstance>,
+}
+///The instance of the request that was seen.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct RejectRequestInstance(::std::string::String);
+impl ::std::ops::Deref for RejectRequestInstance {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<RejectRequestInstance> for ::std::string::String {
+    fn from(value: RejectRequestInstance) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for RejectRequestInstance {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for RejectRequestInstance {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for RejectRequestInstance {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for RejectRequestInstance {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///start-end along a strip, 0-1 of its length. snap: cover takes every cell the range touches; nearest rounds both ends to the nearest cell, halves up, as the studio's built-in builders do (docs/architecture/pipeline.md, ADR-0038 D14).
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -19818,6 +19995,9 @@ pub struct SystemSettings {
     ///Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub restart_required: ::std::vec::Vec<SystemSettingsRestartRequiredItem>,
+    ///Stands for remote_access as it is set, for If-Match: the same setting has the same revision. Ignored in a request's body.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub revision: ::std::option::Option<u64>,
     pub service: ServiceStatus,
     ///Loopback only.
     pub start_at_sign_in: bool,
