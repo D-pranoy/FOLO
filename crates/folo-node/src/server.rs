@@ -343,11 +343,11 @@ async fn checked(
     } else if open {
         return next.run(request).await;
     } else if let Some(key) = access::bearer(request.headers()) {
-        match node.access.check(node, ip, key) {
+        match node.access.check(node, ip, key).await {
             Ok(caller) => caller,
             Err(denied) => return denied.response(),
         }
-    } else if let Some(caller) = node.access.session(node, request.headers()) {
+    } else if let Some(caller) = node.access.session(node, request.headers()).await {
         if !own_origin(request.headers()) {
             return other_site();
         }
