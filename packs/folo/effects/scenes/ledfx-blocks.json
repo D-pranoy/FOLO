@@ -1,24 +1,21 @@
 {
   "id": "ledfx-blocks",
   "schema_version": 2,
-  "description": "LedFx-inspired. Four color blocks, each showing its quarter of the spectrum LED by LED.",
+  "description": "LedFx-inspired. A spectrum in four flat color blocks, one per quarter of the strip.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-blocks",
     "name": "Blocks",
     "tags": [
-      "LedFx",
-      "EDM",
-      "Spectrum"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Band 1",
+          "name": "Block 1",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -41,7 +38,6 @@
             "width": 20.0,
             "peak": false,
             "palette": [
-              "#0033CC",
               "#0033CC"
             ]
           },
@@ -59,7 +55,7 @@
         },
         {
           "id": "2",
-          "name": "Band 2",
+          "name": "Block 2",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -82,7 +78,6 @@
             "width": 20.0,
             "peak": false,
             "palette": [
-              "#4B00FF",
               "#4B00FF"
             ]
           },
@@ -100,7 +95,7 @@
         },
         {
           "id": "3",
-          "name": "Band 3",
+          "name": "Block 3",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -123,7 +118,6 @@
             "width": 20.0,
             "peak": false,
             "palette": [
-              "#FF00FF",
               "#FF00FF"
             ]
           },
@@ -141,7 +135,7 @@
         },
         {
           "id": "4",
-          "name": "Band 4",
+          "name": "Block 4",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -164,7 +158,6 @@
             "width": 20.0,
             "peak": false,
             "palette": [
-              "#FF3399",
               "#FF3399"
             ]
           },
