@@ -418,6 +418,16 @@ pub(crate) fn create_private_folder(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Lets the other modules' tests make a checked download.
+#[cfg(test)]
+pub(crate) fn verified(update: &Update, updates: &Path, bytes: &[u8]) -> Verified {
+    let folder = updates.join(FOLDER);
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(&update.artifact.as_ref().unwrap().file);
+    fs::write(&path, bytes).unwrap();
+    Verified::open(update, path).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -839,14 +849,4 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, ApplyError::NothingToDownload));
     }
-}
-
-/// Lets the other modules' tests make a checked download.
-#[cfg(test)]
-pub(crate) fn verified(update: &Update, updates: &Path, bytes: &[u8]) -> Verified {
-    let folder = updates.join(FOLDER);
-    fs::create_dir_all(&folder).unwrap();
-    let path = folder.join(&update.artifact.as_ref().unwrap().file);
-    fs::write(&path, bytes).unwrap();
-    Verified::open(update, path).unwrap()
 }

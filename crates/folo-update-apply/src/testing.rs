@@ -258,11 +258,11 @@ fn archive(install_type: InstallType, below: &str, program: &[u8], more: &[Entry
         at("lib/engine.bin"),
         at("portable.ini"),
     );
-    let marked = format!("{}\n", install_type.id());
+    let content = format!("{}\n", install_type.id());
     let mut entries: Vec<Entry<'_>> = vec![
         (&library, b"the engine", 0o644),
         (&exe, program, 0o755),
-        (&marker, marked.as_bytes(), 0o644),
+        (&marker, content.as_bytes(), 0o644),
     ];
     if install_type == InstallType::WindowsPortable && below.is_empty() {
         entries.push((&portable, b"", 0o644));

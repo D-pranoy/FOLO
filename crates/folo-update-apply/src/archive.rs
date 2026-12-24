@@ -555,9 +555,12 @@ mod tests {
         gzip(&parts)
     }
 
+    /// What it shows, the files, and the links with where they lead.
+    type Case<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)]);
+
     #[test]
     fn links_that_lead_out_or_nowhere_are_refused() {
-        let cases: &[(&str, &[&str], &[(&str, &str)])] = &[
+        let cases: &[Case<'_>] = &[
             ("absolute", &["x"], &[("y", "/etc/passwd")]),
             ("above", &["x"], &[("y", "../outside")]),
             ("above, further down", &["a/x"], &[("a/y", "../../outside")]),
