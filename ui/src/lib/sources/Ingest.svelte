@@ -117,7 +117,7 @@
 {#if unread}<p class="note" role="alert">Couldn't list the tokens: {unread}</p>{/if}
 
 <label class="note">
-  Program's name
+  Program
   <input type="text" maxlength="64" autocomplete="off" bind:value={name} />
 </label>
 {#if !local}
