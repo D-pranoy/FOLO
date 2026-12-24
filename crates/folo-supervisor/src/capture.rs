@@ -927,13 +927,13 @@ fn keep_token(shared: &Shared, token: &str) {
         log::warn!("ignored a restore token the contract doesn't take");
         return;
     }
-    {
-        let mut state = shared.lock();
-        if state.forgotten || state.restore_token.as_deref() == Some(token) {
-            return;
-        }
-        state.restore_token = Some(token.to_owned());
+    let mut state = shared.lock();
+    if state.forgotten || state.restore_token.as_deref() == Some(token) {
+        return;
     }
+    state.restore_token = Some(token.to_owned());
+    // Still under the lock: forgetting the consent comes before this or after
+    // it, and never lets an old token through
     shared.sink.restore_token(token);
 }
 

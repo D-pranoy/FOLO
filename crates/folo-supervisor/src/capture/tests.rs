@@ -682,3 +682,32 @@ fn a_forgotten_consent_doesnt_come_back() {
     assert_eq!(*kept.0.lock().unwrap(), ["new"]);
     assert_eq!(start(true)["restore_token"], "new");
 }
+
+/// The sink takes a token while the state is locked, so the consent can't be
+/// forgotten between the check and the write.
+#[test]
+fn a_token_is_handed_on_under_the_lock() {
+    #[derive(Default)]
+    struct Looks {
+        shared: std::sync::OnceLock<Arc<Shared>>,
+        locked: std::sync::atomic::AtomicBool,
+    }
+    impl CaptureSink for Looks {
+        fn agent_line(&self, _line: &str) {}
+        fn restore_token(&self, _token: &str) {
+            let locked = self.shared.get().unwrap().state.try_lock().is_err();
+            self.locked
+                .store(locked, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let sink = Arc::new(Looks::default());
+    let supervisor = CaptureSupervisor::without_process(
+        ScreenFrames::new(),
+        Arc::clone(&sink) as Arc<dyn CaptureSink>,
+        None,
+    );
+    let shared = supervisor.shared_for_tests();
+    assert!(sink.shared.set(Arc::clone(&shared)).is_ok());
+    keep_token(&shared, "new");
+    assert!(sink.locked.load(std::sync::atomic::Ordering::Relaxed));
+}
