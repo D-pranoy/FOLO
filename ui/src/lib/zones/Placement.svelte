@@ -1,23 +1,52 @@
 <!-- The room from above: drag the lights, set heights and wiring, fix a strip's direction. -->
 <script lang="ts">
   import ZoneMap from "../canvas/ZoneMap.svelte";
+  import { withPath } from "../canvas/zonemap";
   import type { components } from "../api/schema";
   import type { Zone } from "../api/types";
   import Choice from "../components/Choice.svelte";
+  import ConfirmButton from "../components/ConfirmButton.svelte";
   import type { Session } from "../stores/session";
+  import { undoToast } from "../stores/toasts";
   import { heightOf, heights, reverse, rotate, setHeight } from "./fixes";
+  import LedCount from "./LedCount.svelte";
   import type { Target } from "./lights";
+  import ReferenceObject from "./ReferenceObject.svelte";
+  import { removeTarget, withReference } from "./zone-edit";
 
   let { session, zone }: { session: Session; zone: Zone } = $props();
 
   let selected = $state<string | null>(null);
+  /** The next drag on the map draws the selected line. */
+  let drawing = $state(false);
   const current = $derived(zone.targets.find((t) => t.id === selected));
 
-  function put(next: Target): void {
+  const write = (change: (zone: Zone) => Zone): void =>
     session.zones.edit(zone.id, (doc) => {
-      const found = doc.zones.find((z) => z.id === zone.id);
-      if (found) found.targets = found.targets.map((t) => (t.id === next.id ? next : t));
+      doc.zones = doc.zones.map((z) => (z.id === zone.id ? change(z) : z));
     });
+  const put = (next: Target): void =>
+    write((z) => ({ ...z, targets: z.targets.map((t) => (t.id === next.id ? next : t)) }));
+
+  function select(id: string | null): void {
+    selected = id;
+    drawing = false;
+  }
+
+  function draw(points: { x: number; y: number }[]): void {
+    const next = current && withPath(current, points);
+    if (!current || !next) return;
+    const before = $state.snapshot(current) as Target;
+    drawing = false;
+    put(next);
+    undoToast(`Drew ${next.name}`, () => put(before));
+  }
+
+  function remove(light: Target): void {
+    const { targets, surfaces, mappings } = $state.snapshot(zone) as Zone;
+    write((z) => removeTarget(z, light.id));
+    select(null);
+    undoToast(`Took ${light.name} out of ${zone.name}`, () => write((z) => ({ ...z, targets, surfaces, mappings })));
   }
 
   function wire(change: Partial<components["schemas"]["Wiring"]>): void {
@@ -34,14 +63,16 @@
   reference={zone.reference}
   targets={zone.targets}
   {selected}
-  onselect={(id) => (selected = id)}
+  onselect={select}
   onchange={put}
+  onreference={(reference) => write((z) => withReference(z, reference))}
+  ondraw={drawing ? draw : undefined}
   startDrag={() => session.drag()}
 />
 
 <div role="group" aria-label="Lights in the zone" class="row">
   {#each zone.targets as light (light.id)}
-    <button type="button" class="btn" aria-pressed={light.id === selected} onclick={() => (selected = light.id)}>
+    <button type="button" class="btn" aria-pressed={light.id === selected} onclick={() => select(light.id)}>
       {light.name}{arrows(light)}
     </button>
   {/each}
@@ -70,7 +101,18 @@
     <div class="row">
       <button type="button" class="btn" onclick={() => put(reverse(current))}>Reverse direction</button>
       <button type="button" class="btn" onclick={() => put(rotate(current))}>Turn a quarter</button>
+      {#if current.geometry.kind === "line"}
+        <button type="button" class="btn" aria-pressed={drawing} onclick={() => (drawing = !drawing)}>
+          Draw its line
+        </button>
+        <LedCount {session} {zone} light={current} />
+      {/if}
     </div>
+  {/if}
+  {#if drawing}
+    <p class="note" role="status">
+      Draw on the map where the strip runs, from its power side to its end. It takes the place of the line it has now.
+    </p>
   {/if}
   {#if current.geometry.kind === "grid"}
     {const wiring = $derived(current.geometry.wiring)}
@@ -103,9 +145,23 @@
       Zigzag wiring
     </button>
   {/if}
+  <div class="row">
+    <ConfirmButton
+      label="Take out of the zone"
+      confirm="Take it out?"
+      about={current.name}
+      onconfirm={() => remove(current)}
+    />
+  </div>
 {:else}
   <p class="note">Pick a light on the map or in the list.</p>
 {/if}
+
+<ReferenceObject
+  {zone}
+  startDrag={() => session.drag()}
+  onchange={(reference) => write((z) => withReference(z, reference))}
+/>
 
 <style>
   .row {

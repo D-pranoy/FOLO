@@ -9,9 +9,10 @@
   import { toast, undoToast } from "../stores/toasts";
   import AddLights from "./AddLights.svelte";
   import { activate, BOUNDS, newZone, TYPES, type ZoneType } from "./draft";
-  import { layOut, type Candidate } from "./lights";
+  import { clash, layOut, type Candidate } from "./lights";
   import Placement from "./Placement.svelte";
   import TestPatterns from "./TestPatterns.svelte";
+  import { addTargets, layOutIn } from "./zone-edit";
   import ZoneLight from "./ZoneLight.svelte";
 
   interface Props {
@@ -38,6 +39,8 @@
   let editing = $state(initial);
   let creating = $state(false);
   let conflicts = $state.raw<string[]>([]);
+  /** Lights to add to the zone that is open; `null` while none are being picked. */
+  let more = $state.raw<Candidate[] | null>(null);
 
   const all = $derived($zones.doc?.zones ?? []);
   const zone = $derived(all.find((z) => z.id === editing));
@@ -54,6 +57,7 @@
   function open(id: string): void {
     editing = id;
     conflicts = [];
+    more = null;
     step = "place";
   }
 
@@ -67,6 +71,28 @@
       failed("Couldn't create the zone", cause);
     }
     creating = false;
+  }
+
+  const newId = (): string =>
+    Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  /** The zones that are on and drive one of the lights being added to `to`. */
+  const sharing = (to: Zone, lights: readonly Candidate[]): Zone[] =>
+    all.filter((z) => z.id !== to.id && z.active && lights.some((l) => clash(z.targets, l.target)));
+
+  function addMore(to: Zone, lights: readonly Candidate[]): void {
+    more = null;
+    if (!lights.length) return;
+    const before = $state.snapshot(to) as Zone;
+    const write = (change: (zone: Zone) => Zone): void =>
+      zones.edit(to.id, (doc) => {
+        doc.zones = doc.zones.map((z) => (z.id === to.id ? change(z) : z));
+      });
+    write((z) => addTargets(z, layOutIn(z, lights), newId));
+    undoToast(`Added ${lights.length} light${lights.length === 1 ? "" : "s"} to ${to.name}`, () => {
+      const { targets, surfaces, mappings } = before;
+      write((z) => ({ ...z, targets, surfaces, mappings }));
+    });
   }
 
   async function turnOn(id: string, takeOver: boolean): Promise<void> {
@@ -150,6 +176,35 @@
       {#key zone.id}
         <Placement {session} {zone} />
       {/key}
+    </Panel>
+    <Panel title="Add lights">
+      {#if more}
+        <AddLights
+          client={session.client}
+          providers={$documents.doc?.providers ?? []}
+          chosen={more}
+          taken={zone.targets}
+          onchange={(next) => (more = next)}
+        />
+        {#if zone.active && sharing(zone, more).length}
+          <p class="note" role="alert">
+            {sharing(zone, more)
+              .map((z) => z.name)
+              .join(", ")} drives some of these lights. Only one zone can drive a light, so one of them goes dark until you
+            turn the other off.
+          </p>
+        {/if}
+        <div class="row">
+          <button type="button" class="btn" onclick={() => (more = null)}>Cancel</button>
+          <button type="button" class="btn" disabled={!more.length} onclick={() => addMore(zone, more ?? [])}>
+            Add to the zone
+          </button>
+        </div>
+      {:else}
+        <div class="row">
+          <button type="button" class="btn" onclick={() => (more = [])}>Add lights…</button>
+        </div>
+      {/if}
     </Panel>
     <Panel title="Ambient light">
       {#key zone.id}
