@@ -1,7 +1,7 @@
 # CI v0 (RB-01 step 9 and 10, ADR-0019): Python and Rust checks on Windows
 # and Linux, cargo-deny, the contract checks (RB-02 step 6), the UI's checks
 # (RB-11), the packaging smoke tests and the Linux capture backend's tests
-# (RB-14, ADR-0037 D22).
+# (RB-14, ADR-0037 D22), and the controller image (RB-22).
 # Actions are pinned by commit (the comment gives the release); the token is
 # read-only.
 name: CI
@@ -108,6 +108,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: The controller-only node of the Docker image (RB-22, ADR-0055 D1)
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy -p folo-node --no-default-features --all-targets --locked -- -D warnings
+          cargo test -p folo-node --no-default-features --locked --test controller_only --test cli
       - name: The live messages the node sent in its tests against AsyncAPI (RB-07 step 7)
         run: uv run python scripts/conformance.py messages target/tmp/live-messages
 
@@ -363,6 +368,42 @@ jobs:
           bus=()
           if [ "$RUNNER_OS" = Linux ]; then bus=(dbus-run-session --); fi
           "${bus[@]}" uv run python scripts/smoke_frozen_source.py dist/folo-source/folo-source --real-inputs
+
+  # The controller image on both architectures, each on its own kind of runner
+  # (RB-22 step 5): built, run and thrown away. Nothing is pushed; docker.yml
+  # (RB-23 step 4) will publish it.
+  controller-image:
+    name: Controller image (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the effect engine's version from the tags
+          persist-credentials: false
+      - name: Build the image
+        run: docker build --file docker/Dockerfile --tag folo:ci .
+      - name: Check the compose files
+        run: |
+          docker compose -f docker/compose.yaml config --quiet
+          FOLO_HOST=192.0.2.1 docker compose -f docker/compose.bridge.yaml config --quiet
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: A source for the container to manage, the full node and its effect engine
+        run: |
+          uv sync --locked --no-dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          cargo build --locked -p folo-node
+      - name: Smoke test (health, the keys, and a source that joins and is managed)
+        run: python scripts/smoke_container.py --image folo:ci --source target/debug/folo
 
   package-node:
     name: folo binary (${{ matrix.os }})
