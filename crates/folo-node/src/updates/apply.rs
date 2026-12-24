@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::time::Instant;
 
 use folo_update::{ReleaseVersion, Update};
 
@@ -24,45 +25,69 @@ pub enum Next {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Started {
     Normally,
-    /// This version runs for the first time, and has to prove itself.
-    Trial(ReleaseVersion),
+    /// This version runs for the first time, and has to prove itself by then.
+    Trial {
+        version: ReleaseVersion,
+        until: Instant,
+    },
     /// The version that was installed last didn't work.
     Failed {
         version: ReleaseVersion,
         rolled_back: bool,
+        /// What a person should know of it.
+        message: String,
     },
 }
 
 /// Downloads and installs updates for this node's install type.
 pub trait Applier: Send + Sync {
+    /// How a person updates this install, when the node can't: its package or
+    /// container manager does, its files are read-only, or its launcher didn't
+    /// start it. `None` when the node can. It changes nothing, and blocks.
+    ///
+    /// # Errors
+    ///
+    /// Why the node can't take this version, for a person.
+    fn by_hand(&self, version: &ReleaseVersion) -> Result<Option<String>, String>;
+
     /// Downloads an update's artifact from `url` and checks it, telling how
-    /// much is done, from 0 to 1. Dropping the future stops it.
+    /// much is done, from 0 to 1. Dropping the future stops it. `approved`
+    /// tells that a person approved it, also if it failed before; without
+    /// that, a version that failed before is refused.
     fn download<'a>(
         &'a self,
         update: &'a Update,
         url: String,
+        approved: bool,
         progress: &'a (dyn Fn(f64) + Send + Sync),
     ) -> Doing<'a, Result<(), String>>;
 
-    /// Installs what [`download`](Self::download) has checked. The service has
-    /// made sure that a version that failed before was approved again. It blocks.
+    /// Installs what [`download`](Self::download) has checked. It blocks.
     ///
     /// # Errors
     ///
     /// Why it can't, for a person; the node goes on as it is.
     fn install(&self, version: &ReleaseVersion) -> Result<Next, String>;
 
-    /// Asked once, when the node has started. It blocks.
+    /// Asked once, when the node has started.
     fn started(&self) -> Started;
 
-    /// The trial went well. It blocks.
+    /// The trial went well. Called at most once, and it blocks.
     ///
     /// # Errors
     ///
-    /// When that can't be noted.
+    /// When that can't be noted: the launcher then goes back by itself.
     fn healthy(&self) -> Result<(), String>;
 
-    /// The trial didn't go well in time: how the node goes back, or `None`
-    /// when it can't and keeps running. It blocks.
-    fn unhealthy(&self) -> Option<Next>;
+    /// The trial didn't go well in time: how the node goes back. Called at
+    /// most once, and it blocks.
+    ///
+    /// # Errors
+    ///
+    /// When it can't go back and keeps running: what a person should know.
+    fn unhealthy(&self) -> Result<Next, String>;
+
+    /// The installer didn't replace this node in time: what a person should
+    /// know. It blocks.
+    fn did_not_happen(&self) -> String;
 }

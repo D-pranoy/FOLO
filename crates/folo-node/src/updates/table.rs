@@ -173,6 +173,7 @@ impl Row {
             "progress": progress,
             "release_url": self.available.as_ref().map(release_url).unwrap_or_default(),
             "install_type": self.install_type.map(InstallType::id).unwrap_or_default(),
+            "installs": self.installs,
             "message": failed.filter(|why| !why.is_empty()).unwrap_or(&self.message),
             "checked": self.checked,
         })

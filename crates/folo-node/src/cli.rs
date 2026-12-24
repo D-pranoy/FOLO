@@ -2,7 +2,7 @@
 //! the commands, their flags and exit statuses, and finding the home and
 //! settings every command starts from.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -254,6 +254,33 @@ pub fn locate(
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from))
         .unwrap_or_default();
+    locate_from(exe_dir, location, flags, launch)
+}
+
+/// The folder a person put the program in, where `portable.ini` and a portable
+/// install's `data` are: the launcher's for a program in a version's folder,
+/// `<folder>/versions/<version>/`, which the next update deletes. Otherwise
+/// the program's own (docs/architecture/control-plane.md#folders).
+fn install_dir(exe_dir: &Path) -> &Path {
+    let launcher = || {
+        let version = exe_dir.file_name()?.to_str()?;
+        folo_update::ReleaseVersion::parse(version).ok()?;
+        let versions = exe_dir.parent()?;
+        let folder = versions.parent()?;
+        let is = versions.file_name()? == "versions" && folder.join("launcher.json").is_file();
+        is.then_some(folder)
+    };
+    launcher().unwrap_or(exe_dir)
+}
+
+/// [`locate`] for the program in `exe_dir`.
+fn locate_from(
+    exe_dir: PathBuf,
+    location: &LocationArgs,
+    flags: &[(&'static str, String)],
+    launch: Launch,
+) -> Result<Place, Failure> {
+    let install_dir = install_dir(&exe_dir).to_owned();
     let cwd = std::env::current_dir().unwrap_or_default();
     let home_override = location.home.clone().or_else(|| match launch {
         Launch::Foreground => env_var("FOLO_HOME")
@@ -264,8 +291,8 @@ pub fn locate(
     let place = Location {
         home: home_override,
         service: location.service,
-        portable: exe_dir.join("portable.ini").is_file(),
-        exe_dir: exe_dir.clone(),
+        portable: install_dir.join("portable.ini").is_file(),
+        exe_dir: install_dir,
         cwd: cwd.clone(),
         env: &env_var,
         platform: Platform::current(),
@@ -321,6 +348,58 @@ pub fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The home and data folder of the program in `exe_dir`.
+    fn folders_of(exe_dir: &Path) -> Folders {
+        let anywhere = LocationArgs {
+            home: None,
+            service: false,
+        };
+        // Managed, so that this process's variables don't matter
+        let place = locate_from(exe_dir.to_owned(), &anywhere, &[], Launch::Managed).unwrap();
+        assert_eq!(place.exe_dir, exe_dir, "the workers are beside the program");
+        place.folders
+    }
+
+    /// An update deletes the old version's folder: the data mustn't be in it.
+    #[test]
+    fn a_portable_install_keeps_its_data_when_its_version_changes() {
+        let root = std::env::temp_dir().join(format!("folo-portable-{}", folo_store::new_id()));
+        let old = root.join("versions").join("1.1.0");
+        let new = root.join("versions").join("1.2.0-beta.1");
+        for folder in [&old, &new] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(root.join("portable.ini"), "").unwrap();
+        std::fs::write(root.join("launcher.json"), "{}").unwrap();
+        for version in [&old, &new] {
+            let folders = folders_of(version);
+            assert_eq!(folders.home, root.join("data"), "{}", version.display());
+            assert_eq!(folders.data, root.join("data"));
+        }
+        // The settings the person made are still read after the update
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/node.toml"), "log_level = \"debug\"\n").unwrap();
+        std::fs::remove_dir_all(&old).unwrap();
+        let settings = folders_of(&new).settings_file();
+        let kept = std::fs::read_to_string(settings).unwrap();
+        assert!(kept.contains("debug"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn without_a_launcher_portable_data_is_beside_the_program() {
+        let root = std::env::temp_dir().join(format!("folo-portable-{}", folo_store::new_id()));
+        let plain = root.join("FOLO");
+        // Looks like a version's folder, but no launcher is there
+        let lookalike = root.join("versions").join("1.1.0");
+        for folder in [&plain, &lookalike] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("portable.ini"), "").unwrap();
+            assert_eq!(folders_of(folder).home, folder.join("data"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_command_line_is_consistent() {

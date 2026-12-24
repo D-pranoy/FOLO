@@ -149,7 +149,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D22. In v1 the c
 
 Decided in [ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md) D13 to D17. A source checks for updates by itself, and installs one only when its owner approves.
 - **`update.check {channel?}`** answers `{}` and starts a check, at most one a minute. The source keeps `channel` (`stable` or `beta`) for its later checks. Without `params` the channel stays as it is.
-- **`update.available {version, install_type?, message?}`** is what the last check found. `version` is empty when there is nothing to install, with the reason in `message` when the check failed or was refused.
+- **`update.available {version, installs?, install_type?, message?}`** is what the last check found. `version` is empty when there is nothing to install, with the reason in `message` when the check failed or was refused. `installs` is true when the source can install updates itself; when it can't, `message` says how a person does.
 - **`update.approve {version}`** answers `{}` and starts installing. The error `-32000` means that the source hasn't found that version itself, or can't install updates. Repeated for the version it is installing, it changes nothing.
 - **`update.progress {version, progress}`** is sent while it downloads, at most 4 times a second. `progress` is 1 when the download has been checked.
 - **`update.cancel`** answers `{}` and stops a download, or `-32000` when installing has begun.

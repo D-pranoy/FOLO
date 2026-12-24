@@ -26,6 +26,7 @@ pub(super) struct Remote {
     pub current: String,
     pub available: Option<ReleaseVersion>,
     pub install_type: Option<InstallType>,
+    pub installs: bool,
     pub activity: Activity,
     pub message: String,
     pub checked: u64,
@@ -46,13 +47,11 @@ pub struct Reported {
     progress: Option<Value>,
 }
 
-/// Text of a source, shown to people: without control characters.
+/// Text of a source, shown to people: with spaces for control characters.
 fn plain(text: &Value, length: usize) -> String {
     let text = text.as_str().unwrap_or_default();
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take(length)
-        .collect()
+    let shown = |c: char| if c.is_control() { ' ' } else { c };
+    text.chars().map(shown).take(length).collect()
 }
 
 fn refusal(code: i64, message: &str) -> RpcError {
@@ -169,6 +168,7 @@ impl Remote {
                 self.available = version;
                 let install_type = params["install_type"].as_str().unwrap_or_default();
                 self.install_type = InstallType::parse(install_type).ok();
+                self.installs = params["installs"] == true;
                 self.message = limited(&plain(&params["message"], usize::MAX));
                 self.checked = unix_now();
             }
@@ -320,10 +320,10 @@ impl Updates {
             let why = "This source hasn't found that version itself.";
             return Err(refusal(NOT_AVAILABLE, why));
         }
-        let itself = |t: &InstallType| t.updates_itself();
-        let install_type = self.own.install_type.as_ref().ok().copied().flatten();
-        if self.applier.is_none() || !install_type.as_ref().is_some_and(itself) {
-            return Err(refusal(NOT_AVAILABLE, "This source can't install updates."));
+        if !self.installs(&state) {
+            let why = state.by_hand.as_deref();
+            let why = why.unwrap_or("This source can't install updates.");
+            return Err(refusal(NOT_AVAILABLE, why));
         }
         Ok(())
     }
@@ -340,11 +340,12 @@ impl Updates {
         }
         if state.checked > 0 || why_not.is_some() {
             let found = state.found.as_ref().map(|found| found.version.to_string());
-            let mut available = json!({"version": found.unwrap_or_default()});
+            let installs = self.installs(&state);
+            let mut available = json!({"version": found.unwrap_or_default(), "installs": installs});
             if let Ok(Some(install_type)) = &self.own.install_type {
                 available["install_type"] = json!(install_type.id());
             }
-            let message = why_not.unwrap_or_else(|| state.message.clone());
+            let message = self.message(&state);
             if !message.is_empty() {
                 available["message"] = json!(message);
             }
@@ -381,10 +382,12 @@ mod tests {
     #[test]
     fn a_sources_messages_make_its_row() {
         let mut remote = Remote::default();
-        let available = json!({"version": "1.2.0", "install_type": "appimage"});
+        let available = json!({"version": "1.2.0", "install_type": "appimage",
+            "installs": true});
         assert!(remote.take("update.available", &available).is_none());
         assert_eq!(remote.available, Some(v("1.2.0")));
         assert_eq!(remote.install_type, Some(InstallType::AppImage));
+        assert!(remote.installs);
         // Progress of an update it wasn't told to install counts for nothing
         let half = json!({"version": "1.2.0", "progress": 0.5});
         remote.take("update.progress", &half);
@@ -409,8 +412,8 @@ mod tests {
         remote.take("update.available", &refused);
         assert_eq!(
             (&remote.available, remote.message.as_str()),
-            (&None, "no key")
+            (&None, "no  key")
         );
-        assert_eq!(remote.install_type, None);
+        assert_eq!((remote.install_type, remote.installs), (None, false));
     }
 }

@@ -124,6 +124,7 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | User, Windows | `%LOCALAPPDATA%\FOLO` | the home | `logs` in the data folder |
 | User, Linux | `$XDG_CONFIG_HOME/folo` | `$XDG_DATA_HOME/folo` | `$XDG_STATE_HOME/folo/logs`, or `logs` in the data folder when `data_dir` is set |
 
+- **Archive installs with a launcher** keep each version in a folder of its own, `versions/<version>/`, which updates replace. There, "beside the executable" means beside the launcher: the folder that holds `versions/` and `launcher.json`. So `portable.ini` and `data` stay when the version changes.
 - `data_dir` moves the data folder. The XDG variables take their XDG Base Directory defaults when unset. The Docker image sets `FOLO_HOME=/data`.
 - **One node per home:** a running node holds an operating-system lock on `folo.lock` in its home, which holds its process id. The lock ends with the process, also when it crashes. Experiments beside a live node use a home and a port of their own.
 

@@ -14,6 +14,7 @@ const row = (change: Partial<NodeUpdate> = {}): NodeUpdate => ({
   progress: 0,
   release_url: "https://github.com/D-pranoy/FOLO/releases/tag/v1.2.0",
   install_type: "appimage",
+  installs: true,
   message: "",
   checked: 1,
   ...change,
@@ -35,8 +36,7 @@ describe("approvable", () => {
     expect(approvable(row(), null)).toBe(false);
     expect(approvable(row({ available: "", state: "idle" }), policy())).toBe(false);
     expect(approvable(row({ approved: true }), policy())).toBe(false);
-    expect(approvable(row({ install_type: "docker" }), policy())).toBe(false);
-    expect(approvable(row({ install_type: "" }), policy())).toBe(false);
+    expect(approvable(row({ installs: false }), policy())).toBe(false);
   });
 });
 
@@ -62,8 +62,10 @@ describe("what a row says", () => {
   });
 
   it("tells how to update what a package manager installed", () => {
-    expect(byHand(row({ install_type: "deb" }))).toContain("apt");
-    expect(byHand(row({ install_type: "deb", available: "" }))).toBe("");
+    const deb = { install_type: "deb", installs: false } as const;
+    expect(byHand(row(deb))).toContain("apt");
+    expect(byHand(row({ ...deb, available: "" }))).toBe("");
+    expect(byHand(row({ ...deb, message: "Run apt." }))).toBe("");
     expect(byHand(row())).toBe("");
   });
 

@@ -16,8 +16,6 @@ use super::table::Activity;
 use super::{Updates, limited};
 use crate::node::Node;
 
-/// How long a new version has to run properly (ADR-0020 D6).
-const TRIAL: Duration = Duration::from_secs(120);
 /// How long an installer has to stop this node.
 const INSTALLER: Duration = Duration::from_secs(600);
 
@@ -61,7 +59,10 @@ impl Updates {
         };
         let noted = move || {
             work.updates.kept.change_anyway(|kept| {
-                kept.approved.remove(&id);
+                // Not a newer version approved meanwhile
+                if kept.approved.get(&id) == Some(&failure.version) {
+                    kept.approved.remove(&id);
+                }
                 kept.failed.insert(id.clone(), failure.clone());
             });
         };
@@ -83,24 +84,27 @@ impl Updates {
 
     /// Takes up what the last update left, once at the start.
     pub(super) async fn after_start(node: &Arc<Node>) {
-        let Some(applier) = node.updates.applier.clone() else {
+        // The demo mustn't take a real install's trial
+        let applier = node.updates.applier.clone();
+        let Some(applier) = applier.filter(|_| !node.updates.is_held()) else {
             return;
         };
         match tokio::task::spawn_blocking(move || applier.started()).await {
-            Ok(Started::Trial(version)) => {
-                let until = Instant::now() + TRIAL;
+            Ok(Started::Trial { version, until }) => {
+                let until = Instant::from_std(until);
                 node.updates.state().trial = Some(Trial { version, until });
             }
             Ok(Started::Failed {
                 version,
                 rolled_back,
+                message,
             }) => {
-                let why = if rolled_back {
-                    "It didn't run properly, so the version before it is back."
-                } else {
-                    "It didn't run properly."
-                };
-                Self::own_failed(node, &version, why, rolled_back).await;
+                // Told at every start: once is enough
+                let kept = node.updates.kept.now();
+                let known = kept.failed.get(&node.id);
+                if known.is_none_or(|known| known.version != version.to_string()) {
+                    Self::own_failed(node, &version, &message, rolled_back).await;
+                }
             }
             Ok(Started::Normally) | Err(_) => {}
         }
@@ -125,15 +129,20 @@ impl Updates {
                 Ok(Err(why)) => log::error!("the update can't be confirmed: {why}"),
                 Err(_) => log::error!("the update can't be confirmed"),
             }
+            // The launcher goes back by itself, and the next start tells
+            return false;
         } else if Instant::now() >= trial.until {
-            let applier = Arc::clone(&applier);
             let back = tokio::task::spawn_blocking(move || applier.unhealthy()).await;
-            if let Ok(Some(next)) = back {
-                log::error!("FOLO {} doesn't run properly: going back", trial.version);
-                node.updates.leave.send_replace(Some(next));
-            } else {
-                let why = "The effect engine didn't start.";
-                Self::own_failed(node, &trial.version, why, false).await;
+            match back {
+                Ok(Ok(next)) => {
+                    log::error!("FOLO {} doesn't run properly: going back", trial.version);
+                    node.updates.leave.send_replace(Some(next));
+                }
+                Ok(Err(why)) => Self::own_failed(node, &trial.version, &why, false).await,
+                Err(_) => {
+                    let why = "It doesn't run properly.";
+                    Self::own_failed(node, &trial.version, why, false).await;
+                }
             }
             return false;
         }
@@ -149,8 +158,9 @@ impl Updates {
             return;
         };
         if let Some(version) = updates.installer_overdue() {
-            let why = "The installer didn't replace the running version.";
-            return Self::own_failed(node, &version, why, false).await;
+            let noted = tokio::task::spawn_blocking(move || applier.did_not_happen()).await;
+            let why = noted.unwrap_or_else(|_| "The installer didn't finish.".into());
+            return Self::own_failed(node, &version, &why, false).await;
         }
         let mut state = updates.state();
         if state.activity == Activity::Installing {
@@ -180,7 +190,9 @@ impl Updates {
                 }
                 state.activity = Activity::Downloading(0.0);
                 let node = Arc::clone(node);
-                let task = tokio::spawn(async move { Self::download(&node, update).await });
+                let approved = by_person || state.ordered.is_some();
+                let task =
+                    tokio::spawn(async move { Self::download(&node, update, approved).await });
                 state.job = Some(Job {
                     version,
                     download: task.abort_handle(),
@@ -197,7 +209,7 @@ impl Updates {
         }
     }
 
-    async fn download(node: &Arc<Node>, update: folo_update::Update) {
+    async fn download(node: &Arc<Node>, update: folo_update::Update, approved: bool) {
         let updates = &node.updates;
         let (Some(applier), Some(artifact)) = (updates.applier.clone(), &update.artifact) else {
             return;
@@ -213,7 +225,7 @@ impl Updates {
                 state.activity = Activity::Downloading(part);
             }
         };
-        let done = applier.download(&update, url, &progress).await;
+        let done = applier.download(&update, url, approved, &progress).await;
         if let Err(why) = done {
             return Self::own_failed(node, &update.version, &why, false).await;
         }

@@ -66,6 +66,8 @@ struct State {
     found: Option<Update>,
     /// Why the last check failed.
     message: String,
+    /// How a person installs what was found, when this node can't.
+    by_hand: Option<String>,
     /// When the last check ended, in Unix seconds.
     checked: u64,
     /// Somebody wants a check.
@@ -146,6 +148,13 @@ impl Updates {
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
     }
 
+    fn is_held(&self) -> bool {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Why this node takes no updates at all, for a person (ADR-0052 D2).
     #[must_use]
     pub fn why_not(&self) -> Option<String> {
@@ -210,10 +219,9 @@ impl Updates {
             ordered: state.ordered.is_some()
                 && state.ordered == state.found.as_ref().map(|found| found.version.clone()),
             install_type,
-            installs: self.applier.is_some()
-                && install_type.is_some_and(InstallType::updates_itself),
+            installs: self.installs(&state),
             activity: state.activity,
-            message: self.why_not().unwrap_or_else(|| state.message.clone()),
+            message: self.message(&state),
             checked: state.checked,
         }
     }
@@ -243,7 +251,7 @@ impl Updates {
                 available: remote.available,
                 ordered: false,
                 install_type: remote.install_type,
-                installs: remote.install_type.is_some_and(InstallType::updates_itself),
+                installs: remote.installs,
                 activity: if gone {
                     Activity::None
                 } else {
@@ -370,6 +378,41 @@ impl Updates {
         true
     }
 
+    /// How a person installs `version`, when this node can't (ADR-0052 D20).
+    async fn by_hand(&self, version: &ReleaseVersion) -> Option<String> {
+        let (applier, version) = (self.applier.clone()?, version.clone());
+        match tokio::task::spawn_blocking(move || applier.by_hand(&version)).await {
+            Ok(Ok(how)) => how.map(|how| limited(&how)),
+            Ok(Err(why)) => {
+                log::warn!("this node can't install the update: {why}");
+                Some(limited(&format!(
+                    "This node can't install the update: {why}."
+                )))
+            }
+            Err(_) => Some("This node can't install the update.".into()),
+        }
+    }
+
+    /// Whether this node can install what it found.
+    fn installs(&self, state: &State) -> bool {
+        let install_type = self.own.install_type.as_ref().ok().copied().flatten();
+        self.applier.is_some()
+            && state.by_hand.is_none()
+            && install_type.is_some_and(InstallType::updates_itself)
+    }
+
+    /// What a person should know of this node's updates.
+    fn message(&self, state: &State) -> String {
+        if let Some(why) = self.why_not() {
+            return why;
+        }
+        let by_hand = state.by_hand.as_ref().filter(|_| state.found.is_some());
+        match by_hand {
+            Some(how) if state.message.is_empty() => how.clone(),
+            _ => state.message.clone(),
+        }
+    }
+
     /// Looks for a newer release, and keeps what comes of it.
     async fn check(&self, channel: Channel) {
         let outcome = match (&self.own.keys, &self.own.version, &self.own.install_type) {
@@ -385,6 +428,10 @@ impl Updates {
             // `begin_check` lets none of these through
             _ => Ok(None),
         };
+        let by_hand = match &outcome {
+            Ok(Some(update)) => self.by_hand(&update.version).await,
+            _ => None,
+        };
         let mut state = self.state();
         state.checking = false;
         state.checked = unix_now();
@@ -395,6 +442,7 @@ impl Updates {
                     None => log::info!("FOLO is up to date"),
                 }
                 state.found = found;
+                state.by_hand = by_hand;
                 String::new()
             }
             Err(Failed::Unreachable(why)) => {

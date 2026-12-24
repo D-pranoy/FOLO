@@ -12727,7 +12727,9 @@ pub struct NodeUpdate {
     pub current: NodeUpdateCurrent,
     ///The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.
     pub install_type: NodeUpdateInstallType,
-    ///What is wrong, for a person: why the last check or update failed, or why the node takes no updates. Empty when nothing is.
+    ///Whether the node installs its update itself once approved. Otherwise a person does, and message says how.
+    pub installs: bool,
+    ///For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.
     pub message: NodeUpdateMessage,
     pub node: NodeUpdateNode,
     ///Of the download.
@@ -12935,7 +12937,7 @@ impl ::std::convert::TryFrom<::std::string::String> for NodeUpdateInstallType {
         value.parse()
     }
 }
-///What is wrong, for a person: why the last check or update failed, or why the node takes no updates. Empty when nothing is.
+///For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct NodeUpdateMessage(::std::string::String);
@@ -21262,6 +21264,9 @@ pub struct UpdateParams {
     ///The source's, in update.available. Left out without a marker.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub install_type: ::std::option::Option<UpdateParamsInstallType>,
+    ///In update.available: whether the source installs updates itself. Otherwise message says how a person does. Left out: no.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub installs: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub message: ::std::option::Option<UpdateParamsMessage>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]

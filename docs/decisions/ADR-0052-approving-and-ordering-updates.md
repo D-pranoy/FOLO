@@ -48,6 +48,8 @@ Date: 2026-12-24
 - **D18.** `NodeUpdate` gets the release page's address, the install type, what an approved update waits for, the reason when something is wrong, the progress and the time of the last check. The address is made from the version, not taken from GitHub's answer.
 - **D19.** `POST /updates/check` checks every node, and `POST /updates/approve` approves several. A client may say which version it showed; another one is refused.
 
+- **D20. An install the node can't update,** because a package manager does, its files are read-only or its launcher didn't start it, is told so before anyone approves: `installs` is false, `message` has the instructions, and an approval is refused. The node finds out when it finds the update, without downloading anything.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |

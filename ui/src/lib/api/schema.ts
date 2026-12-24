@@ -3520,7 +3520,9 @@ export interface components {
              * @enum {unknown}
              */
             install_type: "" | "windows-installer" | "windows-portable" | "windows-headless" | "linux-headless" | "appimage" | "deb" | "rpm" | "aur" | "docker";
-            /** @description What is wrong, for a person: why the last check or update failed, or why the node takes no updates. Empty when nothing is. */
+            /** @description Whether the node installs its update itself once approved. Otherwise a person does, and message says how. */
+            installs: boolean;
+            /** @description For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say. */
             message: string;
             /** @description When the node last checked, in Unix seconds; 0 for never. */
             checked: number;

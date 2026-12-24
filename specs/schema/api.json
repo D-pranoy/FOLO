@@ -470,10 +470,11 @@
         "progress": {"description": "Of the download.", "type": "number", "minimum": 0, "maximum": 1},
         "release_url": {"description": "The release's page. Empty when up to date.", "type": "string", "maxLength": 200},
         "install_type": {"description": "The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.", "enum": ["", "windows-installer", "windows-portable", "windows-headless", "linux-headless", "appimage", "deb", "rpm", "aur", "docker"]},
-        "message": {"description": "What is wrong, for a person: why the last check or update failed, or why the node takes no updates. Empty when nothing is.", "type": "string", "maxLength": 1000},
+        "installs": {"description": "Whether the node installs its update itself once approved. Otherwise a person does, and message says how.", "type": "boolean"},
+        "message": {"description": "For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.", "type": "string", "maxLength": 1000},
         "checked": {"description": "When the node last checked, in Unix seconds; 0 for never.", "type": "integer", "minimum": 0}
       },
-      "required": ["node", "role", "current", "available", "state", "approved", "skipped", "waiting", "progress", "release_url", "install_type", "message", "checked"],
+      "required": ["node", "role", "current", "available", "state", "approved", "skipped", "waiting", "progress", "release_url", "install_type", "installs", "message", "checked"],
       "additionalProperties": false
     },
     "ApproveUpdateRequest": {

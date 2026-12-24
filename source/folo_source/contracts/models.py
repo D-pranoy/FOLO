@@ -1296,10 +1296,16 @@ class NodeUpdate(BaseModel):
             description="The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown."
         ),
     ]
+    installs: Annotated[
+        bool,
+        Field(
+            description='Whether the node installs its update itself once approved. Otherwise a person does, and message says how.'
+        ),
+    ]
     message: Annotated[
         str,
         Field(
-            description='What is wrong, for a person: why the last check or update failed, or why the node takes no updates. Empty when nothing is.',
+            description='For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.',
             max_length=1000,
         ),
     ]
@@ -2281,6 +2287,12 @@ class UpdateParams(BaseModel):
     ]
     progress: Annotated[float | None, Field(ge=0.0, le=1.0)] = None
     result: Literal['installed', 'failed', 'rolled_back'] | None = None
+    installs: Annotated[
+        bool | None,
+        Field(
+            description='In update.available: whether the source installs updates itself. Otherwise message says how a person does. Left out: no.'
+        ),
+    ] = None
     install_type: Annotated[
         Literal['windows-installer', 'windows-portable', 'windows-headless', 'linux-headless', 'appimage', 'deb', 'rpm', 'aur', 'docker'] | None,
         Field(

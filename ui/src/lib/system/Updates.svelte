@@ -120,7 +120,7 @@
           <a href={row.release_url} target="_blank" rel="noreferrer">What's new</a>
         {/if}
       </div>
-      {#if row.message}<p class="note">{row.message}</p>{/if}
+      {#if row.message}<p class="note message">{row.message}</p>{/if}
       {#if byHand(row)}<p class="note">{byHand(row)}</p>{/if}
     </div>
     <Pill label={shown.label} status={shown.status} />
@@ -227,6 +227,10 @@
     color: var(--muted);
     font-size: 12.5px;
     overflow-wrap: anywhere;
+  }
+
+  .message {
+    white-space: pre-line;
   }
 
   .grow {

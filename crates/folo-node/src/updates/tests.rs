@@ -336,19 +336,30 @@ async fn bodies_that_break_the_contract_are_refused() {
 #[derive(Default)]
 struct FakeApplier {
     refuses_download: bool,
+    by_hand: Option<String>,
+    /// This start is on trial until then.
+    trial: Option<std::time::Instant>,
+    /// Whether each download was approved by a person.
+    approved: Mutex<Vec<bool>>,
     urls: Mutex<Vec<String>>,
     installed: Mutex<Vec<String>>,
 }
 
 impl Applier for FakeApplier {
+    fn by_hand(&self, _version: &ReleaseVersion) -> Result<Option<String>, String> {
+        Ok(self.by_hand.clone())
+    }
+
     fn download<'a>(
         &'a self,
         _update: &'a Update,
         url: String,
+        approved: bool,
         progress: &'a (dyn Fn(f64) + Send + Sync),
     ) -> apply::Doing<'a, Result<(), String>> {
         Box::pin(async move {
             self.urls.lock().unwrap().push(url);
+            self.approved.lock().unwrap().push(approved);
             progress(0.5);
             if self.refuses_download {
                 return Err("its checksum is wrong".into());
@@ -363,15 +374,24 @@ impl Applier for FakeApplier {
     }
 
     fn started(&self) -> apply::Started {
-        apply::Started::Normally
+        let version = ReleaseVersion::parse("1.1.0").unwrap();
+        self.trial
+            .map_or(apply::Started::Normally, |until| apply::Started::Trial {
+                version,
+                until,
+            })
     }
 
     fn healthy(&self) -> Result<(), String> {
         Ok(())
     }
 
-    fn unhealthy(&self) -> Option<Next> {
-        None
+    fn unhealthy(&self) -> Result<Next, String> {
+        Err("it can't go back".into())
+    }
+
+    fn did_not_happen(&self) -> String {
+        "nothing happened".into()
     }
 }
 
@@ -481,7 +501,8 @@ async fn a_failed_update_waits_for_another_approval() {
     assert_eq!(approved.status, StatusCode::ACCEPTED);
     step(&setup.node).await;
     until(&setup, "failed").await;
-    assert_eq!(applier.urls.lock().unwrap().len(), 2);
+    // The second time a person said so, which the applier needs to know
+    assert_eq!(*applier.approved.lock().unwrap(), [false, true]);
     setup.stop().await;
 }
 
@@ -553,6 +574,7 @@ async fn every_paired_source_has_a_row_and_keeps_its_approval_while_it_is_away()
         let remote = state.remotes.get_mut(SOURCE).unwrap();
         remote.available = Some(ReleaseVersion::parse("1.2.0").unwrap());
         remote.install_type = Some(InstallType::Deb);
+        remote.installs = false;
     }
     let rows = setup.ask(LOCAL, "GET", "/updates", &[], &NONE).await.body;
     serde_json::from_value::<UpdateStatus>(rows.clone()).expect("an UpdateStatus");
@@ -570,7 +592,7 @@ async fn every_paired_source_has_a_row_and_keeps_its_approval_while_it_is_away()
     assert_eq!(answer.body, json!({"approved": [], "refused": refused}));
     let mut state = setup.node.updates.state();
     let remote = state.remotes.get_mut(SOURCE).unwrap();
-    remote.install_type = Some(InstallType::AppImage);
+    remote.installs = true;
     drop(state);
     let answer = setup
         .ask(LOCAL, "POST", "/updates/approve", &[], &NONE)
@@ -613,7 +635,8 @@ async fn a_source_installs_only_what_it_found_itself_and_was_approved() {
     step(node).await;
     assert_eq!(own(&setup).await["state"], "available");
     let mut reported = link::Reported::default();
-    let available = json!({"version": "1.2.0", "install_type": "linux-headless"});
+    let available = json!({"version": "1.2.0", "install_type": "linux-headless",
+        "installs": true});
     assert_eq!(
         node.updates.reports(&mut reported),
         [("update.available", available)]
@@ -680,4 +703,68 @@ async fn a_source_keeps_the_channel_its_owner_tells_it() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the beta was never found");
+}
+
+#[tokio::test]
+async fn an_install_the_node_cant_write_to_says_how_a_person_updates_it() {
+    const HOW: &str = "FOLO can't update itself here, because it may not write to /opt/folo.";
+    let applier = Arc::new(FakeApplier {
+        by_hand: Some(HOW.into()),
+        ..FakeApplier::default()
+    });
+    let (setup, _releases) = found("1.1.1", &applier).await;
+    put_policy(&setup, json!({"mode": "automatic"})).await;
+    step(&setup.node).await;
+    let row = own(&setup).await;
+    assert_eq!(
+        (&row["available"], &row["state"]),
+        (&json!("1.1.1"), &json!("available"))
+    );
+    assert_eq!(
+        (&row["installs"], &row["message"]),
+        (&json!(false), &json!(HOW))
+    );
+    let path = format!("/updates/{OWN}/approve");
+    let refused = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+    refused.is(409, "not_installable");
+    assert!(
+        applier.urls.lock().unwrap().is_empty(),
+        "nothing is downloaded"
+    );
+    setup.stop().await;
+    // A source tells its controller the same, and refuses what it can't do
+    let (setup, _releases) = source(applier).await;
+    let sent = setup.node.updates.reports(&mut link::Reported::default());
+    let (_, available) = &sent[0];
+    assert_eq!(
+        (&available["installs"], &available["message"]),
+        (&json!(false), &json!(HOW))
+    );
+    let approve = json!({"version": "1.2.0"});
+    let refused = link::answer(&setup.node, "update.approve", &approve).await;
+    assert_eq!(refused.unwrap_err().message, HOW);
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_version_proves_itself_or_the_admin_hears_of_it() {
+    let releases = Releases::new().await;
+    // Without an engine of its own it is well as soon as it serves
+    for (toml, state, result) in [
+        ("[local_source]\nenabled = false\n", "idle", "installed"),
+        ("", "idle", "failed"),
+    ] {
+        let applier: Arc<dyn Applier> = Arc::new(FakeApplier {
+            trial: Some(std::time::Instant::now()),
+            ..FakeApplier::default()
+        });
+        let setup = Setup::updating(toml, |dir| releases.service(dir, "1.1.0").applying(applier));
+        Updates::after_start(&setup.node).await;
+        step(&setup.node).await;
+        assert_eq!(own(&setup).await["state"], state);
+        let ended = setup.node.updates.state().result.clone().unwrap();
+        assert_eq!(ended["result"], result, "{toml}");
+        assert_eq!(ended["version"], "1.1.0");
+        setup.stop().await;
+    }
 }

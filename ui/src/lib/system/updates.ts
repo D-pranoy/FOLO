@@ -14,7 +14,8 @@ const BY_HAND: Partial<Record<NodeUpdate["install_type"], string>> = {
 };
 
 export function byHand(row: NodeUpdate): string {
-  return row.available ? (BY_HAND[row.install_type] ?? "") : "";
+  // The node says how when it knows
+  return row.available && !row.installs && !row.message ? (BY_HAND[row.install_type] ?? "") : "";
 }
 
 /** Whether something is happening that is worth asking about often. */
@@ -24,7 +25,7 @@ export function busy(rows: readonly NodeUpdate[]): boolean {
 
 /** Whether the row offers its update for approval. */
 export function approvable(row: NodeUpdate, policy: UpdatePolicy | null): boolean {
-  if (!row.available || row.approved || !row.install_type || byHand(row)) return false;
+  if (!row.available || row.approved || !row.installs) return false;
   return policy !== null && policy.mode !== "notify" && row.state !== "installing";
 }
 
