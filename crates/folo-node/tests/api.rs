@@ -1524,7 +1524,8 @@ async fn a_setup_from_before_the_hold_goes_on() {
         (&due["answered"], &due["held"]),
         (&json!(false), &json!(false))
     );
-    recorded(&*recorder(&kind).await, "the lights", lit).await;
+    let provider = recorder(&kind).await;
+    recorded(&provider, "the lights", lit).await;
     assert_eq!(node.stop().await, 0);
 }
 

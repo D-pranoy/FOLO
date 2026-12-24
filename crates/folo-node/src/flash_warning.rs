@@ -646,8 +646,8 @@ mod tests {
         assert!(FlashWarning::open(&folder.0, "controller").held());
     }
 
-    #[test]
-    fn answering_limits_every_zone_and_releases_the_output() {
+    #[tokio::test]
+    async fn answering_limits_every_zone_and_releases_the_output() {
         let folder = Folder::new();
         let node = crate::node::for_tests(&folder.0, "");
         let stored = zones(&[zone("a", false), zone("b", true)]);
@@ -667,10 +667,12 @@ mod tests {
         assert_eq!(limited(&node.store.get(Doc::Zones)), [true, true]);
         assert!(!node.flash_warning.limits_new_zones());
         assert_eq!(node.flash_warning.changes(), 2);
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
     }
 
-    #[test]
-    fn an_answer_that_cant_be_saved_changes_nothing() {
+    #[tokio::test]
+    async fn an_answer_that_cant_be_saved_changes_nothing() {
         let folder = Folder::new();
         let node = crate::node::for_tests(&folder.0, "");
         // A folder that isn't empty, where the file goes
@@ -678,5 +680,7 @@ mod tests {
         assert!(answer(&node, true).is_err());
         assert!(node.flash_warning.held() && !node.flash_warning.limits_new_zones());
         assert_eq!(node.flash_warning.changes(), 0);
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
     }
 }

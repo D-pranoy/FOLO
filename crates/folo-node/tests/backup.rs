@@ -1037,7 +1037,12 @@ async fn a_restore_turns_no_limiter_off() {
     let backup = node.get("/api/v1/system/backup").await.body;
     let answered = post("/api/v1/system/flash-warning", &json!({"limiter": true})).await;
     assert_eq!(answered.status, 200);
-    let gone = node.call("DELETE", "/api/v1/zones/gone", None, Vec::new());
+    let gone = node.call(
+        "DELETE",
+        "/api/v1/zones/gone",
+        Some("application/json"),
+        Vec::new(),
+    );
     assert_eq!(gone.await.status, 204);
     let restored = node.call("POST", "/api/v1/system/restore", Some(ZIP), backup);
     assert_eq!(restored.await.status, 204);
