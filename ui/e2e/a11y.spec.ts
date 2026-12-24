@@ -156,8 +156,8 @@ test("a held key speaks once, and Escape takes a pointer's drag back", async ({ 
   for (let i = 0; i < 15; i++) await page.keyboard.down("ArrowRight");
   await page.keyboard.up("ArrowRight");
   const heard = () => page.evaluate(() => (window as unknown as { heard: string[] }).heard);
-  await expect.poll(async () => (await heard()).at(-1)).toBe("Bass: LED 15 to 34, row 1");
-  // A slow machine may let it settle on the way, but never at each press
+  await expect.poll(async () => (await heard()).at(-1)).toBe("Bass: LED 15 to 34, row 2");
+  // Over Mids by then, so on a row of its own. A slow machine may let it settle on the way, but never at each press
   expect((await heard()).length).toBeLessThan(5);
 
   const box = await track(page).boundingBox();
@@ -165,13 +165,13 @@ test("a held key speaks once, and Escape takes a pointer's drag back", async ({ 
   const first = page.getByLabel("First LED, value");
   await expect(first).toHaveValue("15");
   const at = (led: number) => box.x + 10 + ((box.width - 20) * led) / 60;
-  await page.mouse.move(at(25), box.y + 18);
+  await page.mouse.move(at(25), box.y + 52);
   await page.mouse.down();
-  await page.mouse.move(at(35), box.y + 18, { steps: 4 });
+  await page.mouse.move(at(35), box.y + 52, { steps: 4 });
   await expect(first).not.toHaveValue("15");
   await page.keyboard.press("Escape");
   await expect(first).toHaveValue("15");
-  await page.mouse.move(at(40), box.y + 18);
+  await page.mouse.move(at(40), box.y + 52);
   await page.mouse.up();
   await expect(first).toHaveValue("15");
 });
@@ -184,7 +184,7 @@ test("buttons move a segment too, and keep focus where they can't", async ({ pag
   await expect(left).toHaveAttribute("aria-disabled", "true");
   await moves.getByRole("button", { name: "Right" }).click();
   await expect(left).toHaveAttribute("aria-disabled", "false");
-  await expect.poll(() => layer(0)?.region.start).toBeCloseTo(1 / 60, 5);
+  await expect.poll(() => layer(0)?.region.start).toBe(1);
   await left.focus();
   await page.keyboard.press("Enter");
   await expect(left).toHaveAttribute("aria-disabled", "true");
@@ -228,7 +228,7 @@ test("another section takes focus and names the document", async ({ page, browse
   await page.reload();
   await expect(page.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
   await page.keyboard.press("Tab");
-  await expect(button(page, "Skip to the page")).toBeFocused();
+  await expect(button(page, "Go to the page")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByText("Devices page")).toBeFocused();
 });

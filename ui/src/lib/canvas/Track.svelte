@@ -193,7 +193,14 @@
     const done = drag;
     drag = null;
     dragLanes = null;
-    if (done?.now) oncommit(settle(segments, done.base, done.now.segment, done.now.row));
+    if (done?.now) {
+      const { segment, row } = done.now;
+      const next = settle(segments, done.base, segment, row);
+      oncommit(next);
+      // Over another segment it goes to a row of its own
+      const lane = next.find((s) => s.id === segment.id)?.lane ?? row;
+      if (lane !== row) tell(describeTrack(segment, "move", lane));
+    }
     hold.drop();
   }
 

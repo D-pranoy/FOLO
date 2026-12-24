@@ -1,10 +1,10 @@
-<!-- The first Tab stop: past the header and the sections. Shown while it has focus. -->
+<!-- The first Tab stop: skips the header and the sections. Shown while it has focus. -->
 <script lang="ts">
   import { pageStart } from "../a11y/focus";
 </script>
 
 <!-- A button, since the URL's hash names the section -->
-<button type="button" class="btn" onclick={() => pageStart()?.focus()}>Skip to the page</button>
+<button type="button" class="btn" onclick={() => pageStart()?.focus()}>Go to the page</button>
 
 <style>
   button {
