@@ -1,0 +1,358 @@
+import { readFileSync } from "node:fs";
+
+import { expect, type Page, test } from "@playwright/test";
+
+// Names, roles, focus and keys (docs/architecture/ui.md#accessibility), asked
+// the way assistive technology does: through Playwright's role queries
+
+interface Layer {
+  id: string;
+  name: string;
+  lane: number;
+  region: { start: number; end: number };
+  params: { freq_lo: number; freq_hi: number; threshold: number; ceiling: number };
+}
+
+interface State {
+  show: { revision: number; scenes: { layers_by_role: Record<string, Layer[]> }[] };
+  zones: {
+    revision: number;
+    zones: { id: string; name: string; targets: unknown[]; surfaces: { master: number }[] }[];
+  };
+  providers: object;
+}
+
+const wled = {
+  id: "w1",
+  kind: "wled",
+  name: "Desk strip",
+  enabled: true,
+  rate_hz: 60,
+  output: "element",
+  settings: { kind: "wled", host: "wled.test", transport: "ddp", timeout_s: 2 },
+};
+
+const strip = {
+  id: "strip",
+  name: "Desk strip",
+  kind: "line",
+  provider: { instance: "w1", target: "strip" },
+  geometry: {
+    kind: "line",
+    path: [
+      { x: -1, y: 1, z: 1 },
+      { x: 1, y: 1, z: 1 },
+    ],
+    count: 60,
+    positions: [],
+  },
+  capabilities: {},
+  calibration: {},
+};
+
+/** A node that keeps the show and the zone it is sent, and can be told to refuse them. */
+async function node(page: Page) {
+  const now = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
+  now.providers = { ...now.providers, providers: [wled] };
+  const zone = now.zones.zones[0];
+  if (!zone) throw new Error("the fixture has a zone");
+  zone.targets = [strip];
+  const server = { refuse: false, saves: 0, posts: [] as string[] };
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "");
+    if (path === "/state") return route.fulfill({ json: now });
+    if (request.method() === "POST") server.posts.push(path);
+    if (request.method() === "PUT" && server.refuse) {
+      return route.fulfill({ status: 500, json: { error: { code: "internal", message: "no" } } });
+    }
+    if (path === "/show" && request.method() === "PUT") {
+      server.saves++;
+      now.show = { ...(request.postDataJSON() as State["show"]), revision: now.show.revision + 1 };
+      return route.fulfill({ json: now.show });
+    }
+    if (path === `/zones/${zone.id}` && request.method() === "PUT") {
+      Object.assign(zone, request.postDataJSON());
+      now.zones.revision++;
+      return route.fulfill({ json: zone });
+    }
+    if (path === "/zones") return route.fulfill({ json: now.zones });
+    if (path === "/providers/w1/admin/info") {
+      return route.fulfill({ json: { name: "Desk strip", on: true, bri: 128, leds: { count: 60 }, segments: [] } });
+    }
+    if (path.startsWith("/providers/w1/admin/")) return route.fulfill({ json: { current: {}, changes: [] } });
+    if (path.startsWith("/library") || path === "/sources") return route.fulfill({ json: [] });
+    return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  return {
+    server,
+    layer: (i: number) => now.show.scenes[0]?.layers_by_role["strip.main"]?.[i],
+    layers: () => now.show.scenes[0]?.layers_by_role["strip.main"] ?? [],
+    zone,
+  };
+}
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const spectrum = (page: Page) =>
+  page.getByRole("application", { name: "Spectrum with the segments' frequency and level boxes" });
+const track = (page: Page) => page.getByRole("application", { name: "Segment track" });
+/** What some live region of the page says. */
+const said = (page: Page, text: string | RegExp) => page.getByRole("status").filter({ hasText: text });
+
+test("the arrow keys edit a segment on the spectrum and the track, and are saved", async ({ page }) => {
+  const { server, layer, layers } = await node(page);
+  await page.goto("/#/scenes/edit");
+  const canvas = spectrum(page);
+  await expect(canvas).toHaveAccessibleDescription(/^Arrow keys move the box/);
+  await canvas.focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(said(page, "Bass: 25 Hz to 160 Hz, −49.5 to −14.5 dB")).toHaveCount(1);
+  await expect.poll(() => layer(0)?.params.threshold).toBe(-49.5);
+
+  // Its first part after the whole box is the low edge
+  await page.keyboard.press("Enter");
+  await expect(said(page, "Bass low edge: 25 Hz")).toHaveCount(1);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => layer(0)?.params.freq_lo).toBe(25.7);
+  await expect(page.getByLabel("Low, Hz")).toHaveValue("25.7");
+  await page.keyboard.press("PageDown");
+  await expect(button(page, "Select Mids")).toHaveAttribute("aria-pressed", "true");
+
+  await track(page).focus();
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(said(page, "Mids: LED 30 to 49, row 1")).toHaveCount(1);
+  await expect(page.getByLabel("First LED, value")).toHaveValue("30");
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => layer(1)?.lane).toBe(1);
+  await expect.poll(() => layers().map((l) => l.lane)).toEqual([0, 1, 0]);
+
+  // Escape lets go of the segment, and Delete then has nothing to delete
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: /^Select /, pressed: true })).toHaveCount(0);
+  await expect(track(page)).toBeFocused();
+  const saves = server.saves;
+  await page.keyboard.press("Delete");
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  expect(server.saves).toBe(saves);
+});
+
+test("a held key speaks once, and Escape takes a pointer's drag back", async ({ page }) => {
+  await node(page);
+  await page.goto("/#/scenes/edit");
+  await track(page).focus();
+  await page.evaluate(() => {
+    const heard: string[] = [];
+    Object.assign(window, { heard });
+    new MutationObserver((changes) => {
+      for (const change of changes) {
+        const region = (change.target instanceof Element ? change.target : change.target.parentElement)?.closest(
+          "[role=status]",
+        );
+        if (region?.textContent?.includes("LED")) heard.push(region.textContent);
+      }
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  for (let i = 0; i < 15; i++) await page.keyboard.down("ArrowRight");
+  await page.keyboard.up("ArrowRight");
+  const heard = () => page.evaluate(() => (window as unknown as { heard: string[] }).heard);
+  await expect.poll(async () => (await heard()).at(-1)).toBe("Bass: LED 15 to 34, row 1");
+  // A slow machine may let it settle on the way, but never at each press
+  expect((await heard()).length).toBeLessThan(5);
+
+  const box = await track(page).boundingBox();
+  if (!box) throw new Error("not shown");
+  const first = page.getByLabel("First LED, value");
+  await expect(first).toHaveValue("15");
+  const at = (led: number) => box.x + 10 + ((box.width - 20) * led) / 60;
+  await page.mouse.move(at(25), box.y + 18);
+  await page.mouse.down();
+  await page.mouse.move(at(35), box.y + 18, { steps: 4 });
+  await expect(first).not.toHaveValue("15");
+  await page.keyboard.press("Escape");
+  await expect(first).toHaveValue("15");
+  await page.mouse.move(at(40), box.y + 18);
+  await page.mouse.up();
+  await expect(first).toHaveValue("15");
+});
+
+test("buttons move a segment too, and keep focus where they can't", async ({ page }) => {
+  const { layer } = await node(page);
+  await page.goto("/#/scenes/edit");
+  const moves = page.getByRole("group", { name: "Move Bass" });
+  const left = moves.getByRole("button", { name: "Left" });
+  await expect(left).toHaveAttribute("aria-disabled", "true");
+  await moves.getByRole("button", { name: "Right" }).click();
+  await expect(left).toHaveAttribute("aria-disabled", "false");
+  await expect.poll(() => layer(0)?.region.start).toBeCloseTo(1 / 60, 5);
+  await left.focus();
+  await page.keyboard.press("Enter");
+  await expect(left).toHaveAttribute("aria-disabled", "true");
+  await expect(left).toBeFocused();
+});
+
+test("a light is placed by key and by number, inside the room", async ({ page }) => {
+  const { zone } = await node(page);
+  const path = () => (zone.targets[0] as typeof strip).geometry.path.map((p) => [p.x, p.y]);
+  await page.goto(`/#/zones/${zone.id}`);
+  const map = page.getByRole("application", { name: "Map of the zone's lights, seen from above" });
+  await map.focus();
+  await page.keyboard.press("PageDown");
+  await expect(said(page, "Desk strip: 1.00 m left, 1.00 m forward")).toHaveCount(1);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(path).toEqual([
+    [-1.05, 1],
+    [0.95, 1],
+  ]);
+  const end = page.getByRole("group", { name: "End of Desk strip" });
+  await end.getByLabel("back to front, m").fill("9");
+  await end.getByLabel("back to front, m").press("Enter");
+  await expect(end.getByLabel("back to front, m")).toHaveValue("2.00");
+  await expect.poll(path).toEqual([
+    [-1.05, 1],
+    [0.95, 2],
+  ]);
+});
+
+test("another section takes focus and names the document", async ({ page, browserName }) => {
+  await node(page);
+  await page.goto("/");
+  await expect(page).toHaveTitle("Home · FOLO");
+  const sections = page.getByRole("navigation", { name: "Sections" });
+  await sections.getByRole("link", { name: "Devices" }).click();
+  await expect(page).toHaveTitle("Devices · FOLO");
+  await expect(page.getByText("Devices page")).toBeFocused();
+
+  // WebKit's Tab skips links unless the system says otherwise
+  if (browserName !== "chromium") return;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Skip to the page")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Devices page")).toBeFocused();
+});
+
+test("a confirmation takes focus, Escape cancels it, and what opened it has focus again", async ({ page }) => {
+  const { server } = await node(page);
+  await page.goto("/#/devices");
+  const settings = button(page, "Settings on the device");
+  await settings.click();
+  const region = await settings.getAttribute("aria-controls");
+  await expect(page.locator(`[id="${region}"]`)).toBeVisible();
+
+  const remove = button(page, "Remove");
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("alertdialog", { name: "Confirm the change" });
+  await expect(dialog).toHaveAccessibleDescription(/^Remove Desk strip\?/);
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(remove).toBeFocused();
+  expect(server.posts).toEqual([]);
+});
+
+test("each step of zone setup starts at its title, and the list at what led away", async ({ page }) => {
+  const { zone } = await node(page);
+  await page.goto("/#/zones");
+  await button(page, "Set up a new zone").click();
+  await expect(page.getByRole("heading", { name: "What is this zone for?" })).toBeFocused();
+  await button(page, "Cancel").click();
+  await expect(button(page, "Set up a new zone")).toBeFocused();
+  await button(page, "Edit").first().click();
+  await expect(page.getByRole("heading", { name: `Place the lights of ${zone.name}` })).toBeFocused();
+  await button(page, "Test on the lights…").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(button(page, "Test on the lights…")).toBeFocused();
+  await button(page, "Back to the zones").click();
+  await expect(button(page, "Edit").first()).toBeFocused();
+});
+
+test("focus follows the selection when a segment goes, and Ctrl+Z brings it back", async ({ page }) => {
+  await node(page);
+  await page.goto("/#/scenes/edit");
+  const remove = button(page, "Delete");
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  const confirm = button(page, "Confirm delete");
+  await expect(confirm).toBeFocused();
+  await expect(said(page, "Press again: Confirm delete")).toHaveCount(1);
+  // By keyboard there is no hurry, and Escape means no
+  await page.waitForTimeout(3300);
+  await page.keyboard.press("Escape");
+  await expect(remove).toBeFocused();
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(2);
+  await expect(button(page, "Select Mids")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  await expect(button(page, "Select Mids")).toBeFocused();
+});
+
+test("shortcuts keep out of fields, and the brackets can be turned off", async ({ page }) => {
+  const { zone } = await node(page);
+  await page.goto("/#/scenes/edit");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows).toHaveCount(3);
+  await page.getByLabel("Segment name").focus();
+  for (const key of ["Delete", "Escape", "ControlOrMeta+d", "ControlOrMeta+z"]) await page.keyboard.press(key);
+  await expect(rows).toHaveCount(3);
+  await expect(button(page, "Select Bass")).toHaveAttribute("aria-pressed", "true");
+
+  await page.goto("/#/");
+  const percent = page.getByLabel("Brightness, %").first();
+  await expect(percent).toHaveValue("100");
+  await percent.focus();
+  await page.keyboard.press("[");
+  await expect(percent).toHaveValue("100");
+  await page.getByRole("heading", { name: "FOLO" }).click();
+  await page.keyboard.press("[");
+  await expect(percent).toHaveValue("95");
+  await expect.poll(() => zone.surfaces[0]?.master).toBeLessThan(1);
+  await button(page, "Settings").click();
+  await page.getByRole("switch", { name: "Change the brightness with the [ and ] keys" }).uncheck({ force: true });
+  await page.keyboard.press("[");
+  await expect(percent).toHaveValue("95");
+});
+
+test("a failed save is said, and so is its recovery", async ({ page }) => {
+  const { server } = await node(page);
+  await page.goto("/#/scenes/edit");
+  server.refuse = true;
+  await button(page, "Add segment").click();
+  await expect(said(page, "Save failed")).toHaveCount(1);
+  server.refuse = false;
+  await button(page, "Retry").click();
+  await expect(said(page, "Changes saved")).toHaveCount(1);
+});
+
+test("everything that can be pressed has a name, and what folds says what it folds", async ({ page }) => {
+  await node(page);
+  for (const section of ["", "scenes", "scenes/edit", "zones", "sources", "devices", "system"]) {
+    await page.goto(`/#/${section}`);
+    await expect(page.getByRole("navigation", { name: "Sections" })).toBeVisible();
+    // The page behind the section has had its answers
+    await page.waitForLoadState("networkidle");
+    for (const role of ["button", "link", "switch", "slider", "textbox", "spinbutton", "combobox"] as const) {
+      const named = await page.getByRole(role, { name: /\S/ }).count();
+      expect(named, `named ${role} of #/${section}`).toBe(await page.getByRole(role).count());
+    }
+    const loose = await page.evaluate(() => {
+      const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
+      return {
+        folds: [...document.querySelectorAll("[aria-expanded='true']")]
+          .filter((e) => !document.getElementById(e.getAttribute("aria-controls") ?? ""))
+          .map((e) => e.textContent),
+        canvases: [...document.querySelectorAll("canvas:not([aria-hidden])")].filter((e) => !e.ariaLabel).length,
+        twice: ids.filter((id, i) => ids.indexOf(id) !== i),
+      };
+    });
+    expect(loose, `#/${section}`).toEqual({ folds: [], canvases: 0, twice: [] });
+  }
+});
