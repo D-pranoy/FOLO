@@ -283,7 +283,7 @@ fn a_node_that_still_runs_is_left_alone() {
         state["trial"]["started"] = json!(started);
         write_state(&root, &state);
         assert_eq!(launch(&root), 3);
-        assert!(starts(&root).is_empty());
+        assert_eq!(starts(&root), [""; 0]);
         assert_eq!(read_state(&root), state);
         assert!(!root.join("data/updates").exists());
     }
