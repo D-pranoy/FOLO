@@ -157,7 +157,13 @@ async fn keys_go_only_to_the_unsigned_bridge_that_gave_them() {
     pins.pin(BRIDGE_ID, certificate);
     let again = kind.create(&instance, Some(&support::secrets())).unwrap();
     for provider in [&provider, &again] {
-        assert!(provider.connect().await.is_err());
+        // Confirmed on an earlier build, it says what to do
+        let error = provider.connect().await.unwrap_err();
+        assert!(
+            error.message().starts_with("Pair this bridge again"),
+            "{error}"
+        );
+        assert!(error.message().contains("press Pair"), "{error}");
     }
     assert_eq!(bridge.requests(), Vec::<String>::new());
 

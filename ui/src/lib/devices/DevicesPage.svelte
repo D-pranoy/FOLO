@@ -97,9 +97,13 @@
     <Panel title={provider.name}>
       <div class="row">
         <span class="note">{KIND_NAMES[provider.kind]} · {addressOf(provider) || "no address"}</span>
-        <Pill label={state.label} status={state.pill} />
+        <Pill label={provider.kind === "hue" && state.pill === "err" ? "Error" : state.label} status={state.pill} />
         <Switch label="Use it" checked={provider.enabled} onchange={(on) => setEnabled(provider.id, on)} />
       </div>
+      {#if provider.kind === "hue" && state.pill === "err"}
+        <!-- It may say what to do, which a pill has no room for -->
+        <p role="status">{state.label}</p>
+      {/if}
       <div class="row">
         {#if provider.kind === "hue"}
           <button type="button" class="btn" onclick={() => (hue = { instance: provider.id })}>

@@ -31,7 +31,8 @@ use crate::rest::{BridgeClient, RestError, RestLimits};
 use crate::restore::Restores;
 use crate::stream::StreamState;
 use crate::trust::{
-    Anchors, BridgeTrust, Fingerprint, MemoryPins, PinStore, fingerprint_hex, parse_fingerprint,
+    Anchors, BridgeTrust, Fingerprint, MemoryPins, NO_CHAIN, PinStore, fingerprint_hex,
+    parse_fingerprint,
 };
 
 /// What a node can choose about Hue; the defaults are a real bridge's.
@@ -157,6 +158,11 @@ impl ProviderKind for HueKind {
         Some(Box::pin(probe_address(&self.options, &settings.address)))
     }
 }
+
+/// What an instance says whose keys are from before they were tied to a certificate.
+const PAIR_AGAIN: &str = "Pair this bridge again: FOLO now ties a bridge's keys to its \
+                          certificate, and these keys are from before. On the Devices page, \
+                          press Pair, then the button on the bridge";
 
 /// The longest name the client API takes.
 const MAX_NAME: usize = 64;
@@ -409,6 +415,19 @@ impl HueProvider {
         Ok(settings)
     }
 
+    /// Says what to do about a bridge that a person confirmed on a build which didn't keep the
+    /// certificate with the keys: they are used no more, and the plain error reads like an attack.
+    fn explained(&self, error: RestError) -> ProviderError {
+        let unsigned = matches!(&error, RestError::Untrusted(why) if why.starts_with(NO_CHAIN));
+        if unsigned
+            && self.certificate.is_none()
+            && self.options.pins.pinned(&self.bridge_id).is_some()
+        {
+            return ProviderError::Refused(PAIR_AGAIN.into());
+        }
+        error.into()
+    }
+
     async fn open(&self) -> Result<Connection, ProviderError> {
         let app_key = self.app_key.clone().ok_or_else(|| {
             ProviderError::Refused("not paired with the bridge: press its link button".into())
@@ -419,7 +438,11 @@ impl HueProvider {
             Some(app_key.clone()),
             self.options.rest,
         )?;
-        let info = BridgeInfo::from_config(&client.public_config().await?)?;
+        let config = client
+            .public_config()
+            .await
+            .map_err(|e| self.explained(e))?;
+        let info = BridgeInfo::from_config(&config)?;
         if !info.bridge_id.eq_ignore_ascii_case(&self.bridge_id) {
             return Err(ProviderError::Refused(format!(
                 "the device at {} is bridge {}, not {}",

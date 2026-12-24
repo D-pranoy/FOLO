@@ -152,6 +152,21 @@ test("a known bridge at another address keeps its own one when the person doesn'
   expect(sent[1]?.body).toEqual({ address: "192.0.2.4" });
 });
 
+test("a bridge from an earlier build says to pair it again, next to the button for it", async ({ page }) => {
+  const now = structuredClone(state);
+  now.providers.providers = [bridge];
+  await serve(page, now, {});
+  const message = "Pair this bridge again: press Pair, then the button on the bridge";
+  await page.routeWebSocket("**/api/v1/live", (ws) => {
+    const status = { sources: {}, zones: {}, providers: { h1: { state: "error", message } } };
+    ws.onMessage(() => ws.send(JSON.stringify({ status })));
+  });
+  await page.goto("/#/devices");
+  await expect(page.getByText(message)).toBeVisible();
+  await page.getByRole("button", { name: "Pair", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Press the button on the bridge" })).toBeVisible();
+});
+
 test("a changed certificate is a warning, and a second tap on Start doesn't accept it", async ({ page }) => {
   const now = structuredClone(state);
   now.providers.providers = [bridge];

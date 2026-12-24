@@ -21,6 +21,9 @@ use rustls::{ClientConfig, DigitallySignedStruct, Error, RootCertStore, Signatur
 /// The Signify roots (`root-bridge` and `Hue Root CA 01`), as PEM.
 const SIGNIFY_ROOTS_PEM: &str = include_str!("signify_roots.pem");
 
+/// Starts the message of [`TrustError::Chain`].
+pub(crate) const NO_CHAIN: &str = "the certificate doesn't chain to a Signify root";
+
 /// Starts the message of a verifier error that says the bridge wasn't believed, so the REST
 /// client can tell it from a bridge that doesn't answer.
 pub(crate) const UNTRUSTED_MARKER: &str = "untrusted bridge: ";
@@ -158,7 +161,7 @@ impl fmt::Display for TrustError {
                 f,
                 "the certificate is for {found:?}, not for the bridge {expected:?}"
             ),
-            Self::Chain(e) => write!(f, "the certificate doesn't chain to a Signify root: {e}"),
+            Self::Chain(e) => write!(f, "{NO_CHAIN}: {e}"),
             Self::PinMismatch => f.write_str("the certificate is not the one that was confirmed"),
             Self::Setup(e) => write!(f, "setting up the certificate checks failed: {e}"),
         }
