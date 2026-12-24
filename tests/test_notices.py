@@ -24,6 +24,7 @@ from scripts.notices import (
     SYSTEMS,
     UI,
     Config,
+    Finder,
     Matcher,
     Native,
     Notices,
@@ -197,13 +198,58 @@ def write_wheel(folder: Path, name: str, version: str, tag: str, texts: dict[str
 
 
 def test_installed_packages_give_their_licence_files(tmp_path: Path) -> None:
-    texts = {'LICENSE': MIT, 'COPYING.txt': 'Other', 'license.py': 'code'}
+    texts = {'LICENSE': MIT, 'COPYING.txt': 'Other'}
     info = write_wheel(tmp_path, 'winrt_Windows.Media', '3.0', 'cp313-cp313-win_amd64', texts)
-    wheel = notices.installed([tmp_path])['winrt-windows-media', '3.0', 'windows-x64']
+    wheel = notices.installed([tmp_path], ['winrt-windows-media'], Finder())[
+        'winrt-windows-media', '3.0', 'windows-x64'
+    ]
     assert wheel == Wheel('MIT', {'licenses/COPYING.txt': 'Other', 'licenses/LICENSE': MIT}, False)
     (info / 'sboms').mkdir()
     (info / 'sboms' / 'a.json').write_text('{"purl": "pkg:cargo/regex@1.0.0"}')
-    assert notices.installed([tmp_path])['winrt-windows-media', '3.0', 'windows-x64'].crates
+    assert notices.installed([tmp_path], ['winrt-windows-media'], Finder())[
+        'winrt-windows-media', '3.0', 'windows-x64'
+    ].crates
+
+
+def test_a_licence_is_found_whatever_its_name(tmp_path: Path) -> None:
+    # numpy's dragon4_LICENSE.txt was skipped once
+    texts = {'dragon4_LICENSE.txt': MIT, 'terms.txt': 'Terms'}
+    info = write_wheel(tmp_path, 'numpy', '2.0', 'cp313-cp313-win_amd64', texts)
+    (info / 'RECORD').write_text(
+        'numpy-2.0.dist-info/licenses/terms.txt,,\nnumpy/NOTICE,,\nnumpy/licence.py,,\n'
+        'numpy/__pycache__/licence.pyc,,\n'
+    )
+    (tmp_path / 'numpy').mkdir()
+    (tmp_path / 'numpy' / 'NOTICE').write_text('Notice')
+    finder = Finder()
+    wheel = notices.installed([tmp_path], ['numpy'], finder)['numpy', '2.0', 'windows-x64']
+    assert set(wheel.files.values()) == {MIT, 'Terms', 'Notice'}
+    assert finder.unknown == ['numpy: ../numpy/licence.py looks like a licence, but was not read']
+
+    crate = tmp_path / 'crate'
+    (crate / 'src').mkdir(parents=True)
+    (crate / 'src' / 'foo_LICENSE.txt').write_text('Foo')
+    (crate / 'src' / 'notice.rs').write_text('code')
+    assert finder.package('crate', crate) == {'src/foo_LICENSE.txt': 'Foo'}
+    assert finder.unknown[1:] == ['crate: src/notice.rs looks like a licence, but was not read']
+
+
+def test_a_file_that_is_left_out_needs_a_reason_in_the_settings(tmp_path: Path) -> None:
+    (tmp_path / 'notice.rs').write_text('code')
+    (tmp_path / 'LICENSE').write_text(MIT)
+    finder = Finder((('crate', 'notice.rs'),))
+    assert finder.package('crate', tmp_path) == {'LICENSE': MIT}
+    assert finder.unknown == []
+    finder.package('other', tmp_path)
+    assert len(finder.unknown) == 1
+
+
+def test_a_crate_that_builds_other_code_has_each_of_its_licences_named(sources: Sources) -> None:
+    folder = Path(sources.rust.packages['clap', '4.0.0']['manifest_path']).parent
+    (folder / 'lib').mkdir()
+    (folder / 'lib' / 'AUTHORS.md').write_text('People')
+    sources.check_built('clap', ['crate:clap/LICENSE-MIT'])
+    assert sources.finder.unknown == ['clap: lib/AUTHORS.md is not in the texts of its part']
 
 
 def test_the_interface_has_the_packages_of_its_source_maps(tmp_path: Path) -> None:
@@ -256,6 +302,7 @@ def make_config(**changes: Any) -> Config:
         'python': '3.13.16',
         'python_files': ('_ssl.pyd',),
         'image': 'base@sha256:1',
+        'left_out': (),
         'sources': (),
     }
     return Config(**(settings | changes))
@@ -511,7 +558,7 @@ def test_a_freeze_is_compared_with_the_notices(
 
     texts = (notices.text_id('cffi'),)
     known = Notices([Part(ENGINE, 'cffi', '2.0', 'MIT', ('linux-x64',), texts)])
-    wheels = notices.installed([packages])
+    wheels = notices.installed([packages], ['cffi', 'werkzeug'], Finder())
     problems, others = notices.engine_problems(frozen, 'linux-x64', known, wheels, ['_ssl.pyd'])
     assert problems == [
         'werkzeug 2.0: in the frozen engine, but not in the notices',
@@ -544,6 +591,7 @@ def test_the_committed_notices_have_no_problems() -> None:
         assert set(part.texts) <= set(found.texts), part
     for text, body in found.texts.items():
         assert notices.text_id(body) == text
+    assert any('Juckett' in body for body in found.texts.values())  # numpy's dragon4
     head = notices.NOTICES.read_text(encoding='utf-8').partition(notices.MARKER)[0]
     assert '## Hyperion.NG' in head
     assert '## Signify root certificates' in head

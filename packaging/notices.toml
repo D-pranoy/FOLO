@@ -84,6 +84,24 @@ not_frozen = ["annotated-types", "pydantic", "pydantic-core", "typing-inspection
 dbus-fast = "MIT"
 lz4 = "BSD-3-Clause"
 
+# ---- Files that look like a licence or a notice and are not in THIRD_PARTY_NOTICES. Every
+# other one is; one that can't be read as a text and isn't named here fails the check.
+
+[[not_a_licence]]
+part = "openssl-src"
+files = ["LICENSE-APACHE", "LICENSE-MIT"]
+why = "of the crate itself, which only runs when OpenSSL is built"
+
+[[not_a_licence]]
+part = "openssl-src"
+files = ["openssl/external/*", "openssl/test/*", "openssl/util/*"]
+why = "OpenSSL's build and test tools, which nothing of ends up in the library"
+
+[[not_a_licence]]
+part = "openssl-src"
+files = ["openssl/crypto/x509/v3_usernotice.c"]
+why = "code for a certificate field of that name"
+
 # ---- Texts of packages that come without one, by name and version, so that an update asks
 # for them again
 

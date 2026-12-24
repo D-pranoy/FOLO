@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import csv
 import fnmatch
 import hashlib
 import html
@@ -38,7 +39,7 @@ import subprocess
 import sys
 import tomllib
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib import metadata
 from pathlib import Path
@@ -86,8 +87,12 @@ ABOUT = {
     NATIVE: 'Code that no package manager lists: libraries inside other packages, the Python '
     'interpreter and the start program of the frozen engine.',
 }
-LICENCE_FILE = re.compile(r'(?i)^(licen[sc]e|copying|copyright|notice|unlicense|patents)')
-CODE = ('.rs', '.py', '.js', '.html')
+# What could be a licence or a notice, by its name. Files that can't be a text need an entry
+# in notices.toml's [[not_a_licence]], and so does a text that is left out.
+LOOKS_LIKE = re.compile(r'(?i)licen[sc]e|copying|copyright|notice|patent|authors|contributors')
+NO_TEXT = re.compile(
+    r'(?i)\.(c|cc|cpp|h|hpp|html|js|json|mjs|pem|png|pm|py|pyi|rs|rtf|sh|toml|ts|yaml|yml)$'
+)
 
 
 class NoticesError(Exception):
@@ -138,17 +143,66 @@ def text_id(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-def licence_files(folder: Path) -> list[Path]:
-    """The licence files anywhere in a package, but not its source files of that name."""
-    found: list[Path] = []
-    for where, folders, files in os.walk(folder):
-        folders.sort()
-        found += [
-            Path(where, name)
-            for name in sorted(files)
-            if LICENCE_FILE.match(name) and not name.lower().endswith(CODE)
+@dataclass
+class Finder:
+    """
+    The licence files of a component. A file that looks like one is either read or named in
+    [[not_a_licence]] with its reason; any other is in `unknown`, which fails the check.
+    """
+
+    left_out: tuple[tuple[str, str], ...] = ()  # component and file, with * for any
+    unknown: list[str] = field(default_factory=list[str])
+
+    def leaves_out(self, component: str, file: str) -> bool:
+        return any(
+            fnmatch.fnmatchcase(component, each) and fnmatch.fnmatchcase(file, pattern)
+            for each, pattern in self.left_out
+        )
+
+    def read(self, component: str, folder: Path, files: Iterable[str]) -> dict[str, str]:
+        """The texts of the files, by their path in the folder."""
+        found: dict[str, str] = {}
+        for file in files:
+            if self.leaves_out(component, file):
+                continue
+            path = folder / file
+            if NO_TEXT.search(file) or not path.is_file():
+                self.unknown.append(f'{component}: {file} looks like a licence, but was not read')
+            else:
+                found[file] = read_text(path)
+        return found
+
+    def package(self, component: str, folder: Path) -> dict[str, str]:
+        """The texts anywhere in the folder of a crate or an npm package."""
+        files = [
+            Path(where, name).relative_to(folder).as_posix()
+            for where, _, names in os.walk(folder)
+            for name in names
+            if LOOKS_LIKE.search(name)
         ]
-    return found
+        return self.read(component, folder, sorted(files))
+
+    def wheel(self, component: str, info: Path, stated: Sequence[str]) -> dict[str, str]:
+        """
+        The texts of an installed package: everything in its metadata's `licenses` folder and
+        what its `License-File` lines name, and what looks like one, there or in the package.
+        """
+        files = {
+            path.relative_to(info).as_posix()
+            for path in info.rglob('*')
+            if path.is_file()
+            and (path.is_relative_to(info / 'licenses') or LOOKS_LIKE.search(path.name))
+        }
+        for name in stated:
+            if f'licenses/{name}' not in files and name not in files:
+                files.add(f'licenses/{name}')
+        record = info / 'RECORD'
+        lines = record.read_text(encoding='utf-8').splitlines() if record.is_file() else []
+        for name, *_ in csv.reader(lines):
+            inside = name.startswith(f'{info.name}/') or '__pycache__' in name
+            if not inside and LOOKS_LIKE.search(name.rpartition('/')[2]):
+                files.add(f'../{name}')
+        return self.read(component, info, sorted(files))
 
 
 # ---- The file
@@ -327,6 +381,7 @@ class Config:
     python: str  # the version of the interpreter a release freezes
     python_files: tuple[str, ...]  # its compiled files that the notices cover
     image: str  # the base of the container image
+    left_out: tuple[tuple[str, str], ...]  # files that look like a licence, by component
     sources: tuple[Source, ...]
 
 
@@ -377,6 +432,11 @@ def load_config(path: Path = CONFIG, deny: Path = ROOT / 'deny.toml') -> Config:
         python=raw['python']['version'],
         python_files=tuple(raw['python']['files']),
         image=raw['image']['base'],
+        left_out=tuple(
+            (entry['part'], file)
+            for entry in raw.get('not_a_licence', ())
+            for file in entry['files']
+        ),
         sources=tuple(
             Source(
                 entry.get('file', ''),
@@ -569,7 +629,9 @@ class Wheel:
     crates: bool  # it has Rust crates inside, which its licence files don't cover
 
 
-def installed(folders: Iterable[Path]) -> dict[tuple[str, str, str], Wheel]:
+def installed(
+    folders: Iterable[Path], wanted: Container[str], finder: Finder
+) -> dict[tuple[str, str, str], Wheel]:
     """The packages in the folders, by name, version and system."""
     found: dict[tuple[str, str, str], Wheel] = {}
     for folder in folders:
@@ -581,16 +643,16 @@ def installed(folders: Iterable[Path]) -> dict[tuple[str, str, str], Wheel]:
             boms = [
                 bom.read_text(encoding='utf-8') for bom in sorted((info / 'sboms').glob('*.json'))
             ]
+            name = normal_name(str(data['Name']))
+            if name not in wanted:
+                continue
             wheel = Wheel(
                 expression,
-                {
-                    path.relative_to(info).as_posix(): read_text(path)
-                    for path in licence_files(info)
-                },
+                finder.wheel(name, info, data.get_all('License-File') or ()),
                 any('pkg:cargo/' in bom for bom in boms),
             )
             for system in wheel_systems((info / 'WHEEL').read_text(encoding='utf-8')):
-                key = (normal_name(str(data['Name'])), str(data['Version']), system)
+                key = (name, str(data['Version']), system)
                 found.setdefault(key, wheel)
     return found
 
@@ -633,6 +695,7 @@ class Sources:
     npm: Mapping[str, Any]  # package-lock.json's packages
     bundled: set[str] | None  # None: no source maps were given
     toolchain: str  # rust-toolchain.toml's
+    finder: Finder = field(default_factory=Finder)
     root: Path = ROOT
 
     def crate_texts(self, name: str, version: str) -> tuple[str, ...]:
@@ -643,7 +706,19 @@ class Sources:
             folder = self.rust.registry / f'{name}-{version}'
         else:
             return ()
-        return tuple(read_text(path) for path in licence_files(folder))
+        found = self.finder.package(name, folder)
+        stated = str(package.get('license_file') or '') if package else ''
+        if stated and stated not in found:
+            found |= self.finder.read(name, folder, [stated])
+        return tuple(found.values())
+
+    def check_built(self, name: str, texts: Sequence[str]) -> None:
+        """A crate that compiles other code in: each of its licence files is named, or left out."""
+        for (crate, _), package in self.rust.packages.items():
+            if crate == name:
+                found = self.finder.package(name, Path(package['manifest_path']).parent)
+                for file in found.keys() - {text.partition('/')[2] for text in texts}:
+                    self.finder.unknown.append(f'{name}: {file} is not in the texts of its part')
 
     def text(self, where: str, system: str) -> tuple[str, ...]:
         """
@@ -756,7 +831,8 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
             raise NoticesError(f'{name}: in the interface, but not in package-lock.json')
         folder = sources.root / 'ui' / 'node_modules' / name
         version, licence = package['version'], package.get('license', 'none stated')
-        texts = own_or_named(name, version, [read_text(p) for p in licence_files(folder)], ALL)
+        files = sources.finder.package(name, folder)
+        texts = own_or_named(name, version, list(files.values()), ALL)
         yield Part(UI, name, version, licence, everywhere), texts
 
     locked = {each['name']: each.get('version', '') for each in sources.lock['package']}
@@ -766,6 +842,7 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
             if native.built_by not in rust.builds:
                 continue
             crate, ships = rust.builds[native.built_by]
+            sources.check_built(native.built_by, native.texts)
             version = crate.partition('+')[2] or crate
         if native.locked:
             version = locked[native.locked]
@@ -1008,6 +1085,8 @@ def site_packages() -> list[Path]:
 
 def read_sources(args: argparse.Namespace, config: Config) -> Sources:
     built_by = {native.built_by for native in config.natives if native.built_by}
+    lock = tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8'))
+    finder = Finder(config.left_out)
     rust = read_rust(sorted(built_by), args.offline)
     page = rust.docs / 'COPYRIGHT-library.html'
     toolchain = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text(encoding='utf-8'))
@@ -1016,12 +1095,21 @@ def read_sources(args: argparse.Namespace, config: Config) -> Sources:
     return Sources(
         rust=rust,
         std=std_notices(page.read_text(encoding='utf-8')) if page.is_file() else {},
-        lock=tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8')),
-        wheels=installed([*args.wheels, *site_packages()]),
+        lock=lock,
+        wheels=installed([*args.wheels, *site_packages()], engine_packages(lock, config), finder),
         npm=npm['packages'],
         bundled=bundled_packages(sorted(maps.rglob('*.js.map'))) if maps else None,
         toolchain=toolchain['toolchain']['channel'],
+        finder=finder,
     )
+
+
+def engine_packages(lock: Mapping[str, Any], config: Config) -> set[str]:
+    """The Python packages of a frozen engine, on any system, and the one that freezes it."""
+    found = {native.locked for native in config.natives if native.locked}
+    for system in set(ENGINES.values()):
+        found |= locked_packages(lock, 'folo-source', system).keys()
+    return found - set(config.not_frozen)
 
 
 def report(title: str, lines: Sequence[str]) -> None:
@@ -1041,6 +1129,7 @@ def write_or_check(args: argparse.Namespace, config: Config) -> int:
     wanted = head.rstrip('\n') + '\n\n' + render(result.notices)
     failures = problems(result.notices, config)
     failures += source_problems(config, sources.lock, ROOT)
+    failures += sorted(set(sources.finder.unknown))
     failures += image_problems(config, ROOT / 'docker' / 'Dockerfile')
     report(
         'Kept as they are in the file, because their text is not on this computer',
@@ -1063,9 +1152,11 @@ def check_engine(args: argparse.Namespace, config: Config) -> int:
     packages = site_packages()
     frozen = read_freeze(args.build, packages, [ROOT / 'source', ROOT / 'specs'])
     notices = parse(NOTICES.read_text(encoding='utf-8'))
-    failures, others = engine_problems(
-        frozen, system, notices, installed(packages), config.python_files
-    )
+    lock = tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8'))
+    finder = Finder(config.left_out)
+    wheels = installed(packages, engine_packages(lock, config), finder)
+    failures, others = engine_problems(frozen, system, notices, wheels, config.python_files)
+    failures += sorted(set(finder.unknown))
     if platform.python_version() != config.python:
         wrong = f'Python {platform.python_version()}, but a release takes {config.python}'
         report('This freeze is not one to publish', [wrong])
