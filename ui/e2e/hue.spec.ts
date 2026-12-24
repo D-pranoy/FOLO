@@ -57,10 +57,10 @@ test("pairs a bridge, and takes it over only after the confirmation", async ({ p
     },
     "POST /providers/h1/hue/pair": (body) => {
       if (!asked && !body.certificate_sha256) {
-        return { state: "failed", message: `not signed by Signify: pair again with certificate_sha256 ${PRINT}` };
+        return { state: "failed", message: "not signed by Signify", certificate_sha256: PRINT };
       }
       return ++asked < 3
-        ? { state: "waiting", message: `Press the link button on the bridge (${31 - asked} s left)` }
+        ? { state: "waiting", message: "Press the link button on the bridge", seconds_left: 31 - asked }
         : { state: "paired", message: "Paired" };
     },
     "GET /providers/h1/admin/entertainment": () => ({
@@ -80,7 +80,7 @@ test("pairs a bridge, and takes it over only after the confirmation", async ({ p
   await wizard.getByRole("button", { name: /Living room bridge/ }).click();
   await wizard.getByRole("button", { name: "Start" }).click();
 
-  await expect(page.getByRole("heading", { name: "Is this your bridge?" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Trust its certificate?" })).toBeFocused();
   await wizard.getByRole("button", { name: "Yes, pair with it" }).click();
   await expect(wizard.getByRole("timer")).toHaveText("30 s left");
   await expect(page.getByRole("heading", { name: "In use by another app" })).toBeVisible();
@@ -98,16 +98,27 @@ test("pairs a bridge, and takes it over only after the confirmation", async ({ p
   await expect(wizard).toHaveCount(0);
 });
 
-test("a typed bridge needs its id", async ({ page }) => {
-  await serve(page, structuredClone(state), {});
+test("a typed address is added only once the person says it is their bridge", async ({ page }) => {
+  const now = structuredClone(state);
+  const claim = { bridge_id: "001788fffe000001", name: "Hue", model: "BSB002", address: "192.0.2.4", signed: false };
+  const sent = await serve(page, now, {
+    "POST /providers/hue/probe": () => claim,
+    "POST /providers": () => {
+      now.providers = { ...now.providers, revision: now.providers.revision + 1, providers: [bridge] };
+      return bridge;
+    },
+  });
   await page.goto("/#/devices");
   await page.getByRole("button", { name: "Pair a Hue bridge" }).click();
   const wizard = page.locator(".wizard");
-  await wizard.getByLabel("Address").fill("192.0.2.4");
-  await expect(wizard.getByRole("button", { name: "Use this bridge" })).toBeDisabled();
-  await expect(wizard.getByRole("link")).toHaveAttribute("href", "http://192.0.2.4/api/config");
-  await wizard.getByLabel("Bridge id").fill("001788FFFE000001");
-  await expect(wizard.getByRole("button", { name: "Use this bridge" })).toBeEnabled();
+  await wizard.getByLabel("Or type its address").fill("192.0.2.4");
+  await wizard.getByRole("button", { name: "Ask this address" }).click();
+  await expect(page.getByRole("heading", { name: "Is this your bridge?" })).toBeFocused();
+  await expect(wizard.getByText("0017 88ff fe00 0001")).toBeVisible();
+  expect(sent).toEqual([{ route: "POST /providers/hue/probe", body: { address: "192.0.2.4" } }]);
+  await wizard.getByRole("button", { name: "Yes, use this bridge" }).click();
+  await expect(page.getByRole("heading", { name: "Press the button on the bridge" })).toBeVisible();
+  expect(sent.at(-1)?.body).toMatchObject({ settings: { bridge_id: claim.bridge_id, address: claim.address } });
 });
 
 test("a zone's sync is previewed, its conflicts settled, and only then turned on", async ({ page }) => {

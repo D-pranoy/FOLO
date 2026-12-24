@@ -677,6 +677,26 @@ class Health(BaseModel):
     status: Literal['ok']
 
 
+class HueBridge(BaseModel):
+    """
+    Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    bridge_id: Annotated[str, Field(pattern='^[0-9a-f]{16}$')]
+    name: Annotated[str, Field(max_length=64)]
+    model: Annotated[str, Field(max_length=32)]
+    address: Annotated[str, Field(max_length=255)]
+    signed: Annotated[
+        bool,
+        Field(
+            description='Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint.'
+        ),
+    ]
+
+
 class HuePairRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -700,6 +720,35 @@ class HuePairing(BaseModel):
     )
     state: Literal['waiting', 'paired', 'failed', 'timeout']
     message: Annotated[str, Field(max_length=500)]
+    seconds_left: Annotated[
+        int | None,
+        Field(
+            description='While the link button is waited for: how much longer.',
+            ge=0,
+            le=3600,
+        ),
+    ] = None
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.",
+            pattern='^[0-9a-f]{64}$',
+        ),
+    ] = None
+
+
+class HueProbeRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    address: Annotated[
+        str,
+        Field(
+            description="Where to look, as in a Hue instance's settings: host or host:port.",
+            max_length=255,
+            min_length=1,
+        ),
+    ]
 
 
 class HueSettings(BaseModel):

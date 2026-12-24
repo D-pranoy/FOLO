@@ -50,6 +50,8 @@ pub enum Certificate {
 pub struct State_ {
     pub api_version: String,
     pub model: String,
+    /// When set, what `/api/config` answers instead of the bridge's own.
+    pub claims: Option<Value>,
     /// Pairing answers "link button not pressed" until this many attempts were made.
     pub presses_after: u32,
     pub pair_attempts: u32,
@@ -213,6 +215,7 @@ impl FakeBridge {
         let state: Shared = Arc::new(Mutex::new(State_ {
             api_version: "1.65.0".into(),
             model: "BSB002".into(),
+            claims: None,
             presses_after: 0,
             pair_attempts: 0,
             configurations,
@@ -406,6 +409,9 @@ async fn public_config(State(state): State<Shared>) -> Response {
         return limited;
     }
     let s = state.lock().unwrap();
+    if let Some(claims) = &s.claims {
+        return axum::Json(claims.clone()).into_response();
+    }
     axum::Json(json!({
         "name": "Hue Bridge", "bridgeid": BRIDGE_ID.to_uppercase(), "modelid": s.model,
         "swversion": "1976154040", "apiversion": s.api_version, "mac": "00:17:88:23:bf:c2",

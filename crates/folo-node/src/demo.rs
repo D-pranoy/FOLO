@@ -509,6 +509,10 @@ mod tests {
             panic!("pairing elsewhere wasn't refused");
         };
         assert!(why.contains("simulated"), "{why}");
+        // Nor does it ask who is there
+        let asked = registry.probe(&other).unwrap().await;
+        let why = asked.err().expect("a probe elsewhere is refused");
+        assert!(why.to_string().contains("simulated"), "{why}");
         assert_eq!(elsewhere.requests(), Vec::<String>::new());
     }
 

@@ -174,9 +174,32 @@
       "type": "object",
       "properties": {
         "state": {"enum": ["waiting", "paired", "failed", "timeout"]},
-        "message": {"type": "string", "maxLength": 500}
+        "message": {"type": "string", "maxLength": 500},
+        "seconds_left": {"description": "While the link button is waited for: how much longer.", "type": "integer", "minimum": 0, "maximum": 3600},
+        "certificate_sha256": {"description": "When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.", "type": "string", "pattern": "^[0-9a-f]{64}$"}
       },
       "required": ["state", "message"],
+      "additionalProperties": false
+    },
+    "HueProbeRequest": {
+      "type": "object",
+      "properties": {
+        "address": {"description": "Where to look, as in a Hue instance's settings: host or host:port.", "type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "required": ["address"],
+      "additionalProperties": false
+    },
+    "HueBridge": {
+      "description": "Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it.",
+      "type": "object",
+      "properties": {
+        "bridge_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+        "name": {"type": "string", "maxLength": 64},
+        "model": {"type": "string", "maxLength": 32},
+        "address": {"type": "string", "maxLength": 255},
+        "signed": {"description": "Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint.", "type": "boolean"}
+      },
+      "required": ["bridge_id", "name", "model", "address", "signed"],
       "additionalProperties": false
     },
     "InputList": {

@@ -174,6 +174,8 @@ async fn a_pressed_button_pairs_and_the_instance_uses_the_keys() {
         first["message"].as_str().unwrap().contains("link button"),
         "{first}"
     );
+    assert!((25..=30).contains(&first["seconds_left"].as_u64().unwrap()));
+    assert_eq!(first["certificate_sha256"], Value::Null);
     let result = node.paired_result(None).await;
     assert_eq!(result, json!({"state": "paired", "message": "Paired"}));
 
@@ -203,7 +205,9 @@ async fn a_button_nobody_presses_times_out_and_keeps_nothing() {
     let bridge = FakeBridge::start().await;
     bridge.state().presses_after = 1000;
     let mut node = Node::start(&bridge, Duration::from_millis(500)).await;
-    assert_eq!(node.paired_result(None).await["state"], "timeout");
+    let result = node.paired_result(None).await;
+    assert_eq!(result["state"], "timeout");
+    assert_eq!(result["seconds_left"], Value::Null);
     assert_eq!(node.secrets()["providers"]["hue1"], Value::Null);
     node.stop().await;
 }
@@ -215,14 +219,18 @@ async fn a_certificate_signify_did_not_sign_is_confirmed_before_pairing() {
     let mut node = Node::start(&bridge, Duration::from_secs(30)).await;
     let refused = node.paired_result(None).await;
     assert_eq!(refused["state"], "failed");
+    let fingerprint = refused["certificate_sha256"].as_str().unwrap();
+    assert_eq!(fingerprint.len(), 64, "{refused}");
+    // Clients made before the field read the message
     let message = refused["message"].as_str().unwrap();
-    let fingerprint = message.rsplit(' ').next().unwrap();
-    assert_eq!(fingerprint.len(), 64, "{message}");
+    assert!(message.ends_with(fingerprint), "{message}");
     // Nothing was sent to it
     assert!(!bridge.requests().iter().any(|r| r.starts_with("POST")));
 
     let other = json!({"certificate_sha256": "00".repeat(32)});
-    assert_eq!(node.paired_result(Some(&other)).await["state"], "failed");
+    let again = node.paired_result(Some(&other)).await;
+    assert_eq!(again["state"], "failed");
+    assert_eq!(again["certificate_sha256"], fingerprint);
 
     let confirmed = json!({"certificate_sha256": fingerprint});
     assert_eq!(
@@ -257,6 +265,81 @@ async fn only_a_hue_instance_pairs_and_the_body_is_checked() {
     assert_eq!(
         (status, &answer["error"]["code"]),
         (400, &json!("bad_body"))
+    );
+    node.stop().await;
+}
+
+const PROBE: &str = "/api/v1/providers/hue/probe";
+
+fn address_of(bridge: &FakeBridge) -> String {
+    format!("127.0.0.1:{}", bridge.endpoint.https_port)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_address_is_asked_which_bridge_it_is_and_nothing_is_kept() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::with_certificate(Certificate::SelfSigned).await;
+    let mut node = Node::start(&bridge, Duration::from_secs(1)).await;
+    let (providers, secrets) = (
+        node.call("GET", "/api/v1/providers", None).await.1,
+        node.secrets(),
+    );
+    let address = address_of(&bridge);
+    let (status, found) = node
+        .call("POST", PROBE, Some(&json!({"address": address})))
+        .await;
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(
+        found,
+        json!({
+            "bridge_id": BRIDGE_ID.to_lowercase(), "name": "Hue Bridge", "model": "BSB002",
+            "address": address, "signed": false,
+        })
+    );
+    assert_eq!(
+        node.call("GET", "/api/v1/providers", None).await.1,
+        providers
+    );
+    assert_eq!(node.secrets(), secrets);
+    // Having been asked about earns the bridge nothing: its certificate is still to be confirmed
+    let refused = node.paired_result(None).await;
+    assert_eq!(refused["state"], "failed");
+    assert!(refused["certificate_sha256"].is_string(), "{refused}");
+    assert!(!bridge.requests().iter().any(|r| r.starts_with("POST")));
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_takes_an_address_and_nothing_else() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge, Duration::from_secs(1)).await;
+    let host = address_of(&bridge);
+    for bad in [
+        json!({}),
+        json!([host]),
+        json!({"address": ""}),
+        json!({"address": 1}),
+        json!({"address": host, "path": "/x"}),
+        json!({"address": format!("{host}/clip/v2")}),
+        json!({"address": format!("{host}\\clip")}),
+        json!({"address": format!("user@{host}")}),
+        json!({"address": "a".repeat(256)}),
+    ] {
+        let (status, answer) = node.call("POST", PROBE, Some(&bad)).await;
+        assert_eq!(
+            (status, &answer["error"]["code"]),
+            (400, &json!("bad_body")),
+            "{bad}"
+        );
+    }
+    assert_eq!(bridge.requests(), Vec::<String>::new());
+    // Nothing listens on port 1
+    let nobody = json!({"address": "127.0.0.1:1"});
+    let (status, answer) = node.call("POST", PROBE, Some(&nobody)).await;
+    assert_eq!(
+        (status, &answer["error"]["code"]),
+        (502, &json!("provider_error"))
     );
     node.stop().await;
 }

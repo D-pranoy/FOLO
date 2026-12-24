@@ -1,0 +1,146 @@
+//! Asking a typed address which bridge it is: what comes back is a claim, held to the checks of
+//! `docs/integrations/hue.md` and worth nothing to a pairing.
+
+mod support;
+
+use std::sync::Arc;
+
+use folo_protocol::generated::{HueBridge, ProviderInstance};
+use folo_provider::{PairFailure, PairRequest, ProviderError, ProviderKind};
+use folo_provider_hue::HueKind;
+use folo_provider_hue::trust::{Fingerprint, MemoryPins, PinStore};
+use serde_json::{Value, json};
+use support::fake_bridge::{BRIDGE_ID, Certificate, FakeBridge};
+
+/// Pins that fail the test when a probe touches them.
+struct Untouchable;
+
+impl PinStore for Untouchable {
+    fn pinned(&self, _: &str) -> Option<Fingerprint> {
+        panic!("a probe read a pin")
+    }
+    fn pin(&self, _: &str, _: Fingerprint) {
+        panic!("a probe pinned a certificate")
+    }
+    fn unpin(&self, _: &str) {
+        panic!("a probe removed a pin")
+    }
+}
+
+fn at(bridge: &FakeBridge, bridge_id: &str) -> ProviderInstance {
+    serde_json::from_value(json!({
+        "id": "typed", "kind": "hue", "name": "Bridge",
+        "settings": {
+            "kind": "hue", "bridge_id": bridge_id,
+            "address": format!("127.0.0.1:{}", bridge.endpoint.https_port),
+        },
+    }))
+    .unwrap()
+}
+
+async fn probe(bridge: &FakeBridge) -> Result<HueBridge, ProviderError> {
+    let mut options = support::options(bridge);
+    options.pins = Arc::new(Untouchable);
+    let kind = HueKind::new(options);
+    let answer = kind.probe(&at(bridge, "")).unwrap().await;
+    // Whatever came of it, one request was made
+    assert_eq!(bridge.requests(), ["GET /api/config"]);
+    answer
+}
+
+fn claims(change: &Value) -> Value {
+    let mut claims = json!({
+        "name": "Hue Bridge", "bridgeid": BRIDGE_ID, "modelid": "BSB002",
+        "swversion": "1", "apiversion": "1.65.0",
+    });
+    for (key, value) in change.as_object().unwrap() {
+        claims[key] = value.clone();
+    }
+    claims
+}
+
+#[tokio::test]
+async fn a_bridge_says_who_it_is_and_whether_signify_signed_it() {
+    for (certificate, signed) in [
+        (Certificate::Signed, true),
+        (Certificate::SelfSigned, false),
+    ] {
+        let bridge = FakeBridge::with_certificate(certificate).await;
+        let found = probe(&bridge).await.unwrap();
+        assert_eq!(*found.bridge_id, BRIDGE_ID.to_lowercase());
+        assert_eq!((found.model.as_str(), found.signed), ("BSB002", signed));
+        assert_eq!(
+            *found.address,
+            format!("127.0.0.1:{}", bridge.endpoint.https_port)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_certificate_for_another_name_is_refused() {
+    let bridge = FakeBridge::with_certificate(Certificate::WrongName).await;
+    let error = probe(&bridge).await.unwrap_err();
+    assert!(matches!(error, ProviderError::Refused(_)), "{error}");
+
+    // A genuine certificate doesn't back a claim to another bridge's id
+    let bridge = FakeBridge::start().await;
+    bridge.state().claims = Some(claims(&json!({"bridgeid": "001788fffe999999"})));
+    let error = probe(&bridge).await.unwrap_err();
+    assert!(error.to_string().contains("001788fffe999999"), "{error}");
+}
+
+#[tokio::test]
+async fn only_a_bridge_folo_can_use_is_answered() {
+    for change in [
+        json!({"modelid": "BSB001"}),
+        json!({"apiversion": "1.21.0"}),
+        json!({"bridgeid": ""}),
+        json!({"bridgeid": "not-an-id"}),
+        json!({"bridgeid": 7}),
+        // More than an answer about itself needs
+        json!({"padding": "x".repeat(70_000)}),
+    ] {
+        let bridge = FakeBridge::with_certificate(Certificate::SelfSigned).await;
+        bridge.state().claims = Some(claims(&change));
+        assert!(probe(&bridge).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn the_name_is_made_fit_to_show() {
+    for (told, shown) in [
+        ("Stue\u{0}\n\u{1b}[31m", "Stue[31m".to_owned()),
+        (" \t ", "Hue bridge".to_owned()),
+        ("å".repeat(100).as_str(), "å".repeat(64)),
+    ] {
+        let bridge = FakeBridge::start().await;
+        bridge.state().claims = Some(claims(&json!({"name": told})));
+        assert_eq!(*probe(&bridge).await.unwrap().name, shown);
+    }
+}
+
+#[tokio::test]
+async fn a_probed_bridge_still_has_to_be_confirmed_to_pair() {
+    let bridge = FakeBridge::with_certificate(Certificate::SelfSigned).await;
+    let mut options = support::options(&bridge);
+    let pins = Arc::new(MemoryPins::default());
+    options.pins = Arc::clone(&pins) as Arc<dyn PinStore>;
+    let kind = HueKind::new(options);
+    let found = kind.probe(&at(&bridge, "")).unwrap().await.unwrap();
+
+    let typed = at(&bridge, &found.bridge_id);
+    let (waiting, _told) = tokio::sync::mpsc::channel(1);
+    let refused = kind
+        .pair(&typed, PairRequest::default(), waiting)
+        .unwrap()
+        .await;
+    let Err(PairFailure::Unconfirmed {
+        certificate_sha256, ..
+    }) = refused
+    else {
+        panic!("the certificate wasn't asked about");
+    };
+    assert_eq!(certificate_sha256.len(), 64);
+    assert_eq!(pins.pinned(BRIDGE_ID), None);
+    assert!(!bridge.requests().iter().any(|r| r.starts_with("POST")));
+}

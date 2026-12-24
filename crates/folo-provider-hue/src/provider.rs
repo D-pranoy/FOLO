@@ -9,15 +9,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use folo_protocol::generated::{
-    DiscoveredDevice, HueSettings, HueSettingsStreamingMode, ProviderInstance,
+    DiscoveredDevice, HueBridge, HueSettings, HueSettingsStreamingMode, ProviderInstance,
     ProviderInstanceKind, ProviderSecrets, ProviderSettings,
 };
 use folo_provider::{
     AdminError, AdminMethod, BoxFuture, DeliveryPolicy, DescribedTarget, ElementOutput,
-    PairFailure, PairRequest, Provider, ProviderError, ProviderKind,
+    PairFailure, PairRequest, PairWaiting, Provider, ProviderError, ProviderKind,
 };
 use futures_util::StreamExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::areas::{AreaStore, MemoryAreas};
@@ -139,7 +139,7 @@ impl ProviderKind for HueKind {
         &'a self,
         instance: &'a ProviderInstance,
         request: PairRequest,
-        waiting: mpsc::Sender<String>,
+        waiting: mpsc::Sender<PairWaiting>,
     ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
         let ProviderSettings::HueSettings(settings) = &instance.settings else {
             return None;
@@ -151,6 +151,55 @@ impl ProviderKind for HueKind {
             waiting,
         )))
     }
+
+    fn probe<'a>(
+        &'a self,
+        candidate: &'a ProviderInstance,
+    ) -> Option<BoxFuture<'a, Result<HueBridge, ProviderError>>> {
+        let ProviderSettings::HueSettings(settings) = &candidate.settings else {
+            return None;
+        };
+        Some(Box::pin(probe_address(&self.options, &settings.address)))
+    }
+}
+
+/// The longest name the client API takes.
+const MAX_NAME: usize = 64;
+
+/// Which bridge says it is at `address`, when FOLO can use it. A claim for a person to confirm:
+/// it reads and writes no pin, and [`pair_bridge`] judges the bridge again.
+async fn probe_address(options: &HueOptions, address: &str) -> Result<HueBridge, ProviderError> {
+    let endpoint = Endpoint::parse(address)?;
+    let found = probe(&endpoint, &options.anchors, options.rest).await?;
+    let bridge_id = found.info.bridge_id.to_ascii_lowercase();
+    if bridge_id.len() != 16 || !bridge_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ProviderError::Failed(
+            "that is not a Hue bridge: its bridge id isn't one".into(),
+        ));
+    }
+    found.info.check_supported()?;
+    let signed = match found.trust {
+        ProbeTrust::Trusted => true,
+        ProbeTrust::NeedsConfirmation(_) => false,
+        ProbeTrust::Rejected(why) => return Err(ProviderError::Refused(why.to_string())),
+    };
+    // Whatever answered chose the name, and a person reads it
+    let name: String = found
+        .info
+        .name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME)
+        .collect();
+    let name = name.trim();
+    serde_json::from_value(json!({
+        "bridge_id": bridge_id,
+        "name": if name.is_empty() { "Hue bridge" } else { name },
+        "model": found.info.model_id.to_ascii_uppercase(),
+        "address": address.trim(),
+        "signed": signed,
+    }))
+    .map_err(|e| ProviderError::Failed(format!("the bridge's answer: {e}")))
 }
 
 /// Finds out who is at the instance's address, decides whether to believe it and pairs with its
@@ -159,7 +208,7 @@ async fn pair_bridge(
     options: &HueOptions,
     settings: &HueSettings,
     request: PairRequest,
-    waiting: mpsc::Sender<String>,
+    waiting: mpsc::Sender<PairWaiting>,
 ) -> Result<ProviderSecrets, PairFailure> {
     let failed = |e: &dyn std::fmt::Display| PairFailure::Failed(e.to_string());
     let bridge_id = (*settings.bridge_id).clone();
@@ -196,11 +245,14 @@ async fn pair_bridge(
                 options.pins.pin(&bridge_id, presented);
                 pinned = Some(presented);
             } else if pinned != Some(presented) {
-                return Err(PairFailure::Failed(format!(
-                    "the bridge's certificate isn't signed by Signify. If this is your bridge, \
-                     pair again with certificate_sha256 {}",
-                    fingerprint_hex(&presented)
-                )));
+                let certificate_sha256 = fingerprint_hex(&presented);
+                return Err(PairFailure::Unconfirmed {
+                    message: format!(
+                        "the bridge's certificate isn't signed by Signify. If this is your \
+                         bridge, pair again with certificate_sha256 {certificate_sha256}"
+                    ),
+                    certificate_sha256,
+                });
             }
         }
     }
@@ -216,9 +268,12 @@ async fn pair_bridge(
         ..PairingSettings::new(request.device_name)
     };
     let mut progress = |progress: PairingProgress| {
-        if matches!(progress, PairingProgress::Waiting { .. }) {
+        if let PairingProgress::Waiting { remaining } = progress {
             // A full channel already says to press the button
-            let _ = waiting.try_send((*progress.api().message).clone());
+            let _ = waiting.try_send(PairWaiting {
+                message: (*progress.api().message).clone(),
+                seconds_left: remaining.as_secs(),
+            });
         }
     };
     let credentials = pair(&client, &how, &mut progress)

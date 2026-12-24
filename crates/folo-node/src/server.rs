@@ -216,6 +216,7 @@ pub fn router(node: Arc<Node>) -> Router {
             &v1("/providers/{id}/admin/{action}"),
             get(api::get_provider_admin).post(api::post_provider_admin),
         )
+        .route(&v1("/providers/hue/probe"), post(pairing::hue_probe))
         .route(&v1("/providers/{id}/hue/pair"), post(pairing::hue_pair))
         .merge(source_routes())
         .merge(library_routes())

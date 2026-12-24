@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use folo_protocol::generated::{
-    DiscoveredDevice, ProviderInstance, ProviderInstanceKind, ProviderSecrets,
+    DiscoveredDevice, HueBridge, ProviderInstance, ProviderInstanceKind, ProviderSecrets,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -36,9 +36,22 @@ pub trait ProviderKind: Send + Sync {
         &'a self,
         instance: &'a ProviderInstance,
         request: PairRequest,
-        waiting: mpsc::Sender<String>,
+        waiting: mpsc::Sender<PairWaiting>,
     ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
         let _ = (instance, request, waiting);
+        None
+    }
+
+    /// Asks which device is at the address in the settings of `candidate`, an instance that
+    /// isn't stored: for a kind whose instances need an id that a person can't be expected to
+    /// know (a Hue bridge's); `None` for any other. The answer is the device's own claim. It is
+    /// to be confirmed by a person, and proves nothing to a later [`pair`](Self::pair) or
+    /// [`create`](Self::create). Nothing is stored and no credentials are sent.
+    fn probe<'a>(
+        &'a self,
+        candidate: &'a ProviderInstance,
+    ) -> Option<BoxFuture<'a, Result<HueBridge, ProviderError>>> {
+        let _ = candidate;
         None
     }
 }
@@ -53,11 +66,28 @@ pub struct PairRequest {
     pub certificate_sha256: Option<String>,
 }
 
+/// What a pairing waits for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairWaiting {
+    /// What to tell the person.
+    pub message: String,
+    /// How much longer the button is waited for.
+    pub seconds_left: u64,
+}
+
 /// Why a pairing gave no credentials.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PairFailure {
     /// Nobody pressed the device's button in time.
     TimedOut,
+    /// No known authority signed the device's certificate, and nobody confirmed it.
+    Unconfirmed {
+        /// What to tell the person.
+        message: String,
+        /// The certificate's fingerprint (SHA-256, lowercase hex), to confirm and send back as
+        /// [`PairRequest::certificate_sha256`].
+        certificate_sha256: String,
+    },
     /// What to tell the person. It names no secret.
     Failed(String),
 }

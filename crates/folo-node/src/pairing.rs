@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use folo_protocol::generated::{ProviderInstance, ProviderInstanceKind, ProviderSecrets};
 use folo_provider::{PairFailure, PairRequest};
+use folo_provider_hue::endpoint::Endpoint;
 use folo_store::Doc;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -37,6 +38,10 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 struct Progress {
     state: &'static str,
     message: String,
+    /// While the button is waited for.
+    seconds_left: Option<u64>,
+    /// The certificate a person has to confirm first.
+    certificate_sha256: Option<String>,
     /// When it ended.
     ended: Option<Instant>,
 }
@@ -132,8 +137,14 @@ async fn pair(
             tokio::pin!(deadline);
             loop {
                 tokio::select! {
-                    Some(message) = told.recv() => {
-                        progress.send_replace(Progress { state: "waiting", message, ended: None });
+                    Some(waiting) = told.recv() => {
+                        progress.send_replace(Progress {
+                            state: "waiting",
+                            message: waiting.message,
+                            seconds_left: Some(waiting.seconds_left),
+                            certificate_sha256: None,
+                            ended: None,
+                        });
                     }
                     result = &mut pairing => break result,
                     // Deleted or pointed elsewhere: the bridge isn't asked any more
@@ -157,12 +168,20 @@ async fn pair(
         }
         keep(&node, &id, &held).map_err(PairFailure::Failed)
     });
+    let mut certificate_sha256 = None;
     let (state, message) = match result {
         Ok(()) => ("paired", "Paired".to_owned()),
         Err(PairFailure::TimedOut) => (
             "timeout",
             "The link button wasn't pressed in time".to_owned(),
         ),
+        Err(PairFailure::Unconfirmed {
+            message,
+            certificate_sha256: presented,
+        }) => {
+            certificate_sha256 = Some(presented);
+            ("failed", message)
+        }
         Err(PairFailure::Failed(why)) => ("failed", why),
     };
     log::info!("provider {id}: pairing: {state}");
@@ -170,6 +189,8 @@ async fn pair(
         state,
         // The contract's limit
         message: message.chars().take(500).collect(),
+        seconds_left: None,
+        certificate_sha256,
         ended: Some(Instant::now()),
     });
 }
@@ -236,6 +257,8 @@ pub async fn hue_pair(
             let (tell, progress) = watch::channel(Progress {
                 state: "waiting",
                 message: "Asking the bridge".into(),
+                seconds_left: None,
+                certificate_sha256: None,
                 ended: None,
             });
             let task = tokio::spawn(pair(Arc::clone(&node), instance, certificate, tell));
@@ -248,5 +271,77 @@ pub async fn hue_pair(
         let _ = tokio::time::timeout(Duration::from_secs(10), progress.changed()).await;
     }
     let now = progress.borrow().clone();
-    Json(json!({"state": now.state, "message": now.message})).into_response()
+    let mut answer = json!({"state": now.state, "message": now.message});
+    if let Some(seconds) = now.seconds_left {
+        answer["seconds_left"] = json!(seconds);
+    }
+    if let Some(certificate) = now.certificate_sha256 {
+        answer["certificate_sha256"] = json!(certificate);
+    }
+    Json(answer).into_response()
+}
+
+/// A probe that hasn't ended by now is given up: a client waits no longer than 30 s.
+const PROBE_AT_MOST: Duration = Duration::from_secs(20);
+
+/// The instance a `HueProbeRequest` describes, to be probed and not stored. Its address is held
+/// to what an instance's settings and [`Endpoint`] take.
+fn candidate_of(body: Body) -> Result<ProviderInstance, Box<Response>> {
+    let request = read_json(body)?;
+    let address = request
+        .as_object()
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.get("address"))
+        .and_then(Value::as_str)
+        .filter(|address| Endpoint::parse(address).is_ok());
+    let candidate = address.and_then(|address| {
+        folo_provider::instance_of(&json!({
+            "id": "probe", "kind": "hue", "name": "Hue bridge",
+            "settings": {"kind": "hue", "address": address},
+        }))
+        .ok()
+    });
+    candidate.ok_or_else(|| {
+        Box::new(error(
+            StatusCode::BAD_REQUEST,
+            "bad_body",
+            "the body isn't a HueProbeRequest with the address of a bridge",
+        ))
+    })
+}
+
+/// `POST /providers/hue/probe`: which bridge says it is at an address, for a person to confirm.
+/// It stores nothing, and pairing believes nothing of it.
+pub async fn hue_probe(State(node): State<Arc<Node>>, body: Body) -> Response {
+    let candidate = match candidate_of(body) {
+        Ok(candidate) => candidate,
+        Err(refused) => return *refused,
+    };
+    if node.role != "controller" {
+        return error(
+            StatusCode::CONFLICT,
+            "provider_disabled",
+            "the controller is dormant in the source role",
+        );
+    }
+    let Some(asked) = node.output.registry().probe(&candidate) else {
+        return error(
+            StatusCode::NOT_IMPLEMENTED,
+            "not_implemented",
+            "this node can't ask Hue bridges",
+        );
+    };
+    match tokio::time::timeout(PROBE_AT_MOST, asked).await {
+        Ok(Ok(bridge)) => Json(json!(bridge)).into_response(),
+        Ok(Err(why)) => {
+            // Some of it may be the device's own words
+            let why: String = why.to_string().chars().take(500).collect();
+            error(StatusCode::BAD_GATEWAY, "provider_error", &why)
+        }
+        Err(_) => error(
+            StatusCode::BAD_GATEWAY,
+            "provider_error",
+            "the bridge took too long to answer",
+        ),
+    }
 }

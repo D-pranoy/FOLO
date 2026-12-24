@@ -2,30 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import type { ProviderInstance } from "../../api/types";
 import { mockNode, type Answer } from "../../devices/mock-node";
-import {
-  bridgeId,
-  bridgesFound,
-  createPairing,
-  fingerprintIn,
-  grouped,
-  idPage,
-  KEPT_MS,
-  POLL_MS,
-  secondsLeft,
-  useBridge,
-  type PairingState,
-} from "./pairing";
+import { bridgesFound, createPairing, grouped, KEPT_MS, POLL_MS, probe, useBridge, type PairingState } from "./pairing";
 import { askTakeOver, readAreas, readAreasSoon, takeOver } from "./usage";
 
 const PRINT = "ab".repeat(32);
 const PAIR = "POST /providers/h1/hue/pair";
 const waiting = (left: number) => ({
   state: "waiting",
-  message: `Press the link button on the bridge (${left} s left)`,
+  message: "Press the link button on the bridge",
+  seconds_left: left,
 });
 const unsigned = {
   state: "failed",
-  message: `the bridge's certificate isn't signed by Signify. If this is your bridge, pair again with certificate_sha256 ${PRINT}`,
+  message: "the bridge's certificate isn't signed by Signify",
+  certificate_sha256: PRINT,
 };
 
 const bridge = {
@@ -57,19 +47,11 @@ function setup(answers: Answer[]) {
 }
 
 describe("which bridge", () => {
-  it("takes a bridge id however it is typed", () => {
-    expect(bridgeId(" 001788FFFE23BFC2 ")).toBe("001788fffe23bfc2");
-    expect(bridgeId("00:17:88:ff:fe:23:bf:c2")).toBe("001788fffe23bfc2");
-    expect(bridgeId("001788")).toBeNull();
-    expect(bridgeId("g".repeat(16))).toBeNull();
-  });
-
-  it("links to the bridge's own page only for an address", () => {
-    expect(idPage("192.0.2.4")).toBe("http://192.0.2.4/api/config");
-    expect(idPage("[fe80::1]:80")).toBe("http://[fe80::1]:80/api/config");
-    expect(idPage("")).toBeNull();
-    expect(idPage("evil.test/path?")).toBeNull();
-    expect(idPage("user@host")).toBeNull();
+  it("asks a typed address, and nothing more", async () => {
+    const claim = { bridge_id: "001788fffe000001", name: "Hue", model: "BSB002", address: "b.test", signed: true };
+    const node = mockNode({ "POST /providers/hue/probe": () => claim });
+    expect(await probe(node.client, " b.test ")).toEqual(claim);
+    expect(node.sent.map((s) => s.body)).toEqual([{ address: "b.test" }]);
   });
 
   it("offers only the bridges of a discovery", () => {
@@ -95,17 +77,6 @@ describe("which bridge", () => {
     expect(node.sent).toHaveLength(1);
     expect(await useBridge(node.client, [bridge], { ...found, address: "moved.test" })).toBe("h1");
     expect(node.sent[1]?.body).toEqual({ ...bridge, settings: { ...bridge.settings, address: "moved.test" } });
-  });
-});
-
-describe("what the node says", () => {
-  it("reads the countdown and the fingerprint", () => {
-    expect(secondsLeft(waiting(12).message)).toBe(12);
-    expect(secondsLeft("Asking the bridge")).toBeNull();
-    expect(fingerprintIn(unsigned.message)).toBe(PRINT);
-    expect(fingerprintIn(`it is ${Array(32).fill("AB").join(":")}.`)).toBe(PRINT);
-    expect(fingerprintIn("bridge 001788fffe000001 refused")).toBeNull();
-    expect(grouped("abcdef")).toBe("abcd ef");
   });
 });
 
@@ -142,6 +113,13 @@ describe("pairing", () => {
     expect(bodies()).toEqual([{}, { certificate_sha256: PRINT }, {}, {}]);
     // A confirmation doesn't wait for the last result to go
     expect(slept).toEqual([POLL_MS, POLL_MS]);
+  });
+
+  it("reads the node's fields and not its words", async () => {
+    const words = setup([() => ({ state: "failed", message: `certificate_sha256 ${PRINT} (9 s left)` })]);
+    await words.pairing.start("h1");
+    expect(words.last()?.phase).toBe("failed");
+    expect(grouped("abcdef")).toBe("abcd ef");
   });
 
   it("doesn't ask twice about the same certificate, but does about another", async () => {

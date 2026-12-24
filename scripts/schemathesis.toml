@@ -76,6 +76,12 @@ checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", 
 include-operation-id = ["discoverProviders"]
 enabled = false
 
+# It asks whatever address it is given: crates/folo-node/tests/hue_pairing.rs covers
+# it, against the fake bridge
+[[operations]]
+include-operation-id = ["probeHueBridge"]
+enabled = false
+
 # The call waits up to 3 minutes for an admin, whom the harness doesn't have:
 # crates/folo-node/src/auth_tests.rs covers it
 [[operations]]

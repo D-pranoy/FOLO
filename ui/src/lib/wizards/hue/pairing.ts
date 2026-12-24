@@ -2,6 +2,7 @@
 // instance, and the link-button request repeated until the node has a result.
 
 import { ApiError, type Client } from "../../api/client";
+import type { components } from "../../api/schema";
 import type { ProviderInstance } from "../../api/types";
 import { newProvider, type Discovered } from "../../devices/providers";
 
@@ -18,17 +19,12 @@ export interface Bridge {
   address: string;
 }
 
-/** A bridge id as the node compares it (16 hexadecimal digits), or `null`. */
-export function bridgeId(typed: string): string | null {
-  const id = typed.replace(/[\s:-]/g, "").toLowerCase();
-  return /^[0-9a-f]{16}$/.test(id) ? id : null;
-}
+/** What answered at a typed address says of itself: a claim, until a person confirms it. */
+export type Claim = components["schemas"]["HueBridge"];
 
-/** Where a bridge says its own id, for a person to read; `null` for what isn't an address. */
-export function idPage(address: string): string | null {
-  const host = address.trim();
-  return /^(?:[\w-]+(?:\.[\w-]+)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i.test(host) ? `http://${host}/api/config` : null;
-}
+/** Asks an address which bridge it is. Nothing is stored. */
+export const probe = (client: Client, address: string): Promise<Claim> =>
+  client.post("/providers/hue/probe", { body: { address: address.trim() } });
 
 export const hueBridges = (providers: readonly ProviderInstance[]): ProviderInstance[] =>
   providers.filter((p) => p.kind === "hue");
@@ -64,20 +60,8 @@ export async function useBridge(
   return known.id;
 }
 
-/** The SHA-256 fingerprint a refusal names for the person to confirm. */
-export function fingerprintIn(message: string): string | null {
-  const found = /\b(?:[0-9a-f]{2}:){31}[0-9a-f]{2}\b|\b[0-9a-f]{64}\b/i.exec(message);
-  return found?.[0].replace(/:/g, "").toLowerCase() ?? null;
-}
-
 /** In fours, so that it can be compared by eye. */
 export const grouped = (fingerprint: string): string => fingerprint.match(/.{1,4}/g)?.join(" ") ?? "";
-
-/** The seconds left to press the button, from the node's message. */
-export function secondsLeft(message: string): number | null {
-  const found = /\((\d+) s left\)/.exec(message);
-  return found ? Number(found[1]) : null;
-}
 
 export interface PairingState {
   phase: "idle" | "asking" | "button" | "certificate" | "paired" | "timeout" | "failed";
@@ -124,7 +108,7 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
     let confirm = certificate;
     let lost = 0;
     while (mine === run) {
-      let answer: { state: string; message: string };
+      let answer: components["schemas"]["HuePairing"];
       try {
         const got = await ask(id, confirm);
         if (mine !== run) return;
@@ -145,13 +129,13 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
       if (state !== "waiting") {
         kept = { id, until: clock.now() + KEPT_MS };
         if (state === "paired" || state === "timeout") return tell({ phase: state });
-        const fingerprint = fingerprintIn(message);
+        const fingerprint = answer.certificate_sha256;
         // Asked again for the one just confirmed, it is a failure and not a question
         if (fingerprint && fingerprint !== certificate) return tell({ phase: "certificate", fingerprint });
         return tell({ phase: "failed", message });
       }
-      const seconds = secondsLeft(message);
-      tell(seconds === null ? { phase: "asking" } : { phase: "button", seconds });
+      const seconds = answer.seconds_left;
+      tell(seconds === undefined ? { phase: "asking" } : { phase: "button", seconds });
       await clock.sleep(POLL_MS);
     }
   }

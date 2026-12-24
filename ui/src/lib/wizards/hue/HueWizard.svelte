@@ -5,15 +5,15 @@
   import Wizard from "../Wizard.svelte";
   import BridgeUse from "./BridgeUse.svelte";
   import {
-    bridgeId,
     bridgesFound,
     createPairing,
     grouped,
-    idPage,
     IDLE,
     instanceOf,
+    probe,
     useBridge,
     type Bridge,
+    type Claim,
     type PairingState,
   } from "./pairing";
 
@@ -21,7 +21,7 @@
     session: Session;
     /** The instance to pair, when it is already added. */
     instance?: string;
-    /** A bridge found or typed elsewhere; without its id, the first screen asks for it. */
+    /** A bridge found or typed elsewhere; without its id, the address is asked for it. */
     bridge?: Bridge;
     onclose: () => void;
   }
@@ -35,9 +35,10 @@
   // svelte-ignore state_referenced_locally
   let id = $state(instance);
   // svelte-ignore state_referenced_locally
-  let typed = $state({ address: bridge?.address ?? "", id: bridge?.id ?? "" });
+  let address = $state(bridge?.address ?? "");
+  let claim = $state.raw<Claim | null>(null);
   let found = $state.raw<readonly Bridge[] | null>(null);
-  let busy = $state<"" | "search" | "add">("");
+  let busy = $state<"" | "search" | "ask" | "add">("");
   let error = $state("");
   let taken = $state(false);
   let pairing = $state.raw<PairingState>(IDLE);
@@ -45,12 +46,12 @@
   const pair = createPairing(session.client, (next) => (pairing = next));
   $effect(() => () => pair.stop());
 
-  const typedId = $derived(bridgeId(typed.id));
-  const page = $derived(idPage(typed.address));
+  /** The instance the typed address's bridge already has. */
+  const known = $derived(claim ? instanceOf(providers, { ...claim, id: claim.bridge_id }) : undefined);
   const name = $derived(providers.find((p) => p.id === id)?.name ?? "the bridge");
   const step = $derived(!id ? 1 : pairing.phase === "paired" ? 3 : 2);
 
-  async function attempt(what: "search" | "add", action: () => Promise<void>): Promise<void> {
+  async function attempt(what: "search" | "ask" | "add", action: () => Promise<void>): Promise<void> {
     if (busy) return;
     busy = what;
     error = "";
@@ -69,24 +70,33 @@
       id = await session.run((client) => useBridge(client, providers, chosen));
     });
 
-  // One picked from the Devices page's own search needs no first screen
+  // What a typed address says of itself is for the person to confirm
+  const ask = () => attempt("ask", async () => void (claim = await probe(session.client, address)));
+
+  // One from the Devices page needs no first screen: found there, or typed there
   // svelte-ignore state_referenced_locally
-  if (!instance && bridge && bridgeId(bridge.id)) void choose(bridge);
+  if (!instance && bridge) void (bridge.id ? choose(bridge) : ask());
 
   function chooseAnother(): void {
     pair.stop();
     pairing = IDLE;
+    claim = null;
     id = "";
   }
 
   const title = $derived.by(() => {
-    if (step === 1) return "Find your Hue bridge";
+    if (step === 1) return claim ? "Is this your bridge?" : "Find your Hue bridge";
     if (step === 3) return taken ? "In use by another app" : "Your bridge is paired";
-    return pairing.phase === "certificate" ? "Is this your bridge?" : "Press the button on the bridge";
+    return pairing.phase === "certificate" ? "Trust its certificate?" : "Press the button on the bridge";
   });
 
   const primary = $derived.by(() => {
     if (step === 1) {
+      if (claim) {
+        const { bridge_id, name: called, address: at } = claim;
+        const chosen = { id: bridge_id, name: bridge?.name || called, address: at };
+        return { label: "Yes, use this bridge", onclick: () => void choose(chosen), disabled: !!busy };
+      }
       return { label: busy === "search" ? "Searching…" : "Search the network", onclick: search, disabled: !!busy };
     }
     if (step === 3) return { label: taken ? "Leave it and finish" : "Finish", onclick: onclose };
@@ -109,10 +119,28 @@
   {step}
   steps={3}
   {...primary ? { primary } : {}}
-  {...step === 2 ? { onback: chooseAnother } : {}}
+  {...step === 2 || (step === 1 && claim) ? { onback: chooseAnother } : {}}
   {...step < 3 ? { onskip: onclose, skip: "Not now" } : {}}
 >
-  {#if step === 1}
+  {#if step === 1 && claim}
+    <p>This is what the device at {claim.address} says of itself. Go on only if it is your bridge.</p>
+    <dl>
+      <dt>Name</dt>
+      <dd>{claim.name}</dd>
+      <dt>Bridge id</dt>
+      <dd><code>{grouped(claim.bridge_id)}</code></dd>
+      <dt>Model</dt>
+      <dd>{claim.model}</dd>
+    </dl>
+    {#if !claim.signed}
+      <p class="warn">Signify didn't sign its certificate, so FOLO asks you about that next.</p>
+    {/if}
+    {#if known?.settings.kind === "hue" && known.settings.address !== claim.address}
+      <p class="warn">
+        FOLO has this bridge as {known.name}, at {known.settings.address}. It will use the new address.
+      </p>
+    {/if}
+  {:else if step === 1}
     {#if found && !found.length}
       <p>No bridge answered. Check that it is on and on this network, or type its address.</p>
     {/if}
@@ -125,21 +153,13 @@
     <form
       onsubmit={(event) => {
         event.preventDefault();
-        if (typedId) void choose({ id: typedId, name: bridge?.name ?? "", address: typed.address.trim() });
+        void ask();
       }}
     >
-      <p>Or type it:</p>
-      <label>Address <input maxlength="255" autocomplete="off" bind:value={typed.address} /></label>
-      <label>Bridge id <input maxlength="32" autocomplete="off" bind:value={typed.id} /></label>
-      <p class="note">
-        The id has 16 letters and digits.
-        {#if page}
-          <a href={page} target="_blank" rel="noreferrer noopener">The bridge's own page</a> shows it as “bridgeid”.
-        {:else}
-          Once the address is typed, a link here opens the page that shows it.
-        {/if}
-      </p>
-      <button type="submit" class="btn" disabled={!typed.address.trim() || !typedId || !!busy}>Use this bridge</button>
+      <label>Or type its address <input maxlength="255" autocomplete="off" bind:value={address} /></label>
+      <button type="submit" class="btn" disabled={!address.trim() || !!busy}>
+        {busy === "ask" ? "Asking…" : "Ask this address"}
+      </button>
     </form>
   {:else if step === 3}
     {#if !taken}<p>Next, add its lights to a zone in Zones.</p>{/if}
@@ -205,6 +225,27 @@
     justify-content: space-between;
     gap: 8px;
     min-height: 48px;
+  }
+
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 6px 14px;
+    margin: 0;
+  }
+
+  dt {
+    color: var(--muted);
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .warn {
+    color: var(--warn);
   }
 
   .left {

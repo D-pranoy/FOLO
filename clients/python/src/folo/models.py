@@ -319,6 +319,18 @@ class Health(TypedDict):
     status: Literal['ok']
 
 
+# Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks
+# it.
+class HueBridge(TypedDict):
+    bridge_id: str
+    name: str
+    model: str
+    address: str
+    # Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of
+    # its fingerprint.
+    signed: bool
+
+
 class HuePairRequest(TypedDict):
     # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
     # named it (SHA-256, hexadecimal).
@@ -329,6 +341,16 @@ class HuePairRequest(TypedDict):
 class HuePairing(TypedDict):
     state: Literal['waiting', 'paired', 'failed', 'timeout']
     message: str
+    # While the link button is waited for: how much longer.
+    seconds_left: NotRequired[int]
+    # When it failed only because Signify didn't sign the bridge's certificate: its fingerprint
+    # (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.
+    certificate_sha256: NotRequired[str]
+
+
+class HueProbeRequest(TypedDict):
+    # Where to look, as in a Hue instance's settings: host or host:port.
+    address: str
 
 
 class HueSettings(TypedDict):

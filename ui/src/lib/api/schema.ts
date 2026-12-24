@@ -290,6 +290,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/providers/hue/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Which Hue bridge answers at an address */
+        post: operations["probeHueBridge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/providers/{id}/admin/{action}": {
         parameters: {
             query?: never;
@@ -3087,6 +3104,19 @@ export interface components {
             name: string;
             address: string;
         };
+        HueProbeRequest: {
+            /** @description Where to look, as in a Hue instance's settings: host or host:port. */
+            address: string;
+        };
+        /** @description Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it. */
+        HueBridge: {
+            bridge_id: string;
+            name: string;
+            model: string;
+            address: string;
+            /** @description Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint. */
+            signed: boolean;
+        };
         HuePairRequest: {
             /** @description The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal). */
             certificate_sha256?: string;
@@ -3096,6 +3126,10 @@ export interface components {
             /** @enum {unknown} */
             state: "waiting" | "paired" | "failed" | "timeout";
             message: string;
+            /** @description While the link button is waited for: how much longer. */
+            seconds_left?: number;
+            /** @description When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send. */
+            certificate_sha256?: string;
         };
         AudioDevice: {
             name: string;
@@ -4385,6 +4419,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiscoveredDevice"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    probeHueBridge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HueProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description The bridge, as it names itself. Nothing is stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HueBridge"];
                 };
             };
             default: components["responses"]["Error"];
