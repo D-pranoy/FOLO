@@ -115,10 +115,10 @@
   /* Always shown: touch has no hover */
   .remove {
     position: absolute;
-    top: -7px;
-    right: -7px;
-    width: 20px;
-    height: 20px;
+    top: -9px;
+    right: -9px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     background: var(--glass-solid);
     border: 1px solid var(--line-2);
