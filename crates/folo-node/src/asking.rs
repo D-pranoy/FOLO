@@ -33,7 +33,7 @@ const TOO_LATE: &str = "nobody approved it in time";
 const CODE_WAIT: Duration = Duration::from_secs(10);
 
 /// The most addresses a request gives besides the first.
-const MAX_OTHERS: usize = 31;
+const MAX_OTHERS: usize = 63;
 
 /// How a request is.
 #[derive(Debug, Clone, PartialEq, Eq)]

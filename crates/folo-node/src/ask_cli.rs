@@ -171,6 +171,9 @@ fn list(found: &Value, numbered: bool) -> String {
             called(&controller["name"]),
             texts(&controller["addresses"]).join(", ")
         );
+        if controller["more"] == true {
+            out.push_str("   more addresses were claimed for it: some are left out\n");
+        }
     }
     if found["more"] == true {
         out.push_str("\nToo many answered: one that is missing here may have been crowded out.\n");
@@ -314,15 +317,22 @@ fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut dyn Person) -> Result
         }
     };
     person.tell("Looking for controllers...\n");
-    let found = call("POST", "/system/controllers/discover", &Value::Null)?;
+    // For one controller, answers for others take no place in the search
+    let body = wanted.as_ref().map_or(Value::Null, |id| json!({"id": id}));
+    let found = call("POST", "/system/controllers/discover", &body)?;
     let controllers = found["controllers"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     if let Some(id) = wanted {
         let controller = controllers.iter().find(|c| c["id"] == id.as_str());
         return controller.map(request_for).ok_or_else(|| {
+            let crowded = if found["more"] == true {
+                " (too many others claimed to be it, so it may have been crowded out)"
+            } else {
+                ""
+            };
             format!(
-                "no controller with the fingerprint {} answered; try again, or use --address and --public-key",
+                "no controller with the fingerprint {} answered{crowded}; try again, or use --address and --public-key",
                 fingerprint(&id)
             )
         });
@@ -518,6 +528,7 @@ mod tests {
             "public_key": "key",
             "name": name,
             "addresses": ["tv.local:8777", "10.0.0.5:8777"],
+            "more": false,
             "last_seen": 7,
         })
     }

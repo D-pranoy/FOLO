@@ -3649,6 +3649,10 @@ export interface components {
             public_key: string;
             name?: string;
         };
+        DiscoverControllers: {
+            /** @description Search only for the controller with this node id. */
+            id?: string;
+        };
         /** @description What an mDNS answer claims: it proves nothing, and anyone can use any name. */
         FoundController: {
             /** @description Its node id, made from the key. */
@@ -3660,6 +3664,8 @@ export interface components {
             name: string;
             /** @description host:port, in the order to try them. */
             addresses: string[];
+            /** @description Some of the addresses that were claimed for it are left out. */
+            more: boolean;
             /** @description Unix seconds. */
             last_seen: number;
         };
@@ -5426,7 +5432,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DiscoverControllers"];
+            };
+        };
         responses: {
             /** @description The controllers that answered, one entry per key. */
             200: {

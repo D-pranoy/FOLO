@@ -9,6 +9,8 @@ import type { components } from "../api/schema";
 /** A found controller as `POST /system/join-request` takes it, with its node id for the fingerprint. */
 export interface Found {
   id: string;
+  /** Some of the addresses that were claimed for it are left out: asking it may fail. */
+  more: boolean;
   /** What to send to ask it. */
   ask: components["schemas"]["AskController"];
 }
@@ -21,9 +23,9 @@ export interface Search {
 
 export async function findControllers(client: Client): Promise<Search> {
   const { controllers, more } = await client.post("/system/controllers/discover");
-  const found = controllers.flatMap(({ id, public_key, name, addresses }): Found[] => {
+  const found = controllers.flatMap(({ id, public_key, name, addresses, more: cut }): Found[] => {
     const [address, ...others] = addresses;
-    return address ? [{ id, ask: { address, addresses: others, public_key, name } }] : [];
+    return address ? [{ id, more: cut, ask: { address, addresses: others, public_key, name } }] : [];
   });
   return { controllers: found, more };
 }

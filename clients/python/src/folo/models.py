@@ -249,6 +249,11 @@ class ControllerIdentity(TypedDict):
     addresses: list[str]
 
 
+class DiscoverControllers(TypedDict):
+    # Search only for the controller with this node id.
+    id: NotRequired[str]
+
+
 class DiscoverRequest(TypedDict):
     kinds: NotRequired[list[Literal['hyperion', 'wled', 'hue']]]
 
@@ -319,6 +324,8 @@ class FoundController(TypedDict):
     name: str
     # host:port, in the order to try them.
     addresses: list[str]
+    # Some of the addresses that were claimed for it are left out.
+    more: bool
     # Unix seconds.
     last_seen: int
 

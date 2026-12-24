@@ -4,15 +4,16 @@
 
 use std::net::IpAddr;
 
-use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, DiscoveryError, Network, browse, find};
+use folo_discovery::{
+    Advert, Advertiser, BROWSE_WINDOW, DiscoveryError, Network, browse, find, find_id,
+};
 
 use crate::api::CLIENT_API_VERSION;
 use crate::found::Answer;
 use crate::node::Node;
 use crate::server::local_name;
 
-/// The most addresses of one controller tried after a search. Anyone on the LAN
-/// can answer it.
+/// The most addresses tried after one search. Anyone on the LAN can answer it.
 const MAX_FOUND: usize = 32;
 
 /// Where mDNS runs: this crate's own tests stay off the LAN.
@@ -22,13 +23,17 @@ const NETWORK: Network = if cfg!(test) {
     Network::LAN
 };
 
-/// Every controller that answers a search now (ADR-0058). None of it is proved.
+/// Every controller that answers a search now, or only what answers for the node
+/// id `wanted` (ADR-0058). None of it is proved.
 ///
 /// # Errors
 ///
 /// When mDNS doesn't start.
-pub async fn controllers() -> Result<Vec<Answer>, DiscoveryError> {
-    let found = browse(NETWORK, BROWSE_WINDOW).await?;
+pub async fn controllers(wanted: Option<String>) -> Result<Vec<Answer>, DiscoveryError> {
+    let found = match wanted {
+        Some(id) => find_id(NETWORK, id, BROWSE_WINDOW).await?,
+        None => browse(NETWORK, BROWSE_WINDOW).await?,
+    };
     let answers = found.into_iter().map(|controller| Answer {
         key: controller.public_key,
         addresses: controller.addresses(),
@@ -51,22 +56,19 @@ pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String>
         .iter()
         .map(folo_discovery::Controller::addresses)
         .collect();
-    let mut addresses = in_turn(&answers, known);
+    let mut addresses = in_turn(&answers, known, MAX_FOUND);
     // The operating system would look a `.local` name up on the LAN
     addresses.retain(|address| !cfg!(test) || !address.contains(".local:"));
     addresses
 }
 
-/// One address of each answer in turn, so an answer with many keeps no other
-/// out.
-pub(crate) fn in_turn(answers: &[Vec<String>], known: &[String]) -> Vec<String> {
+/// One address of each answer in turn, `most` in all, so an answer with many
+/// keeps no other out.
+pub(crate) fn in_turn(answers: &[Vec<String>], known: &[String], most: usize) -> Vec<String> {
     let mut addresses: Vec<String> = Vec::new();
     for turn in 0..answers.iter().map(Vec::len).max().unwrap_or(0) {
         for address in answers.iter().filter_map(|answer| answer.get(turn)) {
-            if addresses.len() < MAX_FOUND
-                && !known.contains(address)
-                && !addresses.contains(address)
-            {
+            if addresses.len() < most && !known.contains(address) && !addresses.contains(address) {
                 addresses.push(address.clone());
             }
         }
@@ -172,7 +174,7 @@ mod tests {
         let many = |host: &str| (0..17).map(|n| format!("{host}{n}")).collect::<Vec<_>>();
         let real = vec!["real0".to_owned(), "real1".to_owned()];
         let answers = [many("a"), many("b"), real];
-        let found = in_turn(&answers, &["a0".to_owned()]);
+        let found = in_turn(&answers, &["a0".to_owned()], MAX_FOUND);
         assert_eq!(found[..5], ["b0", "real0", "a1", "b1", "real1"]);
         assert_eq!(found.len(), MAX_FOUND);
     }

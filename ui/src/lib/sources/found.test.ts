@@ -12,6 +12,7 @@ const controller = (id: string, name: string, addresses: string[]): object => ({
   public_key: KEY,
   name,
   addresses,
+  more: false,
   last_seen: 7,
 });
 
@@ -31,9 +32,14 @@ describe("findControllers", () => {
       controllers: [
         {
           id: "k3xq2mfaq7tc4pzr",
+          more: false,
           ask: { address: "tv.local:8777", addresses: ["10.0.0.5:8777"], public_key: KEY, name: "TV" },
         },
-        { id: "aaaaaaaaaaaaaaaa", ask: { address: "10.0.0.66:8777", addresses: [], public_key: KEY, name: "TV" } },
+        {
+          id: "aaaaaaaaaaaaaaaa",
+          more: false,
+          ask: { address: "10.0.0.66:8777", addresses: [], public_key: KEY, name: "TV" },
+        },
       ],
       more: true,
     });

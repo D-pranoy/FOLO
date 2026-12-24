@@ -1144,6 +1144,7 @@ class Operations(Transport):
 
     async def discover_controllers(
         self,
+        body: models.DiscoverControllers | None = None,
         *,
         timeout: float = 20,
     ) -> models.FoundControllers:
@@ -1156,6 +1157,7 @@ class Operations(Transport):
                 'discover',
             ),
             timeout=timeout,
+            body=body,
         )
 
     async def get_controller_identity(

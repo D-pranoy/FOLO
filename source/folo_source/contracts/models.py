@@ -128,7 +128,7 @@ class AskController(BaseModel):
         list[Address1] | None,
         Field(
             description='Others where it may be. Only the one that proves the key is kept.',
-            max_length=31,
+            max_length=63,
         ),
     ] = None
     public_key: Annotated[
@@ -600,6 +600,19 @@ class ControllerIdentity(BaseModel):
     ]
 
 
+class DiscoverControllers(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str | None,
+        Field(
+            description='Search only for the controller with this node id.',
+            pattern='^[a-z2-7]{16}$',
+        ),
+    ] = None
+
+
 class DiscoverRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -757,8 +770,14 @@ class FoundController(BaseModel):
         list[Address3],
         Field(
             description='host:port, in the order to try them.',
-            max_length=32,
+            max_length=64,
             min_length=1,
+        ),
+    ]
+    more: Annotated[
+        bool,
+        Field(
+            description='Some of the addresses that were claimed for it are left out.'
         ),
     ]
     last_seen: Annotated[int, Field(description='Unix seconds.', ge=0)]
