@@ -88,7 +88,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 
 WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard path for every edit**. Nothing needs the canvases: numeric fields, buttons and lists make every change that a drag makes.
 
-**Canvas keys.** The spectrum, the segment track and the zone map take keyboard focus. A key makes the change a drag would make, with the same clamps and rounding, and holding a key is one drag: whatever ends a drag (saving, Undo, pinned rows) happens when the key is released.
+**Canvas keys.** The spectrum, the segment track and the zone map take keyboard focus. A key makes the change a drag would make, with the same clamps and rounding, and holding a key is one drag. As with a drag, edits are saved while it goes on; what its end brings (pinned rows, changes from elsewhere that waited) comes when the key is released.
 
 **When the keys edit.** They do once the keyboard reached the canvas (Tab), or after **Enter** on a canvas that was clicked. A click by itself starts nothing: the arrow, Page and Space keys go on scrolling the page, so scrolling never changes a segment or a light unnoticed. While the keys edit, the canvas has the focus ring and shows what they do; another click ends it.
 
