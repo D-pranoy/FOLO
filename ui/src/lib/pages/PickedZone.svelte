@@ -89,8 +89,8 @@
 
 <style>
   ul {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
     gap: 8px;
     margin: 0;
     padding: 0;
