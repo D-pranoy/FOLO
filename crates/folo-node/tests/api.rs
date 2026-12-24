@@ -1507,7 +1507,7 @@ async fn no_light_is_driven_until_the_warning_is_answered() {
 async fn a_setup_from_before_the_hold_goes_on() {
     let _serial = ONE_AT_A_TIME.lock().await;
     let home = Home::new();
-    let node = Running::start(&home, false).await;
+    let node = Running::start(&home, true).await;
     assign_lamp(&node).await;
     assert_eq!(node.stop().await, 0);
 
