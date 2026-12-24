@@ -30,11 +30,22 @@
     onclose?: () => void;
     /** Whether it is showing, for the page to make room. */
     open?: boolean;
+    /** Whether the photosensitivity warning is answered: nothing may light a light before (ADR-0033 D4). */
+    warned?: boolean;
     /** Shows nothing for now: a task wizard is open over it. */
     paused?: boolean;
   }
 
-  let { session, flow, pages = {}, onhost, onclose, open = $bindable(false), paused = false }: Props = $props();
+  let {
+    session,
+    flow,
+    pages = {},
+    onhost,
+    onclose,
+    open = $bindable(false),
+    warned = $bindable(false),
+    paused = false,
+  }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const { app, zones } = session;
@@ -44,13 +55,14 @@
 
   // What has changed since the page loaded; the rest is read from storage
   let changed = $state.raw<Partial<Record<Flow, wizard.Progress>>>({});
-  const progress = $derived(which ? (changed[which] ?? wizard.load(which, wizard.START)) : undefined);
+  const progress = $derived(which ? wizard.due(steps, changed[which] ?? wizard.load(which, wizard.START)) : undefined);
   const step = $derived(progress && !progress.closed ? wizard.current(steps, progress) : undefined);
   const position = $derived(step ? steps.indexOf(step) : 0);
   const page = $derived(step ? pages[step.id] : undefined);
 
   $effect(() => {
     open = !!step;
+    warned = !!progress && !wizard.owes(steps, progress);
   });
 
   function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress): void {

@@ -31,9 +31,12 @@
   let route = $state(routeOf(location.hash));
   let subroute = $state(subrouteOf(location.hash));
   let firstRun = $state<FirstRun>();
-  let settingUp = $state(false);
+  // Until the first run has said otherwise: no section and no task is there
+  // before the photosensitivity warning is answered, whatever the address says
+  let settingUp = $state(true);
+  let warned = $state(false);
   let task = $state(taskOf(location.hash));
-  const Task = $derived(task && fits(task, $app.info?.role) ? BUILT[task] : undefined);
+  const Task = $derived(warned && task && fits(task, $app.info?.role) ? BUILT[task] : undefined);
 
   /** Back to the first run, which kept its place, or to the task's section. */
   function closeTask(next?: TaskId): void {
@@ -110,11 +113,11 @@
   </header>
 
   {#if $app.loaded}
-    <FirstRun bind:this={firstRun} bind:open={settingUp} {session} paused={!!Task} />
+    <FirstRun bind:this={firstRun} bind:open={settingUp} bind:warned {session} paused={!!Task} />
   {/if}
 
   <!-- A wizard has the page to itself -->
-  <nav aria-label="Sections" hidden={settingUp || !!Task}>
+  <nav aria-label="Sections" hidden={($app.loaded && settingUp) || !!Task}>
     {#each ROUTES as [id, name] (id)}
       <a class="btn" href={routeHref(id)} aria-current={route === id ? "page" : undefined}>{name}</a>
     {/each}

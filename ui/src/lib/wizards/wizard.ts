@@ -28,6 +28,21 @@ export function current<S extends Step>(steps: readonly S[], p: Progress): S {
   return steps.find((s) => s.id === p.at) ?? steps.find((s) => !settled(p, s.id)) ?? (steps[0] as S);
 }
 
+/** Whether a required step was never done, however the rest was left. */
+export const owes = (steps: readonly Step[], p: Progress): boolean =>
+  steps.some((s) => s.required && !p.done.includes(s.id));
+
+/**
+ * The progress with nothing past a required step that isn't done: neither a
+ * later step nor the end, whatever was stored.
+ */
+export function due(steps: readonly Step[], p: Progress): Progress {
+  const owed = steps.find((s) => s.required && !p.done.includes(s.id));
+  if (!owed) return p;
+  if (p.closed) return { ...p, at: owed.id, leaving: true, closed: false };
+  return steps.indexOf(current(steps, p)) > steps.indexOf(owed) ? { ...p, at: owed.id } : p;
+}
+
 /** Moves on from the current step: to the next open one, or to the end. */
 function advance(steps: readonly Step[], p: Progress): Progress {
   const at = steps.indexOf(current(steps, p));

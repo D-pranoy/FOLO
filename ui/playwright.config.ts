@@ -15,7 +15,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535) {
 // The tests are about the page behind the first run; first-run.spec.ts starts without this
 const setUp = {
   name: "folo.wizards",
-  value: JSON.stringify({ controller: { closed: true }, source: { closed: true } }),
+  value: JSON.stringify({
+    controller: { done: ["warning"], closed: true },
+    source: { done: ["warning"], closed: true },
+  }),
 };
 
 export default defineConfig({

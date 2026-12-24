@@ -147,3 +147,50 @@ test("a source joins without an invite, and checks its inputs", async ({ page })
   expect(server.sent).toEqual(["POST /system/join-request", "POST /system/join-request/confirm"]);
   expect(server.problems).toEqual([]);
 });
+
+// Every address that leads to a light: the sections, a zone, and each task
+const ADDRESSES = ["#/zones", "#/zones/93fb610b", "#/scenes", "#/scenes/edit", "#/home", "#/devices"].concat(
+  ["create-zone", "add-wled", "add-source", "pair-hue", "screen-sync", "add-device"].map((task) => `#/setup/${task}`),
+);
+
+test("no address leads past the unanswered warning", async ({ page }) => {
+  const server = await node(page, "controller");
+  // A zone wizard left at its last steps, and a first run stored without its warning
+  await page.addInitScript(() => {
+    const stored = {
+      controller: { closed: true, at: "scene", done: ["welcome"] },
+      "create-zone": { at: "on", done: ["type", "name", "lights", "place", "test"] },
+      "create-zone-draft": { zone: "93fb610b" },
+    };
+    if (!localStorage.getItem("folo.wizards")) localStorage.setItem("folo.wizards", JSON.stringify(stored));
+  });
+  await page.goto("/");
+  await expect(heading(page, "Flashing lights")).toBeVisible();
+  for (const address of ADDRESSES) {
+    // Both ways in: a link in the open page, and a page opened there
+    await page.evaluate((hash) => (location.hash = hash), address);
+    await expect(heading(page, "Flashing lights")).toBeVisible();
+    await expect(page.getByRole("heading")).toHaveCount(2);
+    await page.reload();
+    await expect(heading(page, "Flashing lights")).toBeVisible();
+    await expect(page.getByRole("heading")).toHaveCount(2);
+    await expect(page.getByRole("navigation", { name: "Sections" })).toBeHidden();
+  }
+  expect(server.sent).toEqual([]);
+  await page.evaluate(() => (location.hash = "#/setup/create-zone"));
+  await button(page, "Continue without it").click();
+  // The address kept the task for afterwards
+  await expect(heading(page, "Turn the zone on")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("a new browser opened at a task sees the warning first", async ({ page }) => {
+  await node(page, "controller");
+  await page.goto("/#/setup/create-zone");
+  await expect(heading(page, "Welcome to FOLO")).toBeVisible();
+  await button(page, "Skip setup").click();
+  await expect(heading(page, "Flashing lights")).toBeVisible();
+  await expect(heading(page, "What is this zone for?")).toHaveCount(0);
+  await button(page, "Continue without it").click();
+  await expect(heading(page, "What is this zone for?")).toBeVisible();
+});
