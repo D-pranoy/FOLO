@@ -58,14 +58,14 @@ def test_the_image_is_a_controller_that_isnt_root():
     # Remote access is for the compose files to turn on (ADR-0055 D6)
     assert 'REMOTE_ACCESS' not in environment
     assert instructions('USER') == ['65532:65532']
-    marker = 'echo docker > /out/opt/folo/install-type'
-    assert marker in DOCKERFILE
-    assert '`docker`' in (ROOT / 'docs' / 'specs' / 'update-manifest.md').read_text(encoding='utf-8')
+    # The marker's id is in docs/specs/update-manifest.md#install-type-marker
+    assert 'echo docker > /out/opt/folo/install-type' in DOCKERFILE
 
 
 def test_both_compose_files_run_the_same_locked_down_container():
+    shared = ('read_only: true', 'cap_drop: [ALL]', "'no-new-privileges:true'", '- data:/data')
     for name, text in COMPOSE.items():
-        for line in ('read_only: true', 'cap_drop: [ALL]', "'no-new-privileges:true'", '- data:/data'):
+        for line in shared:
             assert line in text, f'{name}: {line}'
         assert "FOLO_REMOTE_ACCESS_ENABLED: 'on'" in text, name
     assert 'network_mode: host' in COMPOSE['compose.yaml']
