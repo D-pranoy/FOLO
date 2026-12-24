@@ -1,0 +1,258 @@
+//! This node's own update (ADR-0052 D5, D6, D10): it downloads once approved,
+//! installs once it may, and proves itself after the restart. The work itself
+//! is the [`Applier`]'s.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use folo_update::ReleaseVersion;
+use tokio::task::AbortHandle;
+use tokio::time::Instant;
+
+use super::apply::{Applier, Next, Started};
+use super::kept::Failure;
+use super::table::Activity;
+use super::{Updates, limited};
+use crate::node::Node;
+
+/// How long a new version has to run properly (ADR-0020 D6).
+const TRIAL: Duration = Duration::from_secs(120);
+/// How long an installer has to stop this node.
+const INSTALLER: Duration = Duration::from_secs(600);
+
+/// The update this node is downloading or installing.
+pub(super) struct Job {
+    pub version: ReleaseVersion,
+    download: AbortHandle,
+    /// Since when an installer should have replaced this node.
+    installer: Option<Instant>,
+}
+
+/// This version runs for the first time.
+pub(super) struct Trial {
+    version: ReleaseVersion,
+    until: Instant,
+}
+
+impl Updates {
+    /// Completes when the node has to stop for an update, with how it goes on.
+    pub async fn leaving(&self) -> Next {
+        let mut leave = self.leave.subscribe();
+        let next = leave.wait_for(Option::is_some).await;
+        match next.ok().and_then(|next| next.clone()) {
+            Some(next) => next,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Notes that installing `version` on the node `id` failed: its approval ends.
+    pub(super) async fn failed(
+        node: &Arc<Node>,
+        id: &str,
+        version: &ReleaseVersion,
+        message: &str,
+    ) {
+        log::error!("updating {id} to FOLO {version} failed: {message}");
+        let (work, id) = (Arc::clone(node), id.to_owned());
+        let failure = Failure {
+            version: version.to_string(),
+            message: limited(message),
+        };
+        let noted = move || {
+            work.updates.kept.change_anyway(|kept| {
+                kept.approved.remove(&id);
+                kept.failed.insert(id, failure);
+            });
+        };
+        let _ = tokio::task::spawn_blocking(noted).await;
+    }
+
+    /// This node's own update failed; it keeps running as it is.
+    async fn own_failed(
+        node: &Arc<Node>,
+        version: &ReleaseVersion,
+        message: &str,
+        rolled_back: bool,
+    ) {
+        // Before the activity ends: otherwise it would begin again
+        Self::failed(node, &node.id, version, message).await;
+        let result = if rolled_back { "rolled_back" } else { "failed" };
+        node.updates.finished(version, result, message);
+    }
+
+    /// Takes up what the last update left, once at the start.
+    pub(super) async fn after_start(node: &Arc<Node>) {
+        let Some(applier) = node.updates.applier.clone() else {
+            return;
+        };
+        match tokio::task::spawn_blocking(move || applier.started()).await {
+            Ok(Started::Trial(version)) => {
+                let until = Instant::now() + TRIAL;
+                node.updates.state().trial = Some(Trial { version, until });
+            }
+            Ok(Started::Failed {
+                version,
+                rolled_back,
+            }) => {
+                let why = if rolled_back {
+                    "It didn't run properly, so the version before it is back."
+                } else {
+                    "It didn't run properly."
+                };
+                Self::own_failed(node, &version, why, rolled_back).await;
+            }
+            Ok(Started::Normally) | Err(_) => {}
+        }
+    }
+
+    /// Ends the trial of a new version: well once the node serves and its
+    /// engine is linked, badly when that takes too long. True while it lasts.
+    pub(super) async fn on_trial(node: &Arc<Node>) -> bool {
+        let trial = node.updates.state().trial.take();
+        let (Some(trial), Some(applier)) = (trial, node.updates.applier.clone()) else {
+            return false;
+        };
+        let well = !node.engine_runs() || node.supervisor.linked();
+        if well {
+            let noted = tokio::task::spawn_blocking(move || applier.healthy()).await;
+            match noted {
+                Ok(Ok(())) => {
+                    log::info!("FOLO {} is installed", trial.version);
+                    node.updates.finished(&trial.version, "installed", "");
+                    return false;
+                }
+                Ok(Err(why)) => log::error!("the update can't be confirmed: {why}"),
+                Err(_) => log::error!("the update can't be confirmed"),
+            }
+        } else if Instant::now() >= trial.until {
+            let applier = Arc::clone(&applier);
+            let back = tokio::task::spawn_blocking(move || applier.unhealthy()).await;
+            if let Ok(Some(next)) = back {
+                log::error!("FOLO {} doesn't run properly: going back", trial.version);
+                node.updates.leave.send_replace(Some(next));
+            } else {
+                let why = "The effect engine didn't start.";
+                Self::own_failed(node, &trial.version, why, false).await;
+            }
+            return false;
+        }
+        node.updates.state().trial = Some(trial);
+        true
+    }
+
+    /// Begins, goes on with or gives up this node's update. `approved` is about the
+    /// version found last; `may_install` tells whether it may start installing now.
+    pub(super) async fn own_update(node: &Arc<Node>, approved: bool, may_install: bool) {
+        let updates = &node.updates;
+        let Some(applier) = updates.applier.clone() else {
+            return;
+        };
+        if let Some(version) = updates.installer_overdue() {
+            let why = "The installer didn't replace the running version.";
+            return Self::own_failed(node, &version, why, false).await;
+        }
+        let mut state = updates.state();
+        if state.activity == Activity::Installing {
+            return;
+        }
+        let wanted = state.found.clone().filter(|_| approved);
+        let other = |job: &Job| wanted.as_ref().is_none_or(|w| w.version != job.version);
+        if state.job.as_ref().is_some_and(other)
+            && let Some(job) = state.job.take()
+        {
+            job.download.abort();
+            state.activity = Activity::None;
+            log::info!("stopped the update to FOLO {}", job.version);
+        }
+        let Some(update) = wanted else {
+            return;
+        };
+        match state.activity {
+            Activity::None => {
+                let version = update.version.clone();
+                log::info!("downloading FOLO {version}");
+                state.activity = Activity::Downloading(0.0);
+                let node = Arc::clone(node);
+                let task = tokio::spawn(async move { Self::download(&node, update).await });
+                state.job = Some(Job {
+                    version,
+                    download: task.abort_handle(),
+                    installer: None,
+                });
+            }
+            Activity::Ready if may_install => {
+                state.activity = Activity::Installing;
+                drop(state);
+                let node = Arc::clone(node);
+                tokio::spawn(async move { Self::install(&node, applier, update.version).await });
+            }
+            _ => {}
+        }
+    }
+
+    async fn download(node: &Arc<Node>, update: folo_update::Update) {
+        let updates = &node.updates;
+        let (Some(applier), Some(artifact)) = (updates.applier.clone(), &update.artifact) else {
+            return;
+        };
+        let url = updates.feed.address(&update.version, &artifact.file);
+        let progress = |part: f64| {
+            let mut state = updates.state();
+            let same = state.job.as_ref().is_some_and(|j| j.version == update.version);
+            if same && matches!(state.activity, Activity::Downloading(_)) {
+                state.activity = Activity::Downloading(part);
+            }
+        };
+        let done = applier.download(&update, url, &progress).await;
+        if let Err(why) = done {
+            return Self::own_failed(node, &update.version, &why, false).await;
+        }
+        let mut state = updates.state();
+        let same = state.job.as_ref().is_some_and(|j| j.version == update.version);
+        // Otherwise it was given up in this very moment
+        if same {
+            log::info!("FOLO {} is downloaded and checked", update.version);
+            state.activity = Activity::Ready;
+            drop(state);
+            updates.wake.notify_one();
+        }
+    }
+
+    async fn install(node: &Arc<Node>, applier: Arc<dyn Applier>, version: ReleaseVersion) {
+        log::info!("installing FOLO {version}");
+        let installing = version.clone();
+        let done = tokio::task::spawn_blocking(move || applier.install(&installing)).await;
+        match done {
+            Ok(Ok(Next::Installer)) => {
+                if let Some(job) = &mut node.updates.state().job {
+                    job.installer = Some(Instant::now());
+                }
+            }
+            Ok(Ok(next)) => {
+                node.updates.leave.send_replace(Some(next));
+            }
+            Ok(Err(why)) => Self::own_failed(node, &version, &why, false).await,
+            Err(_) => {
+                let why = "Installing stopped unexpectedly.";
+                Self::own_failed(node, &version, why, false).await;
+            }
+        }
+    }
+
+    /// The version whose installer should have stopped this node by now.
+    fn installer_overdue(&self) -> Option<ReleaseVersion> {
+        let state = self.state();
+        let job = state.job.as_ref()?;
+        let since = job.installer?;
+        (since.elapsed() > INSTALLER).then(|| job.version.clone())
+    }
+
+    /// Ends what this node was doing with its update.
+    fn finished(&self, _version: &ReleaseVersion, _result: &str, _message: &str) {
+        let mut state = self.state();
+        state.job = None;
+        state.activity = Activity::None;
+        drop(state);
+        self.wake.notify_one();
+    }
+}

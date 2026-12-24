@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::feed::release_url;
 use super::kept::Kept;
+use super::policy::Mode;
 
 /// What a node is doing with its update.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -48,6 +49,8 @@ pub enum Refusal {
     /// The node's update is this version, not the one named.
     OtherVersion(String),
     NotInstallable,
+    /// The policy only shows updates.
+    NotifyOnly,
     /// Too late to skip it.
     Installing,
 }
@@ -61,6 +64,7 @@ impl Refusal {
             Self::UpToDate => "up_to_date",
             Self::OtherVersion(_) => "other_version",
             Self::NotInstallable => "not_installable",
+            Self::NotifyOnly => "notify_only",
             Self::Installing => "installing",
         }
     }
@@ -85,7 +89,18 @@ impl Row {
         if is(kept.skipped.get(&self.node)) || self.failed(kept).is_some() {
             return false;
         }
-        is(kept.approved.get(&self.node))
+        match kept.policy.mode {
+            Mode::Notify => false,
+            Mode::Approve => is(kept.approved.get(&self.node)),
+            Mode::Automatic => is(kept.approved.get(&self.node)) || self.is_patch(),
+        }
+    }
+
+    /// Whether its update is a patch release for it.
+    fn is_patch(&self) -> bool {
+        let current = ReleaseVersion::parse(&self.current);
+        let available = self.available.as_ref();
+        available.is_some_and(|to| current.is_ok_and(|from| to.is_patch_of(&from)))
     }
 
     /// Why its update failed, if it did.
@@ -222,6 +237,41 @@ mod tests {
             (&shown["state"], &shown["message"]),
             (&json!("failed"), &json!("it broke"))
         );
+    }
+
+    #[test]
+    fn only_patch_releases_are_approved_by_themselves() {
+        let mut kept = Kept::default();
+        let patch = Row {
+            available: Some(ReleaseVersion::parse("1.1.1").unwrap()),
+            ..row()
+        };
+        assert!(!patch.approved(&kept), "manual by default");
+        kept.policy.mode = Mode::Automatic;
+        assert!(patch.approved(&kept));
+        assert!(!row().approved(&kept), "1.2.0 is no patch of 1.1.0");
+        let unknown = Row {
+            current: String::new(),
+            ..patch.clone()
+        };
+        assert!(!unknown.approved(&kept));
+        let told = Row {
+            installs: false,
+            ..patch.clone()
+        };
+        assert!(!told.approved(&kept));
+        let failure = Failure {
+            version: "1.1.1".into(),
+            ..Failure::default()
+        };
+        kept.failed.insert("n".into(), failure);
+        assert!(!patch.approved(&kept), "it isn't tried twice");
+        kept = Kept {
+            approved: with("1.2.0"),
+            ..Kept::default()
+        };
+        kept.policy.mode = Mode::Notify;
+        assert!(!row().approved(&kept));
     }
 
     #[test]

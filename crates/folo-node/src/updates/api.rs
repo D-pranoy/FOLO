@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::{Map, Value, json};
 
 use super::kept::Kept;
+use super::policy::{Mode, Policy};
 use super::table::{Refusal, Row};
 use crate::access::Caller;
 use crate::api::{self, no_body, read_json};
@@ -36,6 +37,10 @@ impl Refusal {
                 StatusCode::CONFLICT,
                 "this node doesn't install updates itself",
             ),
+            Self::NotifyOnly => (
+                StatusCode::CONFLICT,
+                "the update policy only shows updates",
+            ),
             Self::Installing => (StatusCode::CONFLICT, "the update is being installed"),
         };
         error(status, self.code(), message)
@@ -57,6 +62,15 @@ fn members(body: api::Body, known: &[&str]) -> Result<Map<String, Value>, api::R
         }
         _ => Err(Box::new(bad_body("the body has members it may not have"))),
     }
+}
+
+/// Approvals are for a controller, and not while updates are only shown.
+fn approving_allowed(node: &Node) -> Result<(), api::Refusal> {
+    controller_only(node)?;
+    if node.updates.kept.now().policy.mode == Mode::Notify {
+        return Err(Box::new(Refusal::NotifyOnly.response()));
+    }
+    Ok(())
 }
 
 /// The version the client showed.
@@ -148,7 +162,7 @@ async fn approve_one(
     id: &str,
     body: api::Body,
 ) -> Result<Response, api::Refusal> {
-    controller_only(node)?;
+    approving_allowed(node)?;
     let members = members(body, &["version"])?;
     let version = shown(&members)?;
     let row = node.updates.row(node, id).ok_or(Refusal::NotFound);
@@ -186,7 +200,7 @@ async fn approve_listed(
     caller: &Caller,
     body: api::Body,
 ) -> Result<Response, api::Refusal> {
-    controller_only(node)?;
+    approving_allowed(node)?;
     let members = members(body, &["nodes", "version"])?;
     let version = shown(&members)?;
     let rows = node.updates.rows(node);
@@ -243,4 +257,30 @@ async fn skip_one(
     .await?;
     node.access.audit(&line);
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn policy_of(kept: &Kept) -> Response {
+    match serde_json::to_value(&kept.policy) {
+        Ok(policy) => Json(policy).into_response(),
+        Err(why) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &why.to_string(),
+        ),
+    }
+}
+
+pub async fn policy(State(node): Shared) -> Response {
+    answered(controller_only(&node).map(|()| policy_of(&node.updates.kept.now())))
+}
+
+pub async fn put_policy(State(node): Shared, body: api::Body) -> Response {
+    answered(replace_policy(&node, body).await)
+}
+
+async fn replace_policy(node: &Arc<Node>, body: api::Body) -> Result<Response, api::Refusal> {
+    controller_only(node)?;
+    let policy = Policy::read(read_json(body)?).map_err(|why| Box::new(bad_body(&why)))?;
+    change(node, move |kept| kept.policy = policy).await?;
+    Ok(policy_of(&node.updates.kept.now()))
 }

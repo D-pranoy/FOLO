@@ -1,13 +1,17 @@
 //! The update service (RB-17 steps 1 and 3, ADR-0020, ADR-0047, ADR-0052,
 //! docs/architecture/updates.md). `folo-update` decides which release a node
-//! may go to and whether a file is that release; this asks for them.
+//! may go to and whether a file is that release; this asks for them, and has an
+//! approved one installed ([`apply`]).
 //!
 //! A build without an update public key trusts no release, so it asks for
 //! none (ADR-0052 D2). Tests ask a fake server on loopback only.
 
 pub mod api;
+pub mod apply;
 mod feed;
+mod install;
 mod kept;
+mod policy;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -21,6 +25,8 @@ use folo_store::Doc;
 use folo_update::{
     Channel, InstallType, ReleaseVersion, TrustedKeys, Update, UpdateError, first_check, next_check,
 };
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval};
@@ -28,7 +34,9 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 use crate::access::unix_now;
 use crate::api::{SOURCES, list};
 use crate::node::Node;
+use apply::{Applier, Next};
 use feed::{Failed, Feed, Look};
+use install::{Job, Trial};
 use kept::{Kept, KeptFile};
 use table::{Activity, Row, tidy};
 
@@ -64,6 +72,8 @@ struct State {
     last: Option<(Instant, Channel)>,
     /// What this node is doing with its update.
     activity: Activity,
+    job: Option<Job>,
+    trial: Option<Trial>,
     /// The table's rows as clients were last told, each with the number of its last change.
     told: HashMap<String, (u64, Value)>,
     /// The number of the last change.
@@ -79,6 +89,10 @@ pub struct Updates {
     wake: Notify,
     /// Why this run takes no updates, the demo's for one.
     held: Mutex<Option<&'static str>>,
+    /// Installs updates; `None` while this build can't.
+    applier: Option<Arc<dyn Applier>>,
+    /// How the node goes on after it has stopped for an update.
+    leave: watch::Sender<Option<Next>>,
 }
 
 impl Updates {
@@ -101,7 +115,16 @@ impl Updates {
             state: Mutex::default(),
             wake: Notify::new(),
             held: Mutex::default(),
+            applier: None,
+            leave: watch::Sender::new(None),
         }
+    }
+
+    /// Lets this node install updates (RB-17 step 4).
+    #[must_use]
+    pub fn applying(mut self, applier: Arc<dyn Applier>) -> Self {
+        self.applier = Some(applier);
+        self
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -168,7 +191,8 @@ impl Updates {
             current: env!("CARGO_PKG_VERSION").to_owned(),
             available: state.found.as_ref().map(|found| found.version.clone()),
             install_type,
-            installs: false,
+            installs: self.applier.is_some()
+                && install_type.is_some_and(InstallType::updates_itself),
             activity: state.activity,
             message: self.why_not().unwrap_or_else(|| state.message.clone()),
             checked: state.checked,
@@ -207,18 +231,20 @@ impl Updates {
     #[must_use]
     pub fn table(&self, node: &Node) -> Value {
         let kept = self.kept.now();
+        let open = window_open(&kept);
         let rows = self.rows(node);
-        let rows: Vec<Value> = rows.iter().map(|row| shown(row, &kept)).collect();
+        let rows: Vec<Value> = rows.iter().map(|row| shown(row, &kept, open)).collect();
         json!({"nodes": rows})
     }
 
     /// Numbers what has changed in the table since the last time, for the live channel.
     fn tell_changes(&self, rows: &[Row], kept: &Kept) {
+        let open = window_open(kept);
         let mut state = self.state();
         let State { told, changes, .. } = &mut *state;
         told.retain(|node, _| rows.iter().any(|row| row.node == *node));
         for row in rows {
-            let shown = shown(row, kept);
+            let shown = shown(row, kept, open);
             if told
                 .get(&row.node)
                 .is_none_or(|(_, before)| *before != shown)
@@ -249,10 +275,33 @@ impl Updates {
         (state.changes, events)
     }
 
+    /// The channel this node follows. What was found on another one is
+    /// forgotten where this one doesn't offer it, and looked for again.
+    fn channel(&self, node: &Node, kept: &Kept) -> Channel {
+        let channel = if node.role == "controller" {
+            kept.policy.channel
+        } else {
+            kept.channel
+        };
+        let mut state = self.state();
+        if state.last.is_some_and(|(_, on)| on != channel) && state.activity != Activity::Installing
+        {
+            state.wanted = true;
+            if let (Some(found), Some(current)) = (&state.found, &self.own.version)
+                && !channel.offers(&found.version, current)
+            {
+                state.found = None;
+            }
+        }
+        channel
+    }
+
     /// Begins a check when one is wanted and due.
     fn begin_check(&self, channel: Channel) -> bool {
         let mut state = self.state();
-        if !state.wanted || state.checking {
+        // What it installs stays what was found
+        let busy = state.checking || state.activity == Activity::Installing;
+        if !state.wanted || busy {
             return false;
         }
         state.wanted = false;
@@ -309,9 +358,16 @@ impl Updates {
     }
 }
 
+/// Whether updates may start installing now (ADR-0052 D10).
+fn window_open(kept: &Kept) -> bool {
+    let window = &kept.policy.window;
+    window.open(Timestamp::now(), &TimeZone::system())
+}
+
 /// A row as the API shows it.
-fn shown(row: &Row, kept: &Kept) -> Value {
-    row.json(kept, "")
+fn shown(row: &Row, kept: &Kept, window_open: bool) -> Value {
+    let waits = row.approved(kept) && row.activity != Activity::Installing;
+    row.json(kept, if waits && !window_open { "window" } else { "" })
 }
 
 /// A changed row, as the live channel's `Event`.
@@ -344,6 +400,7 @@ pub async fn run(node: Arc<Node>, mut halted: watch::Receiver<bool>) {
     if let Some(why) = updates.why_not() {
         log::info!("{why}");
     }
+    Updates::after_start(&node).await;
     let mut due = Instant::now() + first_check(random());
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -373,10 +430,15 @@ async fn step(node: &Arc<Node>) {
             log::warn!("updates.json can't be written: {why}");
         }
     }
-    let channel = kept.channel;
+    let channel = updates.channel(node, &kept);
     if updates.begin_check(channel) {
         let node = Arc::clone(node);
         tokio::spawn(async move { node.updates.check(channel).await });
+    }
+    if !Updates::on_trial(node).await {
+        let (own, kept) = (updates.own_row(node), updates.kept.now());
+        let approved = own.approved(&kept);
+        Updates::own_update(node, approved, window_open(&kept)).await;
     }
     updates.tell_changes(&updates.rows(node), &updates.kept.now());
 }

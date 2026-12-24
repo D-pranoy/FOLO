@@ -9,6 +9,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use folo_store::files::write_atomic;
 use folo_update::Channel;
 
+use super::policy::Policy;
+
 const FILE: &str = "updates.json";
 
 /// Members this version doesn't know are ignored: after a rollback an older
@@ -18,6 +20,8 @@ const FILE: &str = "updates.json";
 pub struct Kept {
     /// A source's channel, which its controller tells it.
     pub channel: Channel,
+    /// A controller's policy, its own channel included.
+    pub policy: Policy,
     /// The version approved for each node, by its id.
     pub approved: BTreeMap<String, String>,
     /// The version skipped for each node.
@@ -95,6 +99,14 @@ impl KeptFile {
             *locked(&self.now) = kept;
         }
         Ok(result)
+    }
+
+    /// Makes a change that counts even when it can't be written.
+    pub fn change_anyway(&self, change: impl Fn(&mut Kept)) {
+        if let Err(why) = self.change(&change) {
+            log::error!("{} can't be written: {why}", self.path.display());
+            change(&mut locked(&self.now));
+        }
     }
 }
 

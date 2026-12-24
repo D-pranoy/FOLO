@@ -11,7 +11,7 @@ use axum::extract::State as Served;
 use axum::http::{StatusCode, Uri};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use folo_protocol::generated::UpdateStatus;
+use folo_protocol::generated::{UpdatePolicy, UpdateStatus};
 use minisign::{KeyAlgorithm, KeyPair};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -327,5 +327,198 @@ async fn bodies_that_break_the_contract_are_refused() {
     }
     let gone = setup.ask(LOCAL, "POST", "/updates/gone/approve", &[], &NONE);
     gone.await.is(404, "not_found");
+    setup.stop().await;
+}
+
+// ---------------------------------------------------------------- installing
+
+/// Plays the code that downloads and installs.
+#[derive(Default)]
+struct FakeApplier {
+    refuses_download: bool,
+    urls: Mutex<Vec<String>>,
+    installed: Mutex<Vec<String>>,
+}
+
+impl Applier for FakeApplier {
+    fn download<'a>(
+        &'a self,
+        _update: &'a Update,
+        url: String,
+        progress: &'a (dyn Fn(f64) + Send + Sync),
+    ) -> apply::Doing<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.urls.lock().unwrap().push(url);
+            progress(0.5);
+            if self.refuses_download {
+                return Err("its checksum is wrong".into());
+            }
+            Ok(())
+        })
+    }
+
+    fn install(&self, version: &ReleaseVersion) -> Result<Next, String> {
+        self.installed.lock().unwrap().push(version.to_string());
+        Ok(Next::Exit(75))
+    }
+
+    fn started(&self) -> apply::Started {
+        apply::Started::Normally
+    }
+
+    fn healthy(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn unhealthy(&self) -> Option<Next> {
+        None
+    }
+}
+
+/// A controller at 1.1.0 that has found `version`, with this applier.
+async fn found(version: &str, applier: &Arc<FakeApplier>) -> (Setup, Releases) {
+    let releases = Releases::new().await;
+    releases.publish(version, "1.7");
+    let applier: Arc<dyn Applier> = applier.clone();
+    let setup = Setup::updating("", |dir| releases.service(dir, "1.1.0").applying(applier));
+    setup.node.updates.check(Channel::Stable).await;
+    (setup, releases)
+}
+
+/// Steps until the node's own row has `state`.
+async fn until(setup: &Setup, state: &str) -> Value {
+    for _ in 0..200 {
+        step(&setup.node).await;
+        let row = own(setup).await;
+        if row["state"] == state {
+            return row;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never {state}: {}", own(setup).await);
+}
+
+async fn put_policy(setup: &Setup, policy: Value) {
+    let answer = setup.ask(LOCAL, "PUT", "/updates/policy", &[], &policy);
+    assert_eq!(answer.await.status, StatusCode::OK, "{policy}");
+}
+
+/// A window that is over for at least the next hours, in UTC.
+fn shut() -> Value {
+    let hour = Timestamp::now()
+        .to_zoned_datetime(TimeZone::UTC)
+        .time()
+        .hour();
+    let hour = (i32::from(hour) + 12) % 24;
+    json!({"window": {"enabled": true, "time_zone": "UTC",
+        "start": format!("{hour:02}:00"), "end": format!("{hour:02}:30")}})
+}
+
+#[tokio::test]
+async fn an_approved_update_waits_for_the_window_and_then_restarts_the_node() {
+    let applier = Arc::new(FakeApplier::default());
+    let (setup, _releases) = found("1.2.0", &applier).await;
+    put_policy(&setup, shut()).await;
+    step(&setup.node).await;
+    assert_eq!(
+        own(&setup).await["state"],
+        "available",
+        "nobody approved it"
+    );
+    let path = format!("/updates/{OWN}/approve");
+    let other = json!({"version": "1.1.9"});
+    let refused = setup.ask(LOCAL, "POST", &path, &[], &other).await;
+    refused.is(409, "other_version");
+    assert_eq!(refused.body["error"]["details"]["version"], "1.2.0");
+    let approved = setup
+        .ask(LOCAL, "POST", "/updates/approve", &[], &NONE)
+        .await;
+    assert_eq!(approved.status, StatusCode::ACCEPTED);
+    assert_eq!(approved.body, json!({"approved": [OWN], "refused": []}));
+    let row = until(&setup, "ready").await;
+    assert_eq!(
+        (&row["approved"], &row["waiting"]),
+        (&json!(true), &json!("window"))
+    );
+    assert!(row["release_url"].as_str().unwrap().ends_with("/v1.2.0"));
+    assert!(applier.installed.lock().unwrap().is_empty());
+    assert!(applier.urls.lock().unwrap()[0].contains("/download/v1.2.0/folo_1.2.0_"));
+    // The window opens
+    put_policy(&setup, json!({})).await;
+    until(&setup, "installing").await;
+    let next = tokio::time::timeout(Duration::from_secs(5), setup.node.updates.leaving());
+    assert_eq!(next.await.unwrap(), Next::Exit(75));
+    assert_eq!(*applier.installed.lock().unwrap(), ["1.2.0"]);
+    let lines = setup.node.access.lines.lock().unwrap().clone();
+    let line = format!("audit: local approved FOLO 1.2.0 for {OWN}");
+    assert!(lines.contains(&line), "{lines:?}");
+    let skip = format!("/updates/{OWN}/skip");
+    let late = setup.ask(LOCAL, "POST", &skip, &[], &NONE).await;
+    late.is(409, "installing");
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_update_waits_for_another_approval() {
+    let applier = Arc::new(FakeApplier {
+        refuses_download: true,
+        ..FakeApplier::default()
+    });
+    let (setup, _releases) = found("1.1.1", &applier).await;
+    // Automatic: a patch release needs no approval, but it isn't tried again and again
+    put_policy(&setup, json!({"mode": "automatic"})).await;
+    let row = until(&setup, "failed").await;
+    assert_eq!(row["message"], "its checksum is wrong");
+    for _ in 0..5 {
+        step(&setup.node).await;
+    }
+    assert_eq!(applier.urls.lock().unwrap().len(), 1);
+    let path = format!("/updates/{OWN}/approve");
+    let approved = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+    assert_eq!(approved.status, StatusCode::ACCEPTED);
+    step(&setup.node).await;
+    until(&setup, "failed").await;
+    assert_eq!(applier.urls.lock().unwrap().len(), 2);
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn skipping_takes_an_approval_back_and_stops_the_download() {
+    let applier = Arc::new(FakeApplier::default());
+    let (setup, _releases) = found("1.2.0", &applier).await;
+    put_policy(&setup, shut()).await;
+    let path = format!("/updates/{OWN}/approve");
+    setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+    until(&setup, "ready").await;
+    let skip = format!("/updates/{OWN}/skip");
+    let skipped = setup.ask(LOCAL, "POST", &skip, &[], &NONE).await;
+    assert_eq!(skipped.status, StatusCode::NO_CONTENT);
+    let row = until(&setup, "available").await;
+    assert_eq!(
+        (&row["approved"], &row["skipped"]),
+        (&json!(false), &json!(true))
+    );
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_policy_that_only_shows_updates_refuses_approvals() {
+    let applier = Arc::new(FakeApplier::default());
+    let (setup, _releases) = found("1.1.1", &applier).await;
+    put_policy(&setup, json!({"mode": "notify"})).await;
+    let shown = setup.ask(LOCAL, "GET", "/updates/policy", &[], &NONE).await;
+    assert_eq!(shown.body["mode"], "notify");
+    assert_eq!(shown.body["window"]["enabled"], false);
+    serde_json::from_value::<UpdatePolicy>(shown.body).expect("an UpdatePolicy");
+    for path in [
+        "/updates/approve".to_owned(),
+        format!("/updates/{OWN}/approve"),
+    ] {
+        let refused = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+        refused.is(409, "notify_only");
+    }
+    let bad = json!({"window": {"time_zone": "Mars/Olympus"}});
+    let refused = setup.ask(LOCAL, "PUT", "/updates/policy", &[], &bad).await;
+    refused.is(400, "bad_body");
     setup.stop().await;
 }
