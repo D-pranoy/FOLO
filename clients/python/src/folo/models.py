@@ -346,6 +346,9 @@ class HuePairing(TypedDict):
     # When it failed only because Signify didn't sign the bridge's certificate: its fingerprint
     # (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.
     certificate_sha256: NotRequired[str]
+    # With certificate_sha256: whether FOLO trusted this bridge before, with another certificate.
+    # Something changed on it, or another device answers in its place.
+    certificate_changed: NotRequired[bool]
 
 
 class HueProbeRequest(TypedDict):

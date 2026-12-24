@@ -735,6 +735,12 @@ class HuePairing(BaseModel):
             pattern='^[0-9a-f]{64}$',
         ),
     ] = None
+    certificate_changed: Annotated[
+        bool | None,
+        Field(
+            description='With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place.'
+        ),
+    ] = None
 
 
 class HueProbeRequest(BaseModel):
