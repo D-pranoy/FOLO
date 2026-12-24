@@ -285,6 +285,7 @@
     style:height={`${height}px`}
     tabindex="0"
     role="application"
+    data-segments
     aria-label="Segment track"
     aria-describedby={help}
     {@attach canvas.attach}

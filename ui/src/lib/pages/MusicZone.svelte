@@ -7,7 +7,7 @@
   import Strip from "../canvas/Strip.svelte";
   import Track from "../canvas/Track.svelte";
   import { holdFocus } from "../a11y/focus";
-  import { taken } from "../a11y/shortcuts";
+  import { duplicateKey, segmentAt, taken } from "../a11y/shortcuts";
   import type { ShowDocument, Zone } from "../api/types";
   import Card from "../components/Card.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
@@ -95,13 +95,15 @@
     refocus();
   }
 
-  function remove(): void {
-    if (!current) return;
-    const index = segments.findIndex((s) => s.id === current.id);
-    const next = segments.filter((s) => s.id !== current.id);
-    chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
-    undoable(`Deleted ${current.name}`, next);
-    refocus();
+  function remove(id: string | null = selected): void {
+    const index = segments.findIndex((s) => s.id === id);
+    const gone = segments[index];
+    if (!gone) return;
+    const next = segments.filter((s) => s !== gone);
+    const neighbour = next[Math.min(index, next.length - 1)]?.id ?? null;
+    if (id === selected) chosen = neighbour;
+    undoable(`Deleted ${gone.name}`, next);
+    refocus(neighbour);
   }
 
   function react(reaction: Reaction, scope: Scope, keepRange: boolean): void {
@@ -175,15 +177,20 @@
 
   let musicCard = $state<HTMLElement>();
 
-  /** Escape, Delete and Ctrl/⌘+D, except while typing. */
+  /** Escape, Delete on a segment, and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
-    if (view !== "edit" || taken(event) || !current) return;
-    if (event.key === "Escape") {
+    if (view !== "edit" || taken(event)) return;
+    if (event.key === "Delete") {
+      const id = segmentAt(event.target, selected);
+      if (!id) return;
+      // Held down, it would go through the list
+      if (!event.repeat) remove(id);
+    } else if (!current) return;
+    else if (event.key === "Escape") {
       const { id } = current;
       chosen = null;
       refocus(id);
-    } else if (event.key === "Delete") remove();
-    else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
+    } else if (duplicateKey(event)) duplicate();
     else return;
     event.preventDefault();
   }
@@ -437,7 +444,7 @@
           {startDrag}
           onchange={change}
           onduplicate={duplicate}
-          ondelete={remove}
+          ondelete={() => remove()}
         />
       {/key}
     {:else}

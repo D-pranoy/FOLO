@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { brightnessKey, setCharacterKeys, taken, undoKey } from "./shortcuts";
+import { brightnessKey, duplicateKey, segmentAt, setCharacterKeys, taken, undoKey } from "./shortcuts";
 
 /** A key pressed on something `closest` finds a field around, or not. */
 const press = (key: string, change: object = {}, field = false) => ({
@@ -39,6 +39,25 @@ describe("the page's shortcuts", () => {
     setCharacterKeys(false);
     expect(brightnessKey(press("["))).toBe(0);
     expect(undoKey(press("z", { ctrlKey: true }))).toBe(true);
+  });
+
+  it("delete the segment in focus, and none from a slider or a menu", () => {
+    const inside = (selector: string, segment?: string) =>
+      ({
+        closest: (asked: string) => (asked === selector ? { dataset: { segment } } : null),
+      }) as unknown as EventTarget;
+    expect(segmentAt(inside("[data-segment]", "b"), "a")).toBe("b");
+    expect(segmentAt(inside("[data-segments]"), "a")).toBe("a");
+    expect(segmentAt(inside("[data-segments]"), null)).toBeNull();
+    for (const elsewhere of [inside("input"), inside("dialog"), {} as EventTarget, null]) {
+      expect(segmentAt(elsewhere, "a")).toBeNull();
+    }
+  });
+
+  it("duplicate with Ctrl or ⌘ and D, but not from a form control", () => {
+    expect(duplicateKey(press("d", { ctrlKey: true }))).toBe(true);
+    expect(duplicateKey(press("d"))).toBe(false);
+    expect(duplicateKey(press("d", { metaKey: true }, true))).toBe(false);
   });
 
   it("undo with Ctrl or ⌘ and Z, not redo", () => {

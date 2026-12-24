@@ -17,6 +17,24 @@ export function taken(event: Key): boolean {
   return event.defaultPrevented || event.isComposing || !!target?.closest?.(FIELDS);
 }
 
+/**
+ * The segment a Delete is meant for: that of the row in focus, or the selected
+ * one from a canvas (`data-segments`). `null` anywhere else, such as on a
+ * slider, a switch or a menu, where Delete says nothing about the segment.
+ */
+export function segmentAt(target: EventTarget | null, selected: string | null): string | null {
+  const element = target as { closest?: (selector: string) => HTMLElement | null } | null;
+  const row = element?.closest?.("[data-segment]");
+  if (row) return row.dataset.segment ?? null;
+  return element?.closest?.("[data-segments]") ? selected : null;
+}
+
+/** Ctrl+D or ⌘+D, but on no form control, a slider or a switch included. */
+export const duplicateKey = (event: Key): boolean =>
+  event.key.toLowerCase() === "d" &&
+  (event.ctrlKey || event.metaKey) &&
+  !(event.target as { closest?: (selector: string) => unknown } | null)?.closest?.("input, textarea, select");
+
 const KEY = "folo.characterKeys";
 
 function saved(): boolean {

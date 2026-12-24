@@ -222,6 +222,7 @@
     class={{ editing: editing.on }}
     tabindex="0"
     role="application"
+    data-segments
     aria-label="Spectrum with the segments' frequency and level boxes"
     aria-describedby={help}
     {@attach canvas.attach}

@@ -93,7 +93,11 @@
         aria-label={`Select ${segment.name}`}
         aria-describedby={`${uid}-${segment.id}`}
         data-segment={segment.id}
-        onclick={() => onselect(segment.id)}
+        onclick={(event) => {
+          // Safari's clicks focus no button, and Delete goes by the focus
+          event.currentTarget.focus();
+          onselect(segment.id);
+        }}
       >
         <span class="swatch" style:background={gradient(segment.palette)}></span>
         <span class="meta">

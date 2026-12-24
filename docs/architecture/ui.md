@@ -107,7 +107,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 - **Buttons instead of keys:** the track shows left, right, row up and row down for the selected segment, and the zone map's lights have number fields for each point.
 - **The strip** only selects, which the segment list does by keyboard, so it is an image, not a tab stop.
 
-**Shortcuts.** Delete, Escape, Ctrl/⌘+D, Ctrl/⌘+Z, `[` and `]` do nothing while typing in a field. Ctrl/⌘+Z takes the Undo a message offers. `[` and `]` are single characters, so Settings can turn them off (WCAG 2.1.4).
+**Shortcuts.** Delete, Escape, Ctrl/⌘+D, Ctrl/⌘+Z, `[` and `]` do nothing while typing in a field. **Delete** removes a segment only with the focus on the segment: its row in the list, which removes that one, or the spectrum, strip or track, which removes the selected one. On a slider, a switch, a button or an open menu it does nothing. Ctrl/⌘+Z takes the Undo a message offers. `[` and `]` are single characters, so Settings can turn them off (WCAG 2.1.4).
 
 **Focus** is never lost when the page changes under it:
 - **Another section:** focus goes to the start of the page, and the document's title names the section. "Go to the page", which skips the header and the sections, is the first tab stop. During the first run it leads to the title of the step, never past the photosensitivity warning.

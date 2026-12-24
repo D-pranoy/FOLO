@@ -208,7 +208,7 @@ Moves to Sources → source → inputs.
   - **Fix:** a hidden Undo must not stay clickable
   - **Fix:** a new toast must not silently replace a pending Undo
 - [ ] Two-step confirm buttons keep their size when armed.
-- [ ] Keyboard shortcuts are ignored while typing: Delete, Escape, Ctrl/⌘+D, `[` and `]`. New: Ctrl/⌘+Z takes the Undo a message offers, and `[` and `]` can be turned off ([accessibility](../architecture/ui.md#accessibility)).
+- [ ] Keyboard shortcuts are ignored while typing: Delete, Escape, Ctrl/⌘+D, `[` and `]`. New: Delete acts only with the focus on a segment or its canvas; Ctrl/⌘+Z takes the Undo a message offers, and `[` and `]` can be turned off ([accessibility](../architecture/ui.md#accessibility)).
 - [ ] **Drawing only on invalidation;** no CSS animation at rest; previews still under reduced motion.
 - [ ] Never use `innerHTML` for user content.
 

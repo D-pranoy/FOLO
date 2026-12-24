@@ -355,6 +355,37 @@ test("focus follows the selection when a segment goes, and Ctrl+Z brings it back
   await expect(button(page, "Select Mids")).toBeFocused();
 });
 
+test("Delete removes a segment only from its row or a canvas", async ({ page }) => {
+  await node(page);
+  await page.goto("/#/scenes/edit");
+  const rows = page.getByRole("button", { name: /^Select / });
+  await expect(rows).toHaveCount(3);
+  for (const elsewhere of [
+    page.getByRole("slider", { name: "Gain" }),
+    page.getByRole("switch", { name: "Bass on" }),
+    page.getByLabel("Color 1 of 3"),
+    button(page, "Solo Bass"),
+    button(page, "Fill"),
+  ]) {
+    await elsewhere.focus();
+    await page.keyboard.press("Delete");
+  }
+  await page.getByRole("heading", { name: "FOLO" }).click();
+  await page.keyboard.press("Delete");
+  await expect(rows).toHaveCount(3);
+
+  // The row's own segment, not the selected one
+  await button(page, "Select Mids").focus();
+  await page.keyboard.press("Delete");
+  await expect(button(page, "Select Mids")).toHaveCount(0);
+  await expect(button(page, "Select Bass")).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "Select Highs")).toBeFocused();
+  await track(page).click({ position: { x: 60, y: 18 } });
+  await page.keyboard.press("Delete");
+  await expect(rows).toHaveCount(1);
+  await expect(track(page)).toBeFocused();
+});
+
 test("shortcuts keep out of fields, and the brackets can be turned off", async ({ page }) => {
   const { zone } = await node(page);
   await page.goto("/#/scenes/edit");
