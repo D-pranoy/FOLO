@@ -24,7 +24,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'source'))
@@ -108,8 +108,8 @@ def dumps(document: Json) -> bytes:
 
 
 def _in_order(ids: list[str], before: list[str]) -> list[str]:
-    """`ids` in the order the manifest has them, with new ones at the end."""
-    return [i for i in before if i in ids] + sorted(set(ids) - set(before))
+    """`ids` once each, in the order the manifest has them, with new ones at the end."""
+    return [i for i in dict.fromkeys(before) if i in ids] + sorted(set(ids) - set(before))
 
 
 def stamped(folder: Path) -> dict[str, bytes]:
@@ -184,11 +184,11 @@ def _pack_problems(folder: Path, pack_id: str, known: set[str], still_open: bool
         return [f'{pack_id}: {error}']
     found: list[str] = []
     manifest = read(folder / MANIFEST)
-    if manifest['id'] != pack_id:
-        found.append(f'{pack_id}: its manifest says {manifest["id"]}')
-    allowed = licences(pack_id, still_open)
-    if manifest['license'] not in allowed:
-        found.append(f'{pack_id}: licensed {manifest["license"]}, not {" or ".join(allowed)}')
+    if manifest.get('id') != pack_id:
+        found.append(f'{pack_id}: its manifest says {manifest.get("id")}')
+    allowed, licence = licences(pack_id, still_open), manifest.get('license')
+    if licence not in allowed:
+        found.append(f'{pack_id}: licensed {licence}, not {" or ".join(allowed)}')
     for path in sorted(p for p in folder.rglob('*') if p.is_file()):
         name = path.relative_to(folder).as_posix()
         if name not in files:
@@ -196,16 +196,22 @@ def _pack_problems(folder: Path, pack_id: str, known: set[str], still_open: bool
         elif path.read_bytes() != files[name]:
             found.append(f'{pack_id}: {name} {STAMP_FIXES}')
     for category in manifest.get('categories', []):
-        for item in category['items']:
+        for item in category.get('items', []):
             if item not in known:
-                found.append(f'{pack_id}: category {category["id"]} names {item}')
+                found.append(f'{pack_id}: category {category.get("id")} names {item}')
     return found
 
 
 def _alias_problems(packs: Path, known: set[str]) -> list[str]:
     if not (packs / ALIASES).is_file():
         return [f'{ALIASES} is missing']
-    aliases = read(packs / ALIASES)
+    try:
+        aliases = read(packs / ALIASES)
+    except ValueError as error:
+        return [f'{ALIASES}: {error}']
+    if not isinstance(aliases, dict):
+        return [f'{ALIASES} is not a table']
+    aliases = cast(dict[str, Json], aliases)
     found = [f'{ALIASES}: {alias} is gone' for alias in STUDIO_IDS if alias not in aliases]
     return found + [
         f'{ALIASES}: {a} names {item}' for a, item in aliases.items() if item not in known

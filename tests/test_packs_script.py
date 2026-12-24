@@ -147,3 +147,28 @@ def test_the_gate_is_the_one_the_release_checks(tmp_path: Path) -> None:
     assert not packs.gate_open(readme)
     readme.write_text('no table', encoding='utf-8')
     assert packs.gate_open(readme)
+
+
+def test_a_broken_manifest_or_table_is_a_problem_and_no_traceback(copy: Path) -> None:
+    path = copy / 'folo' / 'core' / packs.MANIFEST
+    whole = packs.read(path)
+    del whole['license'], whole['categories'][1]['items']
+    path.write_bytes(packs.dumps(whole))
+    found = packs.problems(copy)
+    assert found and all(problem.startswith('folo/core: ') for problem in found)
+    assert any('licen' in problem for problem in found), found
+    shutil.copy(packs.PACKS / 'folo' / 'core' / packs.MANIFEST, path)
+    for broken in ('{"genre:edm": ', '[]'):
+        (copy / packs.ALIASES).write_text(broken, encoding='utf-8')
+        (problem,) = packs.problems(copy)
+        assert problem.startswith('aliases.json')
+
+
+def test_an_item_listed_twice_is_found_and_stamped(copy: Path) -> None:
+    path = copy / 'folo' / 'core' / packs.MANIFEST
+    whole = packs.read(path)
+    whole['contents']['palettes'].append('ocean')
+    path.write_bytes(packs.dumps(whole))
+    assert packs.problems(copy) == ['folo/core: folo-pack.json is out of date']
+    packs.stamp(copy)
+    assert path.read_bytes() == (packs.PACKS / 'folo' / 'core' / packs.MANIFEST).read_bytes()
