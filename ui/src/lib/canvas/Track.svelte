@@ -23,7 +23,7 @@
     type TrackModel,
     WHOLE,
   } from "./track";
-  import { createPinch, fitSpan, maxSpanZoom, spanAt, wheelFactor } from "./zoom";
+  import { createPinch, fitSpan, maxSpanZoom, spanAt, wheelFactor, wheelPan } from "./zoom";
   import ZoomBar from "./ZoomBar.svelte";
 
   interface Props {
@@ -87,7 +87,7 @@
     const { x } = localPos(event);
     if (hold.busy) return;
     if (event.ctrlKey) zoomTo(span.zoom * wheelFactor(event.deltaY), leds().at(x), x);
-    else if (span.zoom > 1 && event.deltaX) zoomTo(span.zoom, leds().at(x), x - event.deltaX);
+    else if (span.zoom > 1 && wheelPan(event)) zoomTo(span.zoom, leds().at(x), x - wheelPan(event));
     else return;
     event.preventDefault();
   }

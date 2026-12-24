@@ -66,6 +66,13 @@ export function createPinch() {
 /** The zoom a wheel turn asks for; a trackpad's pinch arrives as one with Ctrl. */
 export const wheelFactor = (deltaY: number): number => Math.exp(-clamp(deltaY, -100, 100) * 0.01);
 
+/** How far a wheel turn pans a zoomed track; 0 leaves it to the page, which scrolls. */
+export function wheelPan({ deltaX, deltaY, shiftKey }: Pick<WheelEvent, "deltaX" | "deltaY" | "shiftKey">): number {
+  // A trackpad's scrolling down is never quite straight
+  if (Math.abs(deltaX) > Math.abs(deltaY)) return deltaX;
+  return shiftKey ? deltaY : 0;
+}
+
 /** As close as the track goes: eight LEDs across. */
 export const maxSpanZoom = (count: number): number => Math.max(1, count / 8);
 

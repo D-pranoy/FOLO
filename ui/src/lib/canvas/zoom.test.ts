@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ledGeometry, PAD, trackKey, WHOLE, type TrackModel } from "./track";
-import { cameraAt, createPinch, fitSpan, MAX_MAP_ZOOM, maxSpanZoom, spanAt, wheelFactor } from "./zoom";
+import { cameraAt, createPinch, fitSpan, MAX_MAP_ZOOM, maxSpanZoom, spanAt, wheelFactor, wheelPan } from "./zoom";
 import { HOME, toRoom, toScreen, view } from "./zonemap";
 
 const WIDTH = 620;
@@ -114,6 +114,13 @@ describe("the zoomed map", () => {
     expect(Math.abs(home.x) + Math.abs(home.y)).toBe(0);
     expect(cameraAt(500, 340, bounds, 99, { x: 0, y: 0 }, { x: 250, y: 170 }).zoom).toBe(MAX_MAP_ZOOM);
   });
+});
+
+it("a wheel turn pans only sideways, or with Shift", () => {
+  const turn = { deltaX: 0, deltaY: 0, shiftKey: false };
+  expect(wheelPan({ ...turn, deltaX: -4, deltaY: 60 })).toBe(0);
+  expect(wheelPan({ ...turn, deltaX: -40, deltaY: 6 })).toBe(-40);
+  expect(wheelPan({ ...turn, deltaY: 60, shiftKey: true })).toBe(60);
 });
 
 it("a wheel turn towards the page zooms in, and back out by as much", () => {

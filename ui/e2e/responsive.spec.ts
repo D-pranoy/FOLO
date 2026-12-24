@@ -604,3 +604,19 @@ test("the inspector's sliders keep their length in a narrow column", async ({ pa
     expect((await box(page.getByRole("slider", { name: "Low", exact: true }))).width).toBeGreaterThan(240);
   }
 });
+
+test("a zoomed track lets the page scroll, and pans by a sideways turn", async ({ page }) => {
+  await page.goto("/gallery.html");
+  const zoom = page.getByRole("group", { name: "Zoom the track" });
+  await zoom.getByRole("button", { name: "Zoom in" }).click();
+  await expect(zoom).toContainText("2.0×");
+  /** Whether the track took it from the page. */
+  const taken = (turn: WheelEventInit) =>
+    page
+      .getByLabel("Segment track")
+      .evaluate((canvas, init) => !canvas.dispatchEvent(new WheelEvent("wheel", init)), { ...turn, cancelable: true });
+  // A trackpad's scrolling is never quite straight
+  expect(await taken({ deltaX: -4, deltaY: 60 })).toBe(false);
+  expect(await taken({ deltaX: 40, deltaY: 6 })).toBe(true);
+  expect(await taken({ deltaY: 60, shiftKey: true })).toBe(true);
+});
