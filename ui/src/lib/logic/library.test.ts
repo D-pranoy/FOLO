@@ -37,6 +37,26 @@ describe("the effects menu", () => {
     expect(new Set(groups.flatMap((g) => g.entries.map((e) => e.ref))).size).toBe(46);
   });
 
+  it("groups what no category lists under More, and saved presets under My presets", () => {
+    const [known] = entries;
+    if (!known) throw new Error("no entries");
+    const strange = { ...known, ref: "someone/pack:x", source: "Pack" as const };
+    const mine = { ...known, ref: "local/my-presets:m", source: "Saved" as const };
+    const groups = groupsOf([strange, mine], core.categories, "");
+    expect(groups.at(-1)).toMatchObject({ id: "more", name: "More", entries: [strange] });
+    expect(groups.find((g) => g.id === "mine")?.entries).toEqual([mine]);
+    expect(core.categories.map((c) => c.name)).toEqual([
+      "My presets",
+      "LedFx-inspired",
+      "Electronic",
+      "Hip-hop & R&B",
+      "Pop & Rock",
+      "Jazz & Classical",
+      "Chill & Ambient",
+      "Visualizers",
+    ]);
+  });
+
   it("searches names, tags, roles and reactions, every term", () => {
     const edm = entries.find((e) => e.ref === "folo/genres:edm");
     if (!edm) throw new Error("no EDM");
