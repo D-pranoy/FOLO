@@ -111,7 +111,7 @@ Status: Accepted · Implementation: Not started
    3. Build the node and the capture agent.
    4. Bundle them into the Tauri app.
    5. `tauri build` (Windows: NSIS; Linux: deb, rpm, AppImage) with updater artifacts.
-   6. Assemble the Windows portable zip and the headless archives.
+   6. Assemble the Windows portable zip and the headless archives with `scripts/archives.py` ([layout](../architecture/platform-and-packaging.md#archives)).
    7. Write install-type markers and SHA-256 checksums; upload artifacts.
 2. **Signing:** update signatures with the update signing key from secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). `folo-update.json` lists every artifact by install type and architecture ([specification](../specs/update-manifest.md)). It is signed last, as `folo-update.json.sig`.
 3. **`release.yml`** (on `v*` tags):

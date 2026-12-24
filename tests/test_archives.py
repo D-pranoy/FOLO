@@ -1,0 +1,314 @@
+"""
+scripts/archives.py: the headless and portable archives (RB-23 step 6), built from
+stand-ins for the programs. CI builds one from the real ones as well.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import re
+import struct
+import subprocess
+import sys
+import tarfile
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from scripts import archives
+from scripts.archives import KINDS, ArchiveError, Kind
+
+LINUX = KINDS['linux-headless']
+HEADLESS = KINDS['windows-headless']
+PORTABLE = KINDS['windows-portable']
+
+
+def elf(machine: int) -> bytes:
+    return b'\x7fELF\x02\x01\x01'.ljust(18, b'\0') + struct.pack('<H', machine) + bytes(100)
+
+
+def pe(machine: int) -> bytes:
+    return (
+        b'MZ'.ljust(0x3C, b'\0')
+        + struct.pack('<I', 0x80)
+        + bytes(0x40)
+        + (b'PE\0\0' + struct.pack('<H', machine) + bytes(100))
+    )
+
+
+def program(kind: Kind, arch: str) -> bytes:
+    return pe(archives.PE_MACHINES[arch]) if kind.windows else elf(archives.ELF_MACHINES[arch])
+
+
+class Built:
+    """Stand-ins for the three programs, as their builds leave them."""
+
+    def __init__(self, folder: Path, kind: Kind, arch: str = 'x64') -> None:
+        self.kind, self.arch = kind, arch
+        node, engine, agent = kind.programs
+        self.engine = folder / 'folo-source'
+        self.node, self.agent, self.out = folder / node, folder / agent, folder / 'out'
+        self.write(node)
+        self.write(agent)
+        self.write(f'folo-source/{engine}')
+        for name in (archives.SCHEMA, '_internal/numpy/core.bin'):
+            path = self.engine / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'{}')
+
+    def write(self, name: str) -> None:
+        path = self.engine.parent / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(program(self.kind, self.arch) + name.encode())
+
+    def build(self, version: str = '1.2.0', arch: str | None = None) -> Path:
+        return archives.build(
+            self.kind, arch or self.arch, version, self.node, self.engine, self.agent, self.out
+        )
+
+
+def contents(path: Path) -> dict[str, bytes]:
+    if path.suffix == '.zip':
+        with zipfile.ZipFile(path) as archive:
+            return {name: archive.read(name) for name in archive.namelist()}
+    out: dict[str, bytes] = {}
+    with tarfile.open(path) as tar:
+        for info in tar:
+            file = tar.extractfile(info)
+            assert file is not None
+            out[info.name] = file.read()
+    return out
+
+
+@pytest.mark.parametrize(
+    ('kind', 'arch', 'name'),
+    [
+        (LINUX, 'x64', 'folo_1.2.0_linux_x64.tar.gz'),
+        (LINUX, 'arm64', 'folo_1.2.0_linux_arm64.tar.gz'),
+        (HEADLESS, 'x64', 'folo_1.2.0_windows_x64.zip'),
+        (PORTABLE, 'x64', 'FOLO_1.2.0_x64-portable.zip'),
+    ],
+)
+def test_the_layout(tmp_path: Path, kind: Kind, arch: str, name: str) -> None:
+    path = Built(tmp_path, kind, arch).build()
+    assert path.name == name
+    assert [p.name for p in path.parent.iterdir()] == [name]
+    archives.check(path)
+
+    end = '.exe' if kind.windows else ''
+    layout = {
+        f'folo{end}',
+        f'folo-source{end}',
+        f'folo-capture{end}',
+        '_internal/numpy/core.bin',
+        archives.SCHEMA,
+        'LICENSE',
+        'THIRD_PARTY_NOTICES',
+        'install-type',
+    }
+    if kind is PORTABLE:
+        layout.add('portable.ini')
+    if kind is LINUX:
+        layout |= {
+            'systemd/user/folo.service',
+            'systemd/system/folo-controller.service',
+            'sysusers.d/folo.conf',
+        }
+    folder = name.removesuffix('.zip').removesuffix('.tar.gz')
+    files = contents(path)
+    assert set(files) == {f'{folder}/{inside}' for inside in layout}
+    assert files[f'{folder}/install-type'].decode() == f'{kind.id}\n'
+
+
+def test_the_ids_are_the_nodes_install_types() -> None:
+    rust = (archives.ROOT / 'crates/folo-update/src/install.rs').read_text(encoding='utf-8')
+    assert set(KINDS) <= set(re.findall(r'=> "([a-z-]+)"', rust))
+    assert f'MARKER_FILE: &str = "{archives.MARKER}"' in rust
+
+
+def test_the_programs_are_executable_and_root_owns_everything(tmp_path: Path) -> None:
+    with tarfile.open(Built(tmp_path, LINUX).build()) as tar:
+        members = {info.name.partition('/')[2]: info for info in tar}
+    for name in LINUX.programs:
+        assert members[name].mode == 0o755
+    assert members['LICENSE'].mode == 0o644
+    assert {(m.uid, m.gid, m.uname) for m in members.values()} == {(0, 0, 'root')}
+
+
+@pytest.mark.parametrize('kind', [LINUX, HEADLESS])
+def test_the_same_inputs_give_the_same_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
+) -> None:
+    monkeypatch.setenv('SOURCE_DATE_EPOCH', '1800000000')
+    first, second = Built(tmp_path / 'a', kind), Built(tmp_path / 'b', kind)
+    assert first.build().read_bytes() == second.build().read_bytes()
+
+
+def test_source_date_epoch() -> None:
+    assert archives.source_time({}) == archives.FIRST_ZIP_TIME
+    assert archives.source_time({'SOURCE_DATE_EPOCH': '1800000000'}) == 1800000000
+    assert archives.source_time({'SOURCE_DATE_EPOCH': '0'}) == archives.FIRST_ZIP_TIME
+    with pytest.raises(ArchiveError, match='SOURCE_DATE_EPOCH'):
+        archives.source_time({'SOURCE_DATE_EPOCH': 'today'})
+
+
+@pytest.mark.parametrize('version', ['v1.2.0', '1.2', '01.2.0', '1.2.0-rc.1', '1.2.0/../x', ''])
+def test_a_version_that_no_release_has(tmp_path: Path, version: str) -> None:
+    with pytest.raises(ArchiveError, match='not a release version'):
+        Built(tmp_path, LINUX).build(version)
+
+
+def test_a_beta(tmp_path: Path) -> None:
+    path = Built(tmp_path, LINUX).build('1.2.0-beta.3')
+    assert archives.parse_name(path.name) == (LINUX, '1.2.0-beta.3', 'x64')
+
+
+def test_an_architecture_that_is_not_built(tmp_path: Path) -> None:
+    with pytest.raises(ArchiveError, match='not built for arm64'):
+        Built(tmp_path, HEADLESS).build(arch='arm64')
+
+
+def test_a_program_for_another_machine(tmp_path: Path) -> None:
+    built = Built(tmp_path, LINUX, 'arm64')
+    with pytest.raises(ArchiveError, match='not a program for Linux x64'):
+        built.build(arch='x64')
+    built.agent.write_bytes(pe(0x8664))
+    with pytest.raises(ArchiveError, match=r'folo-capture: not a program for Linux arm64'):
+        built.build()
+    assert not built.out.exists()
+
+
+def test_a_program_that_is_missing(tmp_path: Path) -> None:
+    built = Built(tmp_path, LINUX)
+    built.agent.unlink()
+    with pytest.raises(ArchiveError, match='folo-capture: no such file'):
+        built.build()
+
+
+def test_an_engine_without_its_schema_leaves_no_archive(tmp_path: Path) -> None:
+    built = Built(tmp_path, LINUX)
+    (built.engine / archives.SCHEMA).unlink()
+    with pytest.raises(ArchiveError, match=r'missing: .*folo\.schema\.json'):
+        built.build()
+    assert list(built.out.iterdir()) == []
+
+
+def test_an_engine_with_a_file_the_layout_does_not_know(tmp_path: Path) -> None:
+    built = Built(tmp_path, LINUX)
+    (built.engine / 'install-type').write_text('deb')
+    with pytest.raises(ArchiveError, match='unexpected install-type'):
+        built.build()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='links need a privilege on Windows')
+def test_links_of_the_engine(tmp_path: Path) -> None:
+    built = Built(tmp_path, LINUX)
+    link = built.engine / '_internal' / 'core.bin'
+    link.symlink_to('numpy/core.bin')
+    path = built.build()
+    with tarfile.open(path) as tar:
+        info = tar.getmember('folo_1.2.0_linux_x64/_internal/core.bin')
+        assert (info.issym(), info.linkname) == (True, 'numpy/core.bin')
+    link.unlink()
+    link.symlink_to('../../../secret')
+    with pytest.raises(ArchiveError, match='links outside'):
+        built.build()
+
+
+def repack(
+    path: Path, change: Callable[[tarfile.TarInfo, bytes], tuple[tarfile.TarInfo, bytes]]
+) -> None:
+    """Writes the tar again with `change` applied to every member."""
+    with tarfile.open(path) as tar:
+        members = [(info, (tar.extractfile(info) or io.BytesIO()).read()) for info in tar]
+    with tarfile.open(path, 'w:gz') as tar:
+        for info, data in members:
+            info, data = change(info, data)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+
+@pytest.mark.parametrize(
+    ('name', 'attribute', 'value', 'message'),
+    [
+        ('LICENSE', 'name', 'elsewhere/LICENSE', 'outside the folder'),
+        ('LICENSE', 'name', 'folo_1.2.0_linux_x64/../LICENSE', 'outside the folder'),
+        ('LICENSE', 'name', 'folo_1.2.0_linux_x64/studio.json', 'missing: LICENSE'),
+        ('_internal/numpy/core.bin', 'name', 'folo_1.2.0_linux_x64/x', 'not in the layout: x'),
+        ('_internal/numpy/core.bin', 'name', 'folo_1.2.0_linux_x64/folo', 'twice'),
+        ('_internal/numpy/core.bin', 'mode', 0o4755, 'mode 4755'),
+        ('_internal/numpy/core.bin', 'uid', 1000, 'not owned by root'),
+        ('_internal/numpy/core.bin', 'type', tarfile.FIFOTYPE, 'neither a file'),
+        ('folo', 'mode', 0o644, 'folo: not executable'),
+    ],
+)
+def test_check_refuses(
+    tmp_path: Path, name: str, attribute: str, value: str | int | bytes, message: str
+) -> None:
+    path = Built(tmp_path, LINUX).build()
+
+    def change(info: tarfile.TarInfo, data: bytes) -> tuple[tarfile.TarInfo, bytes]:
+        if info.name == f'folo_1.2.0_linux_x64/{name}':
+            setattr(info, attribute, value)
+            if attribute == 'type':
+                data = b''
+        return info, data
+
+    repack(path, change)
+    with pytest.raises(ArchiveError, match=message):
+        archives.check(path)
+
+
+@pytest.mark.parametrize('target', ['../../x', '/etc/passwd', 'missing'])
+def test_check_refuses_a_link(tmp_path: Path, target: str) -> None:
+    path = Built(tmp_path, LINUX).build()
+
+    def change(info: tarfile.TarInfo, data: bytes) -> tuple[tarfile.TarInfo, bytes]:
+        if info.name.endswith('core.bin'):
+            info.type, info.linkname, data = tarfile.SYMTYPE, target, b''
+        return info, data
+
+    repack(path, change)
+    with pytest.raises(ArchiveError, match='links'):
+        archives.check(path)
+
+
+def test_check_refuses_another_marker(tmp_path: Path) -> None:
+    path = Built(tmp_path, LINUX).build()
+    repack(path, lambda i, d: (i, b'aur\n' if i.name.endswith('/install-type') else d))
+    with pytest.raises(ArchiveError, match='install-type: not the content'):
+        archives.check(path)
+
+
+def test_check_refuses_two_names_windows_takes_for_one(tmp_path: Path) -> None:
+    path = Built(tmp_path, HEADLESS).build()
+    with zipfile.ZipFile(path, 'a') as archive:
+        info = zipfile.ZipInfo('folo_1.2.0_windows_x64/FOLO.EXE')
+        info.external_attr = 0o100644 << 16
+        archive.writestr(info, b'')
+    with pytest.raises(ArchiveError, match='twice'):
+        archives.check(path)
+
+
+def test_the_command_line(tmp_path: Path) -> None:
+    built = Built(tmp_path, PORTABLE)
+    command = [sys.executable, str(archives.ROOT / 'scripts' / 'archives.py')]
+    programs = ['--node', built.node, '--agent', built.agent, '--engine', built.engine]
+    options = ['--type', 'windows-portable', '--arch', 'x64', '--version', '1.2.0']
+    subprocess.run([*command, 'build', *options, *programs, '--out', built.out], check=True)
+    path = built.out / 'FOLO_1.2.0_x64-portable.zip'
+    subprocess.run([*command, 'check', path], check=True)
+    subprocess.run([*command, 'sums', built.out], check=True)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert (built.out / 'SHA256SUMS').read_bytes() == f'{digest}  {path.name}\n'.encode()
+
+    broken = built.out / 'folo_1.2.0_linux_x64.tar.gz'
+    broken.write_bytes(gzip.compress(b'not a tar'))
+    failed = subprocess.run([*command, 'check', broken], capture_output=True, text=True)
+    assert failed.returncode == 1
+    assert failed.stderr.startswith('archives: ')
+    assert 'Traceback' not in failed.stderr

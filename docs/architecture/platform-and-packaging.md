@@ -52,6 +52,25 @@ System services start the node with `--service`, which picks the service folders
 | Docker | `ghcr.io/d-pranoy/folo:<v>` (amd64, arm64) | n/a |
 | All | `SHA256SUMS`, `latest.json`, `folo-update.json`, `.sig` files, provenance attestations | |
 
+## Archives
+
+`scripts/archives.py` puts the headless and portable archives together from programs that are already built, and checks them. Each holds one folder, named like the archive without its suffix:
+
+| In the folder | Archives | What it is |
+|---|---|---|
+| `folo`, `folo-source`, `folo-capture` (`.exe` on Windows) | all | The node, with the effect engine and the capture agent it looks for beside itself |
+| `_internal/` | all | The frozen engine's modules and data, with the contracts' schema file |
+| `install-type` | all | The [marker](../specs/update-manifest.md#install-type-marker): `linux-headless`, `windows-headless` or `windows-portable` |
+| `LICENSE`, `THIRD_PARTY_NOTICES` | all | Licences |
+| `portable.ini` | Windows portable | Keeps the data in `data` beside it ([folders](control-plane.md#folders)) |
+| `systemd/user/folo.service`, `systemd/system/folo-controller.service`, `sysusers.d/folo.conf` | Linux | The [units](#services), for the Arch package and for installing by hand. They expect the folder's content in `/usr/lib/folo` |
+
+- Nothing else is in an archive, and the check refuses anything else: another system's or architecture's program, a link that leads outside, a file with unusual permissions.
+- The same programs give the same bytes: files belong to root and carry the time in `SOURCE_DATE_EPOCH`, which a release sets to its commit's.
+- The portable archive gets the desktop app with RB-19. Until then it holds the node alone.
+- `SHA256SUMS` lists every file of a release, as `sha256sum -c` reads it.
+- `THIRD_PARTY_NOTICES` doesn't list the bundled dependencies yet ([RB-24](../runbooks/m8-release.md#rb-24-documentation-completion) step 5). An archive must not be published before it does.
+
 ## Running a build without a package
 
 Until the packages exist (RB-19 to RB-23), `cargo build` makes the `folo` binary and the capture agent, and no more. What the node needs:
