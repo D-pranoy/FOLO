@@ -6,6 +6,7 @@
   import Pill from "../../components/Pill.svelte";
   import Row from "../../components/Row.svelte";
   import Fingerprint from "../../sources/Fingerprint.svelte";
+  import Identity from "../../sources/Identity.svelte";
   import Reach from "../../sources/Reach.svelte";
   import Requests from "../../sources/Requests.svelte";
   import { repeat } from "../../sources/requests";
@@ -254,6 +255,8 @@
           onapproving={(id) => keep({ approved: id })}
           onpaired={(id) => (id === draft.approved ? take(id) : (others = [...new Set([...others, id])]))}
         />
+        <!-- Below the requests, which nothing may move -->
+        <Identity {session} />
       {/if}
       {#if !source && candidates.length}
         <p role="status">Which computer did you add? Compare the fingerprint with the one it shows.</p>

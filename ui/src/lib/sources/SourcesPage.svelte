@@ -8,6 +8,7 @@
   import type { Source } from "../stores/source";
   import Ask from "./Ask.svelte";
   import Fingerprint from "./Fingerprint.svelte";
+  import Identity from "./Identity.svelte";
   import Invite from "./Invite.svelte";
   import Join from "./Join.svelte";
   import Priority from "./Priority.svelte";
@@ -57,6 +58,9 @@
 {#if $app.info?.role === "controller"}
   <Card title="Add a source" key="source-invite">
     <Invite {session} />
+  </Card>
+  <Card title="This controller" key="source-identity">
+    <Identity {session} />
   </Card>
   <Card title="Priority" key="source-priority">
     <Priority {session} {sources} />

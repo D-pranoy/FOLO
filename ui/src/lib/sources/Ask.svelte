@@ -5,23 +5,22 @@
 -->
 <script lang="ts">
   import { ApiError } from "../api/client";
-  import { isAddress } from "../codes/link";
+  import { fingerprint, isAddress } from "../codes/link";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
   import { followAsked, isKey, isOpen, repeat, timeLeft, type AskedHere, type Controller } from "./requests";
   import Fingerprint from "./Fingerprint.svelte";
+  import { findControllers, whyNotFound, type Search } from "./found";
   import Stranger from "./Stranger.svelte";
   import { words } from "./words";
 
   interface Props {
     session: Session;
-    /** The controllers found on the network, once the node browses for them (RB-16 step 4). */
-    controllers?: readonly Controller[];
     /** What it shows now, for a page around it. */
     asked?: AskedHere | null;
   }
 
-  let { session, controllers = [], asked = $bindable(null) }: Props = $props();
+  let { session, asked = $bindable(null) }: Props = $props();
 
   const POLL_MS = 1000;
 
@@ -32,6 +31,8 @@
   let differed = $state(false);
   let now = $state(Date.now());
   let manual = $state({ address: "", public_key: "" });
+  let found = $state.raw<Search | null>(null);
+  let searching = $state(false);
 
   const open = $derived(isOpen(asked));
   const fits = $derived(isAddress(manual.address.trim()) && isKey(manual.public_key.trim()));
@@ -75,15 +76,34 @@
     return reader.stop;
   });
 
+  /** Once for each press: the node never searches by itself (ADR-0058 D1). */
+  async function look(): Promise<void> {
+    searching = true;
+    failed = "";
+    try {
+      found = await findControllers(session.client);
+    } catch (cause) {
+      found = null;
+      failed = whyNotFound(cause);
+    }
+    searching = false;
+  }
+
   async function ask(controller: Controller): Promise<void> {
     asking = true;
     failed = "";
     differed = false;
     // The answer takes up to 10 s, and until then it can be cancelled
     const early = setTimeout(() => void read(), 500);
-    const { address, public_key, name } = controller;
+    const { address, addresses, public_key, name } = controller;
     try {
-      const body = { address, public_key, ...(name ? { name } : {}) };
+      // A name with nothing left to show of it isn't kept as the controller's either
+      const body = {
+        address,
+        public_key,
+        ...(addresses?.length ? { addresses } : {}),
+        ...(name && words(name) ? { name } : {}),
+      };
       await session.client.post("/system/join-request", { body });
     } catch (cause) {
       failed = told(cause);
@@ -180,10 +200,35 @@
       The request was stopped and nothing was paired. Someone may be between the two computers. Use an invite instead.
     </p>
   {/if}
-  {#each controllers as controller (controller.public_key + controller.address)}
-    <div class="found">
-      <span><bdi>{words(controller.name ?? "") || "Unnamed"}</bdi> <span class="note">{controller.address}</span></span>
-      <button type="button" class="btn" disabled={asking} onclick={() => void ask(controller)}>Ask to join</button>
+  <button type="button" class="btn" disabled={searching} onclick={() => void look()}>
+    {searching ? "Looking…" : found ? "Look again" : "Look for controllers"}
+  </button>
+  <div role="status">
+    {#if found?.controllers.length}
+      <p>
+        Pick the fingerprint that the controller itself shows, under Sources, This controller. Anyone on the network can
+        use any name. Then compare the code: only that is the proof.
+      </p>
+    {:else if found}
+      <p>No controller answered. Type its address and public key, or use an invite.</p>
+    {/if}
+    {#if found?.more}<p>Too many answered, so one may be missing here. An invite works without this list.</p>{/if}
+  </div>
+  {#each found?.controllers ?? [] as controller (controller.id)}
+    <div class="found" role="group" aria-label={`Computer ${fingerprint(controller.id)}`}>
+      <div class="who">
+        <Fingerprint id={controller.id} />
+        <Stranger name={controller.ask.name ?? ""} />
+      </div>
+      <button
+        type="button"
+        class="btn"
+        aria-label={`Ask ${fingerprint(controller.id)} to join`}
+        disabled={asking}
+        onclick={() => void ask(controller.ask)}
+      >
+        Ask to join
+      </button>
     </div>
   {/each}
   <form
@@ -226,6 +271,11 @@
     justify-content: space-between;
     gap: 10px;
     min-height: 48px;
+  }
+
+  .who {
+    flex: 1;
+    min-width: 0;
   }
 
   form,

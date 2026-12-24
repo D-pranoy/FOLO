@@ -138,7 +138,7 @@ test("a source joins without an invite, and checks its inputs", async ({ page })
   await expect(button(page, "Continue")).toHaveCount(0);
   await page.reload();
   await button(page, "The codes match").click();
-  await expect(page.getByText("Paired with Living room.")).toBeVisible();
+  await expect(page.getByText("Paired with computer awbf-mb6x-7xzn-qlxu.")).toBeVisible();
   await button(page, "Continue").click();
   await expect(heading(page, "Check inputs")).toBeVisible();
   await expect(page.getByRole("switch", { name: /^Display/ })).toBeAttached();

@@ -328,3 +328,75 @@ test("different codes end the request, and a code on screen is never swapped", a
   await button(page, "Ask again").click();
   await expect(page.getByRole("img", { name: "Code 9 9 9 9 9 9" })).toBeVisible();
 });
+
+test("a person at the source picks a found controller by its fingerprint", async ({ page }, info) => {
+  const server = await asking(page);
+  let searches = 0;
+  const real = "awbf-mb6x-7xzn-qlxu";
+  const found = (id: string, name: string, addresses: string[]) => ({
+    id,
+    fingerprint: id.replace(/(.{4})(?=.)/g, "$1-"),
+    public_key: KEY,
+    name,
+    addresses,
+    last_seen: 0,
+  });
+  await page.route("**/api/v1/system/controllers/discover", (route) => {
+    searches += 1;
+    const controllers = [
+      // A copied name, and the real fingerprint as a name
+      found("aaaabbbbccccdddd", "<b>Living room</b>", ["10.0.0.66:8777"]),
+      found("eeeeffffgggghhhh", real, ["10.0.0.67:8777"]),
+      found("awbfmb6x7xznqlxu", "<b>Living room</b>", ["folo.local:8777", "10.0.0.5:8777"]),
+    ];
+    return route.fulfill({ json: { controllers, more: true } });
+  });
+  await expect(button(page, "Look for controllers")).toBeVisible();
+  // Never by itself
+  expect(searches).toBe(0);
+  await button(page, "Look for controllers").click();
+  // Markup is only text
+  await expect(page.getByText("<b>Living room</b>")).toHaveCount(2);
+  await expect(page.getByText(/Anyone on the network can use any name/)).toBeVisible();
+  await expect(page.getByText(/one may be missing/)).toBeVisible();
+  // The fingerprint stands first in each entry, and only its own key can give it one
+  await expect(page.getByText(real)).toHaveCount(1);
+  await expect(page.getByRole("group", { name: "Computer eeee-ffff-gggg-hhhh" })).toContainText("It gives no name");
+  const entry = page.getByRole("group", { name: `Computer ${real}` });
+  await expect(entry).toHaveText(/^\s*Computer awbf-mb6x-7xzn-qlxu\s*It calls itself/);
+  await page.screenshot({ path: `screenshots/${info.project.name}-found-controllers.png`, fullPage: true });
+  await button(page, `Ask ${real} to join`).click();
+  // Picking pairs nothing: the code is still to be compared
+  await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
+  expect(searches).toBe(1);
+  expect(server.sent).toEqual([
+    [
+      "POST",
+      "",
+      { address: "folo.local:8777", addresses: ["10.0.0.5:8777"], public_key: KEY, name: "<b>Living room</b>" },
+    ],
+  ]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a controller shows what a source needs to ask it", async ({ page }, info) => {
+  const { problems } = await node(page, "controller", (_method, path) => {
+    if (path === "/sources/join-requests") return { json: { requests: [] } };
+    if (path !== "/system/identity") return null;
+    const identity = {
+      id: "awbfmb6x7xznqlxu",
+      fingerprint: "awbf-mb6x-7xzn-qlxu",
+      public_key: KEY,
+      name: "Living room",
+      addresses: ["folo.local:8777"],
+    };
+    return { json: identity };
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  await page.goto("/#/sources");
+  await expect(page.getByText("awbf-mb6x-7xzn-qlxu")).toBeVisible();
+  await expect(page.getByText(KEY)).toBeVisible();
+  await expect(page.getByText("folo.local:8777")).toBeVisible();
+  await page.screenshot({ path: `screenshots/${info.project.name}-identity.png`, fullPage: true });
+  expect(problems).toEqual([]);
+});

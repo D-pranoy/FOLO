@@ -7,11 +7,10 @@
   import type { Snippet } from "svelte";
 
   import CodePaste from "../codes/CodePaste.svelte";
-  import type { ConnectCode } from "../codes/link";
+  import { fingerprint, type ConnectCode } from "../codes/link";
   import Ask from "../sources/Ask.svelte";
   import Fingerprint from "../sources/Fingerprint.svelte";
   import type { AskedHere } from "../sources/requests";
-  import { words } from "../sources/words";
   import type { Session } from "../stores/session";
   import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
   import { FLOWS, type Flow, type StepId } from "./flows";
@@ -155,7 +154,7 @@
   }
   let asked = $state.raw<AskedHere | null>(null);
   $effect(() => {
-    if (asked?.state === "connected") joined = `Paired with ${words(asked.controller.name) || "the controller"}.`;
+    if (asked?.state === "connected") joined = `Paired with computer ${fingerprint(asked.controller.id)}.`;
   });
 
   function join(code: string): void {
