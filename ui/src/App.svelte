@@ -16,9 +16,11 @@
   import System from "./lib/pages/System.svelte";
   import Zones from "./lib/pages/Zones.svelte";
   import { advanced, setAdvanced } from "./lib/stores/advanced";
+  import { phone } from "./lib/layout";
   import { createSession } from "./lib/stores/session";
   import { openSheets } from "./lib/stores/sheets";
   import { toast } from "./lib/stores/toasts";
+  import { commitTyped } from "./lib/typing";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
 
   const session = createSession({
@@ -41,6 +43,12 @@
   $effect(() => {
     session.start();
     return () => session.stop();
+  });
+
+  // A phone's layout has other places for the same fields: turning it rebuilds them
+  $effect.pre(() => {
+    void phone.current;
+    commitTyped();
   });
 
   let reactions = $state.raw<readonly Reaction[]>([]);

@@ -528,3 +528,40 @@ test.describe("two fingers", () => {
     expect(server.segments()).toEqual(["Bass", "Mids", "Highs"]);
   });
 });
+
+// Chromium saves it by itself when the field goes; WebKit, and so every iPhone, doesn't
+test.describe("a number being typed on a phone", () => {
+  test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
+
+  /** Types over what High holds, without leaving the field. */
+  async function type(page: Page, value: string): Promise<void> {
+    await page.getByRole("button", { name: "Select Mids" }).tap();
+    await page.getByRole("spinbutton", { name: "High, Hz" }).tap();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(value);
+  }
+
+  test("is saved when the sheet is pulled shut", async ({ page }) => {
+    // Made-up events, since a mouse would take the focus from the field and WebKit has no touches to drive
+    await page.addInitScript(() => (Element.prototype.setPointerCapture = () => undefined));
+    const server = await node(page);
+    await settled(page, "editor");
+    await type(page, "3000");
+    const title = page.getByRole("heading", { name: "Selected segment" });
+    const at = (clientY: number) => ({ clientX: 60, clientY, pointerId: 7, pointerType: "touch", bubbles: true });
+    await title.dispatchEvent("pointerdown", at(150));
+    await title.dispatchEvent("pointermove", at(400));
+    await title.dispatchEvent("pointerup", at(550));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => server.param("Mids", "freq_hi")).toBe(3000);
+  });
+
+  test("is saved when the phone is turned", async ({ page }) => {
+    const server = await node(page);
+    await settled(page, "editor");
+    await type(page, "4000");
+    await page.setViewportSize({ width: 740, height: 360 });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => server.param("Mids", "freq_hi")).toBe(4000);
+  });
+});

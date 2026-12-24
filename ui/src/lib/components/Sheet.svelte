@@ -7,6 +7,7 @@
 
   import { pulledShut } from "../gestures/pull";
   import { openSheets } from "../stores/sheets";
+  import { commitTyped } from "../typing";
   import Toasts from "./Toasts.svelte";
 
   interface Props {
@@ -17,21 +18,27 @@
 
   let { title, open = $bindable(), children }: Props = $props();
 
-  let dialog: HTMLDialogElement;
+  let dialog: HTMLDialogElement | undefined;
   const name = $props.id();
   /** This sheet's place among the open ones, from 1. */
   let depth = $state(0);
 
+  // Before its content goes, however it was closed
+  $effect.pre(() => {
+    if (!open && dialog) commitTyped(dialog);
+  });
+
   $effect(() => {
-    if (!open) return;
+    if (!open || !dialog) return;
+    const shown = dialog;
     beside = false;
-    dialog.showModal();
+    shown.showModal();
     // The title, so that no field opens the on-screen keyboard
-    dialog.querySelector("h2")?.focus();
+    shown.querySelector("h2")?.focus();
     openSheets.update((n) => (depth = n + 1));
     return () => {
       openSheets.update((n) => n - 1);
-      dialog.close();
+      shown.close();
     };
   });
 
