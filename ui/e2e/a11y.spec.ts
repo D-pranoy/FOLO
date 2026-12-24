@@ -239,6 +239,8 @@ test("after a click the arrow and Page keys scroll, until Enter starts editing",
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => layer(0)?.region.start).toBe(1);
 
+  // The row it ends on is the last thing it saves
+  await expect.poll(() => layer(0)?.lane).toBe(1);
   const saves = server.saves;
   // Over Mids by now, so on the second row
   await track(page).click({ position: { x: 60, y: 52 } });
@@ -259,7 +261,8 @@ test("a click ends editing also while an arrow key is down", async ({ page }) =>
   // Highs, by its right end
   await track(page).click({ position: { x: box.width - 60, y: 18 } });
   await expect(button(page, "Select Highs")).toHaveAttribute("aria-pressed", "true");
-  await page.waitForTimeout(300);
+  // The row it ends on is the last thing the held key saves
+  await expect.poll(() => layer(0)?.lane).toBe(1);
   const saves = server.saves;
   await page.keyboard.down("ArrowRight");
   await page.keyboard.up("ArrowRight");
@@ -335,6 +338,7 @@ test("a confirmation takes focus, Escape cancels it, and what opened it has focu
   await page.goto("/#/devices");
   const settings = button(page, "Settings on the device").first();
   await settings.click();
+  await expect(settings).toHaveAttribute("aria-expanded", "true");
   const region = await settings.getAttribute("aria-controls");
   await expect(page.locator(`[id="${region}"]`)).toBeVisible();
 
@@ -545,15 +549,20 @@ test("the zone bar says what changes, not what it opens with", async ({ page }) 
 
 test("everything that can be pressed has a name, and what folds says what it folds", async ({ page }) => {
   await node(page);
+  const controls = "button|link|switch|slider|textbox|searchbox|spinbutton|combobox";
   for (const section of ["", "scenes", "scenes/edit", "zones", "sources", "devices", "system"]) {
+    // Loaded anew: a change of the hash alone starts no load, so there would be no idle network to wait for
+    await page.goto("about:blank");
     await page.goto(`/#/${section}`);
     await expect(page.getByRole("navigation", { name: "Sections" })).toBeVisible();
     // The page behind the section has had its answers
     await page.waitForLoadState("networkidle");
-    for (const role of ["button", "link", "switch", "slider", "textbox", "spinbutton", "combobox"] as const) {
-      const named = await page.getByRole(role, { name: /\S/ }).count();
-      expect(named, `named ${role} of #/${section}`).toBe(await page.getByRole(role).count());
-    }
+    // One look at all of them, as one may still appear between two: `- button "Name"`, or `- button` without one
+    const seen = (await page.locator("body").ariaSnapshot()).split("\n");
+    const found = seen.filter((line) => new RegExp(`^\\s*- '?(${controls})\\b`).test(line));
+    expect(found.length, `controls of #/${section}`).toBeGreaterThan(8);
+    const unnamed = found.filter((line) => !new RegExp(`^\\s*- '?(${controls}) "\\s*[^"\\s]`).test(line));
+    expect(unnamed, `without a name in #/${section}`).toEqual([]);
     const loose = await page.evaluate(() => {
       const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
       return {
