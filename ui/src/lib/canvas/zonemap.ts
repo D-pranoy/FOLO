@@ -155,6 +155,9 @@ export function partName(target: Target, point: number): string {
 export const placeOf = (target: Target, point: number): { x: number; y: number } =>
   outline(target).points[Math.max(0, point)] ?? { x: 0, y: 0 };
 
+/** How far from the middle a position goes along a side of the room: the last 5 cm step within it. */
+export const reach = (side: number): number => tidy(Math.floor(side / 2 / SNAP_M + 1e-6) * SNAP_M);
+
 /** One part at `to`, inside the room: a point of a line, or the whole light by its first point. */
 export function placeAt(target: Target, point: number, to: { x: number; y: number }, bounds: Bounds): Target {
   if (point < 0) {
@@ -162,8 +165,8 @@ export function placeAt(target: Target, point: number, to: { x: number; y: numbe
     return moveInside(target, to.x - from.x, to.y - from.y, bounds);
   }
   return movePoint(target, point, {
-    x: tidy(clamp(to.x, -bounds.x / 2, bounds.x / 2)),
-    y: tidy(clamp(to.y, -bounds.y / 2, bounds.y / 2)),
+    x: tidy(clamp(to.x, -reach(bounds.x), reach(bounds.x))),
+    y: tidy(clamp(to.y, -reach(bounds.y), reach(bounds.y))),
   });
 }
 

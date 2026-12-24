@@ -29,6 +29,7 @@ import {
   outline,
   partsOf,
   placeAt,
+  reach,
   toRoom,
   toScreen,
   view,
@@ -429,6 +430,13 @@ describe("a light moved by key or number", () => {
       [0, 1],
       [2, 1],
     ]);
+  });
+
+  it("has limits on the 5 cm grid, which a number field counts its steps from", () => {
+    expect([reach(4), reach(4.25), reach(4.2), reach(2.3)]).toEqual([2, 2.1, 2.1, 1.15]);
+    const odd = { x: 4.25, y: 4.25, z: 2.5 };
+    expect(path(placeAt(line, 1, { x: 9, y: 9 }, odd))[1]).toEqual([2.1, 2.1]);
+    expect(path(placeAt(line, 0, { x: -9, y: 1 }, odd))[0]).toEqual([-2.1, 1]);
   });
 
   it("longer than the room moves on, by drag and by key, while some of it stays in", () => {

@@ -2,7 +2,7 @@
 <script lang="ts">
   import { tick } from "svelte";
 
-  import { partName, partsOf, placeAt, placeOf, SNAP_M, type Bounds, type Target } from "../canvas/zonemap";
+  import { partName, partsOf, placeAt, placeOf, reach, SNAP_M, type Bounds, type Target } from "../canvas/zonemap";
 
   interface Props {
     light: Target;
@@ -42,8 +42,8 @@
         <input
           type="number"
           step={SNAP_M}
-          min={-bounds[axis] / 2}
-          max={bounds[axis] / 2}
+          min={-reach(bounds[axis])}
+          max={reach(bounds[axis])}
           value={placeOf(light, part)[axis].toFixed(2)}
           onchange={(event) => void typed(event.currentTarget, part, axis)}
         />
