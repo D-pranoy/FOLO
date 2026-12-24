@@ -33,7 +33,7 @@ Decided in [ADR-0024](../decisions/ADR-0024-testing-strategy-and-device-safety.m
 - play/pause, next and previous act on that player; while it is paused no audio comes, as from an output's loopback
 - the inputs listed are "Demo speakers", "Demo microphone" and the app "Demo Player"; another source is reported as `waiting`
 
-Demo mode is used for end-to-end tests, documentation screenshots and UI development.
+Demo mode is used for end-to-end tests, the conformance harness and the client library's tests against a node (`scripts/conformance.py api --node`), documentation screenshots and UI development. The harness also leaves out `discoverProviders`, whose requests look for devices on the network.
 
 ## Live-device safety rules
 
