@@ -1,6 +1,6 @@
 # Source link
 
-Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, the Noise handshake with the `invite`, `connect` and `join_request` purposes, and the messages between nodes but for the methods [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D5 leaves out) · Contract version: 1.6
+Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, the Noise handshake with the `invite`, `connect` and `join_request` purposes, and the messages between nodes but for the methods [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D5 leaves out) · Contract version: 1.7
 
 The connection between a source node and a controller. Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
 
@@ -97,7 +97,7 @@ Decided in [ADR-0045](../decisions/ADR-0045-join-request-verification.md). `‖`
 - **Limits on the controller:** 10 nonces in any 60 minutes, 8 requests at once, one per source key and 2 per address. More are `rejected`.
 - `rejected` may come instead of 2 or 6. Both ends send heartbeats from step 2 on. Anything else out of this order closes the link, and nothing is paired.
 - A request ends with its link, or 10 minutes after step 2. The source doesn't ask again by itself.
-- Only version 1.6 has join requests. After `ok` the source links again with `connect`.
+- Versions before 1.6 don't have join requests. Both ends must speak the newest version of this document. After `ok` the source links again with `connect`.
 
 ## Messages (inside the Noise channel)
 
@@ -123,7 +123,7 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 | `media.control {action}` | `play_pause`, `next` or `previous` on the shown media session |
 | `media.art {art_id}` | Returns the album art image (base64) for clients |
 | `pair.with {invite}`, `pair.remove {controller_id}` | Owner only |
-| `update.check`, `update.approve {version}`, `update.cancel` | Owner only |
+| `update.check {channel?}`, `update.approve {version}`, `update.cancel` | Owner only. [Updates](#updates) |
 | `logs.tail {lines, follow}` | Diagnostics |
 | `restart {component}` | Restart a worker or the node |
 
@@ -143,7 +143,17 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D22. In v1 the c
 | `input {format, packets_per_s, delay_ms, glitches, peaks, clip, gain_db, auto_gain_db, state}` | Audio input status | At most 10 times a second |
 | `levels {surface, layers: {id: [level_db, value, average_db]}}` | The levels of a surface's layers: the band level in dB, the shaped value 0–1 and the band's recent average in dB, which clients draw on their analyzers ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D6) | For each surface in `publish.levels`, with rendered steps, at most 60 times a second |
 | `metrics {render_ms, publish_fps, dropped}` | Performance since the last one: the mean render time of a step, surface frames sent per second per published surface, and frames dropped (steps merged to keep up, and frames replaced before they were sent) | Once a second |
-| `update.available / progress / result` | Updates | As they happen |
+| `update.available / progress / result` | [Updates](#updates) | As they happen; `update.available` also on every new link |
+
+### Updates
+
+Decided in [ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md) D13 to D17. A source checks for updates by itself, and installs one only when its owner approves.
+- **`update.check {channel?}`** answers `{}` and starts a check, at most one a minute. The source keeps `channel` (`stable` or `beta`) for its later checks. Without `params` the channel stays as it is.
+- **`update.available {version, install_type?, message?}`** is what the last check found. `version` is empty when there is nothing to install, with the reason in `message` when the check failed or was refused.
+- **`update.approve {version}`** answers `{}` and starts installing. The error `-32000` means that the source hasn't found that version itself, or can't install updates. Repeated for the version it is installing, it changes nothing.
+- **`update.progress {version, progress}`** is sent while it downloads, at most 4 times a second. `progress` is 1 when the download has been checked.
+- **`update.cancel`** answers `{}` and stops a download, or `-32000` when installing has begun.
+- **`update.result {version, result, message?}`** ends it: `installed` by the new version once it is healthy, `rolled_back` by the old one, or `failed`. It is sent once.
 
 ## Surface frames
 

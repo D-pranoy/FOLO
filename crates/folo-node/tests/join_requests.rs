@@ -353,7 +353,7 @@ impl Asker {
 
     async fn hello(&mut self, me: &Identity, purpose: &Value) {
         let node = json!({"id": me.node_id(), "name": "Test", "version": "0", "platform": "test"});
-        self.say(&json!({"version": ["1.6"], "node": node, "purpose": purpose}))
+        self.say(&json!({"version": ["1.7"], "node": node, "purpose": purpose}))
             .await;
     }
 
@@ -511,7 +511,7 @@ async fn dishonest(
     };
     if !early {
         let nonce = Nonce::generate().unwrap().text();
-        say(&json!({"version": "1.6", "result": "pending", "nonce": nonce})).await;
+        say(&json!({"version": "1.7", "result": "pending", "nonce": nonce})).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     say(&script).await;
@@ -529,8 +529,8 @@ async fn a_controller_cant_make_itself_the_owner() {
     let listener = Arc::new(listener);
     let address = listener.local_addr().unwrap().to_string();
     let bytes = |length: usize| URL_SAFE_NO_PAD.encode(vec![7; length]);
-    let ok = json!({"version": "1.6", "result": "ok"});
-    let pending = |nonce: String| json!({"version": "1.6", "result": "pending", "nonce": nonce});
+    let ok = json!({"version": "1.7", "result": "ok"});
+    let pending = |nonce: String| json!({"version": "1.7", "result": "pending", "nonce": nonce});
     let mut old = pending(bytes(32));
     old["verification_code"] = json!("123456");
     for (early, script) in [
@@ -539,7 +539,7 @@ async fn a_controller_cant_make_itself_the_owner() {
         // The old exchange: a code of the controller's choice
         (
             true,
-            json!({"version": "1.6", "result": "pending", "verification_code": "123456"}),
+            json!({"version": "1.7", "result": "pending", "verification_code": "123456"}),
         ),
         (true, old),
         (true, pending(bytes(31))),

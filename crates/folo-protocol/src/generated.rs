@@ -429,6 +429,248 @@ impl ::std::default::Default for ApproveRequestScope {
         ApproveRequestScope::Control
     }
 }
+///`ApproveUpdateRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveUpdateRequest {
+    ///The version the client showed; another one is refused.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub version: ::std::option::Option<ApproveUpdateRequestVersion>,
+}
+///The version the client showed; another one is refused.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ApproveUpdateRequestVersion(::std::string::String);
+impl ::std::ops::Deref for ApproveUpdateRequestVersion {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApproveUpdateRequestVersion> for ::std::string::String {
+    fn from(value: ApproveUpdateRequestVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ApproveUpdateRequestVersion {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 32usize {
+            return Err("longer than 32 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApproveUpdateRequestVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApproveUpdateRequestVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ApproveUpdateRequestVersion {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`ApproveUpdatesRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveUpdatesRequest {
+    ///Left out: every node with an update that can be approved.
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub nodes: ::std::vec::Vec<ApproveUpdatesRequestNodesItem>,
+    ///The version the client showed; another one is refused.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub version: ::std::option::Option<ApproveUpdatesRequestVersion>,
+}
+///`ApproveUpdatesRequestNodesItem`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ApproveUpdatesRequestNodesItem(::std::string::String);
+impl ::std::ops::Deref for ApproveUpdatesRequestNodesItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApproveUpdatesRequestNodesItem> for ::std::string::String {
+    fn from(value: ApproveUpdatesRequestNodesItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ApproveUpdatesRequestNodesItem {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApproveUpdatesRequestNodesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApproveUpdatesRequestNodesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ApproveUpdatesRequestNodesItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///The version the client showed; another one is refused.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ApproveUpdatesRequestVersion(::std::string::String);
+impl ::std::ops::Deref for ApproveUpdatesRequestVersion {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApproveUpdatesRequestVersion> for ::std::string::String {
+    fn from(value: ApproveUpdatesRequestVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ApproveUpdatesRequestVersion {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 32usize {
+            return Err("longer than 32 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApproveUpdatesRequestVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApproveUpdatesRequestVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ApproveUpdatesRequestVersion {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`ApprovedUpdates`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedUpdates {
+    pub approved: ::std::vec::Vec<ApprovedUpdatesApprovedItem>,
+    pub refused: ::std::vec::Vec<RefusedUpdate>,
+}
+///`ApprovedUpdatesApprovedItem`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ApprovedUpdatesApprovedItem(::std::string::String);
+impl ::std::ops::Deref for ApprovedUpdatesApprovedItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApprovedUpdatesApprovedItem> for ::std::string::String {
+    fn from(value: ApprovedUpdatesApprovedItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ApprovedUpdatesApprovedItem {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovedUpdatesApprovedItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovedUpdatesApprovedItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ApprovedUpdatesApprovedItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///A controller to ask, as it advertises itself.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -10224,6 +10466,221 @@ impl<'de> ::serde::Deserialize<'de> for MacroTargetParam {
             })
     }
 }
+///The time of day in which updates may start installing. It may cross midnight.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct MaintenanceWindow {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "defaults::maintenance_window_end")]
+    pub end: MaintenanceWindowEnd,
+    #[serde(default = "defaults::maintenance_window_start")]
+    pub start: MaintenanceWindowStart,
+    ///An IANA name such as Europe/Paris. Empty for the controller's own.
+    #[serde(default = "defaults::maintenance_window_time_zone")]
+    pub time_zone: MaintenanceWindowTimeZone,
+}
+impl ::std::default::Default for MaintenanceWindow {
+    fn default() -> Self {
+        Self {
+            enabled: Default::default(),
+            end: defaults::maintenance_window_end(),
+            start: defaults::maintenance_window_start(),
+            time_zone: defaults::maintenance_window_time_zone(),
+        }
+    }
+}
+///`MaintenanceWindowEnd`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct MaintenanceWindowEnd(::std::string::String);
+impl ::std::ops::Deref for MaintenanceWindowEnd {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<MaintenanceWindowEnd> for ::std::string::String {
+    fn from(value: MaintenanceWindowEnd) -> Self {
+        value.0
+    }
+}
+impl ::std::default::Default for MaintenanceWindowEnd {
+    fn default() -> Self {
+        MaintenanceWindowEnd("05:00".to_string())
+    }
+}
+impl ::std::str::FromStr for MaintenanceWindowEnd {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 5usize {
+            return Err("longer than 5 characters".into());
+        }
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        { ::regress::Regex::new("^([01][0-9]|2[0-3]):[0-5][0-9]$").unwrap() });
+        if PATTERN.find(value).is_none() {
+            return Err(
+                "doesn't match pattern \"^([01][0-9]|2[0-3]):[0-5][0-9]$\"".into(),
+            );
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for MaintenanceWindowEnd {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for MaintenanceWindowEnd {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for MaintenanceWindowEnd {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`MaintenanceWindowStart`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct MaintenanceWindowStart(::std::string::String);
+impl ::std::ops::Deref for MaintenanceWindowStart {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<MaintenanceWindowStart> for ::std::string::String {
+    fn from(value: MaintenanceWindowStart) -> Self {
+        value.0
+    }
+}
+impl ::std::default::Default for MaintenanceWindowStart {
+    fn default() -> Self {
+        MaintenanceWindowStart("03:00".to_string())
+    }
+}
+impl ::std::str::FromStr for MaintenanceWindowStart {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 5usize {
+            return Err("longer than 5 characters".into());
+        }
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        { ::regress::Regex::new("^([01][0-9]|2[0-3]):[0-5][0-9]$").unwrap() });
+        if PATTERN.find(value).is_none() {
+            return Err(
+                "doesn't match pattern \"^([01][0-9]|2[0-3]):[0-5][0-9]$\"".into(),
+            );
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for MaintenanceWindowStart {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for MaintenanceWindowStart {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for MaintenanceWindowStart {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///An IANA name such as Europe/Paris. Empty for the controller's own.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct MaintenanceWindowTimeZone(::std::string::String);
+impl ::std::ops::Deref for MaintenanceWindowTimeZone {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<MaintenanceWindowTimeZone> for ::std::string::String {
+    fn from(value: MaintenanceWindowTimeZone) -> Self {
+        value.0
+    }
+}
+impl ::std::default::Default for MaintenanceWindowTimeZone {
+    fn default() -> Self {
+        MaintenanceWindowTimeZone("".to_string())
+    }
+}
+impl ::std::str::FromStr for MaintenanceWindowTimeZone {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for MaintenanceWindowTimeZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for MaintenanceWindowTimeZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for MaintenanceWindowTimeZone {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///Cells of the surface onto elements of the target, optionally reversed.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -12261,13 +12718,27 @@ impl<'de> ::serde::Deserialize<'de> for NodeSummaryVersion {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NodeUpdate {
+    ///By a person or by the policy.
     pub approved: bool,
     ///Empty when up to date.
     pub available: NodeUpdateAvailable,
+    ///When the node last checked, in Unix seconds; 0 for never.
+    pub checked: u64,
     pub current: NodeUpdateCurrent,
+    ///The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.
+    pub install_type: NodeUpdateInstallType,
+    ///What is wrong, for a person: why the last check or update failed, or why the node takes no updates. Empty when nothing is.
+    pub message: NodeUpdateMessage,
     pub node: NodeUpdateNode,
+    ///Of the download.
+    pub progress: f64,
+    ///The release's page. Empty when up to date.
+    pub release_url: NodeUpdateReleaseUrl,
     pub role: NodeUpdateRole,
+    pub skipped: bool,
     pub state: NodeUpdateState,
+    ///What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing.
+    pub waiting: NodeUpdateWaiting,
 }
 ///Empty when up to date.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -12377,6 +12848,147 @@ impl<'de> ::serde::Deserialize<'de> for NodeUpdateCurrent {
             })
     }
 }
+///The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum NodeUpdateInstallType {
+    #[serde(rename = "")]
+    X,
+    #[serde(rename = "windows-installer")]
+    WindowsInstaller,
+    #[serde(rename = "windows-portable")]
+    WindowsPortable,
+    #[serde(rename = "windows-headless")]
+    WindowsHeadless,
+    #[serde(rename = "linux-headless")]
+    LinuxHeadless,
+    #[serde(rename = "appimage")]
+    Appimage,
+    #[serde(rename = "deb")]
+    Deb,
+    #[serde(rename = "rpm")]
+    Rpm,
+    #[serde(rename = "aur")]
+    Aur,
+    #[serde(rename = "docker")]
+    Docker,
+}
+impl ::std::fmt::Display for NodeUpdateInstallType {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::X => f.write_str(""),
+            Self::WindowsInstaller => f.write_str("windows-installer"),
+            Self::WindowsPortable => f.write_str("windows-portable"),
+            Self::WindowsHeadless => f.write_str("windows-headless"),
+            Self::LinuxHeadless => f.write_str("linux-headless"),
+            Self::Appimage => f.write_str("appimage"),
+            Self::Deb => f.write_str("deb"),
+            Self::Rpm => f.write_str("rpm"),
+            Self::Aur => f.write_str("aur"),
+            Self::Docker => f.write_str("docker"),
+        }
+    }
+}
+impl ::std::str::FromStr for NodeUpdateInstallType {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "" => Ok(Self::X),
+            "windows-installer" => Ok(Self::WindowsInstaller),
+            "windows-portable" => Ok(Self::WindowsPortable),
+            "windows-headless" => Ok(Self::WindowsHeadless),
+            "linux-headless" => Ok(Self::LinuxHeadless),
+            "appimage" => Ok(Self::Appimage),
+            "deb" => Ok(Self::Deb),
+            "rpm" => Ok(Self::Rpm),
+            "aur" => Ok(Self::Aur),
+            "docker" => Ok(Self::Docker),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for NodeUpdateInstallType {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for NodeUpdateInstallType {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What is wrong, for a person: why the last check or update failed, or why the node takes no updates. Empty when nothing is.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct NodeUpdateMessage(::std::string::String);
+impl ::std::ops::Deref for NodeUpdateMessage {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<NodeUpdateMessage> for ::std::string::String {
+    fn from(value: NodeUpdateMessage) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for NodeUpdateMessage {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1000usize {
+            return Err("longer than 1000 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for NodeUpdateMessage {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for NodeUpdateMessage {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for NodeUpdateMessage {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`NodeUpdateNode`
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
@@ -12420,6 +13032,60 @@ impl ::std::convert::TryFrom<::std::string::String> for NodeUpdateNode {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for NodeUpdateNode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///The release's page. Empty when up to date.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct NodeUpdateReleaseUrl(::std::string::String);
+impl ::std::ops::Deref for NodeUpdateReleaseUrl {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<NodeUpdateReleaseUrl> for ::std::string::String {
+    fn from(value: NodeUpdateReleaseUrl) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for NodeUpdateReleaseUrl {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 200usize {
+            return Err("longer than 200 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for NodeUpdateReleaseUrl {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for NodeUpdateReleaseUrl {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for NodeUpdateReleaseUrl {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -12550,6 +13216,69 @@ impl ::std::convert::TryFrom<&str> for NodeUpdateState {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for NodeUpdateState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum NodeUpdateWaiting {
+    #[serde(rename = "")]
+    X,
+    #[serde(rename = "controller")]
+    Controller,
+    #[serde(rename = "window")]
+    Window,
+    #[serde(rename = "offline")]
+    Offline,
+}
+impl ::std::fmt::Display for NodeUpdateWaiting {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::X => f.write_str(""),
+            Self::Controller => f.write_str("controller"),
+            Self::Window => f.write_str("window"),
+            Self::Offline => f.write_str("offline"),
+        }
+    }
+}
+impl ::std::str::FromStr for NodeUpdateWaiting {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "" => Ok(Self::X),
+            "controller" => Ok(Self::Controller),
+            "window" => Ok(Self::Window),
+            "offline" => Ok(Self::Offline),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for NodeUpdateWaiting {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for NodeUpdateWaiting {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -16629,6 +17358,130 @@ impl ::std::default::Default for ReferenceSize {
         }
     }
 }
+///`RefusedUpdate`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RefusedUpdate {
+    pub code: RefusedUpdateCode,
+    pub node: RefusedUpdateNode,
+}
+///`RefusedUpdateCode`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum RefusedUpdateCode {
+    #[serde(rename = "not_found")]
+    NotFound,
+    #[serde(rename = "up_to_date")]
+    UpToDate,
+    #[serde(rename = "other_version")]
+    OtherVersion,
+    #[serde(rename = "not_installable")]
+    NotInstallable,
+}
+impl ::std::fmt::Display for RefusedUpdateCode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotFound => f.write_str("not_found"),
+            Self::UpToDate => f.write_str("up_to_date"),
+            Self::OtherVersion => f.write_str("other_version"),
+            Self::NotInstallable => f.write_str("not_installable"),
+        }
+    }
+}
+impl ::std::str::FromStr for RefusedUpdateCode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "not_found" => Ok(Self::NotFound),
+            "up_to_date" => Ok(Self::UpToDate),
+            "other_version" => Ok(Self::OtherVersion),
+            "not_installable" => Ok(Self::NotInstallable),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for RefusedUpdateCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for RefusedUpdateCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`RefusedUpdateNode`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct RefusedUpdateNode(::std::string::String);
+impl ::std::ops::Deref for RefusedUpdateNode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<RefusedUpdateNode> for ::std::string::String {
+    fn from(value: RefusedUpdateNode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for RefusedUpdateNode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for RefusedUpdateNode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for RefusedUpdateNode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for RefusedUpdateNode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///Where a layer sits on its surface.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(untagged)]
@@ -20339,17 +21192,167 @@ impl<'de> ::serde::Deserialize<'de> for UpdateApproveParamsVersion {
             })
     }
 }
+///`UpdateCheckParams`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCheckParams {
+    ///Kept by the source for its later checks.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub channel: ::std::option::Option<UpdateCheckParamsChannel>,
+}
+///Kept by the source for its later checks.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum UpdateCheckParamsChannel {
+    #[serde(rename = "stable")]
+    Stable,
+    #[serde(rename = "beta")]
+    Beta,
+}
+impl ::std::fmt::Display for UpdateCheckParamsChannel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Stable => f.write_str("stable"),
+            Self::Beta => f.write_str("beta"),
+        }
+    }
+}
+impl ::std::str::FromStr for UpdateCheckParamsChannel {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "stable" => Ok(Self::Stable),
+            "beta" => Ok(Self::Beta),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for UpdateCheckParamsChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for UpdateCheckParamsChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`UpdateParams`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateParams {
+    ///The source's, in update.available. Left out without a marker.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub install_type: ::std::option::Option<UpdateParamsInstallType>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub message: ::std::option::Option<UpdateParamsMessage>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub progress: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub result: ::std::option::Option<UpdateParamsResult>,
+    ///Empty in update.available when there is nothing to install.
     pub version: UpdateParamsVersion,
+}
+///The source's, in update.available. Left out without a marker.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum UpdateParamsInstallType {
+    #[serde(rename = "windows-installer")]
+    WindowsInstaller,
+    #[serde(rename = "windows-portable")]
+    WindowsPortable,
+    #[serde(rename = "windows-headless")]
+    WindowsHeadless,
+    #[serde(rename = "linux-headless")]
+    LinuxHeadless,
+    #[serde(rename = "appimage")]
+    Appimage,
+    #[serde(rename = "deb")]
+    Deb,
+    #[serde(rename = "rpm")]
+    Rpm,
+    #[serde(rename = "aur")]
+    Aur,
+    #[serde(rename = "docker")]
+    Docker,
+}
+impl ::std::fmt::Display for UpdateParamsInstallType {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::WindowsInstaller => f.write_str("windows-installer"),
+            Self::WindowsPortable => f.write_str("windows-portable"),
+            Self::WindowsHeadless => f.write_str("windows-headless"),
+            Self::LinuxHeadless => f.write_str("linux-headless"),
+            Self::Appimage => f.write_str("appimage"),
+            Self::Deb => f.write_str("deb"),
+            Self::Rpm => f.write_str("rpm"),
+            Self::Aur => f.write_str("aur"),
+            Self::Docker => f.write_str("docker"),
+        }
+    }
+}
+impl ::std::str::FromStr for UpdateParamsInstallType {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "windows-installer" => Ok(Self::WindowsInstaller),
+            "windows-portable" => Ok(Self::WindowsPortable),
+            "windows-headless" => Ok(Self::WindowsHeadless),
+            "linux-headless" => Ok(Self::LinuxHeadless),
+            "appimage" => Ok(Self::Appimage),
+            "deb" => Ok(Self::Deb),
+            "rpm" => Ok(Self::Rpm),
+            "aur" => Ok(Self::Aur),
+            "docker" => Ok(Self::Docker),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for UpdateParamsInstallType {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for UpdateParamsInstallType {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 ///`UpdateParamsMessage`
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -20464,7 +21467,7 @@ impl ::std::convert::TryFrom<::std::string::String> for UpdateParamsResult {
         value.parse()
     }
 }
-///`UpdateParamsVersion`
+///Empty in update.available when there is nothing to install.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct UpdateParamsVersion(::std::string::String);
@@ -20524,15 +21527,18 @@ impl<'de> ::serde::Deserialize<'de> for UpdateParamsVersion {
 pub struct UpdatePolicy {
     #[serde(default = "defaults::update_policy_channel")]
     pub channel: UpdatePolicyChannel,
-    ///What happens when an update is found.
+    ///What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.
     #[serde(default = "defaults::update_policy_mode")]
     pub mode: UpdatePolicyMode,
+    #[serde(default = "defaults::update_policy_window")]
+    pub window: MaintenanceWindow,
 }
 impl ::std::default::Default for UpdatePolicy {
     fn default() -> Self {
         Self {
             channel: defaults::update_policy_channel(),
             mode: defaults::update_policy_mode(),
+            window: defaults::update_policy_window(),
         }
     }
 }
@@ -20596,7 +21602,7 @@ impl ::std::default::Default for UpdatePolicyChannel {
         UpdatePolicyChannel::Stable
     }
 }
-///What happens when an update is found.
+///What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -23320,6 +24326,15 @@ pub mod defaults {
     pub(super) fn macro_target_param() -> super::MacroTargetParam {
         super::MacroTargetParam("".to_string())
     }
+    pub(super) fn maintenance_window_end() -> super::MaintenanceWindowEnd {
+        super::MaintenanceWindowEnd("05:00".to_string())
+    }
+    pub(super) fn maintenance_window_start() -> super::MaintenanceWindowStart {
+        super::MaintenanceWindowStart("03:00".to_string())
+    }
+    pub(super) fn maintenance_window_time_zone() -> super::MaintenanceWindowTimeZone {
+        super::MaintenanceWindowTimeZone("".to_string())
+    }
     pub(super) fn manual_range_cells() -> super::Span {
         super::Span {
             count: ::std::num::NonZeroU64::new(1).unwrap(),
@@ -23946,6 +24961,14 @@ pub mod defaults {
     }
     pub(super) fn update_policy_mode() -> super::UpdatePolicyMode {
         super::UpdatePolicyMode::Approve
+    }
+    pub(super) fn update_policy_window() -> super::MaintenanceWindow {
+        super::MaintenanceWindow {
+            enabled: false,
+            end: super::MaintenanceWindowEnd("05:00".to_string()),
+            start: super::MaintenanceWindowStart("03:00".to_string()),
+            time_zone: super::MaintenanceWindowTimeZone("".to_string()),
+        }
     }
     pub(super) fn uv_u() -> f64 {
         0_f64

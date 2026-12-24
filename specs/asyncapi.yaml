@@ -1,10 +1,10 @@
 asyncapi: 3.0.0
 info:
   title: FOLO WebSocket channels
-  version: 1.6.0
+  version: 1.7.0
   description: |
     Machine-readable form of the live channel (docs/specs/client-api.md#live-websocket),
-    the source link (docs/specs/source-link.md, contract version 1.6), the capture
+    the source link (docs/specs/source-link.md, contract version 1.7), the capture
     link and ingest, which it must agree with. On the source link every message
     after the Noise IK handshake travels inside a Noise transport message,
     prefixed by a type byte: 0x01 JSON-RPC 2.0, 0x02 surface frame, 0x03 signal
@@ -448,6 +448,7 @@ components:
         jsonrpc: {const: '2.0'}
         id: {type: [integer, string]}
         method: {const: update.check}
+        params: {$ref: 'schema/source-link.json#/$defs/UpdateCheckParams'}
       required: [jsonrpc, id, method]
     UpdateApprove:
       type: object

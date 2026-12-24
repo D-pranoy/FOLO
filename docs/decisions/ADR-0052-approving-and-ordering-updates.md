@@ -1,0 +1,67 @@
+# ADR-0052: Checking for, approving and ordering updates
+
+Status: Proposed
+Date: 2026-12-24
+
+## Context
+
+[ADR-0020](ADR-0020-ota-updates.md) decides that nodes check GitHub Releases, that approvals live on the controller, and that the controller updates first when the source-link protocol changes. [ADR-0047](ADR-0047-update-manifest-and-verification.md) decides which release a node may go to and how it is verified. They leave open:
+
+- What a node sends and to whom when it checks, and what the admin sees when it can't check or refuses an update.
+- What exactly an approval covers, and what happens to it when a newer version appears, an install fails or the controller restarts in between.
+- What "automatic for patch releases" and "a maintenance window" mean, and in whose time.
+- How the controller knows that a release changes the protocol, and how a source hears of its channel.
+
+## Decision
+
+### Checking
+
+- **D1. Requests.** The node asks `api.github.com` for the list of releases, then `github.com` for the manifest and its signature, over HTTPS only, redirects included. It makes the files' addresses itself from the version, and uses none that the list contains, since the list isn't signed. The requests carry the user agent `FOLO` and nothing about the node.
+- **D2. Nothing to trust, nothing asked.** A node whose build has no update public key refuses every update, so it doesn't ask. Neither does one without an install-type marker, nor the demo. The node's `message` in the update table says why.
+- **D3. On demand** means at once, but at most one check a minute: a request within a minute of the last check gets that check's result.
+- **D4. A failed check** (no network, say) keeps the update found before. A release that fails its verification takes it away: the node doesn't fall back to an older release (ADR-0047 D9).
+
+### Approvals
+
+- **D5. An approval is for one node and one version.** A newer version needs its own. It ends when the node runs that version or a newer one, when it is skipped, and when installing fails.
+- **D6. A failed version isn't tried again by itself,** automatic or not, until an admin approves it again.
+- **D7. Skipping** hides a version from the automatic mode and from notifications until a newer one appears. Approving it takes the skip back.
+- **D8. Modes.** `approve` (the default): an admin approves each node or several at once. `automatic`: patch releases are approved by themselves, and everything else waits for an admin. `notify`: updates are only shown, and approving is refused.
+- **D9. A patch release** for a node is a stable version with the same major and minor numbers as the version it runs, also stable.
+- **D10. The maintenance window** is a start and an end in wall-clock time, every day. It may cross midnight. It has an IANA time zone, or else uses the controller's own. With a window, an update *starts installing* only inside it, whether approved by a person or by the mode. The controller's own download doesn't wait for it. A source that is still downloading when the window closes stops, and starts again in the next one.
+- **D11. Kept on disk** in `updates.json` in the data folder: the policy, the approvals, the skipped and the failed versions, and on a source its channel. It is node state like `hue-areas.json`: no schema, not in backups, untouched by a restore. When it can't be read, the node starts with the defaults, which install nothing by themselves.
+- **D12. The audit log** names who approved or skipped which version for which node, since a request for several nodes doesn't say it in its path. The automatic mode's updates are in it too, as `policy`.
+
+### Order
+
+- **D13. Controller first.** The controller lets a source go to a version when that is no newer than its own, or when its own check has verified that version and it has the same source-link version (major and minor) as the controller speaks. Otherwise the source's approval waits until the controller has updated. A version the controller knows nothing about therefore waits.
+- **D14. An approval that must wait is accepted**, and the table says what it waits for: `controller`, `window` or `offline`. Admins can approve everything at once and leave the order to the controller. Approvals survive its restart.
+
+### Over the source link
+
+- **D15.** `update.check` gets an optional `channel`, which the source keeps. The controller sends it when an admin asks for a check, when the channel changes, and on a source's first link since the controller started. The notifications get the source's `install_type`. This is source link 1.7.
+- **D16.** `update.available` is the outcome of a check: the version, or an empty one with the reason in `message` when there is none. A source sends it again on every new link.
+- **D17.** A source installs only the version its own check has verified. `update.approve` for another one is refused. The controller's word can't make a source install anything FOLO didn't sign.
+
+### In the API
+
+- **D18.** `NodeUpdate` gets the release page's address, the install type, what an approved update waits for, the reason when something is wrong, the progress and the time of the last check. The address is made from the version, not taken from GitHub's answer.
+- **D19.** `POST /updates/check` checks every node, and `POST /updates/approve` approves several. A client may say which version it showed; another one is refused.
+
+## Alternatives considered
+
+| Option | Pros | Cons |
+|---|---|---|
+| The controller checks for all its sources | One request to GitHub | A source's platform and channel are its own, and it must verify by itself anyway |
+| Refusing a source's approval until the controller has updated | Nothing waits | The admin has to come back; "approve all" couldn't work |
+| The window only for the automatic mode | An approval acts at once | An admin can't say "tonight"; lights restart in the middle of an evening |
+| The window in UTC | No time-zone data | People think in local time, and it would move by an hour twice a year |
+| Policy in `node.toml` | One settings file | It is changed from the UI, and belongs to the controller role only |
+| Showing unverified versions while no key is built in | The admin sees that something new exists | An address and a version nobody vouches for, in the place people trust for updates |
+
+## Consequences
+
+- An urgent fix waits for the window too. An admin who can't wait turns the window off.
+- A controller that doesn't update itself (deb, rpm, AUR, Docker) still checks, so its sources can update when the protocol stays the same. One without a marker (a build from source) doesn't check, so its sources wait until it runs their version.
+- A controller that jumps two minor source-link versions at once no longer understands its sources, and can't update them ([updates](../architecture/updates.md#flow) step 3). Releases that change the protocol have to keep that in mind.
+- The node needs time-zone data. It is built in (`jiff`), so a name means the same on Windows, Linux and in a container.

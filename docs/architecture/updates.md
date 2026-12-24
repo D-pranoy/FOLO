@@ -1,8 +1,8 @@
 # Updates (OTA)
 
-Status: Accepted · Implementation: Partial (`crates/folo-update`: versions, channels, the marker, the manifest and its checks; no downloads, approvals or applying)
+Status: Accepted · Implementation: Partial (`crates/folo-update`: versions, channels, the marker, the manifest and its checks; the node: checking, approvals, the policy and the order; no applying)
 
-Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifest and its checks, [ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md).
+Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifest and its checks, [ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md) and, for approvals, the policy and the order, [ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md).
 
 ## Release channels
 
@@ -16,7 +16,7 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifes
 - Two manifests:
   - `latest.json` (Tauri format); nothing in FOLO takes updates from it
   - `folo-update.json`: every artifact by install type and architecture ([specification](../specs/update-manifest.md)), itself signed in `folo-update.json.sig`
-- The public key is built into the node and the desktop app. Verification can't be turned off. Until the update signing key exists, no key is built in and nodes refuse every update.
+- The public key is built into the node and the desktop app. Verification can't be turned off. Until the update signing key exists, no key is built in: nodes refuse every update, don't ask for any, and say so in the update table.
 - Releases also carry `SHA256SUMS` and build-provenance attestations ([ADR-0019](../decisions/ADR-0019-ci-cd-versioning-and-releases.md)).
 
 ## Flow
@@ -25,10 +25,10 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md) and, for the manifes
 2. **Approve.** The controller's update policy decides what needs approval:
    - manual per node (the default)
    - automatic for patch releases
-   - a maintenance window
+   - a maintenance window, for either: a daily time in which installing may start
 
-   Admins approve per node or in bulk, in the UI or through an admin-scoped client.
-3. **Order.** When the source-link protocol version changes, the controller updates first. Controllers support sources of the same major version and up to one minor version older.
+   Admins approve per node or in bulk, in the UI or through an admin-scoped client. An approval is for one version. A version that failed isn't tried again until it is approved again.
+3. **Order.** When the source-link protocol version changes, the controller updates first: an approved source waits until then, and the update table says so. Controllers support sources of the same major version and up to one minor version older.
 4. **Apply.** The node downloads, verifies the signature and checksum, and applies the update for its install type (table below).
 5. **Health.** After restarting, the node must report healthy within 120 seconds. Otherwise:
    - archive-based installs roll back automatically

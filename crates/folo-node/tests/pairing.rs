@@ -662,7 +662,7 @@ async fn noise(port: u16, me: &Identity, controller: &[u8; 32]) -> (Socket, Chan
 
 fn hello(id: &str, purpose: &Value) -> Vec<u8> {
     let node = json!({"id": id, "name": "Test", "version": "0", "platform": "test"});
-    let hello = json!({"version": ["1.5"], "node": node, "purpose": purpose});
+    let hello = json!({"version": ["1.6"], "node": node, "purpose": purpose});
     hello.to_string().into_bytes()
 }
 
