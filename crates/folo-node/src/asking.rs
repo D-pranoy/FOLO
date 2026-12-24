@@ -362,8 +362,8 @@ fn shown(request: &Request) -> Value {
 /// Whether an address has an mDNS name, which anyone on the LAN can answer for.
 fn is_by_mdns(address: &str) -> bool {
     let host = address.rsplit_once(':').map_or(address, |(host, _)| host);
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host.ends_with(".local")
+    let last = host.trim_end_matches('.').rsplit_once('.');
+    last.is_some_and(|(_, label)| label.eq_ignore_ascii_case("local"))
 }
 
 /// The controller a request names: `{address, public_key, name?}` as a person
