@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use folo_update::{InstallType, ReleaseVersion};
 
 use crate::appimage::AppImage;
-use crate::folders::Folders;
+use crate::folders::{Folders, launcher_folder};
 use crate::installer::{Installer, SystemRun};
 use crate::launcher::LAUNCHER_ENV;
-use crate::notify::{Instructions, NotifyOnly};
+use crate::notify::{Instructions, NotifyOnly, Reason};
 use crate::{ApplyError, Verified};
 
 /// The install this node runs from.
@@ -63,19 +63,26 @@ impl Installed {
     ///
     /// # Errors
     ///
-    /// When the install doesn't look as its marker says, or an archive
-    /// install wasn't started by its launcher.
+    /// When the install doesn't look as its marker says.
     pub fn strategy(&self) -> Result<Box<dyn Strategy>, ApplyError> {
         Ok(match self.install_type {
             InstallType::WindowsPortable
             | InstallType::WindowsHeadless
-            | InstallType::LinuxHeadless => Box::new(Folders::new(self)?),
+            | InstallType::LinuxHeadless => match self.launcher() {
+                Some(root) => Box::new(Folders::new(self, root)?),
+                None => Box::new(NotifyOnly(Reason::NoLauncher)),
+            },
             InstallType::AppImage => Box::new(AppImage::new(self)?),
             InstallType::WindowsInstaller => Box::new(Installer::new(self, SystemRun)),
             InstallType::Deb | InstallType::Rpm | InstallType::Aur | InstallType::Docker => {
-                Box::new(NotifyOnly::new(self.install_type))
+                Box::new(NotifyOnly(Reason::Manager(self.install_type)))
             }
         })
+    }
+
+    /// The folder of the launcher that started this node.
+    fn launcher(&self) -> Option<PathBuf> {
+        launcher_folder(&self.executable).filter(|_| self.launched)
     }
 
     /// Whether the launcher looks after this install's trial and rollback.
@@ -92,7 +99,8 @@ impl Installed {
 /// One way to update an install. The methods block.
 pub trait Strategy: Send + Sync {
     /// What applying `version` would do. It checks what can be checked
-    /// without the download, and changes nothing.
+    /// without the download, and changes nothing. It tries whether it could:
+    /// an install that the node can't write to gets [`Plan::Tell`].
     ///
     /// # Errors
     ///

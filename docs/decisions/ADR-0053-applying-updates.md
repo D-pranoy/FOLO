@@ -21,20 +21,23 @@ Date: 2026-12-24
   - The finished file is read back from the disk and must pass all three checks of ADR-0047 D6. A file that doesn't is deleted. If part of it came from an earlier attempt, the download starts over once.
   - Applying takes a type that only these checks can make. There is no other way in and no option to skip one.
 - **D3. Archive installs** have the layout of the [archive install specification](../specs/archive-install.md): a **launcher** and its state file, `launcher.json`, at the top, and each version in `versions/<version>/`.
+  - An update takes the version out of the archive's one folder, and leaves out what only a first install needs.
   - The new version is unpacked beside the running one, flushed to the disk, checked, and only then renamed into place.
   - `launcher.json` is both the pointer and the record of the trial. It is replaced by a rename, so one atomic step switches the version and notes that it is on trial. At any moment before it, the old version is whole and current.
   - An update writes nothing outside `versions/` and `launcher.json`. The launcher itself isn't updated, so format 1 of `launcher.json` stays readable.
-- **D4. Unpacking refuses the whole archive** for any entry that is a link or a device, has an unsafe name (absolute, with `..`, a drive, a stream, a Windows device name), appears twice also when case is ignored, or takes it over 4 GiB or 50,000 entries, counted as it unpacks.
+- **D4. Unpacking refuses the whole archive** for any entry that is outside its one folder, is a hard link or a device, has an unsafe name (absolute, with `..`, a drive, a stream, a Windows device name), appears twice, or takes it over 4 GiB or 50,000 entries, counted as it unpacks.
+  - **Symbolic links** are allowed in the Linux archive only, because PyInstaller makes them. Each must be relative and lead to something that is in the archive and in the same version's folder, followed through every other link of the archive. They are checked and made after all files are written, so nothing is written through one.
 - **D5. A trial.** After a switch the new version is on trial until it reports healthy, at most 120 seconds after its start.
   - **There is one trial.** Whatever ends it without a healthy report ends the update: a crash, an exit, the limit, a power loss, or someone stopping the node in those two minutes. The next start is the previous version.
   - A version that failed is recorded, and isn't applied again until an admin approves it again.
 - **D6. The launcher rolls back archive installs.** It starts the current version, watches it while it is on trial, stops it 10 seconds after the limit if it is still there, and switches back. The node only reports that it is healthy, or gives up and exits.
-  - A node that wasn't started by the launcher doesn't apply updates.
   - After an update the node exits with status 75, and the launcher starts the new version. It starts a node again only when `launcher.json` changed, so it can't loop.
 - **D7. The Windows installer** is started detached with `/S /UPDATE`, and `/R` when the node isn't a service, so the app comes back. The node never asks for administrator rights: without them it reports that the installer needs them.
 - **D8. The AppImage** is copied beside the running file, checked again as it is copied, and renamed over it. The old file is kept in the node's updates folder until the new one is healthy.
 - **D9. The installer and the AppImage don't roll back**, as ADR-0020 D6 says. The same record of the trial, in the updates folder, tells the new version that it is on trial and the admin that it failed, or that the installer never replaced the old version.
 - **D10. deb, rpm, AUR and Docker** get a text, the commands and the release's page. Nothing is downloaded or run.
+- **D11. An install the node can't replace is treated like D10**, before anything is downloaded: an archive install that its launcher didn't start, and an archive or AppImage in a folder the node can't write to. The node tries to write there, because a service's sandbox doesn't show in the file's rights.
+  - This is so for `folo-controller.service`, which runs as a user that may only read `/usr/lib/folo`. The versions aren't moved to its data folder: the service could then replace the program it runs.
 
 ## Alternatives considered
 
@@ -53,7 +56,7 @@ Date: 2026-12-24
 
 ## Consequences
 
-- **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json`, and links replaced by files (PyInstaller makes links on Linux).
+- **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json` and the version's folder. Until then an archive holds only the version's files: nodes can update from it, but an install made from it has no launcher and is updated by hand (D11).
 - **Portable mode:** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. The node looks for them there ([folders](../architecture/control-plane.md#folders)).
 - **Rolling back doesn't undo what the new version did to the documents.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so a version that changes a document's schema must keep the old files until it is healthy, or a rollback ends in a node that doesn't start. No released version does that yet; the first one that does has to solve it.
 - On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).

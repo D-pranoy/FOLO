@@ -9,6 +9,7 @@ use folo_update::ReleaseVersion;
 
 use crate::folders::may_apply;
 use crate::health::{begin_trial, undo_trial};
+use crate::notify::{Reason, read_only};
 use crate::state::{State, record, retry};
 use crate::{ApplyError, Installed, Next, Plan, Strategy, Verified};
 
@@ -50,6 +51,12 @@ impl AppImage {
         may_apply(version, &self.running, state.as_ref())
     }
 
+    /// Why an admin has to do it instead.
+    fn by_hand(&self) -> Result<Option<Reason>, ApplyError> {
+        let folder = self.file.parent().unwrap_or(Path::new("/"));
+        Ok(read_only(&[folder])?.map(|folder| Reason::ReadOnly(folder.to_owned())))
+    }
+
     /// Where the new file is written: the same folder, so that the rename
     /// stays on one file system.
     fn staging(&self) -> PathBuf {
@@ -86,6 +93,9 @@ impl AppImage {
 
 impl Strategy for AppImage {
     fn plan(&self, version: &ReleaseVersion) -> Result<Plan, ApplyError> {
+        if let Some(reason) = self.by_hand()? {
+            return Ok(Plan::Tell(reason.instructions(version)));
+        }
         self.check(version)?;
         Ok(Plan::ReplaceFile {
             file: self.file.clone(),
@@ -93,6 +103,9 @@ impl Strategy for AppImage {
     }
 
     fn apply(&self, package: &Verified) -> Result<Next, ApplyError> {
+        if let Some(reason) = self.by_hand()? {
+            return Err(ApplyError::ByHand(reason.instructions(package.version())));
+        }
         self.check(package.version())?;
         // Noted before the file changes: after a power loss in between, the
         // old version starts and sees that the update didn't happen
@@ -246,6 +259,24 @@ mod tests {
         assert_eq!(file, b"the old app");
         assert_eq!(names(&folder), ["FOLO.AppImage", "data"]);
         assert!(!record(&installed.updates).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_folder_is_told_how() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = Folder::new();
+        let apps = folder.join("apps");
+        fs::create_dir(&apps).unwrap();
+        let installed = installed(&apps, "1.1.0");
+        let mode = |mode| fs::set_permissions(&apps, fs::Permissions::from_mode(mode));
+        mode(0o555).unwrap();
+        if fs::write(apps.join("x"), "x").is_ok() {
+            return; // the superuser may write everywhere
+        }
+        let plan = installed.strategy().unwrap().plan(&v("1.2.0"));
+        mode(0o755).unwrap();
+        assert!(matches!(plan, Ok(Plan::Tell(_))), "{plan:?}");
     }
 
     #[cfg(unix)]

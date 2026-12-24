@@ -185,11 +185,15 @@ pub fn tar_entry(name: &str, kind: tar::EntryType, bytes: &[u8], mode: u32) -> V
     header.set_mode(mode);
     header.set_size(bytes.len() as u64);
     if matches!(kind, tar::EntryType::Symlink | tar::EntryType::Link) {
-        header.set_link_name("folo").unwrap();
+        // For a link, `bytes` is where it leads
+        header.as_old_mut().linkname[..bytes.len()].copy_from_slice(bytes);
+        header.set_size(0);
     }
     header.set_cksum();
     let mut entry = header.as_bytes().to_vec();
-    entry.extend_from_slice(bytes);
+    if header.size().unwrap() > 0 {
+        entry.extend_from_slice(bytes);
+    }
     entry.resize(entry.len().next_multiple_of(512), 0);
     entry
 }
@@ -220,27 +224,54 @@ pub fn tar_gz(entries: &[Entry<'_>]) -> Vec<u8> {
 
 pub const PROGRAM: &str = if cfg!(windows) { "folo.exe" } else { "folo" };
 
-/// The archive of `version`, whose program holds `program`.
-pub fn package(install_type: InstallType, version: &str, program: &[u8]) -> Vec<u8> {
-    let at = |name: &str| format!("versions/{version}/{name}");
-    let (folder, exe, marker, library) = (
-        at(""),
+/// The one folder in the archive: its name without the suffix.
+pub fn wrapper(install_type: InstallType) -> &'static str {
+    let file = file_name(install_type);
+    file.strip_suffix(".tar.gz")
+        .or_else(|| file.strip_suffix(".zip"))
+        .unwrap()
+}
+
+/// An archive as `scripts/archives.py` makes them: one folder with the
+/// version's files in it, and no entries for folders. `program` is the node.
+pub fn package(install_type: InstallType, program: &[u8]) -> Vec<u8> {
+    archive(install_type, "", program, &[])
+}
+
+/// The same for a first install too: the launcher, its state, and the
+/// version's files in `versions/<version>`.
+pub fn first_install(install_type: InstallType, version: &str, program: &[u8]) -> Vec<u8> {
+    let top = format!("{}/", wrapper(install_type));
+    let (launcher, state) = (format!("{top}{PROGRAM}"), format!("{top}launcher.json"));
+    let more: &[Entry<'_>] = &[
+        (&launcher, b"a newer launcher", 0o755),
+        (&state, b"{}", 0o644),
+    ];
+    archive(install_type, &format!("versions/{version}/"), program, more)
+}
+
+fn archive(install_type: InstallType, below: &str, program: &[u8], more: &[Entry<'_>]) -> Vec<u8> {
+    let at = |name: &str| format!("{}/{below}{name}", wrapper(install_type));
+    let (exe, marker, library, portable) = (
         at(PROGRAM),
         at("install-type"),
         at("lib/engine.bin"),
+        at("portable.ini"),
     );
-    let entries: &[Entry<'_>] = &[
-        ("launcher.json", b"{}", 0o644),
-        (PROGRAM, b"a newer launcher", 0o755),
-        (&folder, b"", 0o755),
-        (&exe, program, 0o755),
-        (&marker, install_type.id().as_bytes(), 0o644),
+    let marked = format!("{}\n", install_type.id());
+    let mut entries: Vec<Entry<'_>> = vec![
         (&library, b"the engine", 0o644),
+        (&exe, program, 0o755),
+        (&marker, marked.as_bytes(), 0o644),
     ];
+    if install_type == InstallType::WindowsPortable && below.is_empty() {
+        entries.push((&portable, b"", 0o644));
+    }
+    entries.extend(more);
     if install_type == InstallType::LinuxHeadless {
-        tar_gz(entries)
+        tar_gz(&entries)
     } else {
-        zip(entries)
+        zip(&entries)
     }
 }
 

@@ -318,13 +318,13 @@ async fn a_release_is_found_downloaded_and_applied() {
         let bytes = if install_type == InstallType::AppImage {
             noise(300_000)
         } else {
-            package(install_type, "1.2.0", &noise(300_000))
+            package(install_type, &noise(300_000))
         };
         server.release(&key, "1.2.0", install_type, &bytes);
         let (update, url) = find(&server, &key, install_type).await;
 
         let installed = installed(&folder, install_type);
-        let downloader = Downloader::new(server.fetch(), &installed.updates);
+        let downloader = Downloader::new(server.fetch(), installed.clone());
         let url = HttpsUrl::parse(&url).unwrap();
         let done = downloader.download(&update, &url, |_| ()).await.unwrap();
         // The break in the middle: the second request went on from there
@@ -354,7 +354,7 @@ async fn a_release_is_found_downloaded_and_applied() {
 async fn a_tampered_artifact_never_reaches_the_install() {
     let (server, key, folder) = (Server::start().await, testing::key(), Folder::new());
     let kind = InstallType::LinuxHeadless;
-    let bytes = package(kind, "1.2.0", &noise(100_000));
+    let bytes = package(kind, &noise(100_000));
     server.release(&key, "1.2.0", kind, &bytes);
     let mut tampered = bytes.clone();
     tampered[bytes.len() / 3] ^= 1;
@@ -363,7 +363,7 @@ async fn a_tampered_artifact_never_reaches_the_install() {
 
     let (update, url) = find(&server, &key, kind).await;
     let installed = installed(&folder, kind);
-    let downloader = Downloader::new(server.fetch(), &installed.updates);
+    let downloader = Downloader::new(server.fetch(), installed.clone());
     let url = HttpsUrl::parse(&url).unwrap();
     let result = downloader.download(&update, &url, |_| ()).await;
     assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
@@ -453,6 +453,11 @@ fn every_install_type_has_a_plan() {
             (install_type, plan) => panic!("{install_type:?} plans {plan:?}"),
         }
         assert!(!installed.updates.exists(), "{install_type:?}");
+        let left = fs::read_dir(folder.join("install")).unwrap();
+        for entry in left {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(!name.contains("probe"), "{name}");
+        }
         // Installs that update themselves refuse an older version
         let older = strategy.plan(&v("1.0.0"));
         assert_eq!(older.is_err(), install_type.updates_itself());

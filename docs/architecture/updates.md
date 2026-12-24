@@ -46,6 +46,7 @@ The install type is recorded by the packaging as a [marker file](../specs/update
 | Windows installer (desktop or service) | Node | Runs the signed installer detached and silently with `/UPDATE`. Hooks keep the service and start-at-sign-in choices. |
 | Windows portable / headless archives | Node | A/B version folders behind a launcher pointer ([layout](../specs/archive-install.md)) |
 | AppImage | Node | Atomic replacement of the AppImage file, then re-launch |
+| Archives and AppImages that the node can't write to, and archives without their launcher | Admin | Notify only, with instructions, before any download. `folo-controller.service` is one: its user may only read `/usr/lib/folo`, so the service can't replace the program it runs |
 | deb, rpm, AUR | Package manager | Notify only, with instructions |
 | Docker | Container manager | Notify only (`docker compose pull && docker compose up -d`) |
 

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use folo_update::UpdateError;
 
+use crate::Instructions;
+
 /// Why a file couldn't be fetched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchError {
@@ -50,12 +52,10 @@ pub enum ApplyError {
     Fetch(FetchError),
     /// The update has no artifact for this install: it is only announced.
     NothingToDownload,
-    /// A package or container manager updates this install.
-    NotifyOnly,
+    /// This install isn't updated by the node: here is how an admin does it.
+    ByHand(Instructions),
     /// Another update is being applied.
     Busy,
-    /// The node wasn't started by the launcher, which nothing could roll back.
-    NoLauncher,
     /// The running version is still on trial, or waits for a restart.
     Unfinished,
     /// This version was tried before and failed. An admin can approve it again.
@@ -79,9 +79,8 @@ impl std::fmt::Display for ApplyError {
             Self::Refused(why) => write!(f, "the update is refused: {why}"),
             Self::Fetch(why) => write!(f, "the download failed: {why}"),
             Self::NothingToDownload => f.write_str("this update has nothing to download"),
-            Self::NotifyOnly => f.write_str("a package or container manager updates this install"),
+            Self::ByHand(how) => write!(f, "this install is updated by hand: {}", how.text),
             Self::Busy => f.write_str("another update is being applied"),
-            Self::NoLauncher => f.write_str("the node wasn't started by its launcher"),
             Self::Unfinished => f.write_str("the last update isn't finished yet"),
             Self::FailedBefore(version) => {
                 write!(f, "{version} failed on this computer before")

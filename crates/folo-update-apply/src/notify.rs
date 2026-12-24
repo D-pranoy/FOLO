@@ -1,7 +1,13 @@
-//! Installs that a package or container manager updates (ADR-0053 D10).
+//! Installs that the node doesn't update: those of a package or container
+//! manager, and those it can't write to (ADR-0053 D10 and D11).
+
+use std::fs::{self, File};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use folo_update::{InstallType, ReleaseVersion};
 
+use crate::state::retry;
 use crate::{ApplyError, Next, Plan, Strategy, Verified};
 
 /// The releases' pages.
@@ -17,49 +23,94 @@ pub struct Instructions {
     pub release_url: String,
 }
 
-pub(crate) struct NotifyOnly {
-    install_type: InstallType,
+/// Why the node doesn't update an install by itself.
+#[derive(Debug, Clone)]
+pub(crate) enum Reason {
+    /// A package or container manager does.
+    Manager(InstallType),
+    /// An archive install whose launcher didn't start the node: nothing could
+    /// roll the update back.
+    NoLauncher,
+    /// The node may not write where its files are. For a service that is how
+    /// it should be: it can't replace the program it runs.
+    ReadOnly(PathBuf),
 }
 
-impl NotifyOnly {
-    pub(crate) fn new(install_type: InstallType) -> Self {
-        Self { install_type }
-    }
-
-    fn instructions(&self, version: &ReleaseVersion) -> Instructions {
-        let (text, commands): (_, &[&str]) = match self.install_type {
-            InstallType::Deb => (
-                "Download the .deb package for your computer from the release page. Then install it from the folder it is in.",
+impl Reason {
+    pub(crate) fn instructions(&self, version: &ReleaseVersion) -> Instructions {
+        const BY_HAND: &str = "Download the new version from the release page, stop FOLO, put the new files in the place of the old ones, and start it again. Keep the folder \"data\" if there is one.";
+        let (text, commands): (String, &[&str]) = match self {
+            Self::Manager(InstallType::Deb) => (
+                "Download the .deb package for your computer from the release page. Then install it from the folder it is in.".to_owned(),
                 &["sudo apt install ./<the downloaded file>.deb"],
             ),
-            InstallType::Rpm => (
-                "Download the .rpm package for your computer from the release page. Then install it from the folder it is in.",
+            Self::Manager(InstallType::Rpm) => (
+                "Download the .rpm package for your computer from the release page. Then install it from the folder it is in.".to_owned(),
                 &["sudo dnf install ./<the downloaded file>.rpm"],
             ),
-            InstallType::Aur => (
-                "Update the folo-bin package with your AUR helper, or build it again with makepkg. The AUR can be a little later than the release.",
+            Self::Manager(InstallType::Aur) => (
+                "Update the folo-bin package with your AUR helper, or build it again with makepkg. The AUR can be a little later than the release.".to_owned(),
                 &["paru -S folo-bin"],
             ),
-            InstallType::Docker => (
-                "Run this in the folder of your compose.yaml. If it names a version of the image, change that first.",
+            Self::Manager(InstallType::Docker) => (
+                "Run this in the folder of your compose.yaml. If it names a version of the image, change that first.".to_owned(),
                 &["docker compose pull", "docker compose up -d"],
             ),
-            _ => ("Download the new version from the release page.", &[]),
+            Self::Manager(_) => (BY_HAND.to_owned(), &[]),
+            Self::NoLauncher => (
+                format!("FOLO can't update itself here, because its launcher didn't start it. {BY_HAND}"),
+                &[],
+            ),
+            Self::ReadOnly(folder) => (
+                format!(
+                    "FOLO can't update itself here, because it may not write to {}. {BY_HAND}",
+                    folder.display()
+                ),
+                &[],
+            ),
         };
         Instructions {
-            text: text.to_owned(),
+            text,
             commands: commands.iter().map(|&command| command.to_owned()).collect(),
             release_url: format!("{RELEASES}{version}"),
         }
     }
 }
 
+/// Never touches the install.
+pub(crate) struct NotifyOnly(pub Reason);
+
 impl Strategy for NotifyOnly {
     fn plan(&self, version: &ReleaseVersion) -> Result<Plan, ApplyError> {
-        Ok(Plan::Tell(self.instructions(version)))
+        Ok(Plan::Tell(self.0.instructions(version)))
     }
 
-    fn apply(&self, _package: &Verified) -> Result<Next, ApplyError> {
-        Err(ApplyError::NotifyOnly)
+    fn apply(&self, package: &Verified) -> Result<Next, ApplyError> {
+        Err(ApplyError::ByHand(self.0.instructions(package.version())))
     }
+}
+
+/// The first of `folders` that this process can't write to. It tries: rights
+/// alone don't tell about a read-only file system or a service's sandbox.
+pub(crate) fn read_only<'a>(folders: &[&'a Path]) -> Result<Option<&'a Path>, ApplyError> {
+    for folder in folders {
+        let probe = folder.join(format!(".folo-probe-{}", std::process::id()));
+        match File::create_new(&probe) {
+            Ok(file) => {
+                drop(file);
+                retry(|| fs::remove_file(&probe))?;
+            }
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => {}
+            Err(why)
+                if matches!(
+                    why.kind(),
+                    ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                return Ok(Some(folder));
+            }
+            Err(why) => return Err(why.into()),
+        }
+    }
+    Ok(None)
 }

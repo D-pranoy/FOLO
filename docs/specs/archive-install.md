@@ -60,8 +60,12 @@ versions/
 ## The archive
 
 - `windows-*`: a zip with stored or deflated entries. `linux-headless`: a gzip-compressed tar.
-- It holds the layout above, without a folder around it. An update takes `versions/<its version>/` and ignores the rest, which is for the first install.
-- Entry names are relative and use `/`, without `.` or `..` parts. Only files and folders: **no links of any kind**, no devices.
-- No two entries may have the same name when case is ignored. Every part of a name must also be valid on Windows.
+- **One folder holds everything.** It has the archive's name without `.zip` or `.tar.gz`, such as `folo_1.2.0_linux_x64/`.
+- In that folder is one of these:
+  - **the version's files**, as they are in `versions/<version>/`. Only an update can use such an archive.
+  - **the whole layout above**, with one version. This one also serves a first install. An update takes `versions/<version>/` and leaves the rest.
+- `portable.ini` belongs beside the launcher. An update leaves out one that is among the version's files.
+- Entry names are relative and use `/`, without `.` or `..` parts. Every part must also be a valid name on Windows. In a zip, two names may not differ only in case.
+- Only files, folders and, in the Linux archive, **symbolic links**: relative, leading to a file or folder that is in the archive and in the same version's folder. No hard links, no devices.
 - At most 50,000 entries and 4 GiB unpacked.
 - Of the file modes only "executable" is kept.

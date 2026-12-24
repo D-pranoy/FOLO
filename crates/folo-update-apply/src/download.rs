@@ -12,7 +12,7 @@ use folo_update::{Artifact, ReleaseVersion, Update, UpdateError};
 use futures_util::StreamExt as _;
 
 use crate::state::retry;
-use crate::{ApplyError, Fetch, FetchError, HttpsUrl};
+use crate::{ApplyError, Fetch, FetchError, HttpsUrl, Installed, Plan};
 
 /// The folder of the downloads, in the updates folder. Everything in it is ours.
 const FOLDER: &str = "download";
@@ -104,18 +104,19 @@ impl Verified {
 /// Downloads artifacts into the node's updates folder, one at a time.
 pub struct Downloader {
     fetch: Arc<dyn Fetch>,
+    installed: Installed,
     folder: PathBuf,
     patience: Patience,
     one: tokio::sync::Mutex<()>,
 }
 
 impl Downloader {
-    /// `updates` is a folder of the node's own, in its data folder.
     #[must_use]
-    pub fn new(fetch: Arc<dyn Fetch>, updates: &Path) -> Self {
+    pub fn new(fetch: Arc<dyn Fetch>, installed: Installed) -> Self {
         Self {
             fetch,
-            folder: updates.join(FOLDER),
+            folder: installed.updates.join(FOLDER),
+            installed,
             patience: Patience::default(),
             one: tokio::sync::Mutex::new(()),
         }
@@ -145,7 +146,10 @@ impl Downloader {
             .ok()
     }
 
-    /// Downloads the update's artifact from `url`, and checks it. What an
+    /// Downloads the update's artifact from `url`, and checks it. An install
+    /// that couldn't take the update is refused before anything is fetched:
+    /// with [`ApplyError::ByHand`] and what to tell the admin, or with the
+    /// error of [`Strategy::plan`](crate::Strategy::plan). What an
     /// earlier call left is used: a finished file, or the start of one.
     /// `progress` hears how many bytes there are so far; the artifact's
     /// `size` is the whole.
@@ -165,6 +169,7 @@ impl Downloader {
             .as_ref()
             .ok_or(ApplyError::NothingToDownload)?;
         let _one = self.one.lock().await;
+        self.applicable(&update.version).await?;
         if let Some(verified) = self.already(update).await {
             progress(artifact.size);
             return Ok(verified);
@@ -184,6 +189,18 @@ impl Downloader {
                 }
                 Err(why) => return Err(why),
             }
+        }
+    }
+
+    /// Whether this install could take `version`.
+    async fn applicable(&self, version: &ReleaseVersion) -> Result<(), ApplyError> {
+        let (installed, version) = (self.installed.clone(), version.clone());
+        let plan = tokio::task::spawn_blocking(move || installed.strategy()?.plan(&version))
+            .await
+            .map_err(|why| ApplyError::Io(std::io::Error::other(why)))??;
+        match plan {
+            Plan::Tell(how) => Err(ApplyError::ByHand(how)),
+            _ => Ok(()),
         }
     }
 
@@ -412,10 +429,11 @@ mod tests {
 
     use super::*;
     use crate::Answer;
-    use crate::testing::{Claims, Folder, claimed, noise, update};
+    use crate::testing::{Claims, Folder, archive_install, claimed, noise, update, v, write_state};
 
-    const KIND: InstallType = InstallType::LinuxHeadless;
-    const NAME: &str = "folo_linux_x64.tar.gz";
+    /// The one that needs nothing on the disk to be ready for an update.
+    const KIND: InstallType = InstallType::WindowsInstaller;
+    const NAME: &str = "FOLO_x64-setup.exe";
 
     /// How the server treats one request.
     #[derive(Clone, Copy)]
@@ -496,8 +514,21 @@ mod tests {
     }
 
     fn downloader(server: &Arc<Server>, folder: &Path) -> Downloader {
+        let installed = Installed {
+            install_type: KIND,
+            executable: folder.join("folo"),
+            appimage: None,
+            updates: folder.to_owned(),
+            running: v("1.1.0"),
+            launched: false,
+            service: false,
+        };
+        downloader_of(server, installed)
+    }
+
+    fn downloader_of(server: &Arc<Server>, installed: Installed) -> Downloader {
         let server: Arc<dyn Fetch> = server.clone();
-        Downloader::new(server, folder).with_patience(Patience {
+        Downloader::new(server, installed).with_patience(Patience {
             failures: 3,
             pause: Duration::from_millis(1),
             stall: Duration::from_secs(20),
@@ -737,6 +768,64 @@ mod tests {
         fs::write(&path, changed).unwrap();
         assert!(downloader.ready(&update).await.is_none());
         assert!(!path.exists());
+    }
+
+    /// Nothing is fetched for an install that can't be updated.
+    #[tokio::test]
+    async fn an_install_that_cannot_take_it_asks_no_server() {
+        let kind = InstallType::LinuxHeadless;
+        let (folder, bytes) = (Folder::new(), noise(100));
+        let update = update(kind, "1.2.0", &bytes);
+        let unlaunched = Installed {
+            install_type: kind,
+            executable: archive_install(&folder, kind),
+            appimage: None,
+            updates: folder.join("data"),
+            running: v("1.1.0"),
+            launched: false,
+            service: true,
+        };
+        let launched = Installed {
+            launched: true,
+            ..unlaunched.clone()
+        };
+        let server = server(&bytes, &[]);
+        let download = async |installed: &Installed| {
+            downloader_of(&server, installed.clone())
+                .download(&update, &url(), |_| ())
+                .await
+        };
+        let result = download(&unlaunched).await;
+        let Err(ApplyError::ByHand(how)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(how.text.contains("launcher") && how.release_url.ends_with("/v1.2.0"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |mode| fs::set_permissions(&*folder, fs::Permissions::from_mode(mode));
+            mode(0o555).unwrap();
+            let root = fs::write(folder.join("x"), "x").is_ok();
+            let result = if root {
+                None // the superuser may write everywhere
+            } else {
+                Some(download(&launched).await)
+            };
+            mode(0o755).unwrap();
+            assert!(matches!(result, None | Some(Err(ApplyError::ByHand(_)))));
+        }
+
+        write_state(
+            &folder,
+            &serde_json::json!({"current": "1.1.0", "failed": "1.2.0"}),
+        );
+        let result = download(&launched).await;
+        assert!(
+            matches!(result, Err(ApplyError::FailedBefore(_))),
+            "{result:?}"
+        );
+        assert!(server.asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

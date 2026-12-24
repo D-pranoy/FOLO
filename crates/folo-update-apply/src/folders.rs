@@ -8,6 +8,7 @@ use folo_store::files::sync_dir;
 use folo_update::{InstallType, ReleaseVersion};
 
 use crate::archive::{self, Kind, LIMITS, Limits};
+use crate::notify::{Reason, read_only};
 use crate::state::{LAUNCHER_FILE, State, retry};
 use crate::{ApplyError, Installed, Next, Plan, Strategy, Verified};
 
@@ -56,22 +57,27 @@ pub(crate) struct Folders {
 }
 
 impl Folders {
-    pub(crate) fn new(installed: &Installed) -> Result<Self, ApplyError> {
-        if !installed.launched {
-            return Err(ApplyError::NoLauncher);
+    pub(crate) fn new(installed: &Installed, root: PathBuf) -> Result<Self, ApplyError> {
+        // Updates delete old versions, and the data must not go with them
+        if installed.updates.starts_with(root.join(VERSIONS)) {
+            return Err(ApplyError::BadInstall(format!(
+                "its data is in the folder of a version, {}",
+                installed.updates.display()
+            )));
         }
-        let root = launcher_folder(&installed.executable).ok_or_else(|| {
-            ApplyError::BadInstall(format!(
-                "{} isn't in a version folder of a launcher",
-                installed.executable.display()
-            ))
-        })?;
         Ok(Self {
             root,
             install_type: installed.install_type,
             running: installed.running.clone(),
             limits: LIMITS,
         })
+    }
+
+    /// Why an admin has to do it instead.
+    fn by_hand(&self) -> Result<Option<Reason>, ApplyError> {
+        let versions = self.root.join(VERSIONS);
+        let folder = read_only(&[&self.root, &versions])?;
+        Ok(folder.map(|folder| Reason::ReadOnly(folder.to_owned())))
     }
 
     /// The state, if `version` may be applied now.
@@ -87,35 +93,51 @@ impl Folders {
         Ok(state)
     }
 
-    /// Unpacks `package` and checks that it is what the launcher can start.
+    /// Unpacks `package` into `staging`, and returns the folder there that is
+    /// the new version: `versions/<version>` in an archive that also serves
+    /// a first install, or else the whole.
     fn unpack(
         &self,
         package: &Verified,
         program: Option<&str>,
         staging: &Path,
-    ) -> Result<(), ApplyError> {
-        let kind = if self.install_type == InstallType::LinuxHeadless {
-            Kind::TarGz
+    ) -> Result<PathBuf, ApplyError> {
+        let bad = |why: String| ApplyError::BadArchive(why);
+        let (kind, suffix) = if self.install_type == InstallType::LinuxHeadless {
+            (Kind::TarGz, ".tar.gz")
         } else {
-            Kind::Zip
+            (Kind::Zip, ".zip")
         };
+        let file = &package.artifact().file;
+        let wrapper = file
+            .strip_suffix(suffix)
+            .ok_or_else(|| bad(format!("{file} isn't a {suffix}")))?;
+        let version = package.version().to_string();
         fs::create_dir(staging)?;
-        let prefix = format!("{VERSIONS}/{}", package.version());
-        archive::unpack(kind, package.file(), &prefix, staging, self.limits)?;
+        archive::unpack(
+            kind,
+            package.file(),
+            wrapper,
+            &version,
+            staging,
+            self.limits,
+        )?;
+        let folder = if staging.join(VERSIONS).exists() {
+            version_folder(staging, package.version())
+        } else {
+            // It belongs beside the launcher, where a first install has it
+            let _ = fs::remove_file(staging.join("portable.ini"));
+            staging.to_owned()
+        };
         let program = program
             .ok_or_else(|| ApplyError::BadState(format!("{LAUNCHER_FILE} names no program")))?;
-        if !is_program(&staging.join(program)) {
-            return Err(ApplyError::BadArchive(format!(
-                "it has no {prefix}/{program}"
-            )));
+        if !is_program(&folder.join(program)) {
+            return Err(bad(format!("it has no {program} of {version}")));
         }
-        if InstallType::beside(staging)? != Some(self.install_type) {
-            return Err(ApplyError::BadArchive(format!(
-                "its marker isn't {}",
-                self.install_type.id()
-            )));
+        if InstallType::beside(&folder)? != Some(self.install_type) {
+            return Err(bad(format!("its marker isn't {}", self.install_type.id())));
         }
-        Ok(())
+        Ok(folder)
     }
 
     /// Deletes every version but the one that runs, and what an interrupted
@@ -168,6 +190,9 @@ pub(crate) fn may_apply(
 
 impl Strategy for Folders {
     fn plan(&self, version: &ReleaseVersion) -> Result<Plan, ApplyError> {
+        if let Some(reason) = self.by_hand()? {
+            return Ok(Plan::Tell(reason.instructions(version)));
+        }
         self.check(version)?;
         Ok(Plan::Folders {
             from: version_folder(&self.root, &self.running),
@@ -176,6 +201,9 @@ impl Strategy for Folders {
     }
 
     fn apply(&self, package: &Verified) -> Result<Next, ApplyError> {
+        if let Some(reason) = self.by_hand()? {
+            return Err(ApplyError::ByHand(reason.instructions(package.version())));
+        }
         let Some(_lock) = lock(&self.root.join(LOCK_FILE))? else {
             return Err(ApplyError::Busy);
         };
@@ -186,11 +214,10 @@ impl Strategy for Folders {
         let target = version_folder(&self.root, package.version());
         let unpacked = self
             .unpack(package, state.program.as_deref(), &staging)
-            .and_then(|()| Ok(retry(|| fs::rename(&staging, &target))?));
-        if let Err(why) = unpacked {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(why);
-        }
+            .and_then(|folder| Ok(retry(|| fs::rename(&folder, &target))?));
+        // What is left of it: nothing, the first install's files, or a failure
+        let _ = fs::remove_dir_all(&staging);
+        unpacked?;
         sync_dir(&versions);
         // Until here the old version is current; this one step switches
         state.switch(package.version().clone());
@@ -206,7 +233,7 @@ mod tests {
     use super::*;
     use crate::download::verified;
     use crate::testing::{
-        Folder, archive_install, package, read_state, tar_gz, update, v, write_state,
+        Folder, archive_install, first_install, package, read_state, tar_gz, update, v, write_state,
     };
 
     const KIND: InstallType = InstallType::LinuxHeadless;
@@ -249,7 +276,7 @@ mod tests {
             let root = Folder::new();
             let installed = installed(&root, install_type);
             fs::write(root.join("portable.ini"), "").unwrap();
-            let archive = package(install_type, "1.2.0", b"the new node");
+            let archive = package(install_type, b"the new node");
             let next = apply(&installed, "1.2.0", &archive).unwrap();
             assert_eq!(next, Next::Restart);
             assert_eq!(versions(&root), ["1.1.0", "1.2.0"]);
@@ -260,12 +287,10 @@ mod tests {
                 json!({"previous": "1.1.0", "started": false})
             );
             assert_eq!(read_state(&root)["current"], "1.2.0");
-            // The archive's own launcher and state stay out
-            let launcher = root.join(crate::testing::PROGRAM);
-            assert_eq!(fs::read(launcher).unwrap(), b"the launcher");
+            assert!(!new.join("portable.ini").exists());
             assert!(root.join("portable.ini").exists());
             // Until the restart nothing else is applied
-            let again = apply(&installed, "1.3.0", &package(install_type, "1.3.0", b"x"));
+            let again = apply(&installed, "1.3.0", &package(install_type, b"x"));
             assert!(matches!(again, Err(ApplyError::Unfinished)), "{again:?}");
         }
     }
@@ -281,7 +306,7 @@ mod tests {
             fs::write(root.join(leftover).join("half"), "x").unwrap();
         }
         assert_eq!(read_state(&root)["current"], "1.1.0");
-        apply(&installed, "1.2.0", &package(KIND, "1.2.0", b"new")).unwrap();
+        apply(&installed, "1.2.0", &package(KIND, b"new")).unwrap();
         assert_eq!(versions(&root), ["1.1.0", "1.2.0"]);
         assert!(!root.join("versions/1.2.0/half").exists());
     }
@@ -289,25 +314,28 @@ mod tests {
     #[test]
     fn a_refused_archive_changes_nothing() {
         let marker = KIND.id().as_bytes();
-        let node = format!("versions/1.2.0/{}", crate::testing::PROGRAM);
+        let node = |folder: &str| format!("folo_linux_x64/{folder}{}", crate::testing::PROGRAM);
+        let label = |folder: &str| format!("folo_linux_x64/{folder}install-type");
         let cases = [
-            ("another version", package(KIND, "1.3.0", b"new")),
             (
-                "no program",
-                tar_gz(&[("versions/1.2.0/install-type", marker, 0o644)]),
-            ),
-            ("no marker", tar_gz(&[(&node, b"new", 0o755)])),
-            (
-                "another install type",
+                "another version",
                 tar_gz(&[
-                    (&node, b"new", 0o755),
-                    ("versions/1.2.0/install-type", b"deb", 0o644),
+                    (&node(""), b"a launcher", 0o755),
+                    (&node("versions/1.3.0/"), b"new", 0o755),
+                    (&label("versions/1.3.0/"), marker, 0o644),
                 ]),
             ),
+            ("no program", tar_gz(&[(&label(""), marker, 0o644)])),
+            ("no marker", tar_gz(&[(&node(""), b"new", 0o755)])),
             (
-                "a zip",
-                package(InstallType::WindowsHeadless, "1.2.0", b"new"),
+                "another install type",
+                tar_gz(&[(&node(""), b"new", 0o755), (&label(""), b"deb", 0o644)]),
             ),
+            (
+                "another folder",
+                tar_gz(&[("folo_linux_arm64/folo", b"new", 0o755)]),
+            ),
+            ("a zip", package(InstallType::WindowsHeadless, b"new")),
         ];
         for (name, archive) in cases {
             let root = Folder::new();
@@ -321,6 +349,66 @@ mod tests {
             assert_eq!(read_state(&root), before, "{name}");
             assert_eq!(versions(&root), ["1.1.0"], "{name}");
         }
+    }
+
+    /// The archive that also serves a first install: launcher and all.
+    #[test]
+    fn a_first_install_s_archive_updates_too() {
+        let root = Folder::new();
+        let installed = installed(&root, KIND);
+        let archive = first_install(KIND, "1.2.0", b"the new node");
+        apply(&installed, "1.2.0", &archive).unwrap();
+        assert_eq!(versions(&root), ["1.1.0", "1.2.0"]);
+        let new = root.join("versions/1.2.0");
+        assert_eq!(
+            fs::read(new.join(crate::testing::PROGRAM)).unwrap(),
+            b"the new node"
+        );
+        // The archive's own launcher and state stay out
+        let launcher = root.join(crate::testing::PROGRAM);
+        assert_eq!(fs::read(launcher).unwrap(), b"the launcher");
+        assert_eq!(read_state(&root)["program"], crate::testing::PROGRAM);
+    }
+
+    /// A folder that a service may only read (`ProtectSystem=strict`).
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_install_is_told_how() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for locked in ["", VERSIONS] {
+            let root = Folder::new();
+            let installed = installed(&root, KIND);
+            let archive = package(KIND, b"new");
+            let update = update(KIND, "1.2.0", &archive);
+            let package = verified(&update, &installed.updates, &archive);
+            let folder = root.join(locked);
+            let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+            mode(0o555).unwrap();
+            if fs::write(folder.join("x"), "x").is_ok() {
+                return; // the superuser may write everywhere
+            }
+            let strategy = installed.strategy().unwrap();
+            let plan = strategy.plan(&v("1.2.0"));
+            let applied = strategy.apply(&package);
+            mode(0o755).unwrap();
+            let Ok(Plan::Tell(how)) = plan else {
+                panic!("{plan:?}");
+            };
+            assert!(how.text.contains("may not write"), "{}", how.text);
+            assert!(matches!(applied, Err(ApplyError::ByHand(_))), "{applied:?}");
+            assert_eq!(versions(&root), ["1.1.0"]);
+        }
+    }
+
+    #[test]
+    fn data_inside_a_version_is_never_deleted() {
+        let root = Folder::new();
+        let mut installed = installed(&root, KIND);
+        installed.updates = root.join("versions/1.1.0/data/updates");
+        assert!(matches!(
+            installed.strategy(),
+            Err(ApplyError::BadInstall(_))
+        ));
     }
 
     #[test]
@@ -346,14 +434,20 @@ mod tests {
             strategy.plan(&v("1.2.0")),
             Err(ApplyError::Unfinished)
         ));
+        // Without its launcher, in two ways
         installed.launched = false;
-        assert!(matches!(installed.strategy(), Err(ApplyError::NoLauncher)));
-        installed.launched = true;
-        installed.executable = root.join("folo");
-        assert!(matches!(
-            installed.strategy(),
-            Err(ApplyError::BadInstall(_))
-        ));
+        let elsewhere = Installed {
+            launched: true,
+            executable: root.join("folo"),
+            ..installed.clone()
+        };
+        for alone in [&installed, &elsewhere] {
+            let plan = alone.strategy().unwrap().plan(&v("1.2.0")).unwrap();
+            let Plan::Tell(how) = plan else {
+                panic!("{plan:?}");
+            };
+            assert!(how.text.contains("launcher"), "{}", how.text);
+        }
     }
 
     #[test]
@@ -361,7 +455,7 @@ mod tests {
         let root = Folder::new();
         let installed = installed(&root, KIND);
         let held = lock(&root.join(LOCK_FILE)).unwrap().unwrap();
-        let archive = package(KIND, "1.2.0", b"new");
+        let archive = package(KIND, b"new");
         assert!(matches!(
             apply(&installed, "1.2.0", &archive),
             Err(ApplyError::Busy)
