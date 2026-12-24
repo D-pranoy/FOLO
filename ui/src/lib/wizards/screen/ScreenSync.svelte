@@ -135,15 +135,32 @@
   let problem = $state("");
   let busy = $state(false);
 
-  async function attempt(action: () => Promise<void>): Promise<void> {
+  let left = false;
+  $effect(() => () => {
+    left = true;
+    offerUndo();
+  });
+
+  /**
+   * Runs a save with everything else locked, and goes on when it answers true.
+   * `here` says whether its step is still the one shown: the page may have been
+   * left, or the zone deleted, while it waited.
+   */
+  async function attempt(action: (here: () => boolean) => Promise<boolean>): Promise<void> {
+    const [from, sourceId, zoneId] = [step.id, id, step.id === "zone" ? zone?.id : ""];
+    const here = (): boolean =>
+      !left && step.id === from && id === sourceId && (from !== "zone" || zone?.id === zoneId);
     busy = true;
     problem = "";
     try {
-      await action();
+      const go = await action(here);
+      if (go && here()) forward();
     } catch (cause) {
       problem = cause instanceof Error ? cause.message : String(cause);
     } finally {
       busy = false;
+      // Nobody is there to press on, so what it did is offered back
+      if (left) offerUndo();
     }
   }
 
@@ -190,7 +207,7 @@
       noteScreens(source, chosen.id);
       writeSource(session, source, (s) => (s.inputs.screens = onlyScreen(s.inputs.screens, chosen)));
       await saveAll();
-      forward();
+      return true;
     });
   }
 
@@ -235,9 +252,6 @@
     if (!screens.length) return;
     offer({ zone: { id: "", name: "" }, source: "", surface: "", screens }, "Another screen is chosen");
   }
-  // Leaving the page is no reason to lose it
-  $effect(() => offerUndo);
-
   function offer(change: Change, message: string): void {
     undoToast(message, () => {
       takeBack(session, change).then(
@@ -261,8 +275,7 @@
   }
 
   /** Gives the zone's surface to the source, and its scene the Screen effect; notes what it changed. */
-  function give(change: Change, to: Zone): void {
-    if (!source || !surface) return;
+  function give(change: Change, to: Zone, source: Source, surface: Zone["surfaces"][number]): void {
     const [zoneId, surfaceId, role, sourceId] = [to.id, surface.id, surface.role, source.id];
     if (!source.surfaces.includes(surfaceId)) {
       writeSource(session, source, (s) => s.surfaces.push(surfaceId));
@@ -308,7 +321,7 @@
       surface: surface.id,
       screens: chosenScreens(),
     });
-    void attempt(async () => {
+    void attempt(async (here) => {
       choose({ zone: to.id });
       conflicts = [];
       // First, as it may be refused: the scene is changed only for a zone that is on. Only the
@@ -318,16 +331,22 @@
         if (zones.value) before = arrangement(zones.value);
         return activate(client, to.id, takeOver);
       });
-      if (conflicts.length) return;
+      if (conflicts.length) return false;
       if (zones.value && canonical(arrangement(zones.value)) !== canonical(before)) {
         change.on ??= activation(before, zones.value, to.id, holders);
       }
-      give(change, to);
+      if (!here()) {
+        if (left) return false;
+        throw new Error(`${to.name} was changed elsewhere meanwhile. Choose again.`);
+      }
+      // As they are now: the documents were read anew
+      if (!zone || !source || !surface) return false;
+      give(change, zone, source, surface);
       // Also when this page has it all already: an earlier save may have failed
       await saveAll();
       noteCopy(change);
       finished = true;
-      forward();
+      return true;
     });
   }
 
@@ -380,114 +399,121 @@
 </script>
 
 {#if asked && source}
-  <Wizard
-    title={step.title}
-    step={position + 1}
-    steps={steps.length}
-    {...primary ? { primary } : {}}
-    {...position > 0 ? { onback: () => move(wizard.back) } : {}}
-    {...step.id !== "done" ? { onskip: () => move(wizard.skip), onskipall: () => move(wizard.skipAll) } : {}}
-  >
-    {#if step.id === "source"}
-      <p>The computer whose screen the lights follow.</p>
-      <Choice
-        label="Computer"
-        options={sources.map((s) => [s.id, sourceName(sources, s.id)] as const)}
-        value={id}
-        onchange={(value) => choose({ ...NOTHING, source: value })}
-      />
-    {:else if step.id === "screen"}
-      {#if rows.length && row}
-        <p>FOLO captures one screen of {name}, and only while a zone shows it.</p>
+  <!-- While it saves, nothing else can be pressed: not the choices, nor the ways out -->
+  <fieldset disabled={busy} aria-busy={busy}>
+    <Wizard
+      title={step.title}
+      step={position + 1}
+      steps={steps.length}
+      {...primary ? { primary } : {}}
+      {...position > 0 ? { onback: () => move(wizard.back) } : {}}
+      {...step.id !== "done" ? { onskip: () => move(wizard.skip), onskipall: () => move(wizard.skipAll) } : {}}
+    >
+      {#if step.id === "source"}
+        <p>The computer whose screen the lights follow.</p>
         <Choice
-          label="Screen"
-          options={rows.map((r) => [r.input.id, r.name] as const)}
-          value={row.input.id}
-          onchange={(value) => choose({ screen: value })}
+          label="Computer"
+          options={sources.map((s) => [s.id, sourceName(sources, s.id)] as const)}
+          value={id}
+          onchange={(value) => choose({ ...NOTHING, source: value })}
         />
-      {:else}
-        <p role="status">
-          {failed
-            ? "Couldn't list the screens."
-            : screens
-              ? `No screen to capture on ${name}.`
-              : "Looking for screens…"}
-        </p>
-        {#if failed || screens}
-          <button type="button" class="btn again" onclick={() => void look(id)}>Look again</button>
-        {/if}
-      {/if}
-    {:else if step.id === "zone"}
-      {#if zone && surface}
-        <p>Nothing is captured until a zone that is on shows the screen.</p>
-        <Choice
-          label="Zone"
-          options={candidates.map((z) => [z.id, z.name] as const)}
-          value={zone.id}
-          onchange={(value) => {
-            conflicts = [];
-            choose({ zone: value });
-          }}
-        />
-        {#if shows}
-          <p class="note">{zone.name} shows it already.</p>
-        {:else}
-          <p class="note">
-            Its lights on this surface follow the screen in place of what they do now. The scene it plays is copied, not
-            changed.
-          </p>
-        {/if}
-        {#if !isMapped(zone, surface)}
-          <p class="warning">
-            None of the lights in {zone.name} are mapped to its screen surface yet, so they won't follow the picture.
-          </p>
-        {/if}
-        {#if conflicts.length}
-          <ConfirmChange
-            summary={`${conflicts.map(nameOf).join(", ")} drives some of these lights. Turning this zone on turns ${conflicts.length === 1 ? "it" : "them"} off.`}
-            confirm="Take over"
-            {busy}
-            onconfirm={() => showHere(true)}
-            oncancel={() => (conflicts = [])}
+      {:else if step.id === "screen"}
+        {#if rows.length && row}
+          <p>FOLO captures one screen of {name}, and only while a zone shows it.</p>
+          <Choice
+            label="Screen"
+            options={rows.map((r) => [r.input.id, r.name] as const)}
+            value={row.input.id}
+            onchange={(value) => choose({ screen: value })}
           />
+        {:else}
+          <p role="status">
+            {failed
+              ? "Couldn't list the screens."
+              : screens
+                ? `No screen to capture on ${name}.`
+                : "Looking for screens…"}
+          </p>
+          {#if failed || screens}
+            <button type="button" class="btn again" onclick={() => void look(id)}>Look again</button>
+          {/if}
+        {/if}
+      {:else if step.id === "zone"}
+        {#if zone && surface}
+          <p>Nothing is captured until a zone that is on shows the screen.</p>
+          <Choice
+            label="Zone"
+            options={candidates.map((z) => [z.id, z.name] as const)}
+            value={zone.id}
+            onchange={(value) => {
+              conflicts = [];
+              choose({ zone: value });
+            }}
+          />
+          {#if shows}
+            <p class="note">{zone.name} shows it already.</p>
+          {:else}
+            <p class="note">
+              Its lights on this surface follow the screen in place of what they do now. The scene it plays is copied,
+              not changed.
+            </p>
+          {/if}
+          {#if !isMapped(zone, surface)}
+            <p class="warning">
+              None of the lights in {zone.name} are mapped to its screen surface yet, so they won't follow the picture.
+            </p>
+          {/if}
+          {#if conflicts.length}
+            <ConfirmChange
+              summary={`${conflicts.map(nameOf).join(", ")} drives some of these lights. Turning this zone on turns ${conflicts.length === 1 ? "it" : "them"} off.`}
+              confirm="Take over"
+              {busy}
+              onconfirm={() => showHere(true)}
+              oncancel={() => (conflicts = [])}
+            />
+          {/if}
+        {:else}
+          <p>No zone can show a screen yet. Set up a zone for the TV or screen first, then come back here.</p>
+          <a class="btn again" href="#/zones">Set up a zone</a>
+        {/if}
+      {:else if step.id === "consent"}
+        <div class="state" role="status">
+          <Pill label={view.label} status={view.status} />
+          <p>{view.text}</p>
+        </div>
+        {#if view.settings}
+          <PrivacySetting uri={view.settings} source={id === LOCAL ? "" : name} />
+        {/if}
+      {:else if step.id === "bars"}
+        <p>Films often have black bars. Leaving them out keeps the lights on the picture.</p>
+        {#if input}
+          <Choice label="Black bars" options={PRESETS} value={input.black_bars.preset} onchange={preset} />
+        {/if}
+        {#if bars && surface}
+          <BarsPreview {bars} resolution={surface.resolution} />
+        {:else}
+          <p class="note" role="status">The bars are shown here while the screen is captured. {view.text}</p>
         {/if}
       {:else}
-        <p>No zone can show a screen yet. Set up a zone for the TV or screen first, then come back here.</p>
-        <a class="btn again" href="#/zones">Set up a zone</a>
+        <p>
+          {zone && shows
+            ? `${zone.name} follows the screen of ${name}.`
+            : "No zone shows the screen yet, so nothing is captured. Open this again to choose one."}
+        </p>
+        <p class="note">The screen's settings are in Sources, and the zone's scene is in Scenes.</p>
       {/if}
-    {:else if step.id === "consent"}
-      <div class="state" role="status">
-        <Pill label={view.label} status={view.status} />
-        <p>{view.text}</p>
-      </div>
-      {#if view.settings}
-        <PrivacySetting uri={view.settings} source={id === LOCAL ? "" : name} />
-      {/if}
-    {:else if step.id === "bars"}
-      <p>Films often have black bars. Leaving them out keeps the lights on the picture.</p>
-      {#if input}
-        <Choice label="Black bars" options={PRESETS} value={input.black_bars.preset} onchange={preset} />
-      {/if}
-      {#if bars && surface}
-        <BarsPreview {bars} resolution={surface.resolution} />
-      {:else}
-        <p class="note" role="status">The bars are shown here while the screen is captured. {view.text}</p>
-      {/if}
-    {:else}
-      <p>
-        {zone && shows
-          ? `${zone.name} follows the screen of ${name}.`
-          : "No zone shows the screen yet, so nothing is captured. Open this again to choose one."}
-      </p>
-      <p class="note">The screen's settings are in Sources, and the zone's scene is in Scenes.</p>
-    {/if}
-    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-  </Wizard>
+      {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    </Wizard>
+  </fieldset>
 {:else if asked}
   <p>There is no source to capture a screen with.</p>
 {/if}
 
 <style>
+  fieldset {
+    display: contents;
+  }
+
   .state {
     display: flex;
     flex-direction: column;

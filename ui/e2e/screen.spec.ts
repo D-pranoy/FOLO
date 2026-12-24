@@ -316,6 +316,30 @@ test("a failed save is tried again, not passed over", async ({ page }) => {
   expect(server.problems).toEqual([]);
 });
 
+test("nothing else can be pressed during a save, and leaving stops what follows it", async ({ page }) => {
+  const server = await node(page);
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: "Use this screen" }).click();
+  await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  server.trouble.hold = "/zones/tv/activate";
+  await page.getByRole("button", { name: "Take over" }).click();
+  for (const name of ["Back", "Skip this step", "Skip setup", "TV", "Music"]) {
+    await expect(page.getByRole("group").getByRole("button", { name, exact: true }).first()).toBeDisabled();
+  }
+
+  // The sections stay open; the late answer pulls no one back
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "System" }).click();
+  await expect(page).toHaveURL(/#\/system$/);
+  server.release();
+  await expect(page.getByText("TV is only partly set up")).toBeVisible();
+  await expect(page).toHaveURL(/#\/system$/);
+  expect(server.scene()).toBeUndefined();
+  server.trouble.hold = "";
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  expect(server.problems).toEqual([]);
+});
+
 test("a zone that is on without its lights asks to take them over", async ({ page }) => {
   const server = await node(page);
   server.tv().active = true;
