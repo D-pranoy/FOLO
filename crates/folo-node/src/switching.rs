@@ -167,6 +167,8 @@ async fn become_source_now(node: &Arc<Node>, code: &str) -> Response {
     let written = tokio::task::spawn_blocking(move || belong_to(&writer, &owner)).await;
     if let Err(why) = written.unwrap_or_else(|_| Err("the write failed".into())) {
         log::error!("the node stays a controller: {why}");
+        // Its screen capture goes on, once somebody here allows it again
+        node.refresh_engine();
         return internal(
             "this node can't save the switch and stays a controller; unpair it on the other one",
         );

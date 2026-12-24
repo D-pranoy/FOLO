@@ -184,7 +184,11 @@ impl Node {
     /// controller removes it from `secrets.json` in the same write
     /// ([`switching::forget_consent`]).
     pub fn forget_consent(&self) {
-        self.capture.set_wanted(None);
+        if self.role == "source" {
+            self.rest();
+        } else {
+            self.capture.set_wanted(None);
+        }
         self.capture.forget_consent();
     }
 
