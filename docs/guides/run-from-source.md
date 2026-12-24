@@ -46,7 +46,9 @@ On Linux, `folo-capture` needs its `portal` feature to capture the screen ([disp
 uv run cargo run -p folo-node -- --home <folder> --port 8778
 ```
 
-Open http://127.0.0.1:8778/. A new node drives no light until you answer the photosensitivity warning there, or with `folo flash-warning --limiter on` (or `off`). The node listens on loopback only. Stop it with Ctrl+C: it releases the lights it was driving.
+Open http://127.0.0.1:8778/. A node drives no light until you answer the photosensitivity warning there, or with `folo flash-warning --limiter on` (or `off`). The node listens on loopback only. Stop it with Ctrl+C: it releases the lights it was driving.
+
+**After an update, your lights may stay off once.** The first version that holds its output asks on every setup, also on one that has driven your lights for a while, because nothing tells it that somebody has read the warning ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D7). Zones still show as active and devices as connected. The page opens at the warning, and the log and `folo status` say the same. Answer it once and the lights come back, with every zone as it was.
 
 `--port 8778` keeps it clear of the studio, which uses 8777. Without `--home` the node uses your user folders ([control plane](../architecture/control-plane.md)).
 
