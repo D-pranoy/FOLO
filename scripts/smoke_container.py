@@ -11,8 +11,9 @@ range for a moment. It checks that:
 
 - the container gets healthy by its own health check, doesn't run as root and
   serves the UI
-- the LAN filter refuses a client whose address isn't private, and nothing
-  answers on IPv6
+- the LAN filter refuses a client whose address isn't private and serves one
+  whose address is, both through the port as the compose file opens it, so Docker
+  passes the client's own address on; and nothing answers on IPv6
 - a request without a key or with a wrong one is refused, from this machine too,
   `folo token show` gives a key that works, a `control` key can't make invites,
   a rotated key stops working, and `folo status` finds its key by itself
@@ -21,7 +22,8 @@ range for a moment. It checks that:
 - the log says how to get the key and doesn't hold it
 - the source node `--source` (a full `folo`) joins with an invite, takes a
   request through the controller, is named by a new zone, and links again after
-  the container restarts, with its settings kept
+  the container restarts, with its settings kept; and a zone made with the flash
+  limiter on, as docs/guides/docker.md does it, has it on
 - the container stops cleanly. No light is attached, so this says nothing about
   releasing one.
 
@@ -165,24 +167,29 @@ class Container:
         with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/', timeout=30) as page:
             check(b'assets/' in page.read(), 'the image was built without the UI')
 
+    def refuses(self, address: str, way: str) -> None:
+        for path in ('/health', '/state', '/auth/requests'):
+            status, answer = call(self.port, 'GET', path, address=address)
+            refused = status == 403 and answer['error']['code'] == 'client_not_allowed'
+            check(refused, f'a client with a public address got {status} for {path} {way}')
+
     def check_filter(self) -> bool:
         """A client with a public address gets nothing (ADR-0009 D1), and IPv6 is closed (D9)."""
         network = f'{self.name}-public'
         output('docker', 'network', 'create', '--subnet', PUBLIC_NETWORK, network)
         try:
-            address = PUBLIC_HOST  # with host networking the node listens there too
+            # Through the port as others reach it. A request to one of this computer's own
+            # addresses comes from that address
+            self.refuses(PUBLIC_HOST, 'through the opened port')
+            gateway = '{{(index .IPAM.Config 0).Gateway}}'
+            private = output('docker', 'network', 'inspect', '--format', gateway, 'bridge')
+            answer = call(self.port, 'GET', '/state', address=private)
+            expect(answer, 401, f'a client with the private address {private}, without a key')
             if self.bridge:
+                # And at the container's own address, with Docker's port handling left out
                 output('docker', 'network', 'connect', network, self.id)
-                address = self.inspect(
-                    f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}'
-                )
-            # This computer has an address in that network, so it comes from there
-            for path in ('/health', '/state', '/auth/requests'):
-                status, answer = call(self.port, 'GET', path, address=address)
-                refused = status == 403 and answer['error']['code'] == 'client_not_allowed'
-                check(refused, f'a client with a public address got {status} for {path}: {answer}')
-            if self.bridge:
-                output('docker', 'network', 'disconnect', network, self.id)
+                inside = f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}'
+                self.refuses(self.inspect(inside), "at the container's address")
         finally:
             if self.bridge:
                 run('docker', 'network', 'disconnect', '--force', network, self.id)
@@ -381,6 +388,10 @@ def check_source(controller: Controller, key: str, source: Node, has_engine: boo
     zone = expect(call(port, 'POST', '/zones', key, {'name': NAME}), 201, 'a new zone')
     named = [surface['sources'] for surface in zone['surfaces']]
     check(named == [[paired()[0]['id']]], f'the new zone names the sources {named}')
+    # The body that docs/guides/docker.md gives for a zone with the limiter on
+    limited = {'name': 'Desk', 'flash_limiter': {'enabled': True}}
+    zone = expect(call(port, 'POST', '/zones', key, limited), 201, 'a zone with the limiter')
+    check(zone['flash_limiter']['enabled'] is True, "the zone's flash limiter is off")
     settings = expect(call(port, 'GET', path, key), 200, "the source's settings")
     changed = {**settings, 'name': NAME}
     expect(call(port, 'PUT', path, key, changed), 200, "a change of the source's settings")

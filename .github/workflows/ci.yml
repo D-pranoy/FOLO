@@ -371,7 +371,10 @@ jobs:
 
   # The controller image on both architectures, each on its own kind of runner
   # (RB-22 step 5): built, run and thrown away. Nothing is pushed; docker.yml
-  # (RB-23 step 4) will publish it.
+  # (RB-23 step 4) will publish it. A green run on both shows that the image
+  # builds as a static binary (docker/Dockerfile stops otherwise), that both ways
+  # to start it in docs/guides/docker.md work, and everything that
+  # scripts/smoke_container.py lists, with nothing left out.
   controller-image:
     name: Controller image (${{ matrix.os }})
     strategy:
@@ -385,13 +388,27 @@ jobs:
           fetch-depth: 0 # hatch-vcs reads the effect engine's version from the tags
           persist-credentials: false
       - name: Build the image
-        run: docker build --file docker/Dockerfile --tag folo:ci .
-      - name: Check the compose files
         run: |
-          cd docker
+          docker build --file docker/Dockerfile --tag folo:ci .
+          case "$(uname -m)" in x86_64) want=amd64 ;; aarch64) want=arm64 ;; esac
+          test "$(docker image inspect --format '{{.Architecture}}' folo:ci)" = "$want"
+      - name: Start it as the guide does, on host networking and then on a bridge network with bridge.env
+        working-directory: docker
+        env:
+          FOLO_IMAGE: folo:ci
+        run: |
+          start() {
+            docker compose up --detach --no-build --pull never --wait --wait-timeout 120
+            docker compose exec --no-TTY folo folo status
+            curl -fsS "http://$1:8777/api/v1/health"
+            docker compose down --volumes
+          }
           docker compose config | grep 'network_mode: host'
-          cp bridge.env .env
-          docker compose config | grep 'host_ip: 192.168.1.10'
+          start 127.0.0.1
+          lan=$(hostname -I | cut -d ' ' -f 1)
+          sed "s/192\.168\.1\.10/$lan/" bridge.env > .env
+          docker compose config | grep "host_ip: $lan"
+          start "$lan"
           rm .env
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
@@ -410,7 +427,9 @@ jobs:
           for file in docker/compose.yaml docker/compose.bridge.yaml; do
             echo "== $file"
             python scripts/smoke_container.py --image folo:ci --compose "$file" \
-              --source target/debug/folo --require-engine
+              --source target/debug/folo --require-engine | tee smoke.txt
+            # Nothing skipped: this line alone, with no NOT CHECKED before it
+            test "$(cat smoke.txt)" = 'smoke test passed'
           done
 
   package-node:

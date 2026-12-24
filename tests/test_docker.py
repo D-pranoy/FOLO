@@ -80,6 +80,8 @@ def test_ci_runs_the_image_with_both_compose_files_and_an_engine():
     workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
     assert 'for file in docker/compose.yaml docker/compose.bridge.yaml; do' in workflow
     assert '--source target/debug/folo --require-engine' in workflow
+    # A run that left something out ends in another line
+    assert """test "$(cat smoke.txt)" = 'smoke test passed'""" in workflow
 
 
 def test_the_bridge_settings_keep_every_command_on_the_bridge():
