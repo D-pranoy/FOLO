@@ -1,0 +1,45 @@
+# A FOLO controller on a bridge network (RB-22), for Linux hosts where host
+# networking isn't possible. The guide is docs/guides/docker.md. Docker Desktop
+# and rootless Docker aren't supported: there FOLO can't tell the LAN from the
+# internet.
+#
+# Don't name this file on the command line. Copy bridge.env to .env and fill it
+# in: it makes every `docker compose` command in this folder use this file, so an
+# update can't move the installation to host networking.
+#
+# FOLO_HOST is this machine's address or name on the LAN: the container can't
+# know it, and invites and connect codes have to hold it. Nothing is discovered:
+# give Hue bridges and WLED devices by address, and pair sources by invite.
+name: folo
+
+services:
+  folo:
+    # No image is published yet: --build makes it from this checkout.
+    image: '${FOLO_IMAGE:-ghcr.io/d-pranoy/folo:latest}'
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    hostname: folo
+    restart: unless-stopped
+    ports:
+      # - The address in front keeps this on IPv4. Without one Docker publishes on
+      #   IPv6 too, and hides every IPv6 client behind the network's gateway: FOLO
+      #   then takes the whole internet for the LAN. Don't publish on [::].
+      # - The same port on both sides, and in FOLO_LISTEN_PORT: invites hold it.
+      - '${FOLO_BIND:-0.0.0.0}:${FOLO_PORT:-8777}:${FOLO_PORT:-8777}'
+    environment:
+      FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'
+      # Without it nothing outside the container reaches FOLO. Each client needs a key.
+      FOLO_REMOTE_ACCESS_ENABLED: 'on'
+      FOLO_REMOTE_ACCESS_ALLOWED_HOSTS: '${FOLO_HOST:?copy bridge.env to .env and set FOLO_HOST in it}'
+    volumes:
+      - data:/data
+    # The node needs nothing but its data folder and its sockets
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    # It releases the lights before it stops
+    stop_grace_period: 20s
+
+volumes:
+  data:

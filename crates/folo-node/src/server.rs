@@ -23,6 +23,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::access::{self, AuditLine, Caller, needs_admin};
+use crate::cli::LOOPBACK_NEEDS_KEY;
 use crate::node::Node;
 use crate::{
     api, apply_api, asking, auth_api, backup_api, clients_api, join, join_requests, library_api,
@@ -53,6 +54,10 @@ const WITHOUT_KEY: [(Method, &str); 5] = [
     (Method::POST, "/api/v1/auth/login"),
     (Method::POST, "/api/v1/auth/requests"),
 ];
+/// What answers loopback clients only (api.rs `loopback_only`) and changes
+/// nothing. Where those need a key, it must be an admin's: it was for the
+/// owner of the machine (ADR-0055 D8).
+const LOOPBACK_ONLY: [&str; 2] = ["/api/v1/system/status", "/api/v1/system/join-request"];
 /// The live channel also takes a key in its first message (live.rs).
 const LIVE: &str = "/api/v1/live";
 /// The UI's Content Security Policy (docs/architecture/security.md#rules).
@@ -345,7 +350,7 @@ async fn checked(
         || WITHOUT_KEY
             .iter()
             .any(|(method, open)| method == request.method() && *open == path);
-    let caller = if loopback && by_loopback_names(request.headers()) {
+    let caller = if loopback && !LOOPBACK_NEEDS_KEY && by_loopback_names(request.headers()) {
         Caller::local()
     } else if open {
         return next.run(request).await;
@@ -365,7 +370,9 @@ async fn checked(
     } else {
         return access::unauthorized();
     };
-    if open || !needs_admin(request.method(), path) {
+    let admin_only = needs_admin(request.method(), path)
+        || (LOOPBACK_NEEDS_KEY && LOOPBACK_ONLY.contains(&path));
+    if open || !admin_only {
         request.extensions_mut().insert(caller);
         return next.run(request).await;
     }
@@ -584,7 +591,8 @@ async fn source_link(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     upgrade: Result<WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
-    let loopback = peer.ip().to_canonical().is_loopback();
+    // Where loopback isn't trusted there is no engine either: strangers all
+    let loopback = !LOOPBACK_NEEDS_KEY && peer.ip().to_canonical().is_loopback();
     if !loopback && node.role != "controller" {
         return source_links::not_a_controller(StatusCode::FORBIDDEN);
     }
@@ -610,7 +618,12 @@ async fn source_link(
         .protocols([SUBPROTOCOL])
         .on_upgrade(move |socket| async move {
             let mut socket = Socket::new(socket);
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()).await {
+            let evicted = turn.as_mut().map(|(_, evicted)| evicted);
+            let first = tokio::select! {
+                first = tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()) => first,
+                () = source_links::until_evicted(evicted) => Ok(None),
+            };
+            match first {
                 Ok(Some(Message::Binary(first))) => {
                     source_links::serve(node, socket.socket, &first, peer.ip(), turn).await;
                 }
@@ -633,7 +646,7 @@ async fn capture_link(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     upgrade: Result<WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
-    let loopback = peer.ip().to_canonical().is_loopback();
+    let loopback = !LOOPBACK_NEEDS_KEY && peer.ip().to_canonical().is_loopback();
     if !loopback {
         return error(
             StatusCode::FORBIDDEN,

@@ -2,7 +2,7 @@
 //! the scope each request needs, the backoff after wrong keys and the audit
 //! log. No key is ever logged, and only hashes of keys are kept in memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,7 +19,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 use crate::api::{self, CLIENTS, Refused};
-use crate::cli::{EXIT_FAILED, EXIT_OK, LocationArgs, TokenCommand, locate};
+use crate::cli::{EXIT_FAILED, EXIT_OK, LocationArgs, SHARED_ADDRESSES, TokenCommand, locate};
 use crate::node::Node;
 use crate::server::error;
 
@@ -37,6 +37,8 @@ const FORGET_AFTER: Duration = Duration::from_mins(15);
 /// Addresses whose wrong keys are remembered, and keys of each.
 const MAX_ADDRESSES: usize = 1024;
 const MAX_WRONG_KEYS: usize = 64;
+/// Keys remembered as right for an address: more than there can be clients.
+const MAX_PROVEN_KEYS: usize = 512;
 /// Live connections that haven't sent their key yet, at once.
 const UNPROVEN: usize = 16;
 
@@ -201,27 +203,54 @@ struct Guesses {
 }
 
 /// The wrong keys of every address (ADR-0044 D5).
-#[derive(Default)]
-struct Backoff(HashMap<IpAddr, Guesses>);
+struct Backoff {
+    wrong: HashMap<IpAddr, Guesses>,
+    /// Where addresses are shared, the keys that have proved right from each.
+    /// They are never made to wait: they are no guesses, whoever guesses
+    /// beside them (ADR-0055 D11).
+    proven: Option<HashMap<IpAddr, HashSet<Hash>>>,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::new(SHARED_ADDRESSES)
+    }
+}
 
 impl Backoff {
-    /// How long `ip` still has to wait.
-    fn wait(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
-        let until = self.0.get(&ip.to_canonical())?.until?;
+    fn new(shared: bool) -> Self {
+        Self {
+            wrong: HashMap::new(),
+            proven: shared.then(HashMap::new),
+        }
+    }
+
+    /// How long a request from `ip` with this key still has to wait.
+    fn wait(&self, ip: IpAddr, key: &Hash, now: Instant) -> Option<Duration> {
+        let ip = ip.to_canonical();
+        let proven = self.proven.as_ref().and_then(|proven| proven.get(&ip));
+        if proven.is_some_and(|keys| keys.contains(key)) {
+            return None;
+        }
+        let until = self.wrong.get(&ip)?.until?;
         until.checked_duration_since(now).filter(|w| !w.is_zero())
     }
 
     fn wrong(&mut self, ip: IpAddr, key: Hash, now: Instant) {
-        self.0
+        self.wrong
             .retain(|_, g| now.saturating_duration_since(g.last) < FORGET_AFTER);
         let ip = ip.to_canonical();
-        if self.0.len() >= MAX_ADDRESSES && !self.0.contains_key(&ip) {
-            let oldest = self.0.iter().min_by_key(|(_, g)| g.last).map(|(ip, _)| *ip);
-            if let Some(oldest) = oldest {
-                self.0.remove(&oldest);
+        // Revoked or rotated, if it was right before: it waits like any other
+        if let Some(keys) = self.proven.as_mut().and_then(|proven| proven.get_mut(&ip)) {
+            keys.remove(&key);
+        }
+        if self.wrong.len() >= MAX_ADDRESSES && !self.wrong.contains_key(&ip) {
+            let oldest = self.wrong.iter().min_by_key(|(_, g)| g.last);
+            if let Some(oldest) = oldest.map(|(ip, _)| *ip) {
+                self.wrong.remove(&oldest);
             }
         }
-        let guesses = self.0.entry(ip).or_insert(Guesses {
+        let guesses = self.wrong.entry(ip).or_insert(Guesses {
             count: 0,
             seen: Vec::new(),
             last: now,
@@ -242,8 +271,24 @@ impl Backoff {
         }
     }
 
-    fn right(&mut self, ip: IpAddr) {
-        self.0.remove(&ip.to_canonical());
+    /// A right key clears its address's count. Where addresses are shared only
+    /// its first use does: otherwise every request of a client that has its
+    /// key would give the one who guesses beside it a new start.
+    fn right(&mut self, ip: IpAddr, key: Hash) {
+        let ip = ip.to_canonical();
+        if let Some(proven) = &mut self.proven {
+            if proven.len() >= MAX_ADDRESSES && !proven.contains_key(&ip) {
+                proven.clear(); // their next use proves them again
+            }
+            let keys = proven.entry(ip).or_default();
+            if keys.len() >= MAX_PROVEN_KEYS && !keys.contains(&key) {
+                keys.clear();
+            }
+            if !keys.insert(key) {
+                return;
+            }
+        }
+        self.wrong.remove(&ip);
     }
 }
 
@@ -343,21 +388,21 @@ impl Access {
     /// [`Denied`] for a wrong key, or any key while the address has to wait.
     pub async fn check(&self, node: &Node, ip: IpAddr, key: &str) -> Result<Caller, Denied> {
         let now = Instant::now();
-        if let Some(wait) = self.backoff().wait(ip, now) {
+        let hash = hash_of(key);
+        if let Some(wait) = self.backoff().wait(ip, &hash, now) {
             return Err(Denied::Wait(wait));
         }
-        let hash = hash_of(key);
         let caller = self.holder(node, hash).await;
         // Again: guesses sent together were all let in before the first counted
         let now = Instant::now();
-        if let Some(wait) = self.backoff().wait(ip, now) {
+        if let Some(wait) = self.backoff().wait(ip, &hash, now) {
             return Err(Denied::Wait(wait));
         }
         let Some(caller) = caller else {
             self.backoff().wrong(ip, hash, now);
             return Err(Denied::Wrong);
         };
-        self.backoff().right(ip);
+        self.backoff().right(ip, hash);
         if let Who::Client(id) = &caller.who {
             touch(node, id);
         }
@@ -676,26 +721,33 @@ fn write_master(path: &Path) -> std::io::Result<Zeroizing<String>> {
     Ok(key)
 }
 
-/// Makes a controller's master admin key when its data folder has none. The node runs
-/// without one too, so a failure is only logged.
-pub fn ensure_master(role: &str, data: &Path) {
+/// The master admin key of the node in `data`, for a command that asks that
+/// node something: who may read the file may use the key.
+pub(crate) fn master_key(data: &Path) -> Option<Zeroizing<String>> {
+    read_master(&data.join(MASTER_FILE)).ok().flatten()
+}
+
+/// Makes a controller's master admin key when its data folder has none, and says
+/// whether it did. The node runs without one too, so a failure is only logged.
+pub fn ensure_master(role: &str, data: &Path) -> bool {
     if role != "controller" {
-        return;
+        return false;
     }
     let path = data.join(MASTER_FILE);
     let made = match read_master(&path) {
         // Whoever could read it since it was made can't any more
         Ok(Some(_)) => match files::restrict(&path) {
-            Ok(()) => return,
+            Ok(()) => return false,
             Err(error) => Err(error),
         },
         Ok(None) => write_master(&path).map(drop),
         Err(error) => Err(error),
     };
-    match made {
+    match &made {
         Ok(()) => log::info!("made the master admin key; `folo token show` prints it"),
         Err(error) => log::error!("the master admin key's file can't be used: {error}"),
     }
+    made.is_ok()
 }
 
 /// `folo token show|rotate`: works on the file, whether or not the node runs.
@@ -735,6 +787,9 @@ pub fn command(location: &LocationArgs, command: &TokenCommand) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key nobody has sent before.
+    const NEW: Hash = [255; 32];
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
@@ -805,49 +860,89 @@ mod tests {
 
     #[test]
     fn wrong_keys_make_an_address_wait_longer_each_time() {
-        let (mut backoff, lan, now) = (Backoff::default(), ip("192.168.1.20"), Instant::now());
+        let (mut backoff, lan, now) = (Backoff::new(false), ip("192.168.1.20"), Instant::now());
         for guess in 0..4 {
             backoff.wrong(lan, [guess; 32], now);
         }
-        assert_eq!(backoff.wait(lan, now), None);
+        assert_eq!(backoff.wait(lan, &NEW, now), None);
         // The same wrong key again isn't another guess
         for _ in 0..10 {
             backoff.wrong(lan, [0; 32], now);
         }
-        assert_eq!(backoff.wait(lan, now), None);
+        assert_eq!(backoff.wait(lan, &NEW, now), None);
         for (guess, seconds) in (4..).zip([1, 2, 4, 8, 16, 32, 60, 60]) {
             backoff.wrong(lan, [guess; 32], now);
-            assert_eq!(backoff.wait(lan, now), Some(Duration::from_secs(seconds)));
+            assert_eq!(
+                backoff.wait(lan, &NEW, now),
+                Some(Duration::from_secs(seconds))
+            );
         }
-        assert_eq!(backoff.wait(lan, now + LONGEST_WAIT), None);
-        assert_eq!(backoff.wait(ip("192.168.1.21"), now), None);
-        backoff.right(lan);
-        assert_eq!(backoff.wait(lan, now), None);
+        assert_eq!(backoff.wait(lan, &NEW, now + LONGEST_WAIT), None);
+        assert_eq!(backoff.wait(ip("192.168.1.21"), &NEW, now), None);
+        backoff.right(lan, NEW);
+        assert_eq!(backoff.wait(lan, &NEW, now), None);
     }
 
     #[test]
     fn wrong_keys_are_forgotten_and_dont_lock_out_a_neighbour() {
-        let (mut backoff, now) = (Backoff::default(), Instant::now());
+        let (mut backoff, now) = (Backoff::new(false), Instant::now());
         for guess in 0..5 {
             backoff.wrong(ip("fe80::bad"), [guess; 32], now);
         }
-        assert!(backoff.wait(ip("fe80::bad"), now).is_some());
+        assert!(backoff.wait(ip("fe80::bad"), &NEW, now).is_some());
         // Every link-local address is in the same /64
-        assert_eq!(backoff.wait(ip("fe80::1"), now), None);
+        assert_eq!(backoff.wait(ip("fe80::1"), &NEW, now), None);
         let later = now + FORGET_AFTER;
         backoff.wrong(ip("fe80::bad"), [9; 32], later);
-        assert_eq!(backoff.0[&ip("fe80::bad")].count, 1);
+        assert_eq!(backoff.wrong[&ip("fe80::bad")].count, 1);
+    }
+
+    /// Behind a container network's gateway everybody has one address.
+    #[test]
+    fn a_stranger_at_a_shared_address_shuts_out_only_those_who_guess() {
+        const KNOWN: Hash = [200; 32];
+        let (mut backoff, gateway, now) = (Backoff::new(true), ip("172.18.0.1"), Instant::now());
+        backoff.right(gateway, KNOWN);
+        for guess in 0..12 {
+            backoff.wrong(gateway, [guess; 32], now);
+        }
+        // The key that was right before goes on; any other waits, right or wrong
+        assert_eq!(backoff.wait(gateway, &KNOWN, now), None);
+        assert_eq!(backoff.wait(gateway, &NEW, now), Some(LONGEST_WAIT));
+        assert_eq!(backoff.wait(gateway, &[0; 32], now), Some(LONGEST_WAIT));
+        // Its use doesn't give the stranger a new start
+        backoff.right(gateway, KNOWN);
+        assert_eq!(backoff.wait(gateway, &NEW, now), Some(LONGEST_WAIT));
+        let later = now + LONGEST_WAIT;
+        assert_eq!(backoff.wait(gateway, &NEW, later), None);
+        backoff.wrong(gateway, [50; 32], later);
+        assert_eq!(backoff.wait(gateway, &NEW, later), Some(LONGEST_WAIT));
+        // It was proven at this address only
+        for guess in 0..12 {
+            backoff.wrong(ip("10.0.0.9"), [guess; 32], now);
+        }
+        assert!(backoff.wait(ip("10.0.0.9"), &KNOWN, now).is_some());
+        // Once revoked it is a wrong key like the others
+        backoff.wrong(gateway, KNOWN, later);
+        assert!(backoff.wait(gateway, &KNOWN, later).is_some());
+        // Where addresses aren't shared everything waits, as before
+        let mut own = Backoff::new(false);
+        own.right(gateway, KNOWN);
+        for guess in 0..5 {
+            own.wrong(gateway, [guess; 32], now);
+        }
+        assert!(own.wait(gateway, &KNOWN, now).is_some());
     }
 
     #[test]
     fn the_addresses_remembered_are_bounded() {
-        let (mut backoff, now) = (Backoff::default(), Instant::now());
+        let (mut backoff, now) = (Backoff::new(false), Instant::now());
         for i in 0..=u32::try_from(MAX_ADDRESSES).unwrap() {
             let ip = IpAddr::V4((0x0A00_0000 + i).into());
             backoff.wrong(ip, [1; 32], now + Duration::from_millis(i.into()));
         }
-        assert_eq!(backoff.0.len(), MAX_ADDRESSES);
-        assert!(!backoff.0.contains_key(&ip("10.0.0.0")));
+        assert_eq!(backoff.wrong.len(), MAX_ADDRESSES);
+        assert!(!backoff.wrong.contains_key(&ip("10.0.0.0")));
     }
 
     #[test]

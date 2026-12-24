@@ -16,6 +16,20 @@ workspace = true
 name = "folo"
 path = "src/main.rs"
 
+# `--no-default-features` is the controller-only build of the Docker image
+# (ADR-0055 D1, RB-22): it starts no effect engine and no capture agent.
+[features]
+default = ["demo", "local-source"]
+# Running an effect engine and a capture agent on this machine, and so the
+# source role, a controller's local source and importing a studio.json
+local-source = []
+# `folo run --demo`, with the providers' fake devices
+demo = ["local-source", "folo-provider-hue/testing", "folo-provider-hyperion/testing"]
+
+[[test]]
+name = "demo"
+required-features = ["demo"]
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 base64 = "0.22"
@@ -27,9 +41,8 @@ folo-library = { path = "../folo-library" }
 folo-pairing = { path = "../folo-pairing" }
 folo-protocol = { path = "../folo-protocol" }
 folo-provider = { path = "../folo-provider" }
-# `testing`: the fake devices of `folo run --demo`
-folo-provider-hue = { path = "../folo-provider-hue", features = ["testing"] }
-folo-provider-hyperion = { path = "../folo-provider-hyperion", features = ["testing"] }
+folo-provider-hue = { path = "../folo-provider-hue" }
+folo-provider-hyperion = { path = "../folo-provider-hyperion" }
 folo-provider-wled = { path = "../folo-provider-wled" }
 folo-settings = { path = "../folo-settings" }
 folo-store = { path = "../folo-store" }
@@ -63,4 +76,5 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 serde = "1"
 tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+folo-provider-hue = { path = "../folo-provider-hue", features = ["testing"] }
 folo-provider-hyperion = { path = "../folo-provider-hyperion", features = ["testing"] }

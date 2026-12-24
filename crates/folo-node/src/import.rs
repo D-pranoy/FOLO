@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use folo_settings::Launch;
 use folo_supervisor::EngineCommand;
 
-use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs, locate};
+use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, HAS_LOCAL_SOURCE, LocationArgs, locate};
 use crate::{lock, logs};
 
 const LEGACY: &str = "studio.json";
@@ -28,6 +28,11 @@ pub fn find(home: &Path, cwd: &Path) -> Option<PathBuf> {
 ///
 /// When the migration can't run or fails.
 pub fn migrate(engine: &EngineCommand, studio: &Path, data: &Path) -> Result<(), String> {
+    if !HAS_LOCAL_SOURCE {
+        return Err(format!(
+            "a controller-only build has no effect engine to read {LEGACY} with; import it on a computer with a full FOLO, make a backup there and restore it here"
+        ));
+    }
     let mut command = Command::new(&engine.program);
     command
         .args(&engine.args)

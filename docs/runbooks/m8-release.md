@@ -89,14 +89,18 @@ Status: Accepted · Implementation: Not started
 **Goal:** a small, multi-arch controller image.
 **Depends on:** RB-07, RB-16.
 
-1. **Build:** the node with a `controller-only` feature set (no audio or capture dependencies), as a static musl binary.
+The decisions are in [ADR-0055](../decisions/ADR-0055-controller-image.md).
+
+1. **Build:** the controller-only node, `folo-node` with `--no-default-features` (no effect engine, capture agent or demo mode), as a static musl binary with its own OpenSSL.
 2. **`docker/Dockerfile`:**
    - multi-stage, ending in `gcr.io/distroless/static`
-   - non-root user; `/data`; `FOLO_ROLE=controller`; local source off
-   - `EXPOSE 8777`; health check on `/api/v1/health`
-3. **`compose.yaml`:** host networking recommended, with a bridge-network variant using manual addresses.
-4. **First start** logs the admin key and how to create invites.
-5. **CI:** build amd64 and arm64 on native runners; run a container smoke test (health, key flow); scan the image.
+   - non-root user; `/data`; `FOLO_ROLE=controller`; local source off; the install-type marker `docker`
+   - `EXPOSE 8777`; health check with `folo health`, which asks `/api/v1/health`
+   - base images pinned by digest
+3. **`docker/compose.yaml`:** host networking recommended, with a bridge-network variant using manual addresses (`docker/compose.bridge.yaml`).
+4. **First start** logs how to read the admin key (`docker exec <container> folo token show`) and how to create invites. The key itself is never logged ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D2).
+5. **CI:** build amd64 and arm64 on native runners without pushing; run a container smoke test (`scripts/smoke_container.py`: with both compose files: health, the LAN-only filter, key flow, a source that joins and is managed); scan the image. **Open:** which scanner, since a new action or tool needs the maintainers' approval ([allowed actions](../process/governance.md#allowed-actions)).
+6. **Guide:** [`docs/guides/docker.md`](../guides/docker.md).
 
 **Done when:** both architectures pass the smoke test and the image manages a source in the integration test.
 

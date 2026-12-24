@@ -22,6 +22,7 @@ use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
+use crate::cli::HAS_LOCAL_SOURCE;
 use crate::defaults;
 use crate::hue_sync::{self, SyncError};
 use crate::node::Node;
@@ -377,6 +378,13 @@ pub(crate) fn check_revision(headers: &HeaderMap, current: &Value) -> Result<(),
     }
 }
 
+/// The sources a surface may name (its schema's `maxItems`).
+const MAX_SURFACE_SOURCES: usize = 32;
+
+/// Fills in a new item's defaults, given the body as sent, the item and the
+/// sources a new surface names.
+type Fill = fn(&Value, &mut Value, &[String], defaults::NewId);
+
 /// The items of a list document.
 #[derive(Clone, Copy)]
 pub(crate) struct Items {
@@ -385,8 +393,9 @@ pub(crate) struct Items {
     pub(crate) key: &'static str,
     /// The schema definition of one item.
     pub(crate) definition: &'static str,
-    /// Fills in what a new item gets by default, given the body as sent.
-    defaults: Option<fn(&Value, &mut Value, defaults::NewId)>,
+    /// Fills in what a new item gets by default, given the body as sent and
+    /// the sources a new surface names.
+    defaults: Option<Fill>,
 }
 
 pub(crate) const ZONES: Items = Items {
@@ -460,6 +469,20 @@ fn get_item(node: &Node, items: Items, id: &str) -> Response {
     }
 }
 
+/// The sources a new zone's surfaces name: this machine's own, or in a build
+/// that has none the paired ones, in their order (ADR-0055 D12).
+fn new_zone_sources(node: &Node) -> Vec<String> {
+    if HAS_LOCAL_SOURCE {
+        return vec![LOCAL_SOURCE.to_owned()];
+    }
+    let paired = |s: &&Value| s["public_key"].as_str().is_some_and(|key| !key.is_empty());
+    let document = node.store.get(Doc::Sources);
+    let ids = list(&document, SOURCES).iter().filter(paired);
+    ids.filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .take(MAX_SURFACE_SOURCES)
+        .collect()
+}
+
 /// `POST`: adds an item; an id that is missing, empty or taken gets a new one.
 fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) -> Response {
     let mut body = match read_json(body) {
@@ -468,6 +491,8 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
     };
     defaults(&mut body);
     let mut id = String::new();
+    // Before the update, which holds the documents' lock
+    let sources = new_zone_sources(node);
     let stored = node.store.update(items.doc, |document| {
         let mut item = clamp(items.definition, &body, &mut folo_store::new_id).map_err(|e| {
             StoreError::Structural {
@@ -476,7 +501,7 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
             }
         })?;
         if let Some(fill) = items.defaults {
-            fill(&body, &mut item, &mut folo_store::new_id);
+            fill(&body, &mut item, &sources, &mut folo_store::new_id);
         }
         let taken = |id: &Value| list(document, items).iter().any(|i| &i["id"] == id);
         while taken(&item["id"]) {

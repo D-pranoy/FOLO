@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::cli::{
-    EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, LocationArgs, Place, RunArgs,
-    env_var, locate,
+    EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, HAS_LOCAL_SOURCE, LocationArgs,
+    Place, RunArgs, env_var, fit_build, locate,
 };
 use crate::{
     access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
@@ -267,6 +267,7 @@ impl Node {
         };
         let fresh = folo_settings::layer(file.as_deref(), &env_var, &self.flags, self.place.launch)
             .map_err(|e| format!("{}: {e}", file_path.display()))?;
+        let fresh = fit_build(fresh);
         // Read first: when this fails, nothing has changed
         self.secrets.load().map_err(|e| e.to_string())?;
         let documents = self.store.reload().map_err(|e| e.to_string())?;
@@ -459,6 +460,10 @@ impl CaptureSink for CaptureLog {
 /// `folo run` from the command line: a Tokio runtime, stopped by signals.
 #[must_use]
 pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
+    if args.demo && cfg!(not(feature = "demo")) {
+        eprintln!("this controller-only build has no demo mode (ADR-0055 D1)");
+        return EXIT_USAGE;
+    }
     // The demo ignores them too: they may name a real node's folders
     if args.managed || args.demo {
         drop_folo_variables();
@@ -474,6 +479,7 @@ pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
             return EXIT_FAILED;
         }
     };
+    #[cfg(feature = "demo")]
     if args.demo {
         return runtime.block_on(crate::demo::run(location, args, stop_signal()));
     }
@@ -627,6 +633,13 @@ async fn start(
         folders.home.display(),
         folders.data.display()
     );
+    let role = role_of(&place.layered);
+    if role == "source" && !HAS_LOCAL_SOURCE {
+        return Err(Failure::new(
+            EXIT_FAILED,
+            "this controller-only build can't be a source: it has no effect engine (ADR-0055 D1)",
+        ));
+    }
     let engine = engine.unwrap_or_else(|| EngineCommand::find(&place.exe_dir));
     std::fs::create_dir_all(&folders.data)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", folders.data.display())))?;
@@ -639,8 +652,7 @@ async fn start(
     let identity = Arc::new(ensure_identity(&store)?);
     let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    let role = role_of(&place.layered);
-    access::ensure_master(&role, &place.folders.data);
+    let first_start = access::ensure_master(&role, &place.folders.data);
     let (listeners, listen) = bind(&place.layered, listener).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
@@ -697,7 +709,28 @@ async fn start(
         fingerprint(&node.id),
         node.role
     );
+    if first_start && !HAS_LOCAL_SOURCE {
+        for step in first_steps(&node) {
+            log::info!("{step}");
+        }
+    }
     Ok((node, listeners, home_lock))
+}
+
+/// What someone who starts a controller-only node for the first time does next
+/// (RB-22 step 4). It says how to read the admin key and never holds it, since
+/// a container's log goes to many places (ADR-0044 D2, ADR-0055 D5).
+fn first_steps(node: &Node) -> Vec<String> {
+    let port = node.listen.port();
+    let mut steps = vec![
+        "first start, step 1: read the admin key with `folo token show`; in a container, `docker exec <container> folo token show`".to_owned(),
+        format!("first start, step 2: open http://<this machine>:{port} and give it that key; every client needs one, on this machine too"),
+        "first start, step 3: create an invite for each computer that plays or shows something, on the Sources page or with POST /api/v1/sources/invites, and give it to `folo join` there".to_owned(),
+    ];
+    if node.listen.ip().is_loopback() {
+        steps.push("remote access is off, so only this machine (or this container) reaches the node: FOLO_REMOTE_ACCESS_ENABLED=on lets the LAN in".to_owned());
+    }
+    steps
 }
 
 /// The role the settings give the node.

@@ -74,6 +74,17 @@ fn status_without_a_node_reads_the_files_and_changes_nothing() {
 }
 
 #[test]
+fn health_without_a_node_exits_with_1() {
+    let home = Home::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let output = folo(&home.0, &["health", "--port", &port.to_string()]);
+    assert_eq!(status_code(&output), 1, "{output:?}");
+    assert_eq!(entries(&home.0), Vec::<String>::new());
+}
+
+#[test]
 fn reload_without_a_node_exits_with_3() {
     let home = Home::new();
     assert_eq!(status_code(&folo(&home.0, &["reload"])), 3);
