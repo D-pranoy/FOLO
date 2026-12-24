@@ -1,0 +1,270 @@
+# What scripts/notices.py can't read from a lock file: licences somebody accepted, parts
+# that no package manager lists, and what is still missing in THIRD_PARTY_NOTICES (RB-24
+# step 5). `python scripts/notices.py check --release` fails until every gap is closed
+# and every decision is settled.
+
+[licences]
+# Beyond deny.toml's, for the engine and what is inside it. Adding one is a decision.
+accept = ["PSF-2.0", "MIT-CMU", "BSD-3-Clause-Open-MPI"]
+
+# ---- Licences, or the lack of one, that need a decision. `settled` turns true when the
+# project's owner has accepted it.
+
+[[decision]]
+part = "PyInstaller"
+licence = "GPL-2.0-or-later WITH Bootloader-exception"
+settled = false
+why = "every frozen engine starts with its bootloader; the exception allows distributing that under any licence, as long as PyInstaller's own files aren't changed"
+
+[[decision]]
+part = "GCC runtime library"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+settled = false
+why = "numpy's OpenBLAS contains it; the exception allows distributing programs compiled with GCC under any licence"
+
+[[decision]]
+part = "Microsoft Visual C++ runtime"
+licence = "Microsoft Distributable Code"
+settled = false
+why = "not open source; it may be distributed with a program for Windows under Microsoft's terms, which also bind who passes it on"
+
+[[decision]]
+part = "Signify root certificates"
+licence = "none stated"
+settled = false
+why = "Signify's certificates, built into the node to verify bridges; no licence is stated for them"
+
+# ---- The effect engine (packaging/folo-source.spec)
+
+[engine]
+# Dependencies that the engine never imports, so that they aren't frozen: only the
+# generated models use pydantic. `notices.py engine` fails when a freeze has one.
+not_frozen = ["annotated-types", "pydantic", "pydantic-core", "typing-inspection"]
+
+[engine.licences]
+# Packages whose metadata has no licence expression, by their licence file, and one
+# whose wheel hasn't been read
+dbus-fast = "MIT"
+lz4 = "BSD-3-Clause"
+
+# ---- Texts of packages that come without one
+
+[texts]
+# Their manifests say Apache-2.0, which is the same text for everybody
+typify = ["toolchain:licenses/Apache-2.0.txt"]
+typify-impl = ["toolchain:licenses/Apache-2.0.txt"]
+typify-macro = ["toolchain:licenses/Apache-2.0.txt"]
+std = [
+  "toolchain:COPYRIGHT-library.html",
+  "toolchain:licenses/Apache-2.0.txt",
+  "toolchain:licenses/MIT.txt",
+  "toolchain:licenses/Unicode-3.0.txt",
+]
+
+# ---- The Rust standard library and the crates linked into it. To list them again for a
+# new toolchain: the names are those of the .rlib files in `rustc --print target-libdir`
+# of each system (without proc_macro's and test's), and the versions are in the paths
+# inside them.
+
+[rust-std]
+toolchain = "1.99.0"
+crates = [
+  { name = "std", version = "1.99.0", licence = "(MIT OR Apache-2.0) AND Unicode-3.0" },
+  { name = "compiler_builtins", version = "1.99.0" },
+  { name = "addr2line", version = "0.27.1", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "adler2", version = "not stated", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "cfg-if", version = "1.0.4" },
+  { name = "gimli", version = "0.34.0", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "hashbrown", version = "0.17.1" },
+  { name = "libc", version = "0.2.189", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "memchr", version = "2.8.3", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "miniz_oxide", version = "0.9.1", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "object", version = "0.39.1", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "rustc-demangle", version = "0.1.28" },
+  { name = "windows-link", version = "0.2.1", ships = ["windows-x64"] },
+]
+
+# ---- Code that no package manager lists. `built_by` is the crate that compiles it in:
+# the version and the systems come from there. `locked` and `inside` name a package of
+# uv.lock: the part is that package, or is inside it. `texts` are places, see
+# Sources.text in scripts/notices.py; none is a gap.
+
+[[native]]
+name = "OpenSSL"
+built_by = "openssl-src"
+licence = "Apache-2.0"
+texts = ["crate:openssl-src/openssl/LICENSE.txt"]
+
+[[native]]
+name = "Python"
+version = "3.13"
+licence = "PSF-2.0"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["interpreter:"]
+
+[[native]]
+# expat, libffi, libmpdec, mimalloc, OpenSSL, zlib and more. The file is the section
+# "Licenses and Acknowledgements for Incorporated Software" of Python 3.13's own
+# documentation (license.rst), which its installers carry.
+name = "Libraries inside Python"
+version = "3.13"
+licence = "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:packaging/licences/python-incorporated-software.txt"]
+
+[[native]]
+name = "liblzma in Python"
+version = "3.13"
+licence = "0BSD"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = []
+
+[[native]]
+name = "PyInstaller"
+locked = "pyinstaller"
+licence = "GPL-2.0-or-later WITH Bootloader-exception"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["project:pyinstaller/licenses/COPYING.txt"]
+
+[[native]]
+# VCRUNTIME140.dll and VCRUNTIME140_1.dll from Python, msvcp140.dll from numpy and
+# winrt-runtime. Python's licence file passes on Microsoft's conditions.
+name = "Microsoft Visual C++ runtime"
+version = "14"
+licence = "Microsoft Distributable Code"
+ships = ["windows-x64"]
+texts = ["interpreter:"]
+
+[[native]]
+name = "OpenBLAS"
+inside = "numpy"
+licence = "BSD-3-Clause"
+ships = ["windows-x64"]
+texts = ["package:numpy/licenses/LICENSE.txt"]
+
+[[native]]
+name = "LAPACK"
+inside = "numpy"
+licence = "BSD-3-Clause-Open-MPI"
+ships = ["windows-x64"]
+texts = ["package:numpy/licenses/LICENSE.txt"]
+
+[[native]]
+name = "GCC runtime library"
+inside = "numpy"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+ships = ["windows-x64"]
+texts = ["package:numpy/licenses/LICENSE.txt"]
+
+[[native]]
+name = "LZ4"
+inside = "lz4"
+licence = "BSD-2-Clause"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = []
+
+[[native]]
+name = "libffi"
+inside = "cffi"
+licence = "MIT"
+ships = ["windows-x64"]
+texts = ["file:packaging/licences/python-incorporated-software.txt"]
+
+[[native]]
+name = "musl"
+version = "of the image's builder"
+licence = "MIT"
+ships = ["image"]
+texts = []
+
+[[native]]
+name = "Distroless base image"
+version = "not chosen"
+licence = "not read"
+ships = ["image"]
+texts = []
+
+# ---- What is missing or not certain. `check` leaves such a part as it is in the file; an
+# entry is taken out again when its text has been collected.
+
+[[gap]]
+part = "cookie-factory"
+why = "the crate says MIT but comes without the text and its copyright line; its repository has them"
+
+[[gap]]
+part = "compiler_builtins"
+why = "its LICENSE.txt is only in the toolchain's source (`rustup component add rust-src`); it covers LLVM's compiler-rt and musl's libm too"
+
+[[gap]]
+part = "addr2line"
+why = "in the standard library, but not in the toolchain's notices; the text is in the crate of that version"
+
+[[gap]]
+part = "adler2"
+why = "in the standard library, but not in the toolchain's notices; the text is in the crate"
+
+[[gap]]
+part = "object"
+why = "in the standard library, but not in the toolchain's notices; the text is in the crate of that version"
+
+[[gap]]
+part = "winrt-*"
+why = "the wheels say MIT but have no text and no copyright line; their repository has them (pywinrt), and C++/WinRT, which they are built with, is Microsoft's, under MIT too"
+
+[[gap]]
+part = "cffi"
+ships = ["linux-x64", "linux-arm64"]
+why = "the wheel for this system has not been read; it brings its own libffi"
+
+[[gap]]
+part = "dbus-fast"
+why = "the wheels for Linux have not been read"
+
+[[gap]]
+part = "lz4"
+ships = ["linux-x64", "linux-arm64"]
+why = "the wheel for this system has not been read"
+
+[[gap]]
+part = "numpy"
+ships = ["linux-x64", "linux-arm64"]
+why = "the wheel for this system has not been read; it brings OpenBLAS and GCC's run-time libraries, perhaps libquadmath (LGPL)"
+
+[[gap]]
+part = "pillow"
+ships = ["linux-x64", "linux-arm64"]
+why = "the text for linux-x64 is from the wheel for Python 3.12, not 3.13; the wheel for linux-arm64 has not been read"
+
+[[gap]]
+part = "websockets"
+ships = ["linux-x64", "linux-arm64"]
+why = "the wheel for this system has not been read"
+
+[[gap]]
+part = "LZ4"
+why = "the lz4 package contains the C library but only its own licence text; the library's is in its repository (lib/LICENSE)"
+
+[[gap]]
+part = "liblzma in Python"
+why = "Python's notices don't name it: public domain before 5.6, 0BSD since; to check with the interpreter that a release freezes"
+
+[[gap]]
+part = "Python"
+why = "a release freezes the interpreter uv installs, whose exact version isn't pinned; its licence file has to be the one read here"
+
+[[gap]]
+part = "Microsoft Visual C++ runtime"
+why = "its conditions are in the licence file of Python, as above"
+
+[[gap]]
+part = "system libraries"
+ships = ["linux-x64", "linux-arm64"]
+why = "no freeze for Linux has been looked at: PyInstaller takes libraries from the build host, and uv's Python has bzip2, ncurses and libedit inside. `notices.py engine` lists them"
+
+[[gap]]
+part = "musl"
+why = "the static programs of the image contain it; its COPYRIGHT file is in the builder image. LLVM's libunwind is in them too"
+
+[[gap]]
+part = "Distroless base image"
+why = "the image is RB-22's; its base brings time zones and Mozilla's root certificates (MPL-2.0), with their texts in the image"

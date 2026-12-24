@@ -1,0 +1,504 @@
+"""
+THIRD_PARTY_NOTICES (scripts/notices.py, RB-24 step 5): which crates and packages count as
+distributed, what happens to a text that can't be read, and that the committed file agrees
+with the lock files. CI's contracts job runs the full `check`.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts import notices
+from scripts.notices import (
+    ENGINE,
+    NATIVE,
+    RUST,
+    RUST_STD,
+    SYSTEMS,
+    UI,
+    Config,
+    Matcher,
+    Native,
+    Notices,
+    NoticesError,
+    Part,
+    Rust,
+    Sources,
+    Wheel,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+EVERYWHERE = tuple(SYSTEMS)
+MIT = 'MIT License\n\nCopyright (c) 2026 Somebody'
+
+TREE = """\
+0folo-node v0.0.0 (/home/me/folo/crates/folo-node)
+1folo-store v0.0.0 (/home/me/folo/crates/folo-store)
+2serde v1.0.0
+3serde_derive v1.0.0 (proc-macro)
+4syn v3.0.0
+5unicode-ident v1.0.0
+1zip v9.0.0+spec
+2serde v1.0.0 (*)
+
+0folo-capture v0.0.0 (/home/me/folo/crates/folo-capture)
+1clap v4.0.0
+
+0xtask v0.0.0 (/home/me/folo/crates/xtask)
+1typify v0.8.0
+"""
+
+
+def test_a_program_has_its_crates_and_macros_but_not_what_a_macro_needs() -> None:
+    assert notices.tree_crates(TREE, ('folo-node', 'folo-capture')) == {
+        ('serde', '1.0.0'),
+        ('serde_derive', '1.0.0'),
+        ('zip', '9.0.0+spec'),
+        ('clap', '4.0.0'),
+    }
+    assert notices.tree_crates(TREE, ('folo-capture',)) == {('clap', '4.0.0')}
+
+
+def test_a_crate_a_macro_needs_counts_when_a_program_needs_it_too() -> None:
+    # `cargo tree` shows what a crate needs only the first time, here below the macro
+    tree = (
+        '0folo-node v0.0.0 (C:\\folo\\crates\\folo-node)\n1a-macro v1.0.0 (proc-macro)\n'
+        '2quote v1.0.0\n3tokens v1.0.0\n1quote v1.0.0 (*)\n'
+    )
+    assert ('tokens', '1.0.0') in notices.tree_crates(tree, ('folo-node',))
+
+
+def test_a_program_that_is_gone_is_an_error() -> None:
+    with pytest.raises(NoticesError, match='folo-other'):
+        notices.tree_crates(TREE, ('folo-node', 'folo-other'))
+
+
+def test_cargo_is_asked_for_every_system_and_gives_the_systems_of_a_crate() -> None:
+    calls: list[list[str]] = []
+
+    def call(command: list[str]) -> str:
+        calls.append(command)
+        if command[1] == 'metadata':
+            package = {'name': 'clap', 'version': '4.0.0', 'source': 'registry'}
+            return json.dumps({'packages': [package | {'manifest_path': '/reg/clap-4.0.0/C.toml'}]})
+        if command[0] == 'rustc':
+            return '/toolchain\n'
+        windows = any('windows' in argument for argument in command)
+        if '--edges=normal,build' in command and windows:
+            return TREE + '1[build-dependencies]\n1openssl-src v300.6.1+3.6.3\n'
+        return TREE.replace('1clap', '1schannel v0.1.0\n1clap') if windows else TREE
+
+    rust = notices.read_rust(['openssl-src'], offline=True, call=call)
+    assert rust.crates['serde', '1.0.0'] == EVERYWHERE
+    assert rust.crates['clap', '4.0.0'] == ('windows-x64', 'linux-x64', 'linux-arm64')
+    assert rust.crates['schannel', '0.1.0'] == ('windows-x64',)
+    assert rust.builds == {'openssl-src': ('300.6.1+3.6.3', ('windows-x64',))}
+    assert rust.registry == Path('/reg')
+    assert all('--offline' in command for command in calls if command[0] == 'cargo')
+
+
+@pytest.mark.parametrize(
+    ('expression', 'met'),
+    [
+        ('MIT', True),
+        ('MIT/Apache-2.0', True),
+        ('GPL-3.0 OR MIT', True),
+        ('GPL-3.0 AND MIT', False),
+        ('MIT OR GPL-3.0 AND GPL-2.0', True),
+        ('(MIT OR GPL-3.0) AND GPL-2.0', False),
+        ('Apache-2.0 WITH LLVM-exception', False),
+        ('Apache-2.0', True),
+    ],
+)
+def test_a_licence_expression_is_met_by_the_accepted_licences(expression: str, met: bool) -> None:
+    assert notices.allowed(expression, ['MIT', 'Apache-2.0']) is met
+
+
+@pytest.mark.parametrize('expression', ['', 'none stated', '(MIT', 'MIT OR', 'MIT)'])
+def test_what_is_no_licence_expression_is_an_error(expression: str) -> None:
+    with pytest.raises(NoticesError):
+        notices.allowed(expression, ['MIT'])
+
+
+def test_the_file_can_be_read_back() -> None:
+    text = notices.clean('MIT\r\n\r\n| not a row |  \r\n### not a heading\r\n')
+    known = Notices(
+        [
+            Part(RUST, 'clap', '4.0.0', 'MIT OR Apache-2.0', EVERYWHERE, (notices.text_id(text),)),
+            Part(ENGINE, 'cffi', '2.0', 'MIT', ('linux-x64', 'linux-arm64')),
+        ],
+        {notices.text_id(text): text},
+    )
+    found = notices.parse('By hand\n\n' + notices.render(known))
+    assert found == known
+    assert notices.parse('By hand, without a marker') == Notices()
+
+
+def test_markers_choose_the_packages_of_a_system() -> None:
+    lock: dict[str, Any] = {
+        'package': [
+            {
+                'name': 'folo-source',
+                'version': '0',
+                'dependencies': [
+                    {'name': 'numpy'},
+                    {'name': 'winrt', 'marker': "sys_platform == 'win32'"},
+                    {
+                        'name': 'cffi',
+                        'marker': "sys_platform == 'linux' or sys_platform == 'win32'",
+                    },
+                ],
+            },
+            {'name': 'numpy', 'version': '2'},
+            {'name': 'winrt', 'version': '3', 'dependencies': [{'name': 'typing'}]},
+            {'name': 'cffi', 'version': '1'},
+            {'name': 'typing', 'version': '4'},
+            {'name': 'pytest', 'version': '9'},
+        ]
+    }
+    linux = {'numpy': '2', 'cffi': '1'}
+    assert notices.locked_packages(lock, 'folo-source', 'linux') == linux
+    assert notices.locked_packages(lock, 'folo-source', 'win32') == {
+        **linux,
+        'winrt': '3',
+        'typing': '4',
+    }
+    with pytest.raises(NoticesError, match='marker'):
+        notices.marker_holds("python_version < '3'", 'linux')
+
+
+def test_a_wheel_is_for_the_systems_of_its_tags() -> None:
+    linux = 'Tag: cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64\n'
+    assert notices.wheel_systems(linux) == ('linux-x64',)
+    assert notices.wheel_systems('Tag: cp313-cp313-manylinux_2_28_aarch64') == ('linux-arm64',)
+    assert notices.wheel_systems('Tag: cp313-cp313-win_amd64') == ('windows-x64',)
+    assert notices.wheel_systems('Tag: py3-none-any') == tuple(notices.ENGINES)
+    assert notices.wheel_systems('Tag: cp313-cp313-macosx_11_0_arm64') == ()
+
+
+def write_wheel(folder: Path, name: str, version: str, tag: str, texts: dict[str, str]) -> Path:
+    info = folder / f'{name}-{version}.dist-info'
+    (info / 'licenses').mkdir(parents=True)
+    (info / 'METADATA').write_text(
+        f'Metadata-Version: 2.4\nName: {name}\nVersion: {version}\nLicense-Expression: MIT\n'
+    )
+    (info / 'WHEEL').write_text(f'Wheel-Version: 1.0\nTag: {tag}\n')
+    for path, text in texts.items():
+        (info / 'licenses' / path).write_text(text)
+    return info
+
+
+def test_installed_packages_give_their_licence_files(tmp_path: Path) -> None:
+    texts = {'LICENSE': MIT, 'COPYING.txt': 'Other', 'license.py': 'code'}
+    info = write_wheel(tmp_path, 'winrt_Windows.Media', '3.0', 'cp313-cp313-win_amd64', texts)
+    wheel = notices.installed([tmp_path])['winrt-windows-media', '3.0', 'windows-x64']
+    assert wheel == Wheel('MIT', {'licenses/COPYING.txt': 'Other', 'licenses/LICENSE': MIT}, False)
+    (info / 'sboms').mkdir()
+    (info / 'sboms' / 'a.json').write_text('{"purl": "pkg:cargo/regex@1.0.0"}')
+    assert notices.installed([tmp_path])['winrt-windows-media', '3.0', 'windows-x64'].crates
+
+
+def test_the_interface_has_the_packages_of_its_source_maps(tmp_path: Path) -> None:
+    sources = [
+        '../../src/App.svelte',
+        '../../node_modules/svelte/src/a.js',
+        '..\\node_modules\\@scope\\name\\b.js',
+        '../node_modules/a/node_modules/inner/c.js',
+    ]
+    (tmp_path / 'a.js.map').write_text(json.dumps({'sources': sources}))
+    found = notices.bundled_packages(tmp_path.glob('*.js.map'))
+    assert found == {'svelte', '@scope/name', 'inner'}
+    with pytest.raises(NoticesError, match='--ui-maps'):
+        notices.bundled_packages([])
+
+
+def test_the_toolchains_notices_give_the_crates_of_the_standard_library() -> None:
+    page = (
+        '<h2 id="longer-version">Longer version</h2>\n<p>Some words</p>\n'
+        '<b>Copyright:</b> The Rust Project\n<h2 id="out-of-tree-dependencies">Others</h2>'
+        '<h3>📦 cfg-if-1.0.4</h3><p><b>License:</b> MIT OR Apache-2.0</p>'
+        '<pre>\nCopyright &#34;A&#34;\n</pre><pre>B</pre><h3>📦 no-text-1.0.0+x</h3>'
+    )
+    assert notices.std_notices(page) == {
+        ('cfg-if', '1.0.4'): ('MIT OR Apache-2.0', ('Copyright "A"', 'B'))
+    }
+    assert notices.plain_page(page) == 'Longer version\nSome words\nCopyright: The Rust Project'
+
+
+# ---- Putting it together, with one part of each kind
+
+
+def gap(part: str, *ships: str) -> Matcher:
+    return Matcher(part, ships or EVERYWHERE, 'why')
+
+
+def make_config(**changes: Any) -> Config:
+    settings: dict[str, Any] = {
+        'accept': ('MIT',),
+        'decisions': (),
+        'gaps': (),
+        'natives': (Native('Lib', '', 'MIT', ('linux-x64',), ('file:lib.txt',), '', '', 'cffi'),),
+        'not_frozen': ('pydantic',),
+        'licences': {},
+        'texts': {},
+        'toolchain': '1.99.0',
+        'std': (('cfg-if', '1.0.4', '', EVERYWHERE),),
+    }
+    return Config(**(settings | changes))
+
+
+@pytest.fixture
+def sources(tmp_path: Path) -> Sources:
+    """A crate, a crate of the standard library, two Python packages and an npm package."""
+    crate = tmp_path / 'registry' / 'clap-4.0.0'
+    crate.mkdir(parents=True)
+    (crate / 'LICENSE-MIT').write_text(MIT)
+    svelte = tmp_path / 'ui' / 'node_modules' / 'svelte'
+    svelte.mkdir(parents=True)
+    (svelte / 'LICENSE.md').write_text(MIT + ' Else')
+    (tmp_path / 'lib.txt').write_text('Lib')
+    wheels = {
+        ('cffi', '2.0', 'windows-x64'): Wheel('MIT', {'LICENSE': 'cffi for Windows'}, False),
+        ('cffi', '2.0', 'linux-x64'): Wheel('MIT', {'LICENSE': 'cffi for Linux'}, False),
+    }
+    wheels |= {('pure', '1.0', system): Wheel('MIT', {'L': 'pure'}, False) for system in SYSTEMS}
+    names = ('cffi', 'pure', 'pydantic')
+    urls = ('cffi-2.0-cp313-win_amd64.whl', 'pure-1.0-py3-none-any.whl', 'pydantic-2-any.whl')
+    lock: dict[str, Any] = {
+        'package': [
+            {
+                'name': 'folo-source',
+                'version': '0',
+                'dependencies': [{'name': name} for name in names],
+            },
+            *(
+                {'name': name, 'version': url.split('-')[1], 'wheels': [{'url': url}]}
+                for name, url in zip(names, urls, strict=True)
+            ),
+        ]
+    }
+    manifest = {
+        'source': 'registry',
+        'license': 'MIT',
+        'manifest_path': str(crate / 'Cargo.toml'),
+    }
+    return Sources(
+        rust=Rust(
+            {('clap', '4.0.0'): EVERYWHERE},
+            {},
+            {('clap', '4.0.0'): manifest},
+            crate.parent,
+            tmp_path / 'docs',
+        ),
+        std={('cfg-if', '1.0.4'): ('MIT', ('cfg-if',))},
+        lock=lock,
+        wheels=wheels,
+        npm={'node_modules/svelte': {'version': '5.0.0', 'license': 'MIT'}},
+        bundled={'svelte'},
+        toolchain='1.99.0',
+        licences={},
+        root=tmp_path,
+    )
+
+
+def rows(found: Notices) -> dict[tuple[str, str], tuple[tuple[str, ...], tuple[str, ...]]]:
+    """The systems and texts by name and first system."""
+    return {
+        (part.name, part.ships[0]): (part.ships, tuple(found.texts[text] for text in part.texts))
+        for part in found.parts
+    }
+
+
+def test_every_part_gets_its_texts_and_systems(sources: Sources) -> None:
+    result = notices.assemble(sources, make_config(), Notices(), keep_gaps=False)
+    engines = tuple(notices.ENGINES)
+    assert rows(result.notices) == {
+        ('clap', 'windows-x64'): (EVERYWHERE, (MIT,)),
+        ('cfg-if', 'windows-x64'): (EVERYWHERE, ('cfg-if',)),
+        ('cffi', 'windows-x64'): (('windows-x64',), ('cffi for Windows',)),
+        ('cffi', 'linux-x64'): (('linux-x64',), ('cffi for Linux',)),
+        ('cffi', 'linux-arm64'): (('linux-arm64',), ()),
+        ('pure', 'windows-x64'): (engines, ('pure',)),
+        ('svelte', 'windows-x64'): (EVERYWHERE, (MIT + ' Else',)),
+        ('Lib', 'linux-x64'): (('linux-x64',), ('Lib',)),
+    }
+    assert {part.section for part in result.notices.parts} == {RUST, RUST_STD, ENGINE, UI, NATIVE}
+    assert {part.version for part in result.notices.parts if part.name == 'Lib'} == {'in cffi 2.0'}
+
+
+def test_a_part_without_a_text_fails_unless_it_is_a_known_gap(sources: Sources) -> None:
+    config = make_config()
+    found = notices.assemble(sources, config, Notices(), keep_gaps=False).notices
+    assert notices.problems(found, config) == [
+        'cffi 2.0 (linux-arm64): no licence text, and not a known gap'
+    ]
+    assert notices.problems(found, make_config(gaps=(gap('cffi', 'linux-arm64'),))) == []
+    assert notices.problems(found, make_config(gaps=(gap('cffi', 'linux-x64'),))) != []
+
+
+def test_a_text_that_is_not_here_is_kept_while_the_version_is_the_same(sources: Sources) -> None:
+    config = make_config()
+    before = notices.assemble(sources, config, Notices(), keep_gaps=False).notices
+    sources.wheels = {}
+    sources.bundled = None
+    after = notices.assemble(sources, config, before, keep_gaps=True)
+    assert notices.render(after.notices) == notices.render(before)
+    assert 'cffi 2.0 (linux-x64)' in after.uncompared
+
+    sources.lock['package'][1]['version'] = '2.1'
+    after = notices.assemble(sources, config, before, keep_gaps=True)
+    assert rows(after.notices)['cffi', 'windows-x64'][1] == ()
+    assert len(notices.problems(after.notices, config)) == 1
+    assert '- cffi 2.0 (linux-x64)' in notices.changes(before, after.notices)
+
+
+def test_a_known_gap_stays_in_a_check_and_is_filled_by_generate(sources: Sources) -> None:
+    config = make_config(gaps=(gap('cffi'),))
+    wheels = sources.wheels
+    sources.wheels = {key: wheel for key, wheel in wheels.items() if key[0] != 'cffi'}
+    before = notices.assemble(sources, config, Notices(), keep_gaps=False).notices
+    sources.wheels = wheels
+    checked = notices.assemble(sources, config, before, keep_gaps=True)
+    assert notices.render(checked.notices) == notices.render(before)
+    assert 'cffi 2.0 (linux-x64)' in checked.readable
+    generated = notices.assemble(sources, config, before, keep_gaps=False)
+    assert rows(generated.notices)['cffi', 'linux-x64'][1] == ('cffi for Linux',)
+
+
+def test_a_changed_text_and_a_new_crate_are_drift(sources: Sources, tmp_path: Path) -> None:
+    config = make_config()
+    before = notices.assemble(sources, config, Notices(), keep_gaps=False).notices
+    (tmp_path / 'registry' / 'clap-4.0.0' / 'LICENSE-MIT').write_text('Changed')
+    after = notices.assemble(sources, config, before, keep_gaps=True).notices
+    assert notices.changes(before, after) == ['- clap 4.0.0', '+ clap 4.0.0']
+
+
+def test_a_licence_nobody_accepted_needs_a_decision(sources: Sources) -> None:
+    sources.npm = {'node_modules/svelte': {'version': '5.0.0', 'license': 'GPL-3.0'}}
+    config = make_config(gaps=(gap('cffi'),))
+    found = notices.assemble(sources, config, Notices(), keep_gaps=False).notices
+    assert notices.problems(found, config) == ['svelte 5.0.0: the licence GPL-3.0 needs a decision']
+    decision = notices.Decision(gap('svelte'), 'GPL-3.0', settled=False)
+    config = make_config(gaps=(gap('cffi'),), decisions=(decision,))
+    assert notices.problems(found, config) == []
+
+
+def test_a_new_toolchain_or_crates_inside_a_wheel_stop_the_script(sources: Sources) -> None:
+    sources.toolchain = '2.0.0'
+    with pytest.raises(NoticesError, match='list its crates again'):
+        notices.assemble(sources, make_config(), Notices(), keep_gaps=False)
+    sources.toolchain = '1.99.0'
+    sources.wheels = {('cffi', '2.0', 'linux-x64'): Wheel('MIT', {'L': 'x'}, crates=True)}
+    with pytest.raises(NoticesError, match='Rust crates inside'):
+        notices.assemble(sources, make_config(), Notices(), keep_gaps=False)
+
+
+def test_a_release_is_stopped_by_gaps_decisions_and_packs(tmp_path: Path) -> None:
+    pack = tmp_path / 'folo' / 'effects'
+    pack.mkdir(parents=True)
+    (pack / 'folo-pack.json').write_text(json.dumps({'id': 'folo/effects', 'license': 'GPL-3.0'}))
+    settled = notices.Decision(gap('A'), 'X', settled=True)
+    config = make_config(
+        gaps=(gap('cffi'),),
+        decisions=(settled, notices.Decision(gap('B'), 'Y', settled=False)),
+    )
+    assert notices.open_points(Notices(), config, tmp_path) == [
+        'missing: cffi: why',
+        'to decide: B, Y: why',
+        'built-in pack folo/effects is GPL-3.0',
+    ]
+    assert notices.open_points(Notices(), make_config(), tmp_path / 'none') == []
+
+
+# ---- A frozen engine
+
+
+def test_a_freeze_is_compared_with_the_notices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packages, build, own = tmp_path / 'site-packages', tmp_path / 'build', tmp_path / 'source'
+    monkeypatch.setattr(sys, 'base_prefix', str(tmp_path / 'python'))
+    for name in ('cffi', 'werkzeug'):
+        info = write_wheel(packages, name, '2.0', 'py3-none-any', {'LICENSE': name})
+        (packages / f'{name}.py').write_text('')
+        (info / 'RECORD').write_text(f'{name}.py,,\n')
+    build.mkdir()
+    entries = {
+        'COLLECT': ([('libz.so', str(tmp_path / 'usr' / 'libz.so'), 'BINARY')],),
+        'PYZ': (
+            'PYZ-00.pyz',
+            [
+                ('cffi', str(packages / 'cffi.py'), 'PYMODULE'),
+                ('werkzeug', str(packages / 'werkzeug.py'), 'PYMODULE'),
+                ('folo_source', str(own / 'folo_source' / '__init__.py'), 'PYMODULE'),
+                ('os', str(tmp_path / 'python' / 'lib' / 'os.py'), 'PYMODULE'),
+                ('winrt', '-', 'PYMODULE'),
+            ],
+        ),
+        'PKG': ('x', {'BINARY': True}, [('folo-source', str(build / 'x.pyz'), 'PYZ')]),
+    }
+    for name, value in entries.items():
+        (build / f'{name}-00.toc').write_text(repr(value))
+    frozen = notices.read_freeze(build, [packages], [own])
+    assert frozen.packages == {('cffi', '2.0'), ('werkzeug', '2.0')}
+    assert frozen.others == {str(tmp_path / 'usr' / 'libz.so')}
+
+    texts = (notices.text_id('cffi'),)
+    known = Notices([Part(ENGINE, 'cffi', '2.0', 'MIT', ('linux-x64',), texts)])
+    wheels = notices.installed([packages])
+    problems, others = notices.engine_problems(frozen, 'linux-x64', known, wheels)
+    assert problems == ['werkzeug 2.0: in the frozen engine, but not in the notices']
+    assert len(others) == 1
+    known.parts[0] = Part(ENGINE, 'cffi', '2.0', 'MIT', ('linux-x64',), ('other',))
+    problems, _ = notices.engine_problems(frozen, 'linux-x64', known, wheels)
+    assert problems[0] == 'cffi 2.0 (linux-x64): 1 of its texts are not in the notices'
+
+    (build / 'PYZ-00.toc').unlink()
+    with pytest.raises(NoticesError, match='PYZ'):
+        notices.read_freeze(build, [packages], [own])
+
+
+# ---- The committed file
+
+
+def committed() -> Notices:
+    return notices.parse(notices.NOTICES.read_text(encoding='utf-8'))
+
+
+def test_the_committed_notices_have_no_problems() -> None:
+    config = notices.load_config()
+    found = committed()
+    assert notices.problems(found, config) == []
+    for part in found.parts:
+        assert set(part.texts) <= set(found.texts), part
+    for text, body in found.texts.items():
+        assert notices.text_id(body) == text
+    head = notices.NOTICES.read_text(encoding='utf-8').partition(notices.MARKER)[0]
+    assert '## Hyperion.NG' in head
+    assert '## Signify root certificates' in head
+
+
+def test_the_committed_notices_have_the_locked_versions() -> None:
+    found = committed()
+
+    def versions(section: str) -> set[tuple[str, str]]:
+        return {(part.name, part.version) for part in found.parts if part.section == section}
+
+    cargo = tomllib.loads((ROOT / 'Cargo.lock').read_text(encoding='utf-8'))
+    assert versions(RUST) <= {(each['name'], each['version']) for each in cargo['package']}
+    npm = json.loads((ROOT / 'ui' / 'package-lock.json').read_text(encoding='utf-8'))['packages']
+    assert versions(UI) == {
+        (name, npm[f'node_modules/{name}']['version']) for name, _ in versions(UI)
+    }
+    lock = tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8'))
+    left_out = notices.load_config().not_frozen
+    expected: set[tuple[str, str]] = set()
+    for system in notices.ENGINES.values():
+        expected |= set(notices.locked_packages(lock, 'folo-source', system).items())
+    assert versions(ENGINE) == {each for each in expected if each[0] not in left_out}
