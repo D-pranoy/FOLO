@@ -364,6 +364,40 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then bus=(dbus-run-session --); fi
           "${bus[@]}" uv run python scripts/smoke_frozen_source.py dist/folo-source/folo-source --real-inputs
 
+  # The systemd units with an old and a current systemd (RB-21 steps 1 and 7).
+  # Stand-ins take the place of the programs they start.
+  linux-units:
+    name: systemd units (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stand-ins, and the user of folo-controller.service
+        run: |
+          sudo install -Dm755 /usr/bin/true /usr/lib/folo/folo
+          sudo install -Dm755 /usr/bin/true /usr/lib/folo/folo-capture
+          sudo systemd-sysusers "$PWD/packaging/linux/sysusers.d/folo.conf"
+          getent passwd folo
+      - name: systemd-analyze verify
+        run: packaging/linux/check-units.sh
+
+  # The Arch package (RB-21 steps 5 and 7), packed from an archive of stand-ins.
+  # Arch has no versions to pin: the check always runs against current packages.
+  package-arch:
+    name: Arch package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: makepkg, namcap, installing it, and systemd-analyze verify
+        run: docker run --rm -v "$PWD:/repo:ro" archlinux:base-devel bash /repo/packaging/arch/check.sh
+
   package-node:
     name: folo binary (${{ matrix.os }})
     strategy:
@@ -374,6 +408,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # hatch-vcs reads the effect engine's version from the tags
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
@@ -404,3 +439,53 @@ jobs:
           script=$(grep -o 'assets/[^"]*\.js' "$RUNNER_TEMP/index.html" | head -1)
           test -n "$script"
           curl -fsS "$base/$script" > /dev/null
+      # RB-23 step 6. The archives stay in the job: nothing is published. The
+      # agent in the Linux one has no portal backend, which a release takes from
+      # package-capture-linux's host (ADR-0054).
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Freeze the effect engine
+        run: |
+          uv sync --locked --group packaging
+          uv run pyinstaller --noconfirm packaging/folo-source.spec
+      - name: Assemble the archives and check their layout
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          version=$(./target/release/folo --version | awk '{print $2}')
+          arch=x64
+          if [ "$RUNNER_ARCH" = ARM64 ]; then arch=arm64; fi
+          types=(linux-headless)
+          end=
+          if [ "$RUNNER_OS" = Windows ]; then
+            types=(windows-headless windows-portable)
+            end=.exe
+          fi
+          for type in "${types[@]}"; do
+            uv run python scripts/archives.py build --type "$type" --arch "$arch" --version "$version" \
+              --node "target/release/folo$end" --agent "target/release/folo-capture$end" \
+              --engine dist/folo-source --out dist/archives
+          done
+          uv run python scripts/archives.py check dist/archives/*.*
+          uv run python scripts/archives.py sums dist/archives
+          cat dist/archives/SHA256SUMS
+      - name: The node from an unpacked archive runs the engine beside it
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          archives=("$PWD"/dist/archives/folo_*)
+          cd "$RUNNER_TEMP/unpacked"
+          if [ "$RUNNER_OS" = Windows ]; then 7z x "${archives[0]}" > /dev/null; else tar xzf "${archives[0]}"; fi
+          cd folo_*
+          ./folo-capture --version
+          home="$RUNNER_TEMP/archive-node"
+          ./folo --home "$home" --port 8791 &
+          trap 'kill $!' EXIT
+          for _ in $(seq 60); do
+            ./folo --home "$home" status --port 8791 --json > status.json || true
+            if grep -A 4 '"folo-source"' status.json | grep -q '"running"'; then exit 0; fi
+            sleep 1
+          done
+          cat status.json
+          exit 1
