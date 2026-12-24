@@ -6755,6 +6755,11 @@
       "rolled_back"
      ]
     },
+    "failed_at": {
+     "description": "In update.result: when it failed, in Unix milliseconds by the source's clock. A failure that is sent again has the same one.",
+     "type": "integer",
+     "minimum": 0
+    },
     "installs": {
      "description": "In update.available: whether the source installs updates itself. Otherwise message says how a person does. Left out: no.",
      "type": "boolean"

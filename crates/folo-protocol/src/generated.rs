@@ -21270,6 +21270,9 @@ impl ::std::convert::TryFrom<::std::string::String> for UpdateCheckParamsChannel
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateParams {
+    ///In update.result: when it failed, in Unix milliseconds by the source's clock. A failure that is sent again has the same one.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub failed_at: ::std::option::Option<u64>,
     ///The source's, in update.available. Left out without a marker.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub install_type: ::std::option::Option<UpdateParamsInstallType>,

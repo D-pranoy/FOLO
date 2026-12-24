@@ -2271,6 +2271,13 @@ class UpdateParams(BaseModel):
     ]
     progress: Annotated[float | None, Field(ge=0.0, le=1.0)] = None
     result: Literal['installed', 'failed', 'rolled_back'] | None = None
+    failed_at: Annotated[
+        int | None,
+        Field(
+            description="In update.result: when it failed, in Unix milliseconds by the source's clock. A failure that is sent again has the same one.",
+            ge=0,
+        ),
+    ] = None
     installs: Annotated[
         bool | None,
         Field(
