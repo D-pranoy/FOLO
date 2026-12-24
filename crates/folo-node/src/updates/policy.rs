@@ -90,6 +90,9 @@ impl Window {
             return true;
         }
         let zone = if self.time_zone.is_empty() {
+            if local.is_unknown() {
+                return false;
+            }
             local.clone()
         } else if let Ok(zone) = TimeZone::get(&self.time_zone) {
             zone
@@ -135,6 +138,9 @@ impl Policy {
         let zone = &window.time_zone;
         if zone.chars().count() > 64 || !(zone.is_empty() || TimeZone::get(zone).is_ok()) {
             return Err("this node doesn't know the window's time zone".into());
+        }
+        if window.enabled && zone.is_empty() && TimeZone::system().is_unknown() {
+            return Err("this node can't tell its own time zone: name one for the window".into());
         }
         Ok(policy)
     }
@@ -208,6 +214,11 @@ mod tests {
         let own = window("03:00", "05:00", "");
         let zone = TimeZone::get("Asia/Kolkata").unwrap();
         assert!(own.open("2026-12-24T21:30:00Z".parse().unwrap(), &zone));
+        // A computer that can't tell its own opens none
+        assert!(!own.open(
+            "2026-12-24T03:30:00Z".parse().unwrap(),
+            &TimeZone::unknown()
+        ));
         // A zone that has gone from the time-zone data installs nothing
         assert!(!open(
             &window("00:00", "23:59", "Nowhere/Gone"),

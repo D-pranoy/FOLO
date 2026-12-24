@@ -286,13 +286,27 @@ pub async fn policy(State(node): Shared) -> Response {
     answered(controller_only(&node).map(|()| policy_of(&node.updates.kept.now())))
 }
 
-pub async fn put_policy(State(node): Shared, body: api::Body) -> Response {
-    answered(replace_policy(&node, body).await)
+pub async fn put_policy(
+    State(node): Shared,
+    Extension(caller): Extension<Caller>,
+    body: api::Body,
+) -> Response {
+    answered(replace_policy(&node, &caller, body).await)
 }
 
-async fn replace_policy(node: &Arc<Node>, body: api::Body) -> Result<Response, api::Refusal> {
+async fn replace_policy(
+    node: &Arc<Node>,
+    caller: &Caller,
+    body: api::Body,
+) -> Result<Response, api::Refusal> {
     controller_only(node)?;
     let policy = Policy::read(read_json(body)?).map_err(|why| Box::new(bad_body(&why)))?;
+    // Known names, times and a known time zone: nothing a client could make up
+    let line = serde_json::to_string(&policy).unwrap_or_default();
     change(node, move |kept| kept.policy = policy).await?;
+    node.access.audit(&format!(
+        "{} set the update policy to {line}",
+        caller.name()
+    ));
     Ok(policy_of(&node.updates.kept.now()))
 }

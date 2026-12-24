@@ -71,6 +71,7 @@ Date: 2026-12-24
 
 ## Consequences
 
+- The window goes by the computer's clock. One without a battery-backed clock can be wrong until it has the time from the network, and might open the window at the wrong hour. A computer that can't tell its own time zone needs a named one.
 - An urgent fix waits for the window too. An admin who can't wait turns the window off.
 - A controller that doesn't update itself (deb, rpm, AUR, Docker) still checks, so its sources can update when the protocol stays the same. One without a marker (a build from source) doesn't check, so its sources wait until it runs their version.
 - A paired source that is one source-link version behind and can't be updated holds its controller back until it is updated by hand or unpaired. The table says so.

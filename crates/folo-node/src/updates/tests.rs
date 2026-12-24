@@ -531,6 +531,8 @@ async fn an_approved_update_waits_for_the_window_and_then_restarts_the_node() {
     let lines = setup.node.access.lines.lock().unwrap().clone();
     let line = format!("audit: local approved FOLO 1.2.0 for {OWN}");
     assert!(lines.contains(&line), "{lines:?}");
+    let set = "audit: local set the update policy to {\"channel\":\"stable\",\"mode\":\"approve\"";
+    assert!(lines.iter().any(|line| line.starts_with(set)), "{lines:?}");
     let skip = format!("/updates/{OWN}/skip");
     let late = setup.ask(LOCAL, "POST", &skip, &[], &NONE).await;
     late.is(409, "installing");
@@ -701,11 +703,11 @@ async fn a_source_installs_only_what_it_found_itself_and_was_approved() {
     let available = json!({"version": "1.2.0", "install_type": "linux-headless",
         "installs": true});
     assert_eq!(
-        node.updates.reports(&mut reported),
+        node.updates.reports(node, &mut reported),
         [("update.available", available)]
     );
     assert!(
-        node.updates.reports(&mut reported).is_empty(),
+        node.updates.reports(node, &mut reported).is_empty(),
         "nothing new"
     );
     let approve = json!({"version": "1.2.0"});
@@ -715,7 +717,7 @@ async fn a_source_installs_only_what_it_found_itself_and_was_approved() {
     until(&setup, "installing").await;
     let progress = json!({"version": "1.2.0", "progress": 1.0});
     assert_eq!(
-        node.updates.reports(&mut reported),
+        node.updates.reports(node, &mut reported),
         [("update.progress", progress)]
     );
     let late = link::answer(node, "update.cancel", &Value::Null).await;
@@ -726,7 +728,7 @@ async fn a_source_installs_only_what_it_found_itself_and_was_approved() {
 }
 
 #[tokio::test]
-async fn a_source_reports_a_failure_once_and_before_anything_else() {
+async fn a_source_tells_its_failure_on_every_link_and_before_anything_else() {
     let applier = Arc::new(FakeApplier {
         refuses_download: true,
         ..FakeApplier::default()
@@ -738,14 +740,22 @@ async fn a_source_reports_a_failure_once_and_before_anything_else() {
         .await
         .unwrap();
     until(&setup, "failed").await;
-    // As on a new link
-    let sent = node.updates.reports(&mut link::Reported::default());
     let result = json!({"version": "1.2.0", "result": "failed",
         "message": "its checksum is wrong"});
-    assert_eq!(sent[0], ("update.result", result));
-    assert_eq!(sent[1].0, "update.available");
-    let again = node.updates.reports(&mut link::Reported::default());
-    assert!(again.iter().all(|(method, _)| *method != "update.result"));
+    // The second link stands for one after a restart: only the disk knows it
+    for _ in 0..2 {
+        let mut reported = link::Reported::default();
+        let sent = node.updates.reports(node, &mut reported);
+        assert_eq!(sent[0], ("update.result", result.clone()));
+        assert_eq!(sent[1].0, "update.available");
+        assert!(node.updates.reports(node, &mut reported).is_empty());
+    }
+    // Ordered again, it is history
+    link::answer(node, "update.approve", &approve)
+        .await
+        .unwrap();
+    let sent = node.updates.reports(node, &mut link::Reported::default());
+    assert!(sent.iter().all(|(method, _)| *method != "update.result"));
     setup.stop().await;
 }
 
@@ -797,7 +807,10 @@ async fn an_install_the_node_cant_write_to_says_how_a_person_updates_it() {
     setup.stop().await;
     // A source tells its controller the same, and refuses what it can't do
     let (setup, _releases) = source(applier).await;
-    let sent = setup.node.updates.reports(&mut link::Reported::default());
+    let sent = setup
+        .node
+        .updates
+        .reports(&setup.node, &mut link::Reported::default());
     let (_, available) = &sent[0];
     assert_eq!(
         (&available["installs"], &available["message"]),

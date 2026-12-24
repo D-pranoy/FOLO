@@ -153,7 +153,7 @@ Decided in [ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md) D
 - **`update.approve {version}`** answers `{}` and starts installing. The error `-32000` means that the source hasn't found that version itself, or can't install updates. Repeated for the version it is installing, it changes nothing. The approval ends with the link: a source that has lost it stops downloading, and installs nothing until its owner approves again on the next one. Only an install that has begun goes on.
 - **`update.progress {version, progress}`** is sent while it downloads, at most 4 times a second. `progress` is 1 when the download has been checked.
 - **`update.cancel`** answers `{}` and stops a download, or `-32000` when installing has begun.
-- **`update.result {version, result, message?}`** ends it: `installed` by the new version once it is healthy, `rolled_back` by the old one, or `failed`. It is sent once.
+- **`update.result {version, result, message?}`** ends it: `installed` by the new version once it is healthy, `rolled_back` by the old one, or `failed`. A failure is sent again on every new link, until the owner approves that version again: the last link may have ended before it arrived. The owner takes a result only for a version it approved.
 
 ## Surface frames
 

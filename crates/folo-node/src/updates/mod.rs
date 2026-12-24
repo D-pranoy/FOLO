@@ -659,7 +659,7 @@ async fn step(node: &Arc<Node>) {
     }
     if !Updates::on_trial(node).await {
         let (own, kept) = (updates.own_row(node), updates.kept.now());
-        let approved = own.approved(&kept);
+        let approved = own.available.clone().filter(|_| own.approved(&kept));
         let may_install = updates.order(node, &kept).waits_for(&own, &kept).is_empty();
         Updates::own_update(node, approved, may_install).await;
     }

@@ -155,9 +155,13 @@ impl Updates {
         true
     }
 
-    /// Begins, goes on with or gives up this node's update. `approved` is about the
-    /// version found last; `may_install` tells whether it may start installing now.
-    pub(super) async fn own_update(node: &Arc<Node>, approved: bool, may_install: bool) {
+    /// Begins, goes on with or gives up this node's update. `approved` is the
+    /// version that was decided on, if one was; `may_install` tells whether it may start installing now.
+    pub(super) async fn own_update(
+        node: &Arc<Node>,
+        approved: Option<ReleaseVersion>,
+        may_install: bool,
+    ) {
         let updates = &node.updates;
         let Some(applier) = updates.applier.clone() else {
             return;
@@ -171,7 +175,9 @@ impl Updates {
         if state.activity == Activity::Installing {
             return;
         }
-        let wanted = state.found.clone().filter(|_| approved);
+        // A check may have found another one since it was decided on
+        let wanted = state.found.clone();
+        let wanted = wanted.filter(|found| approved.as_ref() == Some(&found.version));
         let other = |job: &Job| wanted.as_ref().is_none_or(|w| w.version != job.version);
         if state.job.as_ref().is_some_and(other)
             && let Some(job) = state.job.take()

@@ -3,10 +3,12 @@
 //! sources and tells them, and what a source answers and reports.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use folo_supervisor::{RequestError, RpcError};
 use folo_update::{Channel, InstallType, ReleaseVersion};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::order::{Order, link_version};
 use super::table::{Activity, Row};
@@ -17,6 +19,9 @@ use crate::node::Node;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const NOT_AVAILABLE: i64 = -32000;
+/// How long a source may take to install an update and link again: longer than
+/// any installer and trial (install.rs).
+const INSTALL: Duration = Duration::from_secs(20 * 60);
 /// The longest version of `NodeUpdate`.
 const MAX_VERSION: usize = 32;
 
@@ -40,6 +45,8 @@ pub(super) struct Remote {
     channel: Option<Channel>,
     /// It didn't answer that: it is told again on its next link, not before.
     unanswered: bool,
+    /// Since when it installs.
+    installing: Option<Instant>,
     /// It should check now.
     pub check: bool,
 }
@@ -49,6 +56,8 @@ pub(super) struct Remote {
 pub struct Reported {
     available: Option<Value>,
     progress: Option<Value>,
+    /// The failure it keeps has been told on this link.
+    failure: bool,
 }
 
 /// Text of a source, shown to people: with spaces for control characters.
@@ -92,6 +101,7 @@ impl Updates {
     /// Takes what the linked sources have sent since the last time. Returns
     /// the updates that failed: the source, the version and why.
     pub(super) fn hear(&self, node: &Node) -> Vec<(String, ReleaseVersion, String)> {
+        let kept = self.kept.now();
         let mut failed = Vec::new();
         for (id, link) in node.sources.links() {
             let (mut news, newest) = link.received(|received| {
@@ -105,6 +115,10 @@ impl Updates {
             let Some(remote) = state.remotes.get_mut(&id) else {
                 continue;
             };
+            if let Some(version) = remote.overdue() {
+                let why = "The source didn't come back with it in time.";
+                failed.push((id.clone(), version, why.into()));
+            }
             // Another link's count, after the source was paired again
             if newest < remote.seen {
                 remote.seen = 0;
@@ -112,8 +126,13 @@ impl Updates {
             for (at, method, params) in news {
                 if at > remote.seen {
                     remote.seen = at;
-                    if let Some((version, why)) = remote.take(&method, &params) {
-                        failed.push((id.clone(), version, why));
+                    let result = remote.take(&method, &params);
+                    if let Some((version, why, asked)) = result {
+                        // It speaks for what it was told only: anything else
+                        // is news of an update nobody here approved
+                        if asked || expects(&kept, &id, &version) {
+                            failed.push((id.clone(), version, why));
+                        }
                     }
                 }
             }
@@ -167,9 +186,28 @@ impl Updates {
     }
 }
 
+/// Whether the controller has approved this version for the source `id`.
+fn expects(kept: &Kept, id: &str, version: &ReleaseVersion) -> bool {
+    kept.approved.get(id) == Some(&version.to_string())
+}
+
 impl Remote {
-    /// Takes a notification; the version that failed and why, if one did.
-    fn take(&mut self, method: &str, params: &Value) -> Option<(ReleaseVersion, String)> {
+    /// The version whose install has taken too long, gone or not.
+    fn overdue(&mut self) -> Option<ReleaseVersion> {
+        let late = self
+            .installing
+            .is_some_and(|since| since.elapsed() > INSTALL);
+        if !late {
+            return None;
+        }
+        self.installing = None;
+        self.activity = Activity::None;
+        self.told.take()
+    }
+
+    /// Takes a notification; the version that failed, why, and whether it was
+    /// told to install that one, if one did.
+    fn take(&mut self, method: &str, params: &Value) -> Option<(ReleaseVersion, String, bool)> {
         let version = ReleaseVersion::parse(params["version"].as_str().unwrap_or_default()).ok();
         match method {
             "update.available" => {
@@ -185,24 +223,30 @@ impl Remote {
                 self.activity = if part < 1.0 {
                     Activity::Downloading(part)
                 } else {
+                    self.installing.get_or_insert_with(Instant::now);
                     Activity::Installing
                 };
             }
             "update.result" => {
-                self.told = None;
-                self.activity = Activity::None;
                 let version = version?;
+                let asked = self.told.as_ref() == Some(&version);
+                if asked {
+                    self.told = None;
+                    self.installing = None;
+                    self.activity = Activity::None;
+                }
                 let why = plain(&params["message"], usize::MAX);
                 match params["result"].as_str() {
-                    Some("installed") => {
-                        log::info!("a source runs FOLO {version}");
-                        self.message.clear();
-                    }
+                    Some("installed") => {}
                     Some("rolled_back") if why.is_empty() => {
-                        return Some((version, "It went back to the version before.".into()));
+                        return Some((
+                            version,
+                            "It went back to the version before.".into(),
+                            asked,
+                        ));
                     }
-                    _ if why.is_empty() => return Some((version, "It failed.".into())),
-                    _ => return Some((version, limited(&why))),
+                    _ if why.is_empty() => return Some((version, "It failed.".into(), asked)),
+                    _ => return Some((version, limited(&why), asked)),
                 }
             }
             _ => {}
@@ -358,13 +402,24 @@ impl Updates {
     /// The notifications due on a source's link, given what it has `reported`.
     /// A result goes first, before the version it is about is offered again.
     #[must_use]
-    pub fn reports(&self, reported: &mut Reported) -> Vec<(&'static str, Value)> {
+    pub fn reports(&self, node: &Node, reported: &mut Reported) -> Vec<(&'static str, Value)> {
         let why_not = self.why_not();
         let mut state = self.state();
         let mut out = Vec::new();
-        if let Some(result) = state.result.take() {
-            out.push(("update.result", result));
+        let result = state.result.take();
+        if result.is_none() && !reported.failure {
+            // Told again on each link: the last one may have ended too early,
+            // and the owner must not have a failed version tried again
+            if let Some(failure) = self.kept.now().failed.get(&node.id) {
+                let mut result = json!({"version": failure.version, "result": "failed"});
+                if !failure.message.is_empty() {
+                    result["message"] = json!(failure.message);
+                }
+                out.push(("update.result", result));
+            }
         }
+        reported.failure = true;
+        out.extend(result.map(|result| ("update.result", result)));
         if state.checked > 0 || why_not.is_some() {
             let found = state.found.as_ref().map(|found| found.version.to_string());
             let installs = self.installs(&state);
@@ -428,10 +483,13 @@ mod tests {
         );
         assert_eq!(remote.activity, Activity::Installing);
         let result = json!({"version": "1.2.0", "result": "rolled_back"});
-        let (version, why) = remote.take("update.result", &result).unwrap();
-        assert_eq!(version, v("1.2.0"));
+        let (version, why, asked) = remote.take("update.result", &result).unwrap();
+        assert_eq!((version, asked), (v("1.2.0"), true));
         assert_eq!(why, "It went back to the version before.");
         assert_eq!((remote.activity, &remote.told), (Activity::None, &None));
+        // A result nobody asked for is marked as such
+        let (.., asked) = remote.take("update.result", &result).unwrap();
+        assert!(!asked);
         let installed = json!({"version": "1.2.0", "result": "installed"});
         assert!(remote.take("update.result", &installed).is_none());
         // Nothing there, and why; what a source says is shown without control characters

@@ -119,7 +119,7 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
                 if let Some(status) = own_status(node) {
                     link.queue(&status);
                 }
-                for (method, params) in node.updates.reports(&mut reported) {
+                for (method, params) in node.updates.reports(node, &mut reported) {
                     link.queue(&notification(method, &params));
                 }
             }
