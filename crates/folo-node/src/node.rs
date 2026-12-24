@@ -177,6 +177,15 @@ impl Node {
         self.capture.set_wanted(None);
     }
 
+    /// Forgets, in memory, the consent to capture the screen that somebody here
+    /// gave for the controller there was (ADR-0056 D14). Whoever changes the
+    /// controller removes it from `secrets.json` in the same write
+    /// ([`switching::forget_consent`]).
+    pub fn forget_consent(&self) {
+        self.capture.set_wanted(None);
+        self.capture.forget_consent();
+    }
+
     /// Forgets the configuration this source's controller sent, on disk too,
     /// and ends what is done with it (ADR-0051 D6). It writes the disk: call it
     /// off the async threads.
@@ -507,6 +516,11 @@ impl CaptureSink for CaptureLog {
         } else {
             write();
         }
+    }
+
+    fn forget_token(&self) {
+        // After a write that has begun, which the caller then takes back
+        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 

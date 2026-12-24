@@ -52,6 +52,10 @@ Below, **B** is the controller that becomes a source, and **A** the one it joins
 
 - **D13.** **B offers its scenes as a pack file, and never sends them.** A source has no rights in its controller, and a pack from one would be written into A's library on a source's word. B's UI offers to save the scenes as a `.folopack` before the switch, and an admin installs it on A like any other pack. The export of a show as a pack isn't built yet: a pack with the author `local` can't be installed elsewhere ([ADR-0038](ADR-0038-content-library.md)), so it has to ask for an author name. *Provisional.*
 
+### Consent to capture the screen
+
+- **D14.** **It isn't passed on.** On Linux the portal's restore token stands for a person's consent, given for the controller there was. Whenever the owner or the role changes (D1, D6, D7, D10, `folo pair reset`), the node forgets it, in memory and in `secrets.json`, and ends the capture. The next controller's first capture asks the person again. A refusal alone, or a new invite of the same controller, keeps it.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |

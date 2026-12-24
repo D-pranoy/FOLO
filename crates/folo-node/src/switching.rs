@@ -179,8 +179,10 @@ async fn become_source_now(node: &Arc<Node>, code: &str) -> Response {
 fn belong_to(node: &Node, owner: &Value) -> Result<(), String> {
     // Of an owner it had once, if any
     node.kept.forget();
+    node.forget_consent();
     let stored = node.secrets.update(|secrets| {
         secrets["pairing"] = json!({"owner": owner, "was_controller": true});
+        forget_consent(secrets);
     });
     stored.map_err(|why| why.to_string())?;
     node.set_role("source").inspect_err(|_| {
@@ -193,6 +195,14 @@ fn belong_to(node: &Node, owner: &Value) -> Result<(), String> {
 fn forget_pairing(secrets: &mut Value) {
     if let Some(all) = secrets.as_object_mut() {
         all.remove("pairing");
+    }
+}
+
+/// Removes the consent to capture the screen, which somebody here gave for the
+/// controller there was (ADR-0056 D14).
+pub(crate) fn forget_consent(secrets: &mut Value) {
+    if let Some(all) = secrets.as_object_mut() {
+        all.remove("capture");
     }
 }
 
@@ -238,7 +248,11 @@ async fn leave_now(node: &Arc<Node>) -> Response {
     }
     let writer = Arc::clone(node);
     let left = tokio::task::spawn_blocking(move || {
-        let forgotten = writer.secrets.update(forget_pairing);
+        writer.forget_consent();
+        let forgotten = writer.secrets.update(|secrets| {
+            forget_pairing(secrets);
+            forget_consent(secrets);
+        });
         // Again: a link made meanwhile was for the pairing as it was
         writer.joiner.trust_nobody();
         writer.forget_config();
@@ -293,11 +307,13 @@ async fn let_go<R: Send + 'static>(
             return Err(gone());
         }
         node.joiner.trust_nobody();
+        node.forget_consent();
         let key = URL_SAFE_NO_PAD.encode(from);
         let mut changed = None;
         let stored = node.secrets.update(|secrets| {
             if secrets["pairing"]["owner"]["public_key"] == key.as_str() {
                 changed = Some(change(secrets));
+                forget_consent(secrets);
             }
         });
         // Again: a link made meanwhile was for the pairing as it was
@@ -574,7 +590,12 @@ mod tests {
             "addresses": ["127.0.0.1:1"],
         }, "was_controller": true});
         let stored = pairing.clone();
-        node.secrets.update(|all| all["pairing"] = stored).unwrap();
+        node.secrets
+            .update(|all| {
+                all["pairing"] = stored;
+                all["capture"] = json!({"restore_token": "consent"});
+            })
+            .unwrap();
         let before = node.joiner.departures();
         assert!(node.joiner.trust(owner.public_key_bytes(), before));
         let release = |of: &Identity| json!({"controller_id": of.node_id()});
@@ -607,12 +628,17 @@ mod tests {
             assert_eq!(refused.unwrap_err().code, INVALID_PARAMS);
         }
         assert_eq!(node.secrets.read()["pairing"], pairing);
+        assert_eq!(node.secrets.read()["capture"]["restore_token"], "consent");
 
         assert_eq!(
             pair_remove(&node, from, &release(&owner)).await.unwrap(),
             Left::BeController
         );
         assert!(node.secrets.read().get("pairing").is_none());
+        assert!(
+            node.secrets.read().get("capture").is_none(),
+            "nor the consent"
+        );
         let settings = std::fs::read_to_string(dir.0.join("node.toml")).unwrap();
         assert_eq!(settings, "role = \"controller\"\n");
         // It isn't the owner any more

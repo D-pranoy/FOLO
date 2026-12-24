@@ -650,3 +650,35 @@ mod scope {
         assert_eq!(env, "ws://127.0.0.1:1/link\nthe-token\n");
     }
 }
+
+/// Consent is for the controller there was: after it is forgotten, a token of
+/// the old session is neither kept nor sent.
+#[test]
+fn a_forgotten_consent_doesnt_come_back() {
+    struct Kept(std::sync::Mutex<Vec<String>>);
+    impl CaptureSink for Kept {
+        fn agent_line(&self, _line: &str) {}
+        fn restore_token(&self, token: &str) {
+            self.0.lock().unwrap().push(token.to_owned());
+        }
+    }
+    let kept = Arc::new(Kept(std::sync::Mutex::default()));
+    let supervisor = CaptureSupervisor::without_process(
+        ScreenFrames::new(),
+        Arc::clone(&kept) as Arc<dyn CaptureSink>,
+        Some("old".into()),
+    );
+    let shared = supervisor.shared_for_tests();
+    let start = |from_off| {
+        let bytes = start_message(&shared, &mut 1, &mut Pending::new(), from_off, &json!({}));
+        serde_json::from_slice::<Value>(&bytes[1..]).unwrap()["params"].clone()
+    };
+    assert_eq!(start(true)["restore_token"], "old");
+    supervisor.forget_consent();
+    keep_token(&shared, "late");
+    assert_eq!(start(true), json!({}));
+    assert!(kept.0.lock().unwrap().is_empty());
+    keep_token(&shared, "new");
+    assert_eq!(*kept.0.lock().unwrap(), ["new"]);
+    assert_eq!(start(true)["restore_token"], "new");
+}

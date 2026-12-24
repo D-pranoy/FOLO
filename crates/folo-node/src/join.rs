@@ -793,6 +793,10 @@ pub fn reset_command(location: &LocationArgs) -> u8 {
         forgotten = secrets
             .as_object_mut()
             .and_then(|all| all.remove("pairing"));
+        // Given for the controller it had (ADR-0056 D14)
+        if forgotten.is_some() {
+            switching::forget_consent(secrets);
+        }
     });
     if let Err(error) = reset {
         eprintln!("{error}");
