@@ -1,0 +1,281 @@
+//! The launcher with real processes (ADR-0053 D5 and D6): the trial, one
+//! attempt only, and the rollback. This test program is the node: a copy of it
+//! sits in each version's folder and does what the file `behaviour` says.
+
+#[path = "../src/testing.rs"]
+mod testing;
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use folo_update::InstallType;
+use folo_update_apply::{EXIT_RESTART, Installed, Launcher, Startup, launcher_folder, startup};
+use serde_json::json;
+use testing::{Folder, PROGRAM, read_state, v, write_state};
+
+const KIND: InstallType = if cfg!(windows) {
+    InstallType::WindowsHeadless
+} else {
+    InstallType::LinuxHeadless
+};
+
+/// Not a test of its own: the node that the launcher starts. In a normal run
+/// this program isn't in a version folder, and nothing happens.
+#[test]
+fn fake_node() {
+    let executable = std::env::current_exe().unwrap();
+    let Some(root) = launcher_folder(&executable) else {
+        return;
+    };
+    let folder = executable.parent().unwrap();
+    let version = folder.file_name().unwrap().to_str().unwrap();
+    let mut log = fs::File::options()
+        .append(true)
+        .create(true)
+        .open(root.join("starts"))
+        .unwrap();
+    writeln!(log, "{version}").unwrap();
+    let start = || {
+        let installed = Installed::detect(root.join("data"), v(version), false);
+        startup(&installed.unwrap().unwrap()).unwrap()
+    };
+    let behaviour = fs::read_to_string(folder.join("behaviour")).unwrap();
+    let status = match behaviour.as_str() {
+        "crash" => 9,
+        "crash on trial" => {
+            assert!(matches!(start(), Startup::Trial(_)));
+            9
+        }
+        "exit" => 0,
+        "hang" => {
+            std::thread::sleep(Duration::from_secs(120));
+            0
+        }
+        "healthy" => {
+            let Startup::Trial(trial) = start() else {
+                panic!("not on trial");
+            };
+            trial.healthy().unwrap();
+            4
+        }
+        "give up" => {
+            let Startup::Trial(trial) = start() else {
+                panic!("not on trial");
+            };
+            assert_eq!(
+                trial.unhealthy().unwrap(),
+                folo_update_apply::AfterTrial::Exit
+            );
+            i32::from(EXIT_RESTART)
+        }
+        "report" => match start() {
+            Startup::Normal => 5,
+            Startup::Failed(failed) if failed.rolled_back => 6,
+            _ => 7,
+        },
+        "restart" => i32::from(EXIT_RESTART),
+        "update" => {
+            let trial = json!({"previous": version, "started": false});
+            write_state(&root, &json!({"current": "1.2.0", "trial": trial}));
+            i32::from(EXIT_RESTART)
+        }
+        other => panic!("unknown behaviour {other}"),
+    };
+    std::process::exit(status);
+}
+
+/// A link rather than a copy: these files are large, and Linux doesn't start
+/// a file that is still open for writing, which another test's new process
+/// can cause. A copy is only for another drive.
+fn place(from: &Path, to: &Path) {
+    if fs::hard_link(from, to).is_err() {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// An install whose versions behave as told.
+fn install(state: &serde_json::Value, versions: &[(&str, &str)]) -> Folder {
+    let root = Folder::new();
+    let this = std::env::current_exe().unwrap();
+    for (version, behaviour) in versions {
+        let folder = root.join("versions").join(version);
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join(PROGRAM);
+        place(&this, &program);
+        fs::write(folder.join("install-type"), KIND.id()).unwrap();
+        fs::write(folder.join("behaviour"), behaviour).unwrap();
+    }
+    write_state(&root, state);
+    root
+}
+
+fn on_trial(started: bool) -> serde_json::Value {
+    json!({"current": "1.2.0", "trial": {"previous": "1.1.0", "started": started}})
+}
+
+fn args() -> Vec<OsString> {
+    ["fake_node", "--exact", "--nocapture"]
+        .map(OsString::from)
+        .to_vec()
+}
+
+/// Runs the launcher until it ends, and returns its status.
+fn launch(root: &Path) -> i32 {
+    launch_within(root, Duration::from_secs(100))
+}
+
+fn launch_within(root: &Path, limit: Duration) -> i32 {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(
+            Launcher::new(root.to_owned())
+                .with_limit(limit)
+                .run(&args()),
+        )
+        .unwrap()
+}
+
+/// The versions that were started, in order.
+fn starts(root: &Path) -> Vec<String> {
+    fs::read_to_string(root.join("starts"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn assert_rolled_back(root: &Path) {
+    let state = read_state(root);
+    assert_eq!(state["current"], "1.1.0");
+    assert_eq!(state["failed"], "1.2.0");
+    assert!(state.get("trial").is_none(), "{state}");
+}
+
+#[test]
+fn a_node_s_status_is_passed_on() {
+    let root = install(&json!({"current": "1.1.0"}), &[("1.1.0", "crash")]);
+    assert_eq!(launch(&root), 9);
+    assert_eq!(starts(&root), ["1.1.0"]);
+}
+
+#[test]
+fn an_update_restarts_into_the_new_version() {
+    let root = install(
+        &json!({"current": "1.1.0"}),
+        &[("1.1.0", "update"), ("1.2.0", "healthy")],
+    );
+    assert_eq!(launch(&root), 4);
+    assert_eq!(starts(&root), ["1.1.0", "1.2.0"]);
+    let state = read_state(&root);
+    assert_eq!(state["current"], "1.2.0");
+    assert!(state.get("trial").is_none() && state.get("failed").is_none());
+}
+
+#[test]
+fn asking_for_a_restart_without_an_update_ends_the_launcher() {
+    let root = install(&json!({"current": "1.1.0"}), &[("1.1.0", "restart")]);
+    assert_eq!(launch(&root), i32::from(EXIT_RESTART));
+    assert_eq!(starts(&root), ["1.1.0"]);
+}
+
+/// Each way to end a trial without a healthy report: one start of the new
+/// version, and the old one runs again and knows it.
+#[test]
+fn an_unhealthy_version_is_rolled_back_once() {
+    for behaviour in ["crash", "crash on trial", "give up"] {
+        let root = install(
+            &on_trial(false),
+            &[("1.1.0", "report"), ("1.2.0", behaviour)],
+        );
+        assert_eq!(launch(&root), 6, "{behaviour}");
+        assert_eq!(starts(&root), ["1.2.0", "1.1.0"], "{behaviour}");
+        assert_rolled_back(&root);
+    }
+}
+
+#[test]
+fn a_version_that_hangs_is_stopped_and_rolled_back() {
+    let root = install(&on_trial(false), &[("1.1.0", "report"), ("1.2.0", "hang")]);
+    let start = Instant::now();
+    assert_eq!(launch_within(&root, Duration::from_secs(10)), 6);
+    assert!(start.elapsed() < Duration::from_secs(100));
+    assert_eq!(starts(&root), ["1.2.0", "1.1.0"]);
+    assert_rolled_back(&root);
+}
+
+/// The power went during the trial: the next start doesn't try again.
+#[test]
+fn a_trial_cut_short_is_not_repeated() {
+    let root = install(
+        &on_trial(true),
+        &[("1.1.0", "report"), ("1.2.0", "healthy")],
+    );
+    assert_eq!(launch(&root), 6);
+    assert_eq!(starts(&root), ["1.1.0"]);
+    assert_rolled_back(&root);
+}
+
+/// Stopped on purpose: the update is given up, and nothing starts again.
+#[test]
+fn a_clean_stop_during_the_trial_stays_stopped() {
+    let root = install(&on_trial(false), &[("1.1.0", "report"), ("1.2.0", "exit")]);
+    assert_eq!(launch(&root), 0);
+    assert_eq!(starts(&root), ["1.2.0"]);
+    assert_rolled_back(&root);
+}
+
+/// A new version that isn't a program at all.
+#[test]
+fn a_version_that_cannot_start_is_rolled_back() {
+    let root = install(&on_trial(false), &[("1.1.0", "report"), ("1.2.0", "exit")]);
+    let program = root.join("versions/1.2.0").join(PROGRAM);
+    fs::remove_file(&program).unwrap();
+    assert_eq!(launch(&root), 6);
+    assert_eq!(starts(&root), ["1.1.0"]);
+    assert_rolled_back(&root);
+}
+
+/// Without the old version there is nothing to go back to: the new one stays,
+/// and is started normally.
+#[test]
+fn a_missing_old_version_is_survived() {
+    let root = install(&on_trial(false), &[("1.2.0", "crash")]);
+    assert_eq!(launch(&root), 9);
+    assert_eq!(starts(&root), ["1.2.0", "1.2.0"]);
+    assert_eq!(read_state(&root)["current"], "1.2.0");
+}
+
+/// A second launcher, or a command such as `folo status`, runs the current
+/// version and leaves the trial to the first.
+#[test]
+fn a_second_launcher_leaves_the_trial_alone() {
+    let root = install(&on_trial(true), &[("1.1.0", "report"), ("1.2.0", "crash")]);
+    let lock = fs::File::create(root.join("launcher.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(launch(&root), 9);
+    assert_eq!(starts(&root), ["1.2.0"]);
+    assert_eq!(read_state(&root)["trial"]["started"], true);
+}
+
+/// The program itself, as the packages will have it.
+#[test]
+fn the_launcher_program_starts_the_current_version() {
+    let root = install(&json!({"current": "1.1.0"}), &[("1.1.0", "crash")]);
+    let program = root.join(PROGRAM);
+    place(Path::new(env!("CARGO_BIN_EXE_folo-launcher")), &program);
+    let status = Command::new(&program).args(args()).status().unwrap();
+    assert_eq!(status.code(), Some(9));
+    assert_eq!(starts(&root), ["1.1.0"]);
+
+    fs::write(root.join("launcher.json"), "broken").unwrap();
+    let output = Command::new(&program).args(args()).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(text.contains("launcher.json"), "{text}");
+}
