@@ -61,7 +61,8 @@ describe("which bridge", () => {
     const claim = { bridge_id: "001788fffe000001", name: "Hue", model: "BSB002", address: "b.test", signed: true };
     const node = mockNode({ "POST /providers/hue/probe": () => claim });
     expect(await probe(node.client, " b.test ")).toEqual(claim);
-    expect(node.sent.map((s) => s.body)).toEqual([{ address: "b.test" }]);
+    await probe(node.client, "https://b.test/");
+    expect(node.sent.map((s) => s.body)).toEqual([{ address: "b.test" }, { address: "b.test" }]);
   });
 
   it("offers only the bridges of a discovery", () => {

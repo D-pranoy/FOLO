@@ -13,7 +13,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use folo_protocol::generated::{
-    HueSettings, ProviderInstance, ProviderInstanceKind, ProviderSecrets, ProviderSettings,
+    HuePairRequest, HueProbeRequest, HueSettings, ProviderInstance, ProviderInstanceKind,
+    ProviderSecrets, ProviderSettings,
 };
 use folo_provider::{PairFailure, PairRequest};
 use folo_provider_hue::endpoint::Endpoint;
@@ -297,23 +298,20 @@ fn wanted_of(body: Body) -> Result<Wanted, Box<Response>> {
         return Ok(Wanted::default());
     }
     let request = read_json(body)?;
-    let wanted = request.as_object().and_then(|fields| {
-        let mut wanted = Wanted::default();
-        for (key, value) in fields {
-            let text = value.as_str()?;
-            // The contract counts characters, not bytes
-            match key.as_str() {
-                "certificate_sha256" if text.chars().count() <= 95 => {
-                    wanted.certificate = Some(text.to_owned());
-                }
-                "address" if Endpoint::parse(text).is_ok() => {
-                    wanted.address = Some(text.trim().to_owned());
-                }
-                _ => return None,
-            }
-        }
-        Some(wanted)
-    });
+    // The contract's own rules; serde would read a struct from an array too, and a null as absent
+    let texts = |request: &Value| {
+        let fields = request.as_object();
+        fields.is_some_and(|fields| fields.values().all(Value::is_string))
+    };
+    let wanted = Some(request)
+        .filter(texts)
+        .and_then(|request| serde_json::from_value::<HuePairRequest>(request).ok())
+        .map(|request| Wanted {
+            certificate: request
+                .certificate_sha256
+                .map(|text| text.as_str().to_owned()),
+            address: request.address.map(|text| text.as_str().to_owned()),
+        });
     wanted.ok_or_else(|| {
         Box::new(error(
             StatusCode::BAD_REQUEST,
@@ -418,15 +416,13 @@ pub async fn hue_pair(
 }
 
 /// The instance a `HueProbeRequest` describes, to be probed and not stored. Its address is held
-/// to what an instance's settings and [`Endpoint`] take.
+/// to the contract's pattern, which is narrower than an instance's settings.
 fn candidate_of(body: Body) -> Result<ProviderInstance, Box<Response>> {
     let request = read_json(body)?;
-    let address = request
-        .as_object()
-        .filter(|fields| fields.len() == 1)
-        .and_then(|fields| fields.get("address"))
-        .and_then(Value::as_str)
-        .filter(|address| Endpoint::parse(address).is_ok());
+    let asked = Some(request)
+        .filter(Value::is_object)
+        .and_then(|request| serde_json::from_value::<HueProbeRequest>(request).ok());
+    let address = asked.as_ref().map(|asked| asked.address.as_str());
     let candidate = address.and_then(|address| {
         folo_provider::instance_of(&json!({
             "id": "probe", "kind": "hue", "name": "Hue bridge",

@@ -22,9 +22,14 @@ export interface Bridge {
 /** What answered at a typed address says of itself: a claim, until a person confirms it. */
 export type Claim = components["schemas"]["HueBridge"];
 
-/** Asks an address which bridge it is. Nothing is stored. */
-export const probe = (client: Client, address: string): Promise<Claim> =>
-  client.post("/providers/hue/probe", { body: { address: address.trim() } });
+/** Asks an address, or the one of a link that was pasted, which bridge it is. Nothing is stored. */
+export function probe(client: Client, typed: string): Promise<Claim> {
+  const address = typed
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+  return client.post("/providers/hue/probe", { body: { address } });
+}
 
 export const hueBridges = (providers: readonly ProviderInstance[]): ProviderInstance[] =>
   providers.filter((p) => p.kind === "hue");

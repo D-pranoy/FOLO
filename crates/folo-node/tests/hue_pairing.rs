@@ -258,11 +258,14 @@ async fn only_a_hue_instance_pairs_and_the_body_is_checked() {
         (status, &answer["error"]["code"]),
         (404, &json!("not_found"))
     );
-    // The limit is 95 characters, however many bytes they take
-    let wide = json!({"certificate_sha256": "é".repeat(95)});
-    assert_eq!(node.pair(Some(&wide)).await.0, 200);
-    let long = json!({"certificate_sha256": "0".repeat(96)});
-    assert_eq!(node.pair(Some(&long)).await.0, 400);
+    // A fingerprint with or without colons, and nothing else
+    let colons = json!({"certificate_sha256": vec!["Ab"; 32].join(":")});
+    assert_eq!(node.pair(Some(&colons)).await.0, 200);
+    let short = "0".repeat(63);
+    for bad in [short.as_str(), "", "confirmed", &format!("{short}g")] {
+        let asked = json!({"certificate_sha256": bad});
+        assert_eq!(node.pair(Some(&asked)).await.0, 400, "{bad}");
+    }
     let (status, answer) = node.pair(Some(&json!({"app_key": "x"}))).await;
     assert_eq!(
         (status, &answer["error"]["code"]),
@@ -401,6 +404,7 @@ async fn a_paired_instance_moves_to_an_address_only_once_it_is_paired_there() {
     assert!(told.iter().all(|message| *message == told[0]), "{told:?}");
 
     for bad in [
+        json!({"address": null}),
         json!({"address": "host/path"}),
         json!({"address": ""}),
         json!({"address": 1}),
@@ -489,6 +493,9 @@ async fn a_probe_takes_an_address_and_nothing_else() {
         json!({"address": format!("{host}/clip/v2")}),
         json!({"address": format!("{host}\\clip")}),
         json!({"address": format!("user@{host}")}),
+        json!({"address": format!("https://{host}")}),
+        json!({"address": "bridge.test:65536"}),
+        json!({"address": "\u{1}>\u{f5}"}),
         json!({"address": "a".repeat(256)}),
     ] {
         let (status, answer) = node.call("POST", PROBE, Some(&bad)).await;

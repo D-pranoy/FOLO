@@ -3105,7 +3105,7 @@ export interface components {
             address: string;
         };
         HueProbeRequest: {
-            /** @description Where to look, as in a Hue instance's settings: host or host:port. */
+            /** @description Where to look: host, host:port or an IPv6 address, in brackets when it has a port. */
             address: string;
         };
         /** @description Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it. */
@@ -3118,9 +3118,9 @@ export interface components {
             signed: boolean;
         };
         HuePairRequest: {
-            /** @description The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal). */
+            /** @description The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two. */
             certificate_sha256?: string;
-            /** @description Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded. */
+            /** @description Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port. */
             address?: string;
         };
         /** @description Progress of the link-button pairing. */
