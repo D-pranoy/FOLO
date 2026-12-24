@@ -6,10 +6,12 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  import CodeCard from "../codes/CodeCard.svelte";
   import CodePaste from "../codes/CodePaste.svelte";
   import type { ConnectCode } from "../codes/link";
+  import Ask from "../sources/Ask.svelte";
+  import type { Asked } from "../sources/requests";
   import type { Session } from "../stores/session";
+  import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
   import { FLOWS, type Flow, type StepId } from "./flows";
   import { limitAll, limitZones, NO_CHOICE, noted, owed, present, type Choice } from "./limiter";
   import { WARNING_TEXT, WARNING_TITLE } from "./warning";
@@ -129,14 +131,19 @@
     forward();
   }
 
-  let invite = $state("");
-  function createInvite(): void {
-    void attempt(async () => {
-      invite = (await session.client.post("/sources/invites", { body: {} }))?.code ?? "";
-    });
-  }
-
   let joined = $state("");
+  // Without an invite: the source asks, and a code is compared (ADR-0045)
+  let withoutInvite = $state(wizard.load("ask", { on: false }).on);
+  // Kept, so that a reload shows the request that is open
+  function ask(on: boolean): void {
+    withoutInvite = on;
+    wizard.store("ask", { on });
+  }
+  let asked = $state.raw<Asked | null>(null);
+  $effect(() => {
+    if (asked?.state === "connected") joined = `Paired with ${asked.controller.name || "the controller"}.`;
+  });
+
   function join(code: string): void {
     void attempt(async () => {
       const result = await session.client.post("/system/join", { body: { code } });
@@ -160,9 +167,6 @@
     }
     if (step.id === "join" && !joined && !pages.join) return undefined;
     if (step.id === "connect" && !pages.connect) return undefined;
-    if (step.id === "add" && !pages.add && !invite) {
-      return { label: "Create an invite", onclick: createInvite, disabled: busy };
-    }
     const label = step.id === "welcome" ? "Start" : step.id === "done" ? "Finish" : "Continue";
     return { label, onclick: forward };
   });
@@ -195,14 +199,18 @@
       {#if step.text}<p>{step.text}</p>{/if}
       {#if page}
         {@render page()}
-      {:else if step.id === "add" && invite}
-        <CodeCard label="Invite for a source" code={invite} />
-        <p>Paste it on the other computer within 10 minutes. It works once.</p>
+      {:else if hasPage(step.id)}
+        <FirstRunPage {session} page={step.id} />
       {:else if step.id === "join"}
         {#if joined}
           <p role="status">{joined}</p>
+        {:else if withoutInvite}
+          <Ask {session} bind:asked />
+          <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
         {:else}
+          <p>On the controller, open Sources and create an invite. Paste it here.</p>
           <CodePaste kind="join" action="Join" {busy} oncode={(code) => code.kind === "join" && join(code.code)} />
+          <button type="button" class="btn" onclick={() => ask(true)}>Ask without an invite</button>
         {/if}
       {:else if step.id === "connect"}
         <CodePaste

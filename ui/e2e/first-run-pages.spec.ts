@@ -1,0 +1,149 @@
+// The steps of the first runs that do something (docs/architecture/ui.md#wizards).
+import { readFileSync } from "node:fs";
+
+import { expect, type Page, test } from "@playwright/test";
+
+interface State {
+  info: { role: string };
+  providers: { revision: number; providers: object[] };
+}
+
+const read = (): State => JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
+
+// A browser that has not been through it
+test.use({ storageState: { cookies: [], origins: [] } });
+
+const local = {
+  id: "local",
+  name: "Source",
+  role: "owner",
+  public_key: "",
+  surfaces: [],
+  inputs: {
+    audio: { device: "default", app: "", app_mode: "only", gain: 0, auto_level: false },
+    media: { enabled: true },
+    screens: [],
+  },
+};
+
+async function node(page: Page, role: string) {
+  const state = read();
+  state.info.role = role;
+  let asked: Record<string, unknown> | null = null;
+  const sent: string[] = [];
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "");
+    if (method !== "GET") sent.push(`${method} ${path}`);
+    if (path === "/state") return route.fulfill({ json: state });
+    if (path === "/sources/local") return route.fulfill({ json: local });
+    if (path === "/sources/local/inputs") {
+      const screens = [{ id: "one", name: "Display", width: 2560, height: 1440, primary: true }];
+      const outputs = [{ name: "Speakers" }];
+      return route.fulfill({
+        json: { default_output: "Speakers", outputs, inputs: [], apps: [], screens, media: true },
+      });
+    }
+    if (path === "/providers" && method === "POST") {
+      const provider = {
+        id: "w1",
+        enabled: true,
+        rate_hz: 60,
+        output: "element",
+        ...(request.postDataJSON() as object),
+      };
+      state.providers = { ...state.providers, revision: state.providers.revision + 1, providers: [provider] };
+      return route.fulfill({ status: 201, json: provider });
+    }
+    if (path.startsWith("/system/join-request")) {
+      if (method === "POST" && path.endsWith("/confirm")) {
+        asked = { ...asked, state: "connected" };
+        return route.fulfill({ status: 204 });
+      }
+      if (method === "POST") {
+        const expires = Math.floor(Date.now() / 1000) + 600;
+        const controller = { id: "awbfmb6x7xznqlxu", name: "Living room" };
+        asked = { controller, state: "pending", verification_code: "012345", expires };
+      }
+      if (asked) return route.fulfill({ json: asked });
+      return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "none" } } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  return { sent, problems };
+}
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
+
+test("a controller's steps do their work in place", async ({ page }, info) => {
+  const server = await node(page, "controller");
+  await page.goto("/");
+  await button(page, "Start").click();
+  await button(page, "Continue without it").click();
+
+  await expect(heading(page, "This computer's job")).toBeVisible();
+  await page.getByRole("button", { name: /^It sends its sound/ }).click();
+  await expect(page.getByText("folo --role source")).toBeVisible();
+  await button(page, "Continue").click();
+
+  await expect(heading(page, "Audio")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Listen to" })).toBeVisible();
+  await button(page, "Continue").click();
+
+  await expect(heading(page, "Find lights")).toBeVisible();
+  await page.getByRole("combobox", { name: "Kind of device" }).selectOption("wled");
+  await page.getByRole("textbox", { name: "Address" }).fill("wled.test");
+  await button(page, "Add").click();
+  await expect.poll(() => server.sent).toContain("POST /providers");
+  await page.screenshot({ path: `screenshots/${info.project.name}-first-run-lights.png`, fullPage: true });
+  await button(page, "Continue").click();
+
+  // A task opens over it, and gives the page back
+  await expect(heading(page, "Create a zone")).toBeVisible();
+  await page.getByRole("link", { name: "Create a zone" }).click();
+  await expect(heading(page, "What is this zone for?")).toBeVisible();
+  await expect(heading(page, "Create a zone")).toHaveCount(0);
+  await button(page, "Finish later").click();
+  await expect(heading(page, "Create a zone")).toBeVisible();
+  await button(page, "Continue").click();
+
+  await expect(page.getByRole("searchbox", { name: "Search the scenes" })).toBeVisible();
+  await button(page, "Skip this step").click();
+  await expect(page.getByRole("link", { name: "Add a source" })).toBeVisible();
+  await button(page, "Continue").click();
+  await button(page, "Finish").click();
+  await expect(page.getByRole("navigation", { name: "Sections" })).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("a source joins without an invite, and checks its inputs", async ({ page }) => {
+  const server = await node(page, "source");
+  await page.goto("/");
+  await button(page, "Start").click();
+  await button(page, "Continue").click();
+  await expect(heading(page, "Join a controller")).toBeVisible();
+  await button(page, "Ask without an invite").click();
+  await page.getByRole("textbox", { name: "Controller's address" }).fill("folo.local:8777");
+  await page
+    .getByRole("textbox", { name: "Controller's public key" })
+    .fill("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
+  await button(page, "Ask to join").click();
+  await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
+  // Nothing goes on before both people have answered
+  await expect(button(page, "Continue")).toHaveCount(0);
+  await page.reload();
+  await button(page, "The codes match").click();
+  await expect(page.getByText("Paired with Living room.")).toBeVisible();
+  await button(page, "Continue").click();
+  await expect(heading(page, "Check inputs")).toBeVisible();
+  await expect(page.getByRole("switch", { name: /^Display/ })).toBeAttached();
+  await button(page, "Continue").click();
+  await button(page, "Finish").click();
+  expect(server.sent).toEqual(["POST /system/join-request", "POST /system/join-request/confirm"]);
+  expect(server.problems).toEqual([]);
+});

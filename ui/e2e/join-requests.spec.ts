@@ -154,9 +154,9 @@ async function asking(page: Page) {
     set: (change: Record<string, unknown>) => (asked = { ...asked, ...change }),
     async ask() {
       await page.getByRole("textbox", { name: "Controller's address" }).fill("folo.local:8777");
-      await expect(button(page, "Ask to join")).toHaveCount(1);
+      await expect(button(page, "Ask to join")).toBeDisabled();
       await page.getByRole("textbox", { name: "Controller's public key" }).fill(KEY);
-      await page.locator("form").getByRole("button", { name: "Ask to join" }).click();
+      await button(page, "Ask to join").click();
       await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
     },
   };

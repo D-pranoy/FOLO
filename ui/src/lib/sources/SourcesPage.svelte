@@ -60,8 +60,8 @@
   <Card title="Join a controller" key="source-join">
     <Join {session} />
   </Card>
-  <Card title="Ask to join" key="source-ask">
-    <p>Without an invite: ask a controller, and compare a code on both screens.</p>
+  <Card title="Join without an invite" key="source-ask">
+    <p>Ask a controller, and compare a code on both screens.</p>
     <Ask {session} />
   </Card>
 {/if}

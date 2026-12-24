@@ -38,7 +38,7 @@ async function controller(page: Page) {
   const made = state.zones.zones[0] as Zone;
   const sent: [string, unknown][] = [];
   const problems: string[] = [];
-  let tell = (_document: string, _revision: number): void => undefined;
+  let tell: (document: string, revision: number) => void = () => undefined;
   page.on("pageerror", (error) => problems.push(error.message));
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -136,7 +136,7 @@ test("WLED is found and added, and goes into a new zone", async ({ page }, info)
   expect(server.sent).toEqual([["POST /providers/discover", { kinds: ["wled"] }]]);
   await button(page, "Add Shelf strip").click();
   await expect(step(page, "Check the connection")).toBeVisible();
-  await expect(page.getByText(/It answers, with one light: Shelf strip \(RGB, 60 LEDs\)/)).toBeVisible();
+  await expect(page.getByText(/It answers, with one light:\s+Shelf strip \(RGB, 60 LEDs\)/)).toBeVisible();
 
   // Left half way, it resumes where it was
   await button(page, "Finish later").click();

@@ -71,6 +71,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
   - **Add a source:** by invite, or by the source's own [request](#join-requests); then its name and the surfaces it drives.
   - **Create a zone:** type, name, lights, places, test, turning it on, scene. The zone is made after the lights are chosen, turned off; what comes after can be left out.
   - **Add WLED:** search or address, whether it answers and with which lights, then a zone for it.
+- **The first runs' steps** work on what the sections edit, so nothing is asked twice: Role explains both roles and how to start the other one, Audio and Check inputs hold the source's inputs, Find lights searches and adds devices, Create zone opens that task, and Pick a scene applies one at once. A source's Join step takes an invite, or [asks without one](#join-requests).
 - **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped.
 
 ## Join requests
@@ -78,7 +79,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 The screens of [pairing without an invite](../specs/pairing-and-connect.md#join-request), decided in [ADR-0045](../decisions/ADR-0045-join-request-verification.md). The node decides when there is a code; the UI never makes, guesses or remembers one.
 
 - **Controller, Sources → Requests:** each request with the source's name, fingerprint, platform, code and time left. While the controller takes no more requests, the page says until when, and offers an invite.
-- **Source, Sources → Ask to join:** asks one controller once, each time a person presses the button: never on opening the page, on a reload or after a failure. It shows the code as soon as the node gives it.
+- **Source, Sources → Join without an invite:** asks one controller once, each time a person presses the button: never on opening the page, on a reload or after a failure. It shows the code as soon as the node gives it.
 - **The comparison is one component on both screens,** so both show the code alike:
   - It asks for both screens to be in view, or for a call with someone who sees the other one.
   - The refusing button comes first. The confirming button isn't styled as the primary one, never gets the focus by itself, and takes no click in the first second, so a double click can't confirm.

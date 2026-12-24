@@ -61,7 +61,7 @@ test("setup resumes after a reload, and reopens at what was skipped", async ({ p
   await button(page, "Skip this step").click();
   await button(page, "Finish").click();
   await button(page, "Open setup").click();
-  await expect(page.getByRole("heading", { name: "Add a source" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add other devices" })).toBeVisible();
 });
 
 /** A browser that had the limiter turned on for every zone, which were switched off again since. */
