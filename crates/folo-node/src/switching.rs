@@ -16,7 +16,7 @@ use folo_identity::{fingerprint, node_id};
 use folo_pairing::invite::Invite;
 use folo_store::Doc;
 use folo_supervisor::config::LOCAL_SOURCE;
-use folo_supervisor::{RequestError, RpcError};
+use folo_supervisor::{RequestError, RpcError, SourceLink};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard, watch};
@@ -70,7 +70,7 @@ impl Switching {
     pub async fn wanted(&self) {
         let mut over = self.over.subscribe();
         if over.wait_for(|over| *over).await.is_err() {
-            std::future::pending().await
+            std::future::pending::<()>().await;
         }
     }
 }
@@ -390,7 +390,7 @@ pub(crate) async fn pair_remove(
 /// Tells a linked source that it is about to be unpaired (ADR-0056 D7). One
 /// that doesn't hear it is refused when it links again.
 pub(crate) async fn release(node: &Node, id: &str) {
-    let Some(link) = node.sources.link(id).filter(|link| link.linked()) else {
+    let Some(link) = node.sources.link(id).filter(SourceLink::linked) else {
         return;
     };
     let params = json!({"controller_id": node.identity.node_id()});
@@ -448,7 +448,7 @@ async fn hand_one_over(node: &Arc<Node>, source: &Value, code: &str) -> Value {
         }
         item
     };
-    let Some(link) = node.sources.link(id).filter(|link| link.linked()) else {
+    let Some(link) = node.sources.link(id).filter(SourceLink::linked) else {
         return said("offline", None);
     };
     let asked = link.request_within(MOVE_WITHIN, "pair.with", json!({"invite": code}));
