@@ -212,8 +212,12 @@ test("a zone that exists takes a light, has it drawn, and gives it up", async ({
   await page.getByRole("checkbox", { name: /Shelf strip/ }).click();
   await page.getByRole("button", { name: "Add to the zone" }).click();
   await expect.poll(() => node.zone().targets).toHaveLength(1);
-  expect(node.zone().surfaces.map((s: { role: string }) => s.role)).toEqual(["strip.main", "strip.strip"]);
-  expect(node.zone().mappings).toMatchObject([{ target: "strip", method: "manual" }]);
+  // It shows what the zone plays: the strip the scene has layers for, over its own length
+  await expect(page.getByText("Added Shelf strip to Music")).toBeVisible();
+  expect(node.zone().surfaces.map((s: { role: string }) => s.role)).toEqual(["strip.main"]);
+  expect(node.zone().mappings).toMatchObject([
+    { surface: "s1", target: "strip", method: "manual", ranges: [{ cells: { count: 60 }, elements: { count: 30 } }] },
+  ]);
 
   // Drawn by hand from its power side
   await page.getByRole("button", { name: /^Shelf strip · 30 LEDs/ }).click();
@@ -238,12 +242,14 @@ test("a zone that exists takes a light, has it drawn, and gives it up", async ({
   leds = 45;
   await page.getByRole("button", { name: "Read the LED count again" }).click();
   await expect.poll(() => node.zone().targets[0].geometry.count).toBe(45);
-  expect(node.zone().surfaces[1]).toMatchObject({ resolution: { width: 45 }, cells_width: 30 });
+  // The surface is the zone's own, of another length: only the light's ranges stretch
+  expect(node.zone().surfaces[0].resolution.width).toBe(60);
+  expect(node.zone().mappings[0]).toMatchObject({ elements_count: 30, ranges: [{ elements: { count: 30 } }] });
 
   await page.getByRole("button", { name: /^Take out of the zone/ }).click();
   await page.getByRole("button", { name: /^Take it out\?/ }).click();
-  await expect.poll(() => node.zone().surfaces).toHaveLength(1);
-  expect(node.zone()).toMatchObject({ targets: [], mappings: [] });
+  await expect.poll(() => node.zone().targets).toHaveLength(0);
+  expect(node.zone().mappings).toEqual([]);
   await undo(page);
   await expect.poll(() => node.zone().targets).toHaveLength(1);
   expect(problems).toEqual([]);

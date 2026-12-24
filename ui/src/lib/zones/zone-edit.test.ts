@@ -1,16 +1,18 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import type { Zone } from "../api/types";
+import type { ShowDocument, Zone } from "../api/types";
 import { BOUNDS, referenceAs } from "./draft";
 import { layOut, wledLights, type Target } from "./lights";
 import {
   addTargets,
+  playedRoles,
   referenceBack,
   removeTarget,
   resizeLine,
   screenPlane,
   stripRole,
+  tellAdded,
   withReference,
 } from "./zone-edit";
 
@@ -33,43 +35,109 @@ const [strip] = layOut(wledLights("w1", { name: "Shelf", leds: { count: 30, lc: 
 const lamp = {
   ...strip,
   id: "lamp",
+  provider: { ...strip.provider, instance: "h1" },
   kind: "point",
   geometry: { kind: "point", position: { x: 0, y: 0, z: 1 } },
 } as Target;
+
+const matrix = {
+  ...strip,
+  id: "matrix",
+  provider: { ...strip.provider, instance: "w2" },
+  kind: "grid",
+  geometry: { kind: "grid", width: 4, height: 2 },
+} as unknown as Target;
 
 function ids(): () => string {
   let next = 0;
   return () => `n${++next}`;
 }
 
-describe("a zone's lights", () => {
-  it("are added with the surface and mapping a new zone would give them", () => {
-    const next = addTargets(withRoom, [strip, lamp], ids());
-    expect(next.targets.map((t) => t.id)).toEqual(["strip", "lamp"]);
-    expect(next.targets[0]).not.toHaveProperty("capabilities");
-    const surface = next.surfaces.find((s) => s.role === "strip.strip");
-    expect(surface).toMatchObject({ kind: "strip", resolution: { width: 30, height: 1 }, sources: ["local"] });
-    expect(next.mappings[0]).toMatchObject({
-      surface: surface?.id,
-      target: "strip",
+const MAIN = new Set(["strip.main"]);
+const migrated = zone; // One strip surface, `strip.main`, and no canvas, as the migration makes it
+const mappingOf = (z: Zone, target: string): Zone["mappings"][number] | undefined =>
+  z.mappings.find((m) => m.target === target);
+const roleOf = (z: Zone, target: string): string | undefined =>
+  z.surfaces.find((s) => s.id === mappingOf(z, target)?.surface)?.role;
+
+describe("lights added to a zone", () => {
+  it("show the scene that plays: a strip over its length, a lamp as its mean", () => {
+    const { zone: next, added, dark } = addTargets(migrated, [strip, lamp, matrix], ids(), MAIN);
+    expect(added.map((t) => t.id)).toEqual(["strip", "lamp", "matrix"]);
+    expect(dark).toEqual([]);
+    expect(next.surfaces).toEqual(migrated.surfaces);
+    const cells = { start: 0, count: 60 };
+    expect(mappingOf(next, "strip")).toMatchObject({
+      surface: "s1",
       method: "manual",
-      ranges: [{ cells: { start: 0, count: 30 }, elements: { start: 0, count: 30 }, reversed: false }],
+      ranges: [{ cells, elements: { start: 0, count: 30 }, reversed: false }],
     });
-    expect(next.mappings[1]).toMatchObject({ surface: "room", target: "lamp", method: "plane" });
-    expect(new Set([...next.surfaces, ...next.mappings].map((x) => x.id)).size).toBe(5);
-    expect(withRoom.targets).toEqual([]);
+    expect(mappingOf(next, "lamp")).toMatchObject({
+      surface: "s1",
+      ranges: [{ cells, elements: { start: 0, count: 1 } }],
+    });
+    expect(mappingOf(next, "matrix")).toMatchObject({ surface: "s1", ranges: [{ elements: { count: 8 } }] });
+    expect(next.targets[0]).not.toHaveProperty("capabilities");
+    expect(migrated.targets).toEqual([]);
+  });
+
+  it("read the cells of a surface that followed another LED count as they were written", () => {
+    const [main] = migrated.surfaces;
+    const longer = { ...migrated, surfaces: [{ ...main, cells_width: 50 }] } as Zone;
+    const next = addTargets(longer, [strip], ids(), MAIN).zone;
+    expect(mappingOf(next, "strip")?.ranges[0]?.cells).toEqual({ start: 0, count: 50 });
+  });
+
+  it("take a canvas that plays where a place in the room matters", () => {
+    const both = new Set(["strip.main", "canvas.room"]);
+    const next = addTargets(withRoom, [strip, lamp], ids(), both).zone;
+    expect(mappingOf(next, "lamp")).toMatchObject({ surface: "room", method: "plane", ranges: [] });
+    expect(roleOf(next, "strip")).toBe("strip.main");
+    // A strip without a line on the map can't be reached by it
+    const loose = { ...strip, geometry: { ...strip.geometry, path: [] } } as Target;
+    const onRoom = addTargets(withRoom, [strip], ids(), new Set(["canvas.room"]));
+    expect([roleOf(onRoom.zone, "strip"), onRoom.dark]).toEqual(["canvas.room", []]);
+    expect(addTargets(withRoom, [loose], ids(), new Set(["canvas.room"])).dark).toEqual([loose]);
+  });
+
+  it("keep a strip's own surface when the scene has layers for it, and take a role left without one", () => {
+    const own = addTargets({ ...migrated, surfaces: [] }, [strip], ids(), new Set(["strip.strip"]));
+    expect([roleOf(own.zone, "strip"), own.dark]).toEqual(["strip.strip", []]);
+    const free = addTargets({ ...migrated, surfaces: [] }, [strip], ids(), MAIN);
+    expect([roleOf(free.zone, "strip"), free.dark]).toEqual(["strip.main", []]);
+    expect(free.zone.surfaces[0]).toMatchObject({ kind: "strip", resolution: { width: 30 }, sources: ["local"] });
+  });
+
+  it("are dark, and said to be, while no scene reaches them", () => {
+    const none = new Set<string>();
+    const empty = { ...migrated, surfaces: [] };
+    const made = addTargets(empty, [lamp, strip], ids(), none);
+    expect(made.dark.map((t) => t.id)).toEqual(["lamp", "strip"]);
+    // The node's own defaults, ready for a scene
+    expect([roleOf(made.zone, "lamp"), roleOf(made.zone, "strip")]).toEqual(["canvas.room", "strip.strip"]);
+    expect(made.zone.surfaces[0]).toMatchObject({
+      resolution: { width: 64, height: 36 },
+      placement: { plane: { origin: { x: -2, y: 2, z: 0 }, u: { x: 4, y: 0, z: 0 }, v: { x: 0, y: -4, z: 0 } } },
+    });
+    const said = tellAdded(made, "Music");
+    expect(said).not.toContain("Added");
+    expect(said).toContain("dark until a scene plays");
+    expect(tellAdded(addTargets(migrated, [lamp], ids(), MAIN), "Music")).toBe("Added Shelf to Music");
+  });
+
+  it("know the roles of the scene that plays", () => {
+    const show = {
+      active: { z: "s" },
+      scenes: [{ id: "s", layers_by_role: { "strip.main": [{}], "canvas.room": [] } }],
+    } as unknown as ShowDocument;
+    expect([...playedRoles(show, "z")]).toEqual(["strip.main"]);
+    expect([...playedRoles(show, "other"), ...playedRoles(null, "z")]).toEqual([]);
   });
 
   it("leave with what fed them, and not with what others use", () => {
-    const next = addTargets(withRoom, [strip, lamp], ids());
-    expect(removeTarget(removeTarget(next, "strip"), "lamp")).toEqual({ ...withRoom });
-    const shared = {
-      ...next,
-      mappings: next.mappings.map((m) =>
-        m.target === "lamp" ? { ...m, surface: next.mappings[0]?.surface ?? "" } : m,
-      ),
-    };
-    expect(removeTarget(shared, "strip").surfaces).toHaveLength(3);
+    const next = addTargets(migrated, [strip, lamp], ids(), MAIN).zone;
+    expect(removeTarget(removeTarget(next, "strip"), "lamp").mappings).toEqual([]);
+    expect(removeTarget(next, "strip").surfaces).toEqual(migrated.surfaces);
   });
 
   it("have the node's strip roles, long ids included", () => {
@@ -82,7 +150,7 @@ describe("a zone's lights", () => {
   });
 
   it("take a new LED count and keep what ranges and scenes were written for", () => {
-    const next = addTargets(withRoom, [strip], ids());
+    const next = addTargets({ ...withRoom, surfaces: [room] }, [strip], ids(), new Set()).zone;
     const longer = resizeLine(next, "strip", 60);
     expect(longer.targets[0]?.geometry).toMatchObject({ count: 60 });
     expect(longer.targets[0]?.provider.address.count).toBe(60);

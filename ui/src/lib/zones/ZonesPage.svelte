@@ -13,7 +13,7 @@
   import { clash, layOut, type Candidate } from "./lights";
   import Placement from "./Placement.svelte";
   import TestPatterns from "./TestPatterns.svelte";
-  import { addTargets, layOutIn } from "./zone-edit";
+  import { addTargets, layOutIn, playedRoles, tellAdded } from "./zone-edit";
   import ZoneLight from "./ZoneLight.svelte";
 
   interface Props {
@@ -28,6 +28,9 @@
   const zones = session.zones;
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
+
+  // svelte-ignore state_referenced_locally
+  const show = session.show;
 
   type Step = "list" | "type" | "lights" | "place";
 
@@ -99,8 +102,9 @@
       zones.edit(to.id, (doc) => {
         doc.zones = doc.zones.map((z) => (z.id === to.id ? change(z) : z));
       });
-    write((z) => addTargets(z, layOutIn(z, lights), newId));
-    undoToast(`Added ${lights.length} light${lights.length === 1 ? "" : "s"} to ${to.name}`, () => {
+    const made = addTargets(before, layOutIn(before, lights), newId, playedRoles($show.doc, to.id));
+    write(() => made.zone);
+    undoToast(tellAdded(made, to.name), () => {
       const { targets, surfaces, mappings } = before;
       write((z) => ({ ...z, targets, surfaces, mappings }));
     });
