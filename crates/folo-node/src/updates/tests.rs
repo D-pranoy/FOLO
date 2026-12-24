@@ -384,6 +384,8 @@ struct FakeApplier {
     /// The download goes on until it is stopped.
     never_done: bool,
     by_hand: Option<String>,
+    /// This start follows a failed update.
+    failed: bool,
     /// This start is on trial until then.
     trial: Option<std::time::Instant>,
     /// Whether each download was approved by a person.
@@ -424,6 +426,13 @@ impl Applier for FakeApplier {
     }
 
     fn started(&self) -> apply::Started {
+        if self.failed {
+            return apply::Started::Failed {
+                version: ReleaseVersion::parse("1.2.0").unwrap(),
+                rolled_back: true,
+                message: "FOLO 1.2.0 didn't work. The settings are kept in X.".into(),
+            };
+        }
         let version = ReleaseVersion::parse("1.1.0").unwrap();
         self.trial
             .map_or(apply::Started::Normally, |until| apply::Started::Trial {
@@ -958,5 +967,27 @@ async fn a_controller_refuses_what_would_cut_off_its_sources_and_offers_the_step
     node.updates
         .linked(SOURCE, &json!("1.0.0"), &json!(["1.6", "1.5"]));
     assert_eq!(reach(node), Some((1, 7)));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn after_a_rollback_the_table_and_a_refused_start_say_what_to_do() {
+    let releases = Releases::new().await;
+    let applier: Arc<dyn Applier> = Arc::new(FakeApplier {
+        failed: true,
+        ..FakeApplier::default()
+    });
+    let setup = Setup::updating("", |dir| releases.service(dir, "1.1.0").applying(applier));
+    let updates = &setup.node.updates;
+    let what = updates.last_failure().unwrap();
+    assert!(what.contains("kept in X"));
+    Updates::after_start(&setup.node).await;
+    let row = own(&setup).await;
+    assert_eq!(
+        (&row["state"], &row["message"]),
+        (&json!("failed"), &json!(what))
+    );
+    updates.hold("the demo");
+    assert_eq!(updates.last_failure(), None);
     setup.stop().await;
 }

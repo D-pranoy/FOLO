@@ -167,7 +167,10 @@ impl Row {
     /// The API's `NodeUpdate`.
     #[must_use]
     pub fn json(&self, kept: &Kept, waiting: &str) -> Value {
+        // Also before the first check has found that version again
+        let earlier = || kept.failed.get(&self.node).map(|f| f.message.as_str());
         let failed = self.failed(kept);
+        let failed = failed.or_else(|| earlier().filter(|_| self.available.is_none()));
         let (state, progress) = match self.activity {
             Activity::Downloading(part) => ("downloading", part.clamp(0.0, 1.0)),
             Activity::Ready => ("ready", 1.0),
@@ -316,6 +319,25 @@ mod tests {
             ..ordered
         };
         assert!(!own.approved(&kept));
+    }
+
+    #[test]
+    fn a_failed_update_is_shown_before_it_is_found_again() {
+        let failure = Failure {
+            version: "1.2.0".into(),
+            message: "it went back".into(),
+        };
+        let kept = Kept {
+            failed: [("n".to_owned(), failure)].into(),
+            ..Kept::default()
+        };
+        let row = Row {
+            available: None,
+            ..row()
+        };
+        let shown = row.json(&kept, "");
+        assert_eq!(shown["state"], "failed");
+        assert_eq!(shown["message"], "it went back");
     }
 
     #[test]

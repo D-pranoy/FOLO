@@ -655,13 +655,16 @@ async fn start(
     // First of all: a new version that can't even read the documents is on trial by then
     let updates = update_service(&place, args.demo);
     // Before the first-run check and the documents: a restore may be half done
-    finish_restore(&folders.data)?;
+    finish_restore(&folders.data).map_err(|e| after_update(&updates, e))?;
     if !folders.data.join(Doc::Zones.file()).exists() {
         import::first_run(&engine, &folders.home, &place.cwd, &folders.data);
     }
-    let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
-    let identity = Arc::new(ensure_identity(&store)?);
-    let secrets = load_secrets(&store)?;
+    let store = Store::open(&folders.data)
+        .map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))
+        .map_err(|e| after_update(&updates, e))?;
+    let identity = ensure_identity(&store).map_err(|e| after_update(&updates, e))?;
+    let identity = Arc::new(identity);
+    let secrets = load_secrets(&store).map_err(|e| after_update(&updates, e))?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
     let role = role_of(&place.layered);
     access::ensure_master(&role, &place.folders.data);
@@ -733,6 +736,16 @@ fn update_service(place: &Place, demo: bool) -> updates::Updates {
         updates.hold("The demo takes no updates.");
     }
     updates
+}
+
+/// Why the node can't start, and after a failed update also what to do about
+/// it: the new version may have saved documents this one can't read, and
+/// without the node nobody can look that up in the UI.
+fn after_update(updates: &updates::Updates, failure: Failure) -> Failure {
+    match updates.last_failure() {
+        Some(what) => Failure::new(failure.status, format!("{}\n{what}", failure.message)),
+        None => failure,
+    }
 }
 
 /// The role the settings give the node.

@@ -170,6 +170,17 @@ impl Updates {
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
     }
 
+    /// What a person should know of the last update, when this start follows a
+    /// failed one.
+    #[must_use]
+    pub fn last_failure(&self) -> Option<String> {
+        let applier = self.applier.as_ref().filter(|_| !self.is_held())?;
+        match applier.started() {
+            apply::Started::Failed { message, .. } => Some(message),
+            _ => None,
+        }
+    }
+
     fn is_held(&self) -> bool {
         self.held
             .lock()
