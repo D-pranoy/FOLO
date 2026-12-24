@@ -109,7 +109,9 @@
       const body = {
         address,
         public_key,
-        ...(addresses?.length ? { addresses } : {}),
+        // Also when empty: with the field the node takes the address for a found one, and
+        // dials it only inside the LAN; without it, for one that a person typed (ADR-0058)
+        ...(addresses ? { addresses } : {}),
         ...(name && words(name) ? { name } : {}),
       };
       await session.client.post("/system/join-request", { body });

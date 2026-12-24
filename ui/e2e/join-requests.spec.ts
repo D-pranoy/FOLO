@@ -433,6 +433,23 @@ test("a search that fails, and an entry that can't be reached, say why", async (
   expect(server.problems).toEqual([]);
 });
 
+test("only an address that a person typed is sent without the found ones", async ({ page }) => {
+  const server = await asking(page);
+  await page.route("**/api/v1/system/controllers/discover", (route) =>
+    route.fulfill({ json: { controllers: [found("awbfmb6x7xznqlxu", "TV", ["10.0.0.5:8777"])], more: false } }),
+  );
+  await button(page, "Look for controllers").click();
+  await expect(page.getByText(/one may be missing/)).toHaveCount(0);
+  await button(page, "Ask awbf-mb6x-7xzn-qlxu to join").click();
+  await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
+  // Its only address: the empty list still tells the node that nobody typed it, so it stays inside the LAN
+  expect(server.sent).toEqual([["POST", "", { address: "10.0.0.5:8777", addresses: [], public_key: KEY, name: "TV" }]]);
+  await button(page, "Cancel the request").click();
+  await server.ask();
+  expect(server.sent.at(-1)).toEqual(["POST", "", { address: "folo.local:8777", public_key: KEY }]);
+  expect(server.problems).toEqual([]);
+});
+
 test("a cancel that comes too late says so, and how to release the controller", async ({ page }) => {
   const server = await asking(page);
   await server.ask();
