@@ -201,7 +201,11 @@ impl Updates {
             },
             remote: false,
             linked: true,
-            current: env!("CARGO_PKG_VERSION").to_owned(),
+            current: self
+                .own
+                .version
+                .as_ref()
+                .map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), ToString::to_string),
             available: state.found.as_ref().map(|found| found.version.clone()),
             ordered: state.ordered.is_some()
                 && state.ordered == state.found.as_ref().map(|found| found.version.clone()),

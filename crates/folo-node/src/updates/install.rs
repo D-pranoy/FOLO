@@ -172,6 +172,11 @@ impl Updates {
             Activity::None => {
                 let version = update.version.clone();
                 log::info!("downloading FOLO {version}");
+                let by_person = updates.kept.now().approved.contains_key(&node.id);
+                if state.ordered.is_none() && !by_person {
+                    let line = format!("policy approved FOLO {version} for {}", node.id);
+                    node.access.audit(&line);
+                }
                 state.activity = Activity::Downloading(0.0);
                 let node = Arc::clone(node);
                 let task = tokio::spawn(async move { Self::download(&node, update).await });

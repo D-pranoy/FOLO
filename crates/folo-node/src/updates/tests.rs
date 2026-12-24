@@ -473,6 +473,9 @@ async fn a_failed_update_waits_for_another_approval() {
         step(&setup.node).await;
     }
     assert_eq!(applier.urls.lock().unwrap().len(), 1);
+    let lines = setup.node.access.lines.lock().unwrap().clone();
+    let line = format!("audit: policy approved FOLO 1.1.1 for {OWN}");
+    assert!(lines.contains(&line), "{lines:?}");
     let path = format!("/updates/{OWN}/approve");
     let approved = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
     assert_eq!(approved.status, StatusCode::ACCEPTED);
