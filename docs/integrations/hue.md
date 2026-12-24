@@ -1,6 +1,6 @@
 # Philips Hue
 
-Status: Accepted · Implementation: Partial (RB-13 steps 1–10: the provider, and the node's automatic zone sync; live verification is still to come)
+Status: Accepted · Implementation: Partial (RB-13 steps 1–10: the provider, the node's automatic zone sync and the [screens](#screens); live verification is still to come)
 
 Decided in [ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md). Administration scope is in [ADR-0014](../decisions/ADR-0014-device-administration-scope.md).
 
