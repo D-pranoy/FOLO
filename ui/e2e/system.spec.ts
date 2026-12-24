@@ -36,7 +36,7 @@ async function node(page: Page, remote = false): Promise<{ restores: () => numbe
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (path === "/state") return route.fulfill({ json: state });
-    if (path === "/library/items") return route.fulfill({ json: [] });
+    if (["/library/items", "/clients", "/auth/requests"].includes(path)) return route.fulfill({ json: [] });
     if (path === "/system/status") {
       if (remote) return route.fulfill({ status: 403, json: refuse("loopback_only") });
       return route.fulfill({ json: status });
@@ -64,6 +64,8 @@ test("status, logs, backup and restore", async ({ page }, info) => {
   const server = await node(page);
   await page.goto("/#/system");
   await expect(page.getByText("/srv/folo/node.log")).toBeVisible();
+  // On the node's own computer there is no session to end
+  await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0);
   await page.getByRole("button", { name: "Reload settings from disk" }).click();
   await expect(page.getByText("Restart FOLO to apply: listen.port")).toBeVisible();
 

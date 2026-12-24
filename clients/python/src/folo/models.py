@@ -41,6 +41,8 @@ class ApplyResult(TypedDict):
 class ApproveRequest(TypedDict):
     # The new key's scope.
     scope: NotRequired[Literal['control', 'admin']]
+    # The instance of the request that was seen.
+    instance: NotRequired[str]
 
 
 # A controller to ask, as it advertises itself.
@@ -210,6 +212,8 @@ class ClientKeyRequest(TypedDict):
     address: str
     # Unix seconds.
     expires: int
+    # Names this one request, for a decision on it: an id can come back with another request.
+    instance: NotRequired[str]
 
 
 class ClientRequest(TypedDict):
@@ -927,6 +931,11 @@ class ReferenceSize(TypedDict):
 type Region = CellsRegion | RelativeRegion | RectRegion
 
 
+class RejectRequest(TypedDict):
+    # The instance of the request that was seen.
+    instance: NotRequired[str]
+
+
 # start-end along a strip, 0-1 of its length. snap: cover takes every cell the range touches;
 # nearest rounds both ends to the nearest cell, halves up, as the studio's built-in builders do
 # (docs/architecture/pipeline.md, ADR-0038 D14).
@@ -1169,6 +1178,9 @@ class SystemSettings(TypedDict):
     service: ServiceStatus
     # Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.
     restart_required: NotRequired[list[str]]
+    # Stands for remote_access as it is set, for If-Match: the same setting has the same revision.
+    # Ignored in a request's body.
+    revision: NotRequired[int]
 
 
 type Tags = list[str]

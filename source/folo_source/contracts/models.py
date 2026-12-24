@@ -96,6 +96,10 @@ class ApproveRequest(BaseModel):
     scope: Annotated[
         Literal['control', 'admin'], Field(description="The new key's scope.")
     ] = 'control'
+    instance: Annotated[
+        str | None,
+        Field(description='The instance of the request that was seen.', max_length=64),
+    ] = None
 
 
 class AskController(BaseModel):
@@ -512,6 +516,13 @@ class ClientKeyRequest(BaseModel):
         str, Field(description='Where the request came from.', max_length=64)
     ]
     expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
+    instance: Annotated[
+        str | None,
+        Field(
+            description='Names this one request, for a decision on it: an id can come back with another request.',
+            max_length=64,
+        ),
+    ] = None
 
 
 class ClientRequest(BaseModel):
@@ -1622,6 +1633,16 @@ class ReferenceSize(BaseModel):
     height: Annotated[float, Field(ge=0.01, le=1000.0)] = 0.68
 
 
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    instance: Annotated[
+        str | None,
+        Field(description='The instance of the request that was seen.', max_length=64),
+    ] = None
+
+
 class RelativeRegion(BaseModel):
     """
     start-end along a strip, 0-1 of its length. snap: cover takes every cell the range touches; nearest rounds both ends to the nearest cell, halves up, as the studio's built-in builders do (docs/architecture/pipeline.md, ADR-0038 D14).
@@ -2087,6 +2108,13 @@ class SystemSettings(BaseModel):
         Field(
             description='Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.',
             max_length=16,
+        ),
+    ] = None
+    revision: Annotated[
+        int | None,
+        Field(
+            description="Stands for remote_access as it is set, for If-Match: the same setting has the same revision. Ignored in a request's body.",
+            ge=0,
         ),
     ] = None
 

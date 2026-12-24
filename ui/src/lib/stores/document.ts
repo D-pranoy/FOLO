@@ -31,10 +31,16 @@ export interface DocumentSnapshot<D> {
 }
 
 export interface DocumentHooks<D> {
-  /** Sends the changed parts of `doc`, and answers the server's document. */
-  write(doc: D, changed: ReadonlySet<string>): Promise<D>;
+  /**
+   * Sends the changed parts of `doc`, and answers the server's document. A part
+   * in `barred` isn't sent: it holds a refused edit. `refuse` tells of a part
+   * that the server refuses for the key's scope, or that was barred.
+   */
+  write(doc: D, changed: ReadonlySet<string>, barred: ReadonlySet<string>, refuse: (key: string) => void): Promise<D>;
   read(): Promise<D>;
   dragging(): boolean;
+  /** Something was saved. */
+  saved?(): void;
   /** Called when the writes are done, so a waiting reload can happen. */
   idle(): void;
 }
@@ -43,6 +49,12 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
   private doc: D | null = null;
   private error: ApiError | null = null;
   private changed = new Set<string>();
+  /**
+   * Parts whose local state holds an edit that was refused for the key's scope,
+   * until the server's document replaces it. They are never sent again: the
+   * next key may belong to somebody else, who would save the edit unseen.
+   */
+  private readonly refused = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private writes = 0;
   private sequence = 0;
@@ -109,7 +121,7 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
     this.emit();
   }
 
-  /** Saves what is pending now; `false` when it couldn't be saved. */
+  /** Saves what is pending now; `false` when some of it couldn't be saved, or was refused. */
   async flush(): Promise<boolean> {
     this.cancelTimer();
     const release = await this.lock();
@@ -128,14 +140,28 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
     this.changed = new Set();
     const sent = this.sequence;
     const drops = this.drops;
+    let refused = false;
+    const refuse = (key: string): void => {
+      if (drops !== this.drops) return;
+      refused = true;
+      this.refused.add(key);
+      keys.delete(key);
+    };
     try {
-      const answer = await this.hooks.write(this.doc, keys);
+      const answer = await this.hooks.write(this.doc, keys, new Set(this.refused), refuse);
       this.error = null;
+      if (keys.size) this.hooks.saved?.();
       this.respond(answer, sent);
-      return true;
+      return !refused;
     } catch (cause) {
       // Dropped on the way: its failure brings nothing back
       if (drops !== this.drops) return true;
+      if (refused && !keys.size && !this.changed.size) {
+        // Nothing is left to send, only the server's document to take again
+        this.error = null;
+        this.outdated = true;
+        return false;
+      }
       for (const key of keys) this.changed.add(key);
       this.error = cause instanceof ApiError ? cause : new ApiError(0, "client", String(cause));
       return false;
@@ -234,6 +260,17 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
     this.cancelTimer();
   }
 
+  /** Forgets the document and every edit, as before the first load: they were another person's. */
+  reset(): void {
+    this.drop();
+    this.doc = null;
+    this.outdated = false;
+    this.refused.clear();
+    this.seen = { revision: 0, server_id: "" };
+    this.retired.clear();
+    this.emit();
+  }
+
   private see({ server_id, revision }: Stamped): void {
     if (server_id === this.seen.server_id) {
       this.seen.revision = Math.max(this.seen.revision, revision);
@@ -249,6 +286,7 @@ export class DocumentStore<D extends Stamped> implements Readable<DocumentSnapsh
     if (this.retired.has(server.server_id)) return;
     this.see(server);
     this.outdated = false;
+    this.refused.clear();
     this.doc = server;
     this.held = null;
     this.emit();

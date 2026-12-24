@@ -483,7 +483,8 @@
         "remote_access": {"$ref": "node.json#/$defs/RemoteAccess"},
         "start_at_sign_in": {"description": "Loopback only.", "type": "boolean"},
         "service": {"$ref": "#/$defs/ServiceStatus"},
-        "restart_required": {"description": "Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.", "type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 16}
+        "restart_required": {"description": "Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.", "type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 16},
+        "revision": {"description": "Stands for remote_access as it is set, for If-Match: the same setting has the same revision. Ignored in a request's body.", "type": "integer", "minimum": 0}
       },
       "required": ["remote_access", "start_at_sign_in", "service"],
       "additionalProperties": false
@@ -614,14 +615,23 @@
         "id": {"description": "The request id its user sees.", "type": "string", "maxLength": 64},
         "name": {"type": "string", "maxLength": 64},
         "address": {"description": "Where the request came from.", "type": "string", "maxLength": 64},
-        "expires": {"description": "Unix seconds.", "type": "integer", "minimum": 0}
+        "expires": {"description": "Unix seconds.", "type": "integer", "minimum": 0},
+        "instance": {"description": "Names this one request, for a decision on it: an id can come back with another request.", "type": "string", "maxLength": 64}
       },
       "required": ["id", "name", "address", "expires"],
       "additionalProperties": false
     },
     "ApproveRequest": {
       "type": "object",
-      "properties": {"scope": {"description": "The new key's scope.", "enum": ["control", "admin"], "default": "control"}},
+      "properties": {
+        "scope": {"description": "The new key's scope.", "enum": ["control", "admin"], "default": "control"},
+        "instance": {"description": "The instance of the request that was seen.", "type": "string", "maxLength": 64}
+      },
+      "additionalProperties": false
+    },
+    "RejectRequest": {
+      "type": "object",
+      "properties": {"instance": {"description": "The instance of the request that was seen.", "type": "string", "maxLength": 64}},
       "additionalProperties": false
     },
     "AuthResult": {

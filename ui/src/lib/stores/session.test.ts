@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClient } from "../api/client";
 import type { LiveClient, LiveHandlers } from "../api/live";
 import type { State } from "../api/types";
-import { createSession, RETRY_MS, type Notice } from "./session";
+import { createSession, RETRY_MS, type Notice, type SessionOptions, type TabMessage, type Tabs } from "./session";
 import { SAVE_DEBOUNCE_MS } from "./document";
 
 /** A node's documents over a fake fetch: clamps `master`, counts revisions. */
@@ -30,6 +30,14 @@ function fakeNode() {
     waiting,
     hold: false,
     fail: false,
+    /** No session: every request gets a 401, a logout too, as from the real node. */
+    locked: false,
+    /** What a logout gets instead. */
+    logout: null as (() => Response | Promise<Response>) | null,
+    /** Writing a zone needs a scope the key lacks. */
+    refuseZones: false as boolean | string,
+    /** The session ends right after such a refusal. */
+    endsWithRefusal: false,
     release: async () => {
       waiting.shift()?.();
       await settle();
@@ -41,6 +49,16 @@ function fakeNode() {
       if (node.hold && method !== "GET") await new Promise<void>((resolve) => waiting.push(resolve));
       if (node.fail || (broken.state && path === "/state"))
         return json({ error: { code: "internal", message: "no" } }, 500);
+      if (path === "/auth/logout" && node.logout) return node.logout();
+      if (node.locked) return json({ error: { code: "unauthorized", message: "a client key is needed" } }, 401);
+      if (path === "/auth/logout") {
+        node.locked = true;
+        return new Response(null, { status: 204 });
+      }
+      if (method === "PUT" && path.startsWith("/zones/") && [true, path.slice(7)].includes(node.refuseZones)) {
+        node.locked ||= node.endsWithRefusal;
+        return json({ error: { code: "insufficient_scope", message: "no" } }, 403);
+      }
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       let answer: unknown;
       if (path === "/state") answer = state;
@@ -52,8 +70,9 @@ function fakeNode() {
         }
         answer = state.show;
       } else if (path === "/zones") answer = state.zones;
-      else if (path === "/zones/z" && method === "PUT") {
-        state.zones = { ...state.zones, revision: state.zones.revision + 1, zones: [body] };
+      else if (path.startsWith("/zones/") && method === "PUT") {
+        const zones = state.zones.zones.map((zone) => (path === `/zones/${zone.id}` ? body : zone));
+        state.zones = { ...state.zones, revision: state.zones.revision + 1, zones };
         answer = body;
       } else if (path === "/show/reset") {
         state.show = { ...state.show, default_scene: "reset", revision: state.show.revision + 1 };
@@ -75,7 +94,7 @@ const debounce = async (): Promise<void> => {
   await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
 };
 
-async function setup() {
+async function setup(options: SessionOptions = {}) {
   const node = fakeNode();
   const notices: Notice[] = [];
   let handlers: LiveHandlers = {};
@@ -87,6 +106,7 @@ async function setup() {
       return live;
     },
     onNotice: (notice) => notices.push(notice),
+    ...options,
   });
   session.start();
   await settle();
@@ -487,6 +507,268 @@ describe("actions", () => {
     const action = vi.fn(async () => undefined);
     await expect(t.session.run(action)).rejects.toMatchObject({ code: "unsaved" });
     expect(action).not.toHaveBeenCalled();
+  });
+});
+
+describe("signing in", () => {
+  it("asks nothing more after a 401 at the first load, then loads", async () => {
+    const node = fakeNode();
+    node.locked = true;
+    const live: LiveClient = { start: vi.fn(), stop: vi.fn(), subscribe: vi.fn() };
+    const session = createSession({ client: createClient({ fetch: node.fetch }), live: () => live });
+    session.start();
+    await settle();
+    expect(get(session.app)).toMatchObject({ loaded: false, signedOut: true });
+    await vi.advanceTimersByTimeAsync(10 * RETRY_MS);
+    expect(node.log).toEqual(["GET /state"]);
+    // A login whose cookie the browser didn't keep
+    expect(await session.signedIn()).toBe(false);
+    expect(get(session.app).signedOut).toBe(true);
+    node.locked = false;
+    expect(await session.signedIn()).toBe(true);
+    expect(get(session.app)).toMatchObject({ loaded: true, signedOut: false, error: null });
+    expect(live.start).toHaveBeenCalledOnce();
+    session.stop();
+  });
+
+  it("keeps an edit over an ended session, and saves it after the login", async () => {
+    const t = await setup();
+    t.node.locked = true;
+    t.name("mine");
+    await debounce();
+    expect(get(t.session.app).signedOut).toBe(true);
+    expect(t.live.stop).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10 * RETRY_MS);
+    expect(t.node.log).toEqual(["PUT /show"]);
+    expect(get(t.session.show).error).toMatchObject({ code: "unauthorized" });
+    t.node.locked = false;
+    expect(await t.session.signedIn()).toBe(true);
+    expect(t.node.state.show.default_scene).toBe("mine");
+    expect(get(t.session.saveState)).toBe("saved");
+    expect(t.live.start).toHaveBeenCalledTimes(2);
+  });
+
+  it("saves what is pending before it signs out, and starts the next person afresh", async () => {
+    const t = await setup();
+    t.name("mine");
+    await t.session.signOut();
+    expect(t.node.log).toEqual(["PUT /show", "POST /auth/logout"]);
+    expect(get(t.session.app)).toMatchObject({ signedOut: true, loaded: false, system: null });
+    expect(get(t.session.show).doc).toBeNull();
+    t.node.locked = false;
+    expect(await t.session.signedIn()).toBe(true);
+    expect(t.scene()).toBe("mine");
+  });
+
+  /** With an edit that couldn't be saved. */
+  async function unsaved() {
+    const t = await setup();
+    t.node.fail = true;
+    t.name("mine");
+    await debounce();
+    expect(get(t.session.saveState)).toBe("failed");
+    return t;
+  }
+
+  async function nextPerson(t: Awaited<ReturnType<typeof setup>>): Promise<void> {
+    Object.assign(t.node, { fail: false, locked: false, logout: null });
+    t.node.log.length = 0;
+    expect(await t.session.signedIn()).toBe(true);
+    await debounce();
+    expect(t.node.log).toEqual(["GET /state"]);
+    expect(t.scene()).toBe("");
+    expect(get(t.session.saveState)).toBe("saved");
+  }
+
+  it("drops an unsaved edit when the session had ended before the sign-out", async () => {
+    const t = await unsaved();
+    t.node.fail = false;
+    t.node.locked = true;
+    await t.session.signOut();
+    await nextPerson(t);
+  });
+
+  it.each([
+    ["an error", () => json({ error: { code: "internal", message: "no" } }, 500)],
+    ["no answer", () => Promise.reject(new TypeError("gone"))],
+  ])("drops it once the session ends after a sign-out that got %s", async (_, answer) => {
+    const t = await unsaved();
+    t.node.logout = answer;
+    await expect(t.session.signOut()).rejects.toBeInstanceOf(Error);
+    // Still signed in, as far as anyone knows: nothing is lost yet
+    expect(t.scene()).toBe("mine");
+    Object.assign(t.node, { fail: false, locked: true });
+    t.handlers.state?.("online");
+    await settle();
+    expect(get(t.session.app)).toMatchObject({ signedOut: true, loaded: false });
+    await nextPerson(t);
+  });
+
+  it("drops the edits of the browser's other pages too, and lets them in with the next person", async () => {
+    const sent: string[] = [];
+    const tabs: Tabs = { postMessage: (message) => sent.push(message), onmessage: null };
+    const t = await setup({ tabs });
+    const hear = async (data: TabMessage): Promise<void> => {
+      tabs.onmessage?.({ data } as MessageEvent);
+      await settle();
+    };
+    t.node.locked = true;
+    t.name("mine");
+    await debounce();
+    // The session ran out: the edit waits, also when somebody signs in elsewhere
+    await hear("entered");
+    expect(get(t.session.app).signedOut).toBe(true);
+    expect(t.scene()).toBe("mine");
+    await hear("leaving");
+    await hear("left");
+    expect(get(t.session.show).doc).toBeNull();
+    t.node.locked = false;
+    t.node.log.length = 0;
+    await hear("entered");
+    expect(get(t.session.app)).toMatchObject({ signedOut: false, loaded: true });
+    expect(t.node.log).toEqual(["GET /state"]);
+    expect(sent).toEqual([]);
+    await t.session.signOut();
+    expect(sent).toEqual(["leaving", "left"]);
+  });
+
+  it("sends no further item of a save once the person has left", async () => {
+    const tabs: Tabs = { postMessage: () => undefined, onmessage: null };
+    const t = await setup({ tabs });
+    t.node.state.zones.zones.push({ id: "z2", name: "Hall" } as never);
+    t.node.state.zones.revision++;
+    t.handlers.configChanged?.({ document: "zones", revision: t.node.state.zones.revision });
+    await settle();
+    for (const [index, id] of ["z", "z2"].entries()) {
+      t.session.zones.edit(id, (zones) => {
+        (zones.zones[index] as { name: string }).name = "Mine";
+      });
+    }
+    t.node.log.length = 0;
+    t.node.hold = true;
+    await debounce();
+    expect(t.node.log).toEqual(["PUT /zones/z"]);
+    tabs.onmessage?.({ data: "left" } as MessageEvent);
+    t.node.hold = false;
+    await t.node.release();
+    expect(t.node.log).toEqual(["PUT /zones/z"]);
+    expect(get(t.session.zones).doc).toBeNull();
+  });
+
+  it("ends only the session it was pressed in, however late a save answers", async () => {
+    const t = await setup();
+    t.session.zones.edit("z", (zones) => {
+      (zones.zones[0] as { name: string }).name = "Mine";
+    });
+    t.name("mine");
+    t.node.hold = true;
+    const left = t.session.signOut();
+    await settle();
+    expect(t.node.log).toEqual(["PUT /zones/z", "PUT /show"]);
+    // The first save finds the session ended; the second one hangs
+    t.node.locked = true;
+    await t.node.release();
+    expect(get(t.session.app).signedOut).toBe(true);
+    t.node.locked = false;
+    await t.session.signedIn();
+    await t.node.release();
+    t.node.hold = false;
+    await left;
+    expect(t.node.log).not.toContain("POST /auth/logout");
+    expect(get(t.session.app)).toMatchObject({ signedOut: false, loaded: true });
+  });
+
+  it("is forgotten when it failed and the person carries on, in every page", async () => {
+    for (const elsewhere of [false, true]) {
+      const tabs: Tabs = { postMessage: () => undefined, onmessage: null };
+      const t = await setup({ tabs });
+      if (elsewhere) {
+        for (const data of ["leaving", "stuck"]) tabs.onmessage?.({ data } as MessageEvent);
+      } else {
+        t.node.logout = () => json({ error: { code: "internal", message: "no" } }, 500);
+        await expect(t.session.signOut()).rejects.toMatchObject({ code: "internal" });
+      }
+      t.name("still here");
+      await debounce();
+      // Much later the session runs out: the edit waits, as after any other
+      t.node.locked = true;
+      t.name("waiting");
+      await debounce();
+      expect(get(t.session.app).signedOut).toBe(true);
+      t.node.locked = false;
+      await t.session.signedIn();
+      expect(t.node.state.show.default_scene).toBe("waiting");
+    }
+  });
+});
+
+describe("an edit refused for the key's scope", () => {
+  type Edited = { name: string; targets?: string[] };
+  const change = (t: Awaited<ReturnType<typeof setup>>, index: number, edit: (zone: Edited) => void): void => {
+    const id = t.session.zones.value?.zones[index]?.id ?? "";
+    t.session.zones.edit(id, (zones) => edit(zones.zones[index] as unknown as Edited));
+  };
+  const puts = (t: Awaited<ReturnType<typeof setup>>) => t.node.log.filter((line) => line.startsWith("PUT /zones"));
+
+  it("is taken back, told of, and not sent under the next key", async () => {
+    const t = await setup();
+    t.node.refuseZones = true;
+    change(t, 0, (zone) => (zone.targets = ["bulb"]));
+    await debounce();
+    expect(puts(t)).toEqual(["PUT /zones/z"]);
+    expect(t.session.zones.value?.zones[0]).toEqual({ id: "z", name: "Desk" });
+    expect(get(t.session.saveState)).toBe("saved");
+    const told = [{ document: "zones", id: "z", name: "Desk", fields: ["targets"] }];
+    expect(get(t.session.refusals)).toEqual(told);
+
+    // The session ends, and an admin signs in on the open page
+    t.node.locked = true;
+    t.handlers.state?.("online");
+    await settle();
+    Object.assign(t.node, { locked: false, refuseZones: false });
+    expect(await t.session.signedIn()).toBe(true);
+    await debounce();
+    expect(puts(t)).toHaveLength(1);
+    // Still there to read, until it is dismissed
+    expect(get(t.session.refusals)).toEqual(told);
+    t.session.dismissRefusals();
+    expect(get(t.session.refusals)).toEqual([]);
+  });
+
+  it("stays refused when a newer edit meets the end of the session", async () => {
+    const t = await setup();
+    Object.assign(t.node, { refuseZones: true, endsWithRefusal: true, hold: true });
+    change(t, 0, (zone) => (zone.targets = ["bulb"]));
+    await debounce();
+    // The same zone again, before the answer: the refused part is still in it
+    change(t, 0, (zone) => (zone.name = "Room"));
+    t.node.hold = false;
+    await t.node.release();
+    expect(get(t.session.app).signedOut).toBe(true);
+    expect(get(t.session.zones).error).toMatchObject({ code: "unauthorized" });
+    Object.assign(t.node, { locked: false, refuseZones: false });
+    await t.session.signedIn();
+    await debounce();
+    expect(puts(t)).toHaveLength(1);
+    expect(t.node.state.zones.zones[0]).toEqual({ id: "z", name: "Desk" });
+    expect(t.session.zones.value?.zones[0]).toEqual({ id: "z", name: "Desk" });
+    expect(get(t.session.refusals)).toEqual([
+      { document: "zones", id: "z", name: "Room", fields: ["name", "targets"] },
+    ]);
+  });
+
+  it("holds up no other edit", async () => {
+    const t = await setup();
+    t.node.state.zones.zones.push({ id: "z2", name: "Hall" } as never);
+    t.node.state.zones.revision++;
+    t.handlers.configChanged?.({ document: "zones", revision: t.node.state.zones.revision });
+    await settle();
+    t.node.refuseZones = "z";
+    change(t, 0, (zone) => (zone.targets = ["bulb"]));
+    change(t, 1, (zone) => (zone.name = "Corridor"));
+    await debounce();
+    expect(t.session.zones.value?.zones.map(({ name }) => name)).toEqual(["Desk", "Corridor"]);
+    expect(get(t.session.refusals).map(({ id }) => id)).toEqual(["z"]);
   });
 });
 

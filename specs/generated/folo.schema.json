@@ -151,6 +151,11 @@
       "admin"
      ],
      "default": "control"
+    },
+    "instance": {
+     "description": "The instance of the request that was seen.",
+     "type": "string",
+     "maxLength": 64
     }
    },
    "additionalProperties": false
@@ -1389,6 +1394,11 @@
      "description": "Unix seconds.",
      "type": "integer",
      "minimum": 0
+    },
+    "instance": {
+     "description": "Names this one request, for a decision on it: an id can come back with another request.",
+     "type": "string",
+     "maxLength": 64
     }
    },
    "required": [
@@ -4841,6 +4851,17 @@
     "end": 1
    }
   },
+  "RejectRequest": {
+   "type": "object",
+   "properties": {
+    "instance": {
+     "description": "The instance of the request that was seen.",
+     "type": "string",
+     "maxLength": 64
+    }
+   },
+   "additionalProperties": false
+  },
   "RelativeRegion": {
    "description": "start-end along a strip, 0-1 of its length. snap: cover takes every cell the range touches; nearest rounds both ends to the nearest cell, halves up, as the studio's built-in builders do (docs/architecture/pipeline.md, ADR-0038 D14).",
    "type": "object",
@@ -6326,6 +6347,11 @@
       "maxLength": 64
      },
      "maxItems": 16
+    },
+    "revision": {
+     "description": "Stands for remote_access as it is set, for If-Match: the same setting has the same revision. Ignored in a request's body.",
+     "type": "integer",
+     "minimum": 0
     }
    },
    "required": [

@@ -764,7 +764,10 @@ export interface paths {
         };
         /** Remote access, start at sign-in and service status */
         get: operations["getSystem"];
-        /** Start at sign-in and the service are loopback only */
+        /**
+         * Start at sign-in and the service are loopback only
+         * @description If-Match names the revision of the remote access setting. Without it the last writer wins, but calling off a switch-off that waits for its restart is refused as outdated.
+         */
         put: operations["putSystem"];
         post?: never;
         delete?: never;
@@ -2996,6 +2999,8 @@ export interface components {
             service: components["schemas"]["ServiceStatus"];
             /** @description Changed settings that wait for a restart, by their path in node.toml. Ignored in a request. */
             restart_required?: string[];
+            /** @description Stands for remote_access as it is set, for If-Match: the same setting has the same revision. Ignored in a request's body. */
+            revision?: number;
         };
         /** @description Everything a UI needs to start, in one call. */
         State: {
@@ -3634,6 +3639,8 @@ export interface components {
             address: string;
             /** @description Unix seconds. */
             expires: number;
+            /** @description Names this one request, for a decision on it: an id can come back with another request. */
+            instance?: string;
         };
         /** @description Approval-based client pairing (docs/specs/pairing-and-connect.md#approval-based-client-pairing). */
         AuthRequest: {
@@ -3654,6 +3661,12 @@ export interface components {
              * @enum {unknown}
              */
             scope: "control" | "admin";
+            /** @description The instance of the request that was seen. */
+            instance?: string;
+        };
+        RejectRequest: {
+            /** @description The instance of the request that was seen. */
+            instance?: string;
         };
         /** @description status, or a topic about one source, zone, surface or target. */
         Topic: string;
@@ -5195,7 +5208,10 @@ export interface operations {
     putSystem: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The revision the writer last saw. Without it, the last writer wins. */
+                "If-Match"?: components["parameters"]["IfMatch"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -5541,7 +5557,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RejectRequest"];
+            };
+        };
         responses: {
             /** @description Rejected. */
             204: {

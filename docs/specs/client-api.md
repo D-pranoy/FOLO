@@ -89,13 +89,19 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 ### Approval requests
 
 - **`POST /auth/requests`** with `{name, request_id}` waits for an admin and answers 200 with `{state, key}`: `approved` with the key, `rejected`, or `expired` after 3 minutes. Errors: 400 `bad_body`; 409 `request_pending` for an id that is waiting already; 429 `too_many_requests` with 16 waiting, 2 from the same address, or 8 over IPv6.
-- **`GET /auth/requests`** lists the waiting ones, oldest first: `{id, name, address, expires}`.
-- **`POST /auth/requests/{id}/approve`** with `{scope}` (an empty body: `control`) and **`/reject`** answer 204, or 404 `not_found` when no such request waits. Approving answers 409 `list_full` with 256 clients.
+- **`GET /auth/requests`** lists the waiting ones, oldest first: `{id, name, address, expires, instance}`. `instance` names this one request: the client picks the `id`, which can come back with another request, and an `instance` never does, also after a restart.
+- **`POST /auth/requests/{id}/approve`** with `{scope, instance}` (`scope` is `control` unless given) and **`/reject`** with `{instance}` answer 204, or 404 `not_found` when no request waits under the id. Both take an empty body. Approving answers 409 `list_full` with 256 clients.
+- **Send the `instance` of the request the person saw.** When another one waits under its id, the decision gets 409 `request_replaced` and nothing is decided.
+- **Without an `instance`**, as clients from before 1.10 send it, the decision goes to the request that waits under the id. An approval is refused with the same 409 when that id was used by an earlier request in the last 10 minutes (or when the node has seen too many requests to tell): the person may have seen that one. A rejection gives nobody a key, so it always goes through.
 
 ### Changing the system settings
 
 `PUT /system` writes `remote_access` to `node.toml` and applies it as `folo reload` does, answering with the settings as they are now:
 - `restart_required` lists the settings that wait for a restart, `remote_access.enabled` among them. It is ignored in a request.
+- **`revision`** stands for `remote_access` as it is set. It isn't a count: the same setting has the same revision, also after a restart, and any other setting another one. It is ignored in a request's body. A change of it, by a request or a reload, sends `config_changed {document: system}` on the [live channel](#live-websocket).
+- **`If-Match`** with that revision works as for the [documents](#documents): when the setting is another one by now, the write gets 412 `revision_mismatch` with the revision in `details.revision`, and changes nothing. Clients should send the revision their form was filled from.
+- **Without `If-Match`** the last writer wins, with one exception: a request that would call off a switch-off that waits for its restart gets the same 412. Its sender may never have seen that remote access was switched off, and the network would stay open.
+- An edit of `node.toml` counts from its reload on, for the revision too.
 - When `node.toml`, `secrets.json` or a document can't be read or written, it answers 422 `reload_failed` and changes nothing: `node.toml` is put back.
 - A value that a variable or a flag fixes gets 409 `overridden`, with the setting and what fixes it in `details`.
 - An allowed host must be a name or an address, without a scheme or port: 400 `bad_body`.
@@ -291,7 +297,7 @@ The node answers `/sources/{id}/inputs`, `/media/art` and `/media/control` throu
 Decided in [ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D4 and D5:
 - **A `status` message** holds what its client subscribed to, among the topics sent as `status` messages. A client subscribed to none of them gets no `status` messages. A source's `state` is `connected` while it is linked, `connecting` while it starts or links again, `offline` otherwise, and `pending` while its join request waits, before it is in `sources.json`.
 - **`levels` messages** name their surface, so layers with the same id on two surfaces stay apart.
-- **`config_changed` and `event`** go to every client, subscribed or not.
+- **`config_changed` and `event`** go to every client, subscribed or not. The document `system` stands for the [remote access setting](#changing-the-system-settings).
 - **Several sources for one surface:** `surface:<id>` shows the first linked source that sends it, the node's own engine first, then the order of `sources.json` ([ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D6).
 - **Names that don't exist yet:** a topic may name a source, zone, surface or target that doesn't exist. It is acknowledged, and its data flows once there is some. `surface:<id>` names the first surface with that id in `zones.json`'s order.
 - **Updates:** each client gets at most 30 updates a second. Each update carries what changed since the last one: one `status` message, one `levels` message per surface and one frame per binary topic, each with the newest data. `config_changed` carries each document's newest revision, and `event` each job's newest state, so nothing queues up for a slow client.

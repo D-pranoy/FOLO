@@ -1018,6 +1018,7 @@ class Operations(Transport):
         self,
         body: models.SystemSettings,
         *,
+        if_match: int | None = None,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> models.SystemSettings:
         """Start at sign-in and the service are loopback only."""
@@ -1026,6 +1027,7 @@ class Operations(Transport):
             ('system',),
             timeout=timeout,
             body=body,
+            if_match=if_match,
         )
 
     async def get_node_status(
@@ -1286,6 +1288,7 @@ class Operations(Transport):
     async def reject_client_key_request(
         self,
         id: str,
+        body: models.RejectRequest | None = None,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
@@ -1299,4 +1302,5 @@ class Operations(Transport):
                 'reject',
             ),
             timeout=timeout,
+            body=body,
         )

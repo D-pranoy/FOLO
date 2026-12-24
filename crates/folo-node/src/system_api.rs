@@ -5,15 +5,15 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use folo_pairing::invite::address;
 use folo_protocol::generated::SystemSettings;
 use folo_settings::Override;
 use serde_json::{Value, json};
 
-use crate::api::{self, Refusal};
-use crate::node::Node;
+use crate::api::{self, IfMatch, Refusal, Refused};
+use crate::node::{Node, NotSet};
 use crate::server::error;
 
 /// `409 overridden`: a variable or a flag fixes the setting.
@@ -89,9 +89,26 @@ fn change_of(node: &Node, loopback: bool, wanted: &Value) -> Result<Change, Refu
     })
 }
 
+/// Whether the change may be made on `current`, the settings as they are at
+/// the moment of the write. Without `If-Match` the last writer wins, except
+/// that nobody calls off a switch-off they may not have seen.
+fn check(headers: &HeaderMap, enabled: bool, current: &Value) -> Result<(), Refused> {
+    let waits = |setting: &str| {
+        let waiting = current["restart_required"].as_array();
+        waiting.is_some_and(|all| all.iter().any(|s| s == setting))
+    };
+    let switched_off =
+        current["remote_access"]["enabled"] == false && waits("remote_access.enabled");
+    if api::if_match(headers) == IfMatch::Absent && enabled && switched_off {
+        return Err(Refused::Stale(current["revision"].as_u64().unwrap_or(0)));
+    }
+    api::check_revision(headers, current)
+}
+
 pub async fn put(
     State(node): State<Arc<Node>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: api::Body,
 ) -> Response {
     let loopback = peer.ip().to_canonical().is_loopback();
@@ -114,13 +131,18 @@ pub async fn put(
         Ok(change) => change,
         Err(refused) => return *refused,
     };
+    let enabled = wanted["remote_access"]["enabled"] == true;
     let writer = Arc::clone(&node);
     let written = tokio::task::spawn_blocking(move || {
-        writer.set_remote_access(change.enabled, change.hosts, &change.added)
+        let seen = |current: &Value| check(&headers, enabled, current);
+        writer.set_remote_access(change.enabled, change.hosts, &change.added, seen)
     });
     match written.await {
         Ok(Ok(())) => Json(api::system_of(&node)).into_response(),
-        Ok(Err(why)) => error(StatusCode::UNPROCESSABLE_ENTITY, "reload_failed", &why),
+        Ok(Err(NotSet::Refused(refused))) => refused.response(),
+        Ok(Err(NotSet::Failed(why))) => {
+            error(StatusCode::UNPROCESSABLE_ENTITY, "reload_failed", &why)
+        }
         Err(_) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

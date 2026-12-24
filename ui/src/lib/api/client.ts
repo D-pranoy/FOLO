@@ -55,11 +55,16 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
+    /** `Retry-After`: seconds until another request is worth sending. */
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
+
+/** Said in place of the node's own words wherever a request is refused for its key's scope. */
+export const NEEDS_ADMIN = "This needs admin access, and this device has everyday access only.";
 
 export interface ClientOptions {
   /** Scheme and host of another node; empty for the page's own. */
@@ -72,6 +77,10 @@ export interface Client {
   /** What it was made with, for the live channel to use too. */
   readonly origin: string;
   readonly key: string | undefined;
+  /** Called on every 401 but a login's own: the session has ended, or there never was one. */
+  onunauthorized?: () => void;
+  /** Called when a request is refused for the key's scope. */
+  onrefused?: () => void;
   get<P extends PathsWith<"get">>(
     path: P,
     ...args: Args<P, RequestBody<Operation<P, "get">>>
@@ -140,11 +149,17 @@ export function createClient(options: ClientOptions = {}): Client {
     }
     if (!response.ok) {
       const error = (body as { error?: { code?: string; message?: string; details?: Record<string, unknown> } }).error;
+      if (response.status === 401 && !path.startsWith("/auth/login")) client.onunauthorized?.();
+      if (error?.code === "insufficient_scope") client.onrefused?.();
+      const retryAfter = Number(response.headers.get("Retry-After") ?? NaN);
       throw new ApiError(
         response.status,
         error?.code ?? "http",
-        error?.message ?? `${response.status} ${response.statusText}`,
+        error?.code === "insufficient_scope"
+          ? NEEDS_ADMIN
+          : (error?.message ?? `${response.status} ${response.statusText}`),
         error?.details,
+        Number.isFinite(retryAfter) ? retryAfter : undefined,
       );
     }
     return body;
@@ -155,7 +170,7 @@ export function createClient(options: ClientOptions = {}): Client {
     (path: string, ...args: unknown[]) =>
       request(name, path, args[0] as Parameters<typeof request>[2]);
 
-  return {
+  const client = {
     origin,
     key: options.key,
     get: method("get"),
@@ -164,4 +179,5 @@ export function createClient(options: ClientOptions = {}): Client {
     delete: method("delete"),
     url,
   } as Client;
+  return client;
 }
