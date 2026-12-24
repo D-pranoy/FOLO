@@ -13,61 +13,15 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from folo_source.contracts import clamp
 from folo_source.inputs.audio.analyzer import QUIET_DB, Analyzer, Spectrum
-from folo_source.legacy.renderer import layers_from_v1, surface_from_v1
-from folo_source.legacy.v1 import default_config, sanitize_config
+from folo_source.migration.v1 import default_config, sanitize_config
 from folo_source.publish import frames
 from folo_source.runtime.executor import Executor, Step
 from tests import golden_cases as g
+from tests.golden_cases import Media, apply_params
 from tests.test_pipeline_parity import CASES, MANIFEST, ORDER
 
 STEP_US = 10_000
-
-
-class Media:
-    def __init__(self, colors: tuple[str, ...] = ()) -> None:
-        self.colors = colors
-        self.track = 0
-
-
-def apply_params(
-    config: dict[str, Any],
-    album_colors: bool = False,
-    signals: list[dict[str, Any]] | None = None,
-    revision: int = 1,
-    levels: list[int] | None = None,
-) -> dict[str, Any]:
-    params = {
-        'revision': revision,
-        'inputs': {},
-        'surfaces': [
-            {
-                'index': 0,
-                'surface': surface_from_v1(config),
-                'scene': 'scene',
-                'role': 'strip.main',
-                'beat_offset_ms': int(config['beat']['offset']),
-                'album_colors': album_colors,
-            }
-        ],
-        'scenes': [{'id': 'scene', 'layers_by_role': {'strip.main': layers_from_v1(config)}}],
-        'publish': {
-            'surfaces': [
-                {
-                    'index': 0,
-                    'width': config['led_count'],
-                    'height': 1,
-                    'rate_hz': 200,
-                    'pixel_format': 'rgb8',
-                    'lz4': True,
-                }
-            ],
-            'signals': signals or [],
-            'levels': levels or [],
-        },
-    }
-    return cast(dict[str, Any], clamp.clamp('ConfigApplyParams', params))
 
 
 def make(

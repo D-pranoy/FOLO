@@ -24,8 +24,8 @@ import numpy as np
 import pytest
 
 from folo_source.contracts import clamp
-from folo_source.legacy import v1
-from folo_source.legacy.renderer import PARAMS, layers_from_v1
+from folo_source.migration import v1
+from folo_source.migration.layers import PARAMS, layers_from_v1
 from folo_source.surfaces.renderer import strip_cells
 from scripts.rewritten_scenes import SCENES as REWRITTEN
 from tests import golden_cases as g
@@ -215,26 +215,17 @@ def builtin_golden_names() -> list[str]:
 
 
 @pytest.mark.parametrize('name', sorted(builtin_golden_names()))
-def test_scene_frames_equal_the_golden(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scene_frames_equal_the_golden(name: str) -> None:
     """The scene on a strip.main surface renders the builder's golden, byte for byte."""
     case = g.by_name(g.builtin_cases())[name]
     assert case.builtin is not None
     ref = reference(case.builtin[0])
-    scene = scenes()[ref]
-    used: list[int] = []
-
-    def from_scene(config: dict[str, Any]) -> list[Json]:
-        used.append(1)
-        layers = scene_layers(scene)
-        assert len(layers) == len(config['segments'])
-        return [
-            {**layer, 'id': seg['id']}
-            for layer, seg in zip(layers, config['segments'], strict=True)
-        ]
-
-    monkeypatch.setattr('folo_source.legacy.renderer.layers_from_v1', from_scene)
-    result = g.render(case)
-    assert used, 'the scene was not what rendered'
+    segments = case.config['segments']
+    layers = [
+        {**layer, 'id': seg['id']}
+        for layer, seg in zip(scene_layers(scenes()[ref]), segments, strict=True)
+    ]
+    result = g.render(case, layers=layers)
     expected = g.read_png(g.RENDERER_DIR / f'{name}.png')
     assert np.array_equal(result.frames, expected), name
 

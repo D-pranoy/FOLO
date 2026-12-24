@@ -16,7 +16,7 @@ from folo_source.contracts import clamp, models
 from folo_source.effects import base
 from folo_source.effects.visualizers import EFFECT_ID, AudioVisualizer
 from folo_source.inputs.audio.analyzer import Analyzer, Spectrum, channel_peaks
-from folo_source.legacy.renderer import PARAMS
+from folo_source.migration.layers import PARAMS
 from folo_source.surfaces.renderer import (
     SurfaceRenderer,
     axis_line,

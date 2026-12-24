@@ -1,20 +1,15 @@
 """
-Configuration of the FOLO studio (studio.json, version 1): segments that
-map a frequency range of the audio to a range of leds. Everything coming
-from the web UI goes through sanitize_config() so the engine can trust the
-values. The reference for the v1 migration and the clamp corpus (RB-03).
+The studio's configuration (studio.json, version 1): segments that map a
+frequency range of the audio to a range of leds. sanitize_config() makes any
+file complete and valid. It is what the migration reads a studio.json with
+(folo_source.migration.migrate) and the reference for the clamp corpus
+(RB-03). The studio that saves the file is folo_source.legacy.store.
 """
 
-import json
-import logging
 import math
-import os
 import re
-import threading
 import uuid
 from typing import Any
-
-log = logging.getLogger(__name__)
 
 HEX_COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 
@@ -33,7 +28,7 @@ HITS_MAX_DB = 40.0
 MAX_BEAT_OFFSET = 200.0  # ms the beats can be moved earlier (+) or later (-)
 # Audio reactiveness. on: the segments follow the audio. off: the leds show
 # the ambient light. auto: reactive while sound plays, the ambient light after
-# `idle_after` seconds of silence (see legacy/ambient.py).
+# `idle_after` seconds of silence.
 REACTIVE_MODES = ('on', 'auto', 'off')
 AMBIENT_STYLES = ('solid', 'breathe')
 MAX_IDLE_AFTER = 600.0
@@ -49,8 +44,6 @@ MAX_LEDS = 2000
 MAX_PRESETS = 60
 MAX_TAGS = 16
 MAX_TAG_LENGTH = 24
-
-SAVE_DELAY = 0.5
 
 
 def _section(cfg: dict[str, Any], key: str) -> dict[str, Any]:
@@ -290,23 +283,6 @@ def sanitize_preset(preset):
     }
 
 
-def scale_segments(cfg: dict[str, Any], led_count: int) -> dict[str, Any]:
-    """
-    Stretches the segments of a sanitized config to a new led count, so they
-    keep their share of the strip.
-    """
-    old_count = cfg['led_count']
-    if old_count == led_count:
-        return cfg
-    ratio = led_count / float(old_count)
-    segments = []
-    for seg in cfg['segments']:
-        start = round(seg['start'] * ratio)
-        end = max(start, round((seg['end'] + 1) * ratio) - 1)
-        segments.append(dict(seg, start=start, end=end))
-    return dict(cfg, segments=segments)
-
-
 def default_config(led_count: int) -> dict[str, Any]:
     """
     Bass, mids and highs over thirds of the strip.
@@ -356,104 +332,3 @@ def default_config(led_count: int) -> dict[str, Any]:
         },
     ]
     return sanitize_config({'segments': segments}, led_count)
-
-
-class ConfigStore:
-    """
-    Holds the current config and saves it to disk shortly after changes.
-    The config dict is replaced as a whole on every change, so readers can
-    use a reference to it without locking.
-    """
-
-    def __init__(self, path):
-        self.path = path
-        self.config: dict[str, Any] = {}  # load() fills it
-        # Pages compare these to notice changes made elsewhere
-        self.server_id = new_id()
-        self.revision = 0
-        self._lock = threading.Lock()
-        self._timer = None
-
-    def versioned(self):
-        """
-        The config as sent to the web UI, tagged with its revision.
-        """
-        return dict(self.config, revision=self.revision, server_id=self.server_id)
-
-    def load(self, lookup_led_count):
-        """
-        Loads the config file (or creates the default). lookup_led_count is
-        called with the hyperion settings and returns the led count of the
-        running hyperion, or None if it can't be reached.
-        """
-        data = None
-        if os.path.exists(self.path):
-            try:
-                with open(self.path, encoding='utf-8') as config_file:
-                    data = json.load(config_file)
-            except (OSError, ValueError) as exc:
-                log.warning('could not read %s: %s', self.path, exc)
-        stored = sanitize_config(data)
-        led_count = lookup_led_count(stored['hyperion']) or stored['led_count']
-        if data is None:
-            self.config = default_config(led_count)
-        else:
-            self.config = sanitize_config(scale_segments(stored, led_count), led_count)
-        self.save()
-        return self.config
-
-    def update(self, data):
-        """
-        Replaces the config. A client that hasn't seen a led count change yet
-        sends its own count, and its segments are scaled to the current one.
-        """
-        led_count = self.config['led_count']
-        posted_count = data.get('led_count') if isinstance(data, dict) else None
-        cfg = sanitize_config(data, posted_count or led_count)
-        self.config = sanitize_config(scale_segments(cfg, led_count), led_count)
-        self._changed()
-        return self.config
-
-    def reset(self):
-        """
-        Back to the default segments, keeping the audio and hyperion settings,
-        the audio reactive mode, the ambient light, the beat and now playing
-        settings and the saved presets.
-        """
-        fresh = default_config(self.config['led_count'])
-        for key in (
-            'audio',
-            'hyperion',
-            'reactive',
-            'ambient',
-            'beat',
-            'now_playing',
-            'presets',
-            'default_preset',
-        ):
-            fresh[key] = self.config[key]
-        return self.update(fresh)
-
-    def set_led_count(self, led_count):
-        self.config = sanitize_config(scale_segments(self.config, led_count), led_count)
-        self._changed()
-        return self.config
-
-    def _changed(self):
-        self.revision += 1
-        with self._lock:
-            if self._timer is not None:
-                self._timer.cancel()
-            self._timer = threading.Timer(SAVE_DELAY, self.save)
-            self._timer.daemon = True
-            self._timer.start()
-
-    def save(self):
-        with self._lock:
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
-            tmp_path = self.path + '.tmp'
-            with open(tmp_path, 'w', encoding='utf-8') as config_file:
-                json.dump(self.config, config_file, indent=2)
-            os.replace(tmp_path, self.path)

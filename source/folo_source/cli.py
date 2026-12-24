@@ -16,7 +16,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from folo_source.legacy.migrate import MigrationError, migrate_file
+from folo_source.migration.migrate import MigrationError, migrate_file
 from folo_source.publish.link import ENV_TOKEN, LinkError, link_settings
 from folo_source.runtime import lifecycle, logs
 from folo_source.runtime.source import SourceEngine

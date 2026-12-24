@@ -18,7 +18,13 @@ from typing import Any, cast
 
 from folo_source.contracts import clamp
 from folo_source.core import now_us
-from folo_source.inputs.audio.input import MAX_DT, AudioInput, AudioPacket
+from folo_source.inputs.audio.input import (
+    IDLE_AFTER,
+    IDLE_FPS,
+    MAX_DT,
+    AudioInput,
+    AudioPacket,
+)
 from folo_source.inputs.demo import DemoCapture, DemoPlayer, demo_sources
 from folo_source.inputs.listing import list_inputs
 from folo_source.inputs.media.input import MediaInput
@@ -26,7 +32,6 @@ from folo_source.inputs.screen import ScreenInput
 from folo_source.publish import link as source_link
 from folo_source.publish.link import LocalLink, RpcError
 from folo_source.runtime import lifecycle
-from folo_source.runtime.engine import IDLE_AFTER, IDLE_FPS
 from folo_source.runtime.executor import Executor, Step
 
 log = logging.getLogger(__name__)
