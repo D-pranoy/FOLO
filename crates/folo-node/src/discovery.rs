@@ -1,19 +1,87 @@
 //! Being found on the LAN (RB-15 step 6, docs/architecture/control-plane.md#discovery):
-//! a controller advertises itself over mDNS while other machines can reach it.
+//! a controller advertises itself over mDNS while other machines can reach it,
+//! and a source looks for its controller when that has moved.
 
 use std::net::IpAddr;
 
-use folo_discovery::{Advert, Advertiser, Network};
+use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, DiscoveryError, Network, browse, find};
 
 use crate::api::CLIENT_API_VERSION;
+use crate::found::Answer;
 use crate::node::Node;
 use crate::server::local_name;
 
+/// The most addresses of one controller tried after a search. Anyone on the LAN
+/// can answer it.
+const MAX_FOUND: usize = 32;
+
+/// Where mDNS runs: this crate's own tests stay off the LAN.
+const NETWORK: Network = if cfg!(test) {
+    Network::LOOPBACK
+} else {
+    Network::LAN
+};
+
+/// Every controller that answers a search now (ADR-0058). None of it is proved.
+///
+/// # Errors
+///
+/// When mDNS doesn't start.
+pub async fn controllers() -> Result<Vec<Answer>, DiscoveryError> {
+    let found = browse(NETWORK, BROWSE_WINDOW).await?;
+    let answers = found.into_iter().map(|controller| Answer {
+        key: controller.public_key,
+        addresses: controller.addresses(),
+        name: controller.name,
+    });
+    Ok(answers.collect())
+}
+
+/// Where the controller with this key may be, besides the `known` addresses.
+/// Only a handshake proves which of them is right.
+pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String> {
+    let found = match find(NETWORK, public_key, BROWSE_WINDOW).await {
+        Ok(found) => found,
+        Err(why) => {
+            log::warn!("the controller can't be looked for: {why}");
+            return Vec::new();
+        }
+    };
+    let answers: Vec<Vec<String>> = found
+        .iter()
+        .map(folo_discovery::Controller::addresses)
+        .collect();
+    let mut addresses = in_turn(&answers, known);
+    // The operating system would look a `.local` name up on the LAN
+    addresses.retain(|address| !cfg!(test) || !address.contains(".local:"));
+    addresses
+}
+
+/// One address of each answer in turn, so an answer with many keeps no other
+/// out.
+pub(crate) fn in_turn(answers: &[Vec<String>], known: &[String]) -> Vec<String> {
+    let mut addresses: Vec<String> = Vec::new();
+    for turn in 0..answers.iter().map(Vec::len).max().unwrap_or(0) {
+        for address in answers.iter().filter_map(|answer| answer.get(turn)) {
+            if addresses.len() < MAX_FOUND
+                && !known.contains(address)
+                && !addresses.contains(address)
+            {
+                addresses.push(address.clone());
+            }
+        }
+    }
+    addresses
+}
+
 /// What this node advertises; `None` unless it is a controller that listens
-/// for other machines. Both wait for a restart to change, so once is enough.
+/// for other machines, and discovery is on. Decided once, at the start.
 fn advert(node: &Node) -> Option<Advert> {
-    let remote_access = node.settings().settings.remote_access.enabled;
-    let reachable = node.role == "controller" && remote_access && !node.listen.ip().is_loopback();
+    let wanted = {
+        let settings = &node.settings().settings;
+        settings.remote_access.enabled && settings.discovery.enabled
+    };
+    let reachable = node.role == "controller" && wanted && !node.listen.ip().is_loopback();
     reachable.then(|| Advert {
         public_key: *node.identity.public_key_bytes(),
         api: CLIENT_API_VERSION.to_owned(),
@@ -24,12 +92,10 @@ fn advert(node: &Node) -> Option<Advert> {
 }
 
 /// Where a controller that listens on `ip` is advertised: where it can be
-/// reached. This crate's own tests stay on loopback.
+/// reached.
 fn network(ip: IpAddr) -> Network {
-    if cfg!(test) {
-        Network::LOOPBACK
-    } else if ip.is_unspecified() {
-        Network::LAN
+    if cfg!(test) || ip.is_unspecified() {
+        NETWORK
     } else {
         Network::only(ip)
     }
@@ -53,8 +119,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-
-    use folo_discovery::find;
 
     use super::*;
 
@@ -82,12 +146,14 @@ mod tests {
     #[tokio::test]
     async fn only_a_controller_that_others_can_reach_is_advertised() {
         let source = format!("role = \"source\"\n{REMOTE}");
+        let hidden = format!("{REMOTE}[discovery]\nenabled = false\n");
         for (node_toml, listen, advertised) in [
             (REMOTE, "0.0.0.0:8777", true),
             (REMOTE, "192.168.1.5:9000", true),
             (REMOTE, "127.0.0.1:8777", false),
             ("", "0.0.0.0:8777", false),
             (source.as_str(), "0.0.0.0:8777", false),
+            (hidden.as_str(), "0.0.0.0:8777", false),
         ] {
             let (node, dir) = node(node_toml, listen);
             let advert = advert(&node);
@@ -101,6 +167,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn answers_with_many_addresses_keep_no_other_out() {
+        let many = |host: &str| (0..17).map(|n| format!("{host}{n}")).collect::<Vec<_>>();
+        let real = vec!["real0".to_owned(), "real1".to_owned()];
+        let answers = [many("a"), many("b"), real];
+        let found = in_turn(&answers, &["a0".to_owned()]);
+        assert_eq!(found[..5], ["b0", "real0", "a1", "b1", "real1"]);
+        assert_eq!(found.len(), MAX_FOUND);
+    }
+
     /// For real, on loopback alone: nothing reaches the LAN.
     #[tokio::test]
     async fn a_source_finds_the_controller_until_it_stops() {
@@ -110,7 +186,7 @@ mod tests {
         let started = Instant::now();
         let found = loop {
             let window = Duration::from_secs(2);
-            let found = find(Network::LOOPBACK, key, window).await.unwrap();
+            let found = find(NETWORK, key, window).await.unwrap();
             if let Some(controller) = found.into_iter().next() {
                 break controller;
             }
@@ -118,7 +194,14 @@ mod tests {
         };
         assert_eq!(found.id(), node.identity.node_id());
         assert_eq!(found.name, node.name);
-        assert_eq!(found.addresses()[0], format!("{}.local:8777", node.name));
+        let known = [format!("{}.local:8777", node.name)];
+        assert_eq!(found.addresses()[0], known[0]);
+        // Looking for its address again: only what isn't known yet
+        let mut new = Vec::new();
+        while new.is_empty() && started.elapsed() < Duration::from_secs(40) {
+            new = addresses_of(key, &known).await;
+        }
+        assert_eq!(new, ["127.0.0.1:8777"]);
         advertiser.stop().await;
         stop(node, dir).await;
     }

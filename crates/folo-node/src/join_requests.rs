@@ -197,7 +197,18 @@ async fn wait(
         "source {} asks to join: compare the codes on both screens",
         fingerprint(&id)
     );
-    both_people(&listed, bound.started, socket, channel, &mut decided).await?;
+    both_people(
+        &listed,
+        (bound.started, bound.expires),
+        socket,
+        channel,
+        &mut decided,
+    )
+    .await?;
+    // The clock behind `started` may stand still while the computer sleeps
+    if unix_now() >= bound.expires {
+        return Err("it expired".into());
+    }
     // Off the list before it is paired, so it can't be rejected half way
     drop(listed);
     if *decided.borrow() != Decision::Approved {
@@ -280,7 +291,7 @@ async fn bind(
 /// has confirmed it (D6), in either order.
 async fn both_people(
     listed: &Unlist<'_>,
-    started: Moment,
+    (started, expires): (Moment, u64),
     socket: &mut WebSocket,
     channel: &mut Channel,
     decided: &mut watch::Receiver<Decision>,
@@ -313,6 +324,9 @@ async fn both_people(
                 }
             }
             _ = heartbeat.tick() => {
+                if unix_now() >= expires {
+                    return Err("it expired".into());
+                }
                 let sealed = channel.seal(&[]).map_err(|e| e.to_string())?;
                 if !send(socket, sealed).await {
                     return Err("the connection ended".into());

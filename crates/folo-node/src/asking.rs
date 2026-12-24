@@ -21,14 +21,19 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api;
-use crate::join::{Socket, Target, exchange, send};
+use crate::join::{FOUND_TIME, Proven, Socket, Target, exchange, first_proven, send};
 use crate::join_requests::{compared, other_code};
 use crate::node::Node;
 use crate::server::error;
 use crate::source_links::unix_now;
 
+const TOO_LATE: &str = "nobody approved it in time";
+
 /// How long `POST /system/join-request` waits for the code.
 const CODE_WAIT: Duration = Duration::from_secs(10);
+
+/// The most addresses a request gives besides the first.
+const MAX_OTHERS: usize = 31;
 
 /// How a request is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +49,11 @@ enum Asked {
         code: String,
         expires: u64,
     },
+    /// Both have, and the controller is being pinned: too late to cancel.
+    Pinning {
+        code: String,
+        expires: u64,
+    },
     Connected,
     Rejected,
     Failed(String),
@@ -53,7 +63,7 @@ impl Asked {
     fn open(&self) -> bool {
         matches!(
             self,
-            Self::Connecting | Self::Pending { .. } | Self::Confirmed { .. }
+            Self::Connecting | Self::Pending { .. } | Self::Confirmed { .. } | Self::Pinning { .. }
         )
     }
 }
@@ -66,6 +76,8 @@ enum Act {
 
 struct Request {
     controller: Value,
+    /// Its lock decides between a cancel and the pinning: whichever changes the
+    /// state first wins, and the other one learns of it.
     state: watch::Sender<Asked>,
     act: mpsc::UnboundedSender<Act>,
 }
@@ -82,6 +94,49 @@ impl Asking {
 }
 
 // ---------------------------------------------------------------- the link
+
+const CANCELLED: &str = "it was cancelled";
+
+impl Request {
+    /// Shows the code, unless the request was cancelled before.
+    fn show(&self, code: String, expires: u64) -> bool {
+        self.state.send_if_modified(|state| {
+            let connecting = *state == Asked::Connecting;
+            if connecting {
+                *state = Asked::Pending { code, expires };
+            }
+            connecting
+        })
+    }
+
+    /// Whether the controller may be pinned: from here on nobody can cancel.
+    fn pinning(&self) -> bool {
+        self.state.send_if_modified(|state| {
+            let Asked::Confirmed { code, expires } = &*state else {
+                return false;
+            };
+            let (code, expires) = (code.clone(), *expires);
+            *state = Asked::Pinning { code, expires };
+            true
+        })
+    }
+
+    /// Ends the request if it is still open. `false` once the controller is
+    /// being pinned.
+    fn cancel(&self) -> bool {
+        let mut in_time = true;
+        self.state.send_if_modified(|state| {
+            in_time = !matches!(state, Asked::Pinning { .. });
+            let ends = in_time && state.open();
+            if ends {
+                *state = Asked::Failed(CANCELLED.into());
+                let _ = self.act.send(Act::Cancel);
+            }
+            ends
+        });
+        in_time
+    }
+}
 
 /// Asks once, and never again by itself (D4).
 async fn ask(
@@ -135,6 +190,18 @@ fn nonce_of(payload: &Value) -> Option<Nonce> {
     Nonce::parse(fields.get("nonce")?.as_str()?).filter(|_| right)
 }
 
+/// A connection on which the controller has proved its key, and the address it
+/// was made to. Nothing has been asked yet.
+async fn reach(node: &Arc<Node>, target: &Target) -> Result<(String, Proven), String> {
+    if let [only] = target.addresses.as_slice() {
+        let proven = node.joiner.connect(target, only).await?;
+        return Ok((only.clone(), proven));
+    }
+    let until = Instant::now() + FOUND_TIME;
+    let first = first_proven(node, target.key, &target.addresses, until).await;
+    first.ok_or_else(|| "the controller with this key answers at none of its addresses".into())
+}
+
 /// The exchange of ADR-0045 D1 to D8; an error is why it ended without an
 /// answer of the controller's admin.
 async fn exchange_codes(
@@ -143,16 +210,20 @@ async fn exchange_codes(
     request: &Request,
     mut acts: mpsc::UnboundedReceiver<Act>,
 ) -> Result<Asked, String> {
-    let (mut socket, mut channel) = tokio::select! {
-        connected = node.joiner.connect(target, &target.addresses[0]) => connected?,
+    let (address, (mut socket, mut channel)) = tokio::select! {
+        reached = reach(node, target) => reached?,
         // Only a cancel can come before there is a code
-        _ = acts.recv() => return Err("it was cancelled".into()),
+        _ = acts.recv() => return Err(CANCELLED.into()),
     };
     let hash = *channel.handshake_hash();
     let nonce = Nonce::generate().map_err(|e| format!("no random bytes: {e}"))?;
     let purpose = json!({"kind": "join_request", "commitment": nonce.commitment(&hash)});
     let hello = node.joiner.hello(&purpose);
-    let answer = exchange(&mut socket, &mut channel, &hello).await?;
+    let answer = tokio::select! {
+        answer = exchange(&mut socket, &mut channel, &hello) => answer?,
+        // Dropping the link frees this source's place at the controller
+        _ = acts.recv() => return Err(CANCELLED.into()),
+    };
     if says(&answer, "rejected") {
         return Ok(Asked::Rejected);
     }
@@ -162,16 +233,19 @@ async fn exchange_codes(
     say(&mut socket, &mut channel, reveal.as_bytes()).await?;
     let code = code(&hash, &nonce, &theirs);
     let expires = unix_now() + REQUEST_TTL.as_secs();
-    request.state.send_replace(Asked::Pending {
-        code: code.clone(),
-        expires,
-    });
+    if !request.show(code, expires) {
+        return Err(CANCELLED.into());
+    }
 
     let deadline = Instant::now() + REQUEST_TTL;
     let mut confirmed = false;
     let mut last_seen = Instant::now();
     let mut heartbeat = tokio::time::interval(REMOTE_HEARTBEAT);
     loop {
+        // The clock of `deadline` may stand still while the computer sleeps
+        if unix_now() >= expires {
+            return Err(TOO_LATE.into());
+        }
         tokio::select! {
             message = next(&mut socket, &mut channel) => {
                 let message = message?;
@@ -188,11 +262,14 @@ async fn exchange_codes(
                 if !confirmed || !says(&answer, "ok") {
                     return Err("a message out of order".into());
                 }
-                // A cancel that came first wins
-                if matches!(acts.try_recv(), Ok(Act::Cancel)) {
-                    return Err("it was cancelled".into());
+                if unix_now() >= expires {
+                    return Err(TOO_LATE.into());
                 }
-                own(node, target).await?;
+                // A cancel that came first wins
+                if !request.pinning() {
+                    return Err(CANCELLED.into());
+                }
+                own(node, target, address).await?;
                 return Ok(Asked::Connected);
             }
             act = acts.recv() => match act {
@@ -201,10 +278,10 @@ async fn exchange_codes(
                     say(&mut socket, &mut channel, b"{\"confirmed\":true}").await?;
                 }
                 Some(Act::Confirm) => {}
-                Some(Act::Cancel) | None => return Err("it was cancelled".into()),
+                Some(Act::Cancel) | None => return Err(CANCELLED.into()),
             },
             _ = heartbeat.tick() => say(&mut socket, &mut channel, &[]).await?,
-            () = sleep_until(deadline) => return Err("nobody approved it in time".into()),
+            () = sleep_until(deadline) => return Err(TOO_LATE.into()),
             () = sleep_until(last_seen + REMOTE_TIMEOUT) => {
                 return Err("the controller sent nothing for too long".into());
             }
@@ -219,9 +296,12 @@ fn taken(secrets: &Value) -> bool {
     !owner.is_empty() || pairing["invite"].is_string()
 }
 
-/// Pins the controller as this source's owner, on disk, and links to it.
-async fn own(node: &Arc<Node>, target: &Target) -> Result<(), String> {
-    let (secrets, owner) = (Arc::clone(&node.secrets), target.as_owner());
+/// Pins the controller as this source's owner, on disk, and links to it. Only
+/// the address where it proved its key is kept.
+async fn own(node: &Arc<Node>, target: &Target, address: String) -> Result<(), String> {
+    let mut owner = target.as_owner();
+    owner["addresses"] = json!([address]);
+    let secrets = Arc::clone(&node.secrets);
     let stored = tokio::task::spawn_blocking(move || {
         let mut late = false;
         let stored = secrets.update(|secrets| {
@@ -249,14 +329,16 @@ fn shown(request: &Request) -> Value {
     let name = match &*state {
         Asked::Connecting => "connecting",
         Asked::Pending { .. } => "pending",
-        Asked::Confirmed { .. } => "confirmed",
+        Asked::Confirmed { .. } | Asked::Pinning { .. } => "confirmed",
         Asked::Connected => "connected",
         Asked::Rejected => "rejected",
         Asked::Failed(_) => "failed",
     };
     let mut out = json!({"controller": request.controller, "state": name});
     match &*state {
-        Asked::Pending { code, expires } | Asked::Confirmed { code, expires } => {
+        Asked::Pending { code, expires }
+        | Asked::Confirmed { code, expires }
+        | Asked::Pinning { code, expires } => {
             out["verification_code"] = json!(code);
             out["expires"] = json!(expires);
         }
@@ -266,23 +348,45 @@ fn shown(request: &Request) -> Value {
     out
 }
 
-/// The controller a request names: `{address, public_key, name?}`.
+/// The controller a request names: `{address, addresses?, public_key, name?}`.
 fn target_of(body: &Value) -> Option<Target> {
     let fields = body.as_object()?;
-    let known = ["address", "public_key", "name"];
+    let known = ["address", "addresses", "public_key", "name"];
     let text = |key: &str| fields.get(key).map(|value| value.as_str());
     let name = text("name").unwrap_or(Some(""))?;
     let address = text("address")??;
-    let fits = is_address(address) && name.chars().count() <= MAX_NAME;
+    let mut addresses = vec![address.to_owned()];
+    if let Some(others) = fields.get("addresses") {
+        let others = others.as_array().filter(|o| o.len() <= MAX_OTHERS)?;
+        for other in others {
+            let other = other.as_str()?;
+            if !addresses.iter().any(|known| known == other) {
+                addresses.push(other.to_owned());
+            }
+        }
+    }
+    let fits = addresses.iter().all(|a| is_address(a)) && name.chars().count() <= MAX_NAME;
     if !fits || !fields.keys().all(|key| known.contains(&key.as_str())) {
         return None;
     }
     Some(Target {
         key: decode(text("public_key")??)?,
         name: name.to_owned(),
-        addresses: vec![address.to_owned()],
+        addresses,
         invite: None,
+        moved: false,
     })
+}
+
+async fn is_taken(node: &Node) -> Result<bool, api::Refusal> {
+    let secrets = Arc::clone(&node.secrets);
+    let read = tokio::task::spawn_blocking(move || secrets.try_read()).await;
+    if let Ok(Ok(secrets)) = read {
+        return Ok(taken(&secrets));
+    }
+    let why = "the pairing can't be read";
+    let failed = error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why);
+    Err(Box::new(failed))
 }
 
 type Peer = ConnectInfo<std::net::SocketAddr>;
@@ -305,24 +409,19 @@ pub async fn start(
         Err(refused) => return *refused,
     };
     let Some(target) = target_of(&body) else {
-        let why =
-            "the body must be {address, public_key, name?}, as the controller advertises them";
+        let why = "the body must be {address, addresses?, public_key, name?}, as the controller advertises them";
         return error(StatusCode::BAD_REQUEST, "bad_body", why);
     };
     if node.role != "source" {
         return conflict("not_a_source", "this node is a controller");
     }
-    let secrets = Arc::clone(&node.secrets);
-    match tokio::task::spawn_blocking(move || secrets.try_read()).await {
-        Ok(Ok(secrets)) if !taken(&secrets) => {}
-        Ok(Ok(_)) => {
+    match is_taken(&node).await {
+        Ok(false) => {}
+        Ok(true) => {
             let why = "this source has a controller, or an invite it is trying";
             return conflict("already_paired", why);
         }
-        _ => {
-            let why = "the pairing can't be read";
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why);
-        }
+        Err(refused) => return *refused,
     }
     let (act, acts) = mpsc::unbounded_channel();
     let request = Arc::new(Request {
@@ -382,7 +481,9 @@ pub async fn confirm(
         "the request isn't waiting for a confirmation",
     );
     request.state.send_if_modified(|state| {
-        let (Asked::Pending { code, expires } | Asked::Confirmed { code, expires }) = &*state
+        let (Asked::Pending { code, expires }
+        | Asked::Confirmed { code, expires }
+        | Asked::Pinning { code, expires }) = &*state
         else {
             return false;
         };
@@ -391,30 +492,45 @@ pub async fn confirm(
             return false;
         }
         answer = StatusCode::NO_CONTENT.into_response();
-        let confirmed = Asked::Confirmed {
-            code: code.clone(),
-            expires: *expires,
-        };
-        let changed = *state != confirmed;
-        *state = confirmed;
-        if changed {
+        let (code, expires) = (code.clone(), *expires);
+        let first = matches!(state, Asked::Pending { .. });
+        if first {
+            *state = Asked::Confirmed { code, expires };
             let _ = request.act.send(Act::Confirm);
         }
-        changed
+        first
     });
     answer
 }
 
 /// `DELETE /system/join-request`: the codes differ, or nobody wants it any
-/// more. A finished one is only cleared away.
+/// more. A finished one is only cleared away, but 204 always means that its
+/// controller isn't kept: once it is, or is about to be, the answer is 409.
 pub async fn cancel(State(node): State<Arc<Node>>, ConnectInfo(peer): Peer) -> Response {
     if let Some(refused) = api::loopback_only(peer) {
         return refused;
     }
-    let Some(request) = node.joiner.asking.lock().take() else {
-        return api::Refused::NotFound.response();
+    let request = match current(&node) {
+        Ok(request) => request,
+        Err(gone) => return *gone,
     };
-    let _ = request.act.send(Act::Cancel);
+    let mut kept = !request.cancel();
+    if *request.state.borrow() == Asked::Connected {
+        // Unless it has been released since
+        kept = match is_taken(&node).await {
+            Ok(taken) => taken,
+            Err(refused) => return *refused,
+        };
+    }
+    if kept {
+        let why = "too late to cancel: the controller is this source's owner now";
+        return conflict("already_paired", why);
+    }
+    let mut current = node.joiner.asking.lock();
+    // Another may have been made meanwhile
+    if current.as_ref().is_some_and(|r| Arc::ptr_eq(r, &request)) {
+        *current = None;
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -460,6 +576,26 @@ mod tests {
         let key = URL_SAFE_NO_PAD.encode([7; 32]);
         let good = json!({"address": "tv.local:8777", "public_key": key, "name": "TV"});
         assert_eq!(target_of(&good).unwrap().key, [7; 32]);
+        let with = |addresses: Value| {
+            let mut body = good.clone();
+            body["addresses"] = addresses;
+            target_of(&body).map(|target| target.addresses)
+        };
+        assert_eq!(
+            with(json!(["10.0.0.5:8777", "tv.local:8777"])).unwrap(),
+            ["tv.local:8777", "10.0.0.5:8777"]
+        );
+        let many = |count: usize| json!(vec!["10.0.0.5:8777"; count]);
+        assert!(with(many(MAX_OTHERS)).is_some());
+        for bad in [
+            many(MAX_OTHERS + 1),
+            json!(["10.0.0.5"]),
+            json!(["http://10.0.0.5:8777"]),
+            json!([5]),
+            json!("10.0.0.5:8777"),
+        ] {
+            assert_eq!(with(bad.clone()), None, "{bad}");
+        }
         for bad in [
             json!({"address": "tv.local:8777"}),
             json!({"address": "tv.local/x:8777", "public_key": key}),

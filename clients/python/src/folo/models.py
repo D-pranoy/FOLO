@@ -47,6 +47,8 @@ class ApproveRequest(TypedDict):
 class AskController(TypedDict):
     # host:port, or [IPv6]:port.
     address: str
+    # Others where it may be. Only the one that proves the key is kept.
+    addresses: NotRequired[list[str]]
     # Its static X25519 key: 32 bytes, base64url.
     public_key: str
     name: NotRequired[str]
@@ -237,6 +239,16 @@ class ContractVersions(TypedDict):
     config: int
 
 
+# What a source needs to ask this controller to let it in.
+class ControllerIdentity(TypedDict):
+    id: str
+    fingerprint: str
+    public_key: str
+    name: str
+    # host:port, as in an invite.
+    addresses: list[str]
+
+
 class DiscoverRequest(TypedDict):
     kinds: NotRequired[list[Literal['hyperion', 'wled', 'hue']]]
 
@@ -293,6 +305,27 @@ class Event(TypedDict):
 
 class FlashLimiter(TypedDict):
     enabled: bool
+
+
+# What an mDNS answer claims: it proves nothing, and anyone can use any name.
+class FoundController(TypedDict):
+    # Its node id, made from the key.
+    id: str
+    # The id in groups, to compare with the controller's own screen.
+    fingerprint: str
+    public_key: str
+    # For display only; the fingerprint when it has none, or its answers disagree.
+    name: str
+    # host:port, in the order to try them.
+    addresses: list[str]
+    # Unix seconds.
+    last_seen: int
+
+
+class FoundControllers(TypedDict):
+    controllers: list[FoundController]
+    # The search was full: a controller may be missing.
+    more: bool
 
 
 # Primaries as CIE xy; the defaults are sRGB's.

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.9.0
+  version: 1.10.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -823,6 +823,32 @@ paths:
             schema: {$ref: 'schema/api.json#/$defs/ComparedCode'}
       responses:
         '204': {description: Confirmed.}
+        default: {$ref: '#/components/responses/Error'}
+  /system/controllers/discover:
+    post:
+      tags: [system]
+      operationId: discoverControllers
+      summary: Look for controllers to ask over mDNS, for 3 s; loopback only
+      description: What it finds proves nothing (ADR-0058).
+      security: []
+      responses:
+        '200':
+          description: The controllers that answered, one entry per key.
+          content:
+            application/json:
+              schema: {$ref: 'schema/api.json#/$defs/FoundControllers'}
+        default: {$ref: '#/components/responses/Error'}
+  /system/identity:
+    get:
+      tags: [system]
+      operationId: getControllerIdentity
+      summary: This controller's name, fingerprint, public key and addresses, for a source without an invite (admin)
+      responses:
+        '200':
+          description: What a person at a source types or compares.
+          content:
+            application/json:
+              schema: {$ref: 'schema/api.json#/$defs/ControllerIdentity'}
         default: {$ref: '#/components/responses/Error'}
   /system/logs:
     get:

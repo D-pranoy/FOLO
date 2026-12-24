@@ -13,7 +13,7 @@ use folo_identity::Identity;
 use folo_node::client;
 use folo_pairing::noise::{Channel, Initiator, respond};
 use folo_pairing::request::{Nonce, code};
-use folo_protocol::generated::{AskedController, Hello, JoinRequests, Welcome};
+use folo_protocol::generated::{AskedController, ControllerIdentity, Hello, JoinRequests, Welcome};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -63,7 +63,17 @@ impl Drop for Node {
 }
 
 impl Node {
+    /// A node on any free port.
     fn start(home: &Home, role: &str) -> Self {
+        loop {
+            let node = Self::spawn(home, role);
+            if node.is_the_one_that_answers(home) {
+                return node;
+            }
+        }
+    }
+
+    fn spawn(home: &Home, role: &str) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -76,17 +86,32 @@ impl Node {
         }
         let process = command
             .args(["run", "--role", role, "--port", &port.to_string()])
-            .args(["--local-source", "off", "--log-level", "debug"])
+            .args([
+                "--local-source",
+                "off",
+                "--discovery",
+                "off",
+                "--log-level",
+                "debug",
+            ])
             .env("PATH", "")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let node = Self { process, port };
+        Self { process, port }
+    }
+
+    /// Whether this node is the one that answers on its port. A test picks a free
+    /// port and lets go of it, so another test's node can have taken it: this one
+    /// ends then, and the test would talk to the other without noticing.
+    fn is_the_one_that_answers(&self, home: &Home) -> bool {
+        let folder = home.0.file_name().unwrap().to_string_lossy();
         until("the node answers", || {
-            client::request(port, "GET", "/api/v1/health", None).is_ok()
+            client::request(self.port, "GET", "/api/v1/health", None).is_ok()
         });
-        node
+        let (_, status) = self.call("GET", "/system/status", &Value::Null);
+        status["home"].as_str().unwrap().ends_with(&*folder)
     }
 
     fn call(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
@@ -94,6 +119,22 @@ impl Node {
         let path = format!("/api/v1{path}");
         let (status, answer) = client::request(self.port, method, &path, body.as_deref()).unwrap();
         (status, serde_json::from_str(&answer).unwrap_or(Value::Null))
+    }
+
+    /// Runs `folo <args>` for this node: its exit status, and what it printed.
+    fn command(&self, home: &Home, args: &[&str]) -> (i32, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_folo"));
+        command.arg("--home").arg(&home.0).current_dir(&home.0);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("FOLO_") {
+                command.env_remove(name);
+            }
+        }
+        command.args(args).args(["--port", &self.port.to_string()]);
+        let output = command.stdin(Stdio::null()).output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8(text).unwrap();
+        (output.status.code().unwrap(), text)
     }
 
     fn requests(&self) -> Vec<Value> {
@@ -301,6 +342,84 @@ fn a_request_ends_when_someone_says_no() {
     assert_eq!(source.ask(&address, &wrong).1["state"], "failed");
 }
 
+/// What a person types from the controller's screen, and what a list of found
+/// controllers may hold: addresses where nobody, a silent machine or another
+/// controller answers (ADR-0058 D6, D8).
+#[test]
+fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
+    let homes = [Home::new(), Home::new(), Home::new()];
+    let (controller, address, key) = controller(&homes[0]);
+    let (other, elsewhere, _) = self::controller(&homes[1]);
+    let source = Node::start(&homes[2], "source");
+    let (status, identity) = controller.call("GET", "/system/identity", &Value::Null);
+    assert_eq!(status, 200);
+    serde_json::from_value::<ControllerIdentity>(identity.clone()).expect("a ControllerIdentity");
+    let id = identity["id"].as_str().unwrap();
+    assert_eq!(identity["public_key"], key.as_str());
+    assert_eq!(identity["fingerprint"], folo_identity::fingerprint(id));
+    assert_eq!(identity["addresses"], json!([address]));
+    let refused = |(status, body): (u16, Value)| (status, body["error"]["code"].clone());
+    assert_eq!(
+        refused(source.call("GET", "/system/identity", &Value::Null)),
+        (409, json!("not_a_controller"))
+    );
+    // These sources run with `--discovery off`: nothing reaches the LAN
+    assert_eq!(
+        refused(source.call("POST", "/system/controllers/discover", &json!({}))),
+        (409, json!("discovery_off"))
+    );
+
+    // The commands give what the API gives, and a script can't confirm a code
+    let printed = controller.command(&homes[0], &["identity"]);
+    assert_eq!(printed.0, 0, "{printed:?}");
+    assert!(printed.1.contains(&folo_identity::fingerprint(id)));
+    assert!(printed.1.contains(&key) && printed.1.contains(&address));
+    let printed = controller.command(&homes[0], &["identity", "--json"]);
+    assert_eq!(serde_json::from_str::<Value>(&printed.1).unwrap(), identity);
+    let (code, printed) = source.command(&homes[2], &["controllers"]);
+    assert!(code == 1 && printed.contains("turned off"), "{printed}");
+    let asking = ["ask", "--address", &address, "--public-key", &key];
+    let (code, printed) = source.command(&homes[2], &asking);
+    assert!(
+        code == 1 && printed.contains("needs a terminal"),
+        "{printed}"
+    );
+    assert_eq!(
+        source.call("GET", "/system/join-request", &Value::Null).0,
+        404
+    );
+
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = gone.local_addr().unwrap().to_string();
+    drop(gone);
+    let body = json!({
+        "address": nobody,
+        "addresses": [silent.local_addr().unwrap().to_string(), elsewhere, address],
+        "public_key": key,
+    });
+    let (status, asked) = source.call("POST", "/system/join-request", &body);
+    assert_eq!(
+        (status, &asked["state"]),
+        (200, &json!("pending")),
+        "{asked}"
+    );
+    assert_eq!(asked["controller"]["id"], id);
+    until("the request is listed", || controller.requests().len() == 1);
+    assert_eq!(other.requests().len(), 0);
+    let shown = json!({"verification_code": asked["verification_code"]});
+    let approval = format!(
+        "/sources/join-requests/{}/approve",
+        controller.requests()[0]["id"].as_str().unwrap()
+    );
+    assert_eq!(controller.call("POST", &approval, &shown).0, 204);
+    let confirmation = "/system/join-request/confirm";
+    assert_eq!(source.call("POST", confirmation, &shown).0, 204);
+    until("the source is paired", || source.owner() == id);
+    let owner = &homes[2].secrets()["pairing"]["owner"];
+    assert_eq!(owner["addresses"], json!([address]));
+}
+
 // ---------------------------------------------------------------- a source of our own
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -477,14 +596,10 @@ async fn aborted_attempts_use_up_the_limit_and_requests_dont_replace_each_other(
 
 // ---------------------------------------------------------------- a controller of our own
 
-/// Accepts one source and says `script` to it: before its reveal when `early`,
-/// else after it.
-async fn dishonest(
-    listener: Arc<tokio::net::TcpListener>,
-    me: Arc<Identity>,
-    early: bool,
-    script: Value,
-) {
+type Accepted = WebSocketStream<TcpStream>;
+
+/// Accepts one source and reads its hello.
+async fn accept(listener: &tokio::net::TcpListener, me: &Identity) -> (Accepted, Channel) {
     let (stream, _) = listener.accept().await.unwrap();
     #[allow(clippy::result_large_err)] // the callback's own type
     let agree = |_: &Request, mut response: Response| {
@@ -505,18 +620,127 @@ async fn dishonest(
     };
     let hello: Value = serde_json::from_slice(&channel.open(&hello).unwrap()).unwrap();
     serde_json::from_value::<Hello>(hello.clone()).expect("a Hello");
-    let mut say = async |what: &Value| {
-        let sealed = channel.seal(what.to_string().as_bytes()).unwrap();
-        let _ = socket.send(Message::binary(sealed)).await;
-    };
+    (socket, channel)
+}
+
+async fn tell(socket: &mut Accepted, channel: &mut Channel, what: &Value) {
+    let sealed = channel.seal(what.to_string().as_bytes()).unwrap();
+    let _ = socket.send(Message::binary(sealed)).await;
+}
+
+fn pending_with_a_nonce() -> Value {
+    let nonce = Nonce::generate().unwrap().text();
+    json!({"version": "1.6", "result": "pending", "nonce": nonce})
+}
+
+/// Accepts one source and says `script` to it: before its reveal when `early`,
+/// else after it.
+async fn dishonest(
+    listener: Arc<tokio::net::TcpListener>,
+    me: Arc<Identity>,
+    early: bool,
+    script: Value,
+) {
+    let (mut socket, mut channel) = accept(&listener, &me).await;
     if !early {
-        let nonce = Nonce::generate().unwrap().text();
-        say(&json!({"version": "1.6", "result": "pending", "nonce": nonce})).await;
+        tell(&mut socket, &mut channel, &pending_with_a_nonce()).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    say(&script).await;
+    tell(&mut socket, &mut channel, &script).await;
     // Until the source closes the link
     while let Some(Ok(_)) = socket.next().await {}
+}
+
+/// Accepts one source and says `ok` as soon as it hears `confirmed`, as someone
+/// in between would.
+async fn hasty(listener: Arc<tokio::net::TcpListener>, me: Arc<Identity>) {
+    let (mut socket, mut channel) = accept(&listener, &me).await;
+    tell(&mut socket, &mut channel, &pending_with_a_nonce()).await;
+    while let Some(Ok(message)) = socket.next().await {
+        let Message::Binary(bytes) = message else {
+            continue;
+        };
+        if channel.open(&bytes).unwrap() == br#"{"confirmed":true}"# {
+            let ok = json!({"version": "1.6", "result": "ok"});
+            tell(&mut socket, &mut channel, &ok).await;
+        }
+    }
+}
+
+/// J1 of the review of #152: 204 means that nothing is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_says_whether_it_came_in_time() {
+    let me = Arc::new(Identity::generate().unwrap());
+    let key = URL_SAFE_NO_PAD.encode(me.public_key_bytes());
+    // Before the confirmation, right after it, and once the controller is the owner
+    for wait in [None, Some(0), Some(1), Some(3), Some(8), Some(1500)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let controller = tokio::spawn(hasty(Arc::new(listener), Arc::clone(&me)));
+        tokio::task::block_in_place(|| {
+            let home = Home::new();
+            let source = Node::start(&home, "source");
+            let (_, asked) = source.ask(&address, &key);
+            assert_eq!(asked["state"], "pending", "{asked}");
+            let shown = json!({"verification_code": asked["verification_code"]});
+            if let Some(wait) = wait {
+                let confirmation = "/system/join-request/confirm";
+                assert_eq!(source.call("POST", confirmation, &shown).0, 204);
+                std::thread::sleep(Duration::from_millis(wait));
+            }
+            let (status, body) = source.call("DELETE", "/system/join-request", &json!({}));
+            // Whatever was under way is over by then
+            std::thread::sleep(Duration::from_millis(500));
+            let kept = source.owner() != "";
+            match status {
+                204 => {
+                    assert!(!kept, "{wait:?}: cancelled, but the controller is kept");
+                    assert!(home.secrets().get("pairing").is_none(), "{wait:?}");
+                    assert_eq!(
+                        source.call("GET", "/system/join-request", &Value::Null).0,
+                        404
+                    );
+                }
+                409 => {
+                    assert_eq!(body["error"]["code"], "already_paired");
+                    assert!(kept, "{wait:?}: too late, but nothing is kept");
+                    assert_eq!(source.asked()["state"], "connected");
+                }
+                other => panic!("{other}: {body}"),
+            }
+            match wait {
+                None => assert_eq!(status, 204),
+                Some(1500) => assert_eq!(status, 409),
+                Some(_) => {}
+            }
+        });
+        controller.abort();
+    }
+}
+
+/// J2 of the review of #152: the controller's place is free at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_before_the_first_answer_drops_the_link() {
+    let home = Home::new();
+    let source = Node::start(&home, "source");
+    let me = Identity::generate().unwrap();
+    let key = URL_SAFE_NO_PAD.encode(me.public_key_bytes());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let source = Arc::new(source);
+    let asking = Arc::clone(&source);
+    let asked = tokio::task::spawn_blocking(move || asking.ask(&address, &key));
+    // Its hello has arrived, and gets no answer
+    let (mut socket, _channel) = accept(&listener, &me).await;
+    let status =
+        tokio::task::block_in_place(|| source.call("DELETE", "/system/join-request", &json!({})).0);
+    assert_eq!(status, 204);
+    let closed = async { while let Some(Ok(_)) = socket.next().await {} };
+    // The source would wait 5 s for the answer
+    tokio::time::timeout(Duration::from_secs(2), closed)
+        .await
+        .expect("the source drops the link");
+    assert_eq!(asked.await.unwrap().1["state"], "failed");
 }
 
 #[tokio::test(flavor = "multi_thread")]

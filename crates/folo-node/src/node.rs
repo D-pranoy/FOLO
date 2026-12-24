@@ -272,7 +272,13 @@ impl Node {
         let documents = self.store.reload().map_err(|e| e.to_string())?;
         let found = {
             let mut settings = self.settings();
-            let found = changes(&settings.json, &fresh.json);
+            let mut found = changes(&settings.json, &fresh.json);
+            // A controller advertises itself, or not, from its start on
+            let discovery = "discovery.enabled";
+            if self.role == "controller" && found.applied.contains(&discovery) {
+                found.applied.retain(|path| *path != discovery);
+                found.restart_required.push(discovery);
+            }
             // Settings that need a restart keep their running values until then
             let mut kept = fresh.clone();
             for path in &found.restart_required {

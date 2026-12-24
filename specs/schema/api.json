@@ -338,10 +338,58 @@
       "type": "object",
       "properties": {
         "address": {"description": "host:port, or [IPv6]:port.", "type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"},
+        "addresses": {
+          "description": "Others where it may be. Only the one that proves the key is kept.",
+          "type": "array",
+          "items": {"type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"},
+          "maxItems": 31
+        },
         "public_key": {"description": "Its static X25519 key: 32 bytes, base64url.", "type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
         "name": {"type": "string", "maxLength": 64}
       },
       "required": ["address", "public_key"],
+      "additionalProperties": false
+    },
+    "FoundController": {
+      "description": "What an mDNS answer claims: it proves nothing, and anyone can use any name.",
+      "type": "object",
+      "properties": {
+        "id": {"description": "Its node id, made from the key.", "type": "string", "pattern": "^[a-z2-7]{16}$"},
+        "fingerprint": {"description": "The id in groups, to compare with the controller's own screen.", "type": "string", "pattern": "^[a-z2-7]{4}(-[a-z2-7]{4}){3}$"},
+        "public_key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+        "name": {"description": "For display only; the fingerprint when it has none, or its answers disagree.", "type": "string", "maxLength": 64},
+        "addresses": {
+          "description": "host:port, in the order to try them.",
+          "type": "array",
+          "items": {"type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"},
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "last_seen": {"description": "Unix seconds.", "type": "integer", "minimum": 0}
+      },
+      "required": ["id", "fingerprint", "public_key", "name", "addresses", "last_seen"],
+      "additionalProperties": false
+    },
+    "FoundControllers": {
+      "type": "object",
+      "properties": {
+        "controllers": {"type": "array", "items": {"$ref": "#/$defs/FoundController"}, "maxItems": 64},
+        "more": {"description": "The search was full: a controller may be missing.", "type": "boolean"}
+      },
+      "required": ["controllers", "more"],
+      "additionalProperties": false
+    },
+    "ControllerIdentity": {
+      "description": "What a source needs to ask this controller to let it in.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "maxLength": 64},
+        "fingerprint": {"type": "string", "maxLength": 64},
+        "public_key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+        "name": {"type": "string", "maxLength": 64},
+        "addresses": {"description": "host:port, as in an invite.", "type": "array", "items": {"type": "string", "maxLength": 264}, "maxItems": 64}
+      },
+      "required": ["id", "fingerprint", "public_key", "name", "addresses"],
       "additionalProperties": false
     },
     "AskedController": {

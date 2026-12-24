@@ -1,0 +1,41 @@
+# ADR-0058: Picking a controller to ask
+
+Status: Proposed
+Date: 2026-12-25
+
+## Context
+
+[ADR-0045](ADR-0045-join-request-verification.md) lets a source ask a controller to let it in without an invite. The request needs the controller's address and public key. The source could already look for one controller by its pinned key ([discovery](../architecture/control-plane.md#discovery)), but nothing listed the controllers there are, and no controller showed its own key. A person had to know both.
+
+mDNS proves nothing. Anyone on the LAN can answer with any name, with a real controller's key and wrong addresses, or with thousands of answers. A list of what was found is therefore a list of claims.
+
+## Decision
+
+- **D1.** **A search runs when a person asks for it,** for 3 seconds: `POST /system/controllers/discover`, on a source, for loopback clients only. It is a `POST` because it sends packets: a page on another site can make a browser send a `GET`. There is no constant browsing. One search runs at a time, and who asks meanwhile gets its answer. With `discovery.enabled` off there is none (409 `discovery_off`).
+- **D2.** **One entry per key.** A search keeps 64 answers. Answers with the same key are one entry, with at most 32 addresses, one of each answer in turn. When they disagree about the name, the entry has none and shows its fingerprint: FOLO doesn't guess which one is right. `more` says that the search was full, so that a controller may be missing.
+- **D3.** **A name is only a label.** Every list shows the fingerprint beside each name, says that anyone can use any name, and marks no entry as known, right or recommended. Two entries may have the same name, and the order says nothing.
+- **D4.** **Names are plain text of at most 64 characters:** without control characters, line breaks, invisible characters and marks that change the direction of writing, and with single spaces. The search does this, for every reader; the command line does it again before it prints.
+- **D5.** **A command picks by fingerprint,** all 16 characters, never by name or by a number from an earlier list, because both can point elsewhere a moment later. `folo ask` without one shows a numbered list, and its numbers count for that list only.
+- **D6.** **A request may give several addresses.** `POST /system/join-request` takes `addresses` beside `address`. The source dials them side by side, for 10 seconds at most, and goes on with the first one where the handshake proves the key. No request has been sent until then, so ADR-0045's exchange and limits stay as they are. Only that address is kept.
+- **D7.** **The code is confirmed by a person, not a script.** `folo ask` needs a terminal, shows the code, and takes only the typed word `yes` for a confirmation. Anything else cancels the request.
+- **D8.** **A controller shows who it is:** `GET /system/identity` (admin) and `folo identity` give its name, fingerprint, public key and addresses, the addresses as in an invite. With them a person can ask without mDNS (`folo ask --address … --public-key …`), or compare the fingerprint in the list with the controller's own.
+
+The 6-digit code of ADR-0045 stays the only proof, however the controller was picked. An equal fingerprint says which entry to pick; it doesn't replace the code.
+
+## Alternatives considered
+
+| Option | Pros | Cons |
+|---|---|---|
+| Browse all the time and keep a list | The list is there at once | Traffic nobody asked for; forged entries pile up; a second thing to expire |
+| One entry per answer | Shows exactly what came | A real controller appears twice as soon as someone copies its key, and the person has to try each |
+| Mark entries that share a name | Warns about a copy | An entry without the mark looks proven, and a similar name escapes it |
+| Pick by name, `folo ask tv` | Short | The name is what a forger chooses |
+| Ask by fingerprint and address, without the key | Less to type | The handshake needs the key, and fetching it over HTTP trusts whoever answers |
+| Show the key only in the invite | Nothing to build | An invite is a password; the key and address aren't secret |
+
+## Consequences
+
+- The client API gains two endpoints and one optional field (1.10.0). Nothing changes on the source link.
+- **What is left:** a flood of forged answers can fill a search, so that the real controller is missing. `more` says so, and invites and `folo identity` work without a search. A forged entry can make the source open a connection to another machine of the LAN, once a person picks it.
+- The setting stops every search. A Docker container without host networking finds nothing, and uses an invite or `folo identity`.
+- **Tests:** forged, duplicate and oversized answers; a search that is off; several addresses with an impostor among them, of which only the proven one is kept; a confirmation that isn't `yes`. They run on loopback and never on the LAN.
