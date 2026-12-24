@@ -336,9 +336,11 @@ class Matcher:
 class Decision:
     """A licence, or a lack of one, that somebody has to accept."""
 
-    matcher: Matcher
-    licence: str
+    matcher: Matcher  # with what is known, stated neutrally, as its `why`
+    licences: tuple[str, ...]
     settled: bool
+    requires: str = ''  # what accepting it obliges to
+    instead: str = ''  # what could be done to not need it
 
 
 @dataclass(frozen=True)
@@ -401,9 +403,15 @@ def load_config(path: Path = CONFIG, deny: Path = ROOT / 'deny.toml') -> Config:
     accept = tomllib.loads(deny.read_text(encoding='utf-8'))['licenses']['allow']
     std = raw['rust-std']
     return Config(
-        accept=(*accept, *raw['licences']['accept']),
+        accept=tuple(accept),
         decisions=tuple(
-            Decision(matcher(entry), entry['licence'], entry['settled'])
+            Decision(
+                matcher(entry | {'why': entry['facts']}),
+                tuple(entry['licences']),
+                entry['settled'],
+                entry['requires'],
+                entry['instead'],
+            )
             for entry in raw.get('decision', ())
         ),
         gaps=tuple(matcher(entry) for entry in raw.get('gap', ())),
@@ -992,23 +1000,26 @@ def is_gap(config: Config, part: Part) -> bool:
     return any(gap.matches(part) for gap in config.gaps)
 
 
+def accepted(part: Part, config: Config) -> bool:
+    """Whether a part's licence is met by those deny.toml allows and those of its decisions."""
+    licences = [*config.accept]
+    for decision in config.decisions:
+        if decision.matcher.matches(part):
+            licences += decision.licences
+    try:
+        return part.licence in licences or allowed(part.licence, licences)
+    except NoticesError:
+        return False
+
+
 def problems(notices: Notices, config: Config) -> list[str]:
     """What must not be in the file: a part without a text or with a licence nobody accepted."""
     found: list[str] = []
     for part in notices.parts:
         if not part.texts and not is_gap(config, part):
             found.append(f'{part.label}: no licence text, and not a known gap')
-        accepted = any(
-            decision.matcher.matches(part) and decision.licence == part.licence
-            for decision in config.decisions
-        )
-        if not accepted and (part.texts or part.licence != NOT_READ):
-            try:
-                accepted = allowed(part.licence, config.accept)
-            except NoticesError:
-                accepted = False
-            if not accepted:
-                found.append(f'{part.label}: the licence {part.licence} needs a decision')
+        if (part.texts or part.licence != NOT_READ) and not accepted(part, config):
+            found.append(f'{part.label}: the licence {part.licence} needs a decision')
     return found
 
 
@@ -1072,7 +1083,9 @@ def open_points(notices: Notices, config: Config, packs: Path) -> list[str]:
     for decision in config.decisions:
         if not decision.settled:
             found.append(
-                f'to decide: {decision.matcher.part}, {decision.licence}: {decision.matcher.why}'
+                f'to decide: {decision.matcher.part}, {" and ".join(decision.licences)}: '
+                f'{decision.matcher.why} Requires: {decision.requires}. '
+                f'Instead: {decision.instead}.'
             )
     for path in sorted(packs.glob('*/*/folo-pack.json')):
         pack = json.loads(path.read_text(encoding='utf-8'))

@@ -557,9 +557,29 @@ def test_a_licence_nobody_accepted_needs_a_decision(sources: Sources) -> None:
     config = make_config(gaps=(gap('cffi'),))
     found = notices.assemble(sources, config, Notices(), keep_gaps=False).notices
     assert notices.problems(found, config) == ['svelte 5.0.0: the licence GPL-3.0 needs a decision']
-    decision = notices.Decision(gap('svelte'), 'GPL-3.0', settled=False)
+    decision = notices.Decision(gap('svelte'), ('GPL-3.0',), settled=False)
     config = make_config(gaps=(gap('cffi'),), decisions=(decision,))
     assert notices.problems(found, config) == []
+    sources.npm = {'node_modules/svelte': {'version': '5.0.0', 'license': 'X11 AND GPL-3.0'}}
+    found = notices.assemble(sources, config, Notices(), keep_gaps=False).notices
+    assert len(notices.problems(found, config)) == 1
+    everywhere = notices.Decision(gap('*'), ('X11',), settled=False)
+    config = make_config(gaps=(gap('cffi'),), decisions=(decision, everywhere))
+    assert notices.problems(found, config) == []
+
+
+def test_every_licence_beyond_deny_toml_waits_for_a_person() -> None:
+    config = notices.load_config()
+    deny = tomllib.loads((ROOT / 'deny.toml').read_text(encoding='utf-8'))
+    assert set(config.accept) == set(deny['licenses']['allow'])
+    points = '\n'.join(notices.open_points(Notices(), config, ROOT / 'packs'))
+    for decision in config.decisions:
+        if not decision.settled:
+            assert (
+                f'to decide: {decision.matcher.part}, {" and ".join(decision.licences)}' in points
+            )
+        assert decision.requires and decision.instead, decision
+        assert 'accept' not in decision.instead
 
 
 def test_a_new_toolchain_or_crates_inside_a_wheel_stop_the_script(sources: Sources) -> None:
@@ -576,14 +596,14 @@ def test_a_release_is_stopped_by_gaps_decisions_and_packs(tmp_path: Path) -> Non
     pack = tmp_path / 'folo' / 'effects'
     pack.mkdir(parents=True)
     (pack / 'folo-pack.json').write_text(json.dumps({'id': 'folo/effects', 'license': 'GPL-3.0'}))
-    settled = notices.Decision(gap('A'), 'X', settled=True)
+    settled = notices.Decision(gap('A'), ('X',), settled=True)
     config = make_config(
         gaps=(gap('cffi'),),
-        decisions=(settled, notices.Decision(gap('B'), 'Y', settled=False)),
+        decisions=(settled, notices.Decision(gap('B'), ('Y',), False, 'this', 'that')),
     )
     assert notices.open_points(Notices(), config, tmp_path) == [
         'missing: cffi: why',
-        'to decide: B, Y: why',
+        'to decide: B, Y: why Requires: this. Instead: that.',
         'built-in pack folo/effects is GPL-3.0',
     ]
     assert notices.open_points(Notices(), make_config(), tmp_path / 'none') == []

@@ -3,20 +3,6 @@
 # step 5). `python scripts/notices.py check --release` fails until every gap is closed
 # and every decision is settled.
 
-[licences]
-# Beyond deny.toml's, for the engine and what is inside it. Adding one is a decision.
-accept = [
-  "PSF-2.0",
-  "MIT-CMU",
-  "BSD-3-Clause-Open-MPI",
-  "bzip2-1.0.6",
-  "X11-distribute-modifications-variant",
-  "LicenseRef-public-domain",
-  "X11",
-  "MIT-open-group",
-  "libpng-2.0",
-]
-
 # ---- Every program the repository can build: the workspace's binaries, the PyInstaller
 # specs, and the desktop app's manifest once there is one. One that is in neither list
 # fails the check, so that what it is built with isn't forgotten.
@@ -30,80 +16,178 @@ folo-capture = ["windows-x64", "linux-x64", "linux-arm64"]
 xtask = "the generator of the contracts' Rust types"
 "packaging/folo-studio.spec" = "the old studio, frozen in CI only to see that it can be"
 
-# ---- Licences, or the lack of one, that need a decision. `settled` turns true when the
-# project's owner has accepted it.
+# ---- Licences, or the lack of one, that a person has to accept: every one that deny.toml
+# doesn't allow. `part` is what it is about, with * for any. `facts` says what is known,
+# without advice; `requires` what accepting obliges to; `instead` what could be done to not
+# need it. `settled` turns true only when the project's owner has accepted it.
 
 [[decision]]
 part = "PyInstaller"
-licence = "GPL-2.0-or-later WITH Bootloader-exception"
+licences = ["GPL-2.0-or-later WITH Bootloader-exception"]
 settled = false
-why = "every frozen engine starts with its bootloader; the exception allows distributing that under any licence, as long as PyInstaller's own files aren't changed"
+facts = "Every frozen engine starts with PyInstaller's bootloader and contains its loader. The exception allows distributing them inside a program under any licence. It doesn't cover changed copies of PyInstaller's own files."
+requires = "that PyInstaller's files are used as they come"
+instead = "an unfrozen Python folder with a start program of FOLO's own, or another freezer"
 
 [[decision]]
 part = "GCC runtime library (in numpy)"
-licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
 settled = false
-why = "numpy's OpenBLAS contains it; the exception allows distributing programs compiled with GCC under any licence"
+facts = "numpy's OpenBLAS contains it."
+requires = "a reading of the exception"
+instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for)"
 
 [[decision]]
 part = "libquadmath (in numpy)"
-licence = "LGPL-2.1-or-later"
+licences = ["LGPL-2.1-or-later"]
 settled = false
-why = "numpy's wheel for linux-x64 brings it as a library of its own. Sharing it is allowed with its licence, a way to replace the library (it is a separate file) and an offer of its source"
+facts = "numpy's wheel for linux-x64 brings it as a file of its own, which libgfortran loads. The engine's folder allows replacing that file. No offer of its source has been written."
+requires = "its licence (in this file), leaving it replaceable, and its complete source from the same place or a written offer of it"
+instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for); Linux on arm64 doesn't have it"
 
 [[decision]]
 part = "libuuid (in Python)"
-licence = "BSD-3-Clause AND LGPL-2.0-or-later"
+licences = ["LGPL-2.0-or-later"]
 settled = false
-why = "one of its files (randutils.c) says LGPL without a version. It is linked into uv's libpython, a separate library in the engine's folder; its source has to be offered"
-
-[[decision]]
-part = "FreeType (in Pillow)"
-licence = "FTL"
-settled = false
-why = "asks the product's documentation to say that FreeType is used"
-
-[[decision]]
-part = "libjpeg-turbo (in Pillow)"
-licence = "IJG AND BSD-3-Clause"
-settled = false
-why = "asks the product's documentation to say that it is based in part on the IJG's work"
-
-[[decision]]
-part = "libtiff (in Pillow)"
-licence = "libtiff"
-settled = false
-why = "forbids using two names in advertising"
+facts = "One of its files (randutils.c) says LGPL without a version. It is inside libpython."
+requires = "an offer of its source"
+instead = "another Python"
 
 [[decision]]
 part = "base-files (image)"
-licence = "GPL-2.0-or-later"
+licences = ["GPL-2.0-or-later"]
 settled = false
-why = "Debian's system files in the image's base, beside FOLO and not linked to it; whoever shares the image has to offer their source"
+facts = "Debian's system files in the image's base. FOLO isn't linked to them; the image distributes them. No offer of their source has been written, and Debian's servers are somebody else's."
+requires = "GPL-2.0 for the package: its licence (in this file), and its complete source from the same place or a written offer, valid for three years"
+instead = "an image without this package: FROM scratch, with only the files the node needs"
 
 [[decision]]
 part = "netbase (image)"
-licence = "GPL-2.0-only"
+licences = ["GPL-2.0-only"]
 settled = false
-why = "Debian's lists of protocols and services in the image's base; as base-files"
+facts = "Debian's lists of protocols and services in the image's base. The rest is as for base-files."
+requires = "as for base-files"
+instead = "an image without this package: FROM scratch, with only the files the node needs"
 
 [[decision]]
 part = "ca-certificates (image)"
-licence = "MPL-2.0 AND GPL-2.0-or-later"
+licences = ["MPL-2.0", "GPL-2.0-or-later"]
 settled = false
-why = "Mozilla's root certificates in the image's base, and Debian's files around them; as base-files"
+facts = "Mozilla's list of root certificates, under MPL-2.0, and Debian's scripts around it, under GPL-2.0. The node reads the certificates to check the Hue cloud. No offer of the source has been written."
+requires = "MPL-2.0: telling where the source of the list is; GPL-2.0 for the scripts: as for base-files"
+instead = "an image with only the certificate file, which leaves MPL-2.0, or certificates from the host"
 
 [[decision]]
 part = "Microsoft Visual C++ runtime"
-licence = "Microsoft Distributable Code"
+licences = ["Microsoft Distributable Code"]
 settled = false
-why = "not open source; it may be distributed with a program for Windows under Microsoft's terms, which also bind who passes it on"
+facts = "Not open source. The engine has VCRUNTIME140.dll and VCRUNTIME140_1.dll from Python and msvcp140.dll from numpy and winrt-runtime."
+requires = "Microsoft's terms, read by a person for the version that builds a release. They bind FOLO, and FOLO has to pass conditions on to whoever distributes it further"
+instead = "asking people to install Microsoft's redistributable package themselves"
+
+[[decision]]
+part = "FreeType (in Pillow)"
+licences = ["FTL"]
+settled = false
+facts = "FreeType is offered under its own licence (FTL) or GPL-2.0. FTL asks that the product's documentation says FreeType is used; the acknowledgements in this file say it. Whether that is enough is open."
+requires = "keeping the acknowledgement, and the choice of FTL over GPL-2.0"
+instead = "Pillow built without FreeType, which FOLO doesn't use: it only decodes album art"
+
+[[decision]]
+part = "libjpeg-turbo (in Pillow)"
+licences = ["IJG"]
+settled = false
+facts = "The Independent JPEG Group's licence asks that the documentation says the software is based in part on its work; the acknowledgements in this file say it. Whether that is enough is open."
+requires = "keeping the acknowledgement"
+instead = "decoding album art with another library, or without JPEG"
+
+[[decision]]
+part = "libtiff (in Pillow)"
+licences = ["libtiff"]
+settled = false
+facts = "A permissive licence of its own. It forbids using the names of Sam Leffler and Silicon Graphics in advertising."
+requires = "not using the two names"
+instead = "Pillow built without TIFF, which album art doesn't need"
 
 [[decision]]
 part = "Signify root certificates"
-licence = "none stated"
+licences = ["none stated"]
 settled = false
-why = "Signify's certificates, built into the node to verify bridges; no licence is stated for them"
+facts = "Two public certificates of Signify, built into the node to check that a bridge is genuine. No licence is stated for them, so nobody has given permission. They came from two public repositories, not from Signify's site, which needs a login."
+requires = "accepting that risk, or asking Signify"
+instead = "letting people add the certificates themselves, or keeping a bridge's own certificate from its first connection and comparing it"
+
+[[decision]]
+part = "*"
+licences = ["PSF-2.0"]
+settled = false
+facts = "Python's licence: permissive, asks for the notice and for a summary of changes to it."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["MIT-CMU"]
+settled = false
+facts = "Pillow's: MIT-like, forbids using the authors' names in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["BSD-3-Clause-Open-MPI"]
+settled = false
+facts = "LAPACK's: BSD-3-Clause with a sentence on patents."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["bzip2-1.0.6"]
+settled = false
+facts = "permissive, asks that nobody claims to have written it."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["X11-distribute-modifications-variant"]
+settled = false
+facts = "ncurses': MIT-like, forbids using the authors' names in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["X11"]
+settled = false
+facts = "MIT-like, forbids using the X Consortium's name in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["MIT-open-group"]
+settled = false
+facts = "MIT-like, forbids using The Open Group's name in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["libpng-2.0"]
+settled = false
+facts = "permissive, like zlib's."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["LicenseRef-public-domain"]
+settled = false
+facts = "no licence: the authors gave up their rights, which not every country's law knows."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
 
 # ---- The effect engine (packaging/folo-source.spec)
 
