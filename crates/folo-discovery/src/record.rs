@@ -285,7 +285,7 @@ fn poses_as_fingerprint(text: &str) -> bool {
 /// Whether a source may dial the address: the private ranges of RB-15 step 1.
 /// IPv6 link-local addresses are left out, as they need a zone, which a URL
 /// can't carry.
-fn is_reachable(ip: &IpAddr, loopback: bool) -> bool {
+pub(crate) fn is_reachable(ip: &IpAddr, loopback: bool) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || (loopback && v4.is_loopback()),
         IpAddr::V6(v6) => v6.is_unique_local() || (loopback && v6.is_loopback()),

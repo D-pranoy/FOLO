@@ -198,8 +198,17 @@ async fn reach(node: &Arc<Node>, target: &Target) -> Result<(String, Proven), St
         return Ok((only.clone(), proven));
     }
     let until = Instant::now() + FOUND_TIME;
-    let first = first_proven(node, target.key, &target.addresses, until).await;
-    first.ok_or_else(|| "the controller with this key answers at none of its addresses".into())
+    let nothing_known = Target {
+        key: target.key,
+        name: target.name.clone(),
+        addresses: Vec::new(),
+        invite: None,
+        moved: false,
+    };
+    let first = first_proven(node, &nothing_known, &target.addresses, until).await;
+    first
+        .map(|found| (found.address, found.proven))
+        .ok_or_else(|| "the controller with this key answers at none of its addresses".into())
 }
 
 /// The exchange of ADR-0045 D1 to D8; an error is why it ended without an
