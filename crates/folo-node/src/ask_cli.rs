@@ -275,7 +275,6 @@ fn ask(call: Call<'_>, body: &Value, person: &mut Person<'_>) -> Result<(), Stri
         }
         let controller = &asked["controller"];
         let id = fingerprint(&text(&controller["id"]));
-        let name = text(&controller["name"]);
         match (asked["state"].as_str().unwrap_or_default(), code) {
             ("pending", Some(code)) => {
                 // The node takes a confirmation at once, so this is asked only once
