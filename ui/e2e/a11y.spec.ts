@@ -32,6 +32,16 @@ const wled = {
   settings: { kind: "wled", host: "wled.test", transport: "ddp", timeout_s: 2 },
 };
 
+const hyperion = {
+  id: "h1",
+  kind: "hyperion",
+  name: "Wall",
+  enabled: true,
+  rate_hz: 30,
+  output: "element",
+  settings: { kind: "hyperion", host: "hyperion.test", http_port: 8090, flatbuffers_port: 19400, instance: 0 },
+};
+
 const strip = {
   id: "strip",
   name: "Desk strip",
@@ -53,7 +63,7 @@ const strip = {
 /** A node that keeps the show and the zone it is sent, and can be told to refuse them. */
 async function node(page: Page, presets: object[] = []) {
   const now = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
-  now.providers = { ...now.providers, providers: [wled] };
+  now.providers = { ...now.providers, providers: [wled, hyperion] };
   const zone = now.zones.zones[0];
   if (!zone) throw new Error("the fixture has a zone");
   zone.targets = [strip];
@@ -80,6 +90,14 @@ async function node(page: Page, presets: object[] = []) {
     if (path === "/providers/w1/admin/info") {
       return route.fulfill({ json: { name: "Desk strip", on: true, bri: 128, leds: { count: 60 }, segments: [] } });
     }
+    if (path === "/providers/h1/admin/instances") {
+      const instances = [
+        { instance: 0, name: "Desk", running: true },
+        { instance: 1, name: "Shelf", running: true },
+      ];
+      return route.fulfill({ json: { selected: 0, instances } });
+    }
+    if (path.startsWith("/providers/h1/admin/")) return route.fulfill({ json: {} });
     if (path.startsWith("/providers/w1/admin/")) return route.fulfill({ json: { current: {}, changes: [] } });
     if (path === "/library/items" && request.url().includes("type=scenes")) return route.fulfill({ json: presets });
     if (path.startsWith("/library") || path === "/sources") return route.fulfill({ json: [] });
@@ -275,12 +293,12 @@ test("another section takes focus and names the document", async ({ page, browse
 test("a confirmation takes focus, Escape cancels it, and what opened it has focus again", async ({ page }) => {
   const { server } = await node(page);
   await page.goto("/#/devices");
-  const settings = button(page, "Settings on the device");
+  const settings = button(page, "Settings on the device").first();
   await settings.click();
   const region = await settings.getAttribute("aria-controls");
   await expect(page.locator(`[id="${region}"]`)).toBeVisible();
 
-  const remove = button(page, "Remove");
+  const remove = button(page, "Remove").first();
   await remove.focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("alertdialog", { name: "Confirm the change" });
@@ -290,6 +308,19 @@ test("a confirmation takes focus, Escape cancels it, and what opened it has focu
   await expect(dialog).toHaveCount(0);
   await expect(remove).toBeFocused();
   expect(server.posts).toEqual([]);
+});
+
+test("a list of instances keeps the focus, and its button asks", async ({ page }) => {
+  await node(page);
+  await page.goto("/#/devices");
+  await button(page, "Settings on the device").nth(1).click();
+  const list = page.getByLabel("Instance");
+  await list.focus();
+  await list.selectOption("Shelf");
+  await expect(list).toBeFocused();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await button(page, "Switch").click();
+  await expect(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" })).toBeFocused();
 });
 
 test("one Escape disarms Delete, and only the next closes the form around it", async ({ page }) => {

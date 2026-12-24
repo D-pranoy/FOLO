@@ -24,6 +24,9 @@
   );
   const link = $derived(webLink(admin.values.ui?.url));
 
+  const instance = $derived(number(admin.values.instances?.selected));
+
+  let picked = $state<number>();
   let brightness = $state<number>();
   let token = $state("");
 </script>
@@ -43,16 +46,22 @@
   {#if instances.length}
     <label>
       <span>Instance</span>
-      <select
-        value={String(number(admin.values.instances?.selected))}
-        onchange={(event) => actions.ask(hyperion.instance(Number(event.currentTarget.value)))}
-      >
+      <select bind:value={() => String(picked ?? instance), (v) => (picked = Number(v))}>
         {#each instances as instance (number(instance.instance))}
           <option value={String(number(instance.instance))} disabled={instance.running !== true}>
             {text(instance.name)}
           </option>
         {/each}
       </select>
+      <!-- A list asks nothing by itself: by keyboard every arrow key changes it -->
+      <button
+        type="button"
+        class="btn"
+        disabled={picked === undefined || picked === instance}
+        onclick={() => actions.ask(hyperion.instance(picked ?? instance))}
+      >
+        Switch
+      </button>
     </label>
   {/if}
 
