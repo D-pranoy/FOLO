@@ -568,6 +568,27 @@ async fn revoking_a_token_ends_its_connection_and_its_picture_at_once() {
     setup.stop().await;
 }
 
+/// The review's L7: the store writes half a second later by itself, and a crash
+/// in that time would bring the token, or the client key, back.
+#[tokio::test]
+async fn a_revocation_is_on_disk_when_it_is_answered() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (token, _) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["main"])})).await;
+    let (client, _) = setup.issue("admin").await;
+    setup.node.store.flush().unwrap();
+    let file = setup.node.store.dir().join("clients.json");
+    let on_disk = || std::fs::read_to_string(&file).unwrap();
+    for (path, id) in [(TOKENS, token), ("/clients", client)] {
+        assert!(on_disk().contains(&id), "{path}");
+        let path = format!("{path}/{id}");
+        let gone = setup.ask(LOCAL, "DELETE", &path, &[], &NONE).await;
+        assert_eq!(gone.status, StatusCode::NO_CONTENT);
+        assert!(!on_disk().contains(&id), "{path}");
+    }
+    setup.stop().await;
+}
+
 #[tokio::test]
 async fn a_second_connection_replaces_the_first() {
     let setup = Setup::new(REMOTE);

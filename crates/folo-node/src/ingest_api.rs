@@ -96,12 +96,11 @@ pub async fn issue(State(node): State<Arc<Node>>, body: api::Body) -> Response {
 /// `DELETE /ingest/tokens/{id}`: the token first, so nothing can connect with
 /// it any more, then its connection, then its place in the priority lists.
 pub async fn revoke(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Response {
-    let answer = api::delete_item(&node, INGEST_TOKENS, &id);
-    if answer.status() == StatusCode::NO_CONTENT {
-        node.ingest.end(&id, REVOKED);
-        remove_source(&node, &id);
-    }
-    answer
+    api::revoke(node, INGEST_TOKENS, id, |node, id| {
+        node.ingest.end(id, REVOKED);
+        remove_source(node, id);
+    })
+    .await
 }
 
 fn bad_body(why: &str) -> Response {

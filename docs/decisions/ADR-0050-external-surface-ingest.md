@@ -50,7 +50,7 @@ Date: 2026-12-24
 
 ### Revoking
 
-- **D17.** Revoking a token drops its frames and closes its connection at once. A token that goes away in another way (`folo reload` after an edit) loses its connection within a second.
+- **D17.** Revoking a token drops its frames and closes its connection at once. It is on disk before the answer, so a crash right after can't bring the token back; the same goes for client keys. When it can't be saved, the answer is 500 `internal`: the token is revoked in the running node, and asking again tries to save it. A token that goes away in another way (`folo reload` after an edit) loses its connection within a second.
 
 ### Local ingest on a source
 

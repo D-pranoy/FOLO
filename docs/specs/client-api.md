@@ -80,7 +80,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 ### Keys and sessions
 
 - **`POST /clients`** with `{name, scope}` answers 201 with the client, its key and its [connect code](pairing-and-connect.md#client-connect-code), shown this once. Errors: 400 `bad_body`; 409 `list_full` with 256 clients; 409 `no_address`, as for [invites](#source-invites-and-joining); 409 `not_a_controller` on a source.
-- **`DELETE /clients/{id}`** revokes the key at once: its sessions end, and its live connections close within a second.
+- **`DELETE /clients/{id}`** revokes the key at once: its sessions end, and its live connections close within a second. It answers after `clients.json` is on disk. Should that fail, it answers 500 `internal`, with the key revoked in the running node; asking again tries to save it, and answers 404 `not_found` once it has.
 - **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204. Sessions end with their key, after 30 days without use, and when the node restarts. An answer to a session in use sets its cookie again, once a day.
 - **A request that relies on a session** and has an `Origin` must come from the node's own origin, port included: 403 `origin_not_allowed`.
 - **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s.
@@ -327,7 +327,7 @@ Decided in [ADR-0050](../decisions/ADR-0050-external-surface-ingest.md).
   - On a controller the body is `{name, surfaces}`, with 1 to 16 surfaces as `{zone, surface}` ids. A surface of the same id in another zone isn't meant. The token's id is added at the end of each surface's `sources`: it is the source id to move in the priority list. On a surface with `blend_sources` every active source shows, whatever its place. Errors: 400 `bad_body`; 404 `not_found` with `details.what` `surface`; 409 `list_full` with 64 tokens, or 32 sources on a surface.
   - On a source the body is `{name}`, for [local ingest](source-link.md#local-ingest).
 - **`GET /ingest/tokens`** lists them: `{id, name, kind, surfaces, created, last_used, connected}`. `kind` is `surfaces` or `local`. Each of the `surfaces` is `{zone, surface, exists}`: one that was renamed, moved or deleted has `exists` false, and the token reaches nothing there.
-- **`DELETE /ingest/tokens/{id}`** revokes one (204): its connection ends at once, and its id leaves the surfaces' `sources`. 404 `not_found` when there is none.
+- **`DELETE /ingest/tokens/{id}`** revokes one (204): its connection ends at once, and its id leaves the surfaces' `sources`. It answers after `clients.json` is on disk, as for client keys. 404 `not_found` when there is none.
 
 **Connecting:** a WebSocket upgrade with `Authorization: Bearer <ingest token>`. Errors before the upgrade: 403 `not_a_controller` on a source; 401 `unauthorized` without a token that counts; 429 `too_many_attempts`, as for [wrong keys](#keys-and-sessions); 400 `websocket_required`. A second connection with the same token closes the first.
 
