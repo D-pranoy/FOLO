@@ -137,7 +137,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D22. In v1 the c
 ### Handing a source over
 
 Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md) D8 to D10. `pair.with` holds an invite of another controller.
-1. The source dials that controller with the invite, for up to 15 s, while this link stays up.
+1. The source dials that controller with the invite, for up to 12 s, while this link stays up.
 2. Once that controller has answered `ok`, it is the source's owner. The source takes no `config.apply` from the old one any more, forgets its configuration, answers `{}`, and links to the new owner.
 3. Otherwise it answers `-32000` with the reason, and nothing has changed. An invite it can't read gets `-32602`, and so does one of the sender itself.
 

@@ -29,8 +29,9 @@ use crate::source_links;
 use crate::source_session::{INVALID_PARAMS, METHOD_NOT_FOUND, NOT_AVAILABLE, refusal};
 use crate::system_api::overridden;
 
-/// How long pairing with the new controller may take (ADR-0056 D1, D10).
-const PAIR_WITHIN: Duration = Duration::from_secs(15);
+/// How long pairing with the new controller may take (ADR-0056 D1, D10): less
+/// than the 15 s after which `client::request` gives up on an answer.
+const PAIR_WITHIN: Duration = Duration::from_secs(12);
 /// How long a source has to answer that it moved.
 const MOVE_WITHIN: Duration = Duration::from_secs(20);
 /// How long an unpaired source has to answer that it knows (ADR-0056 D7).
