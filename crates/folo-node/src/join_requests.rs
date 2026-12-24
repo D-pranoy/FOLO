@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use folo_discovery::{claimed_name, plain};
 use folo_identity::{fingerprint, node_id};
 use folo_pairing::noise::Channel;
 use folo_pairing::request::{Attempts, Nonce, Place, REQUEST_TTL, REVEAL_TIMEOUT, code, decode};
@@ -110,17 +111,18 @@ fn commitment_of(purpose: &Value) -> Option<[u8; 32]> {
     decode(fields.get("commitment")?.as_str()?)
 }
 
-/// What the source says of itself, for the list: shown to people, so without
-/// control characters and within the contract's lengths.
+/// What the source says of itself, for the list: shown to people, so cleaned as
+/// a found controller's name is (ADR-0058 D3, D4) and within the contract's
+/// lengths.
 fn summary(hello: &Value, id: &str) -> Value {
-    let text = |key: &str, length: usize| -> String {
-        let text = hello["node"][key].as_str().unwrap_or_default();
-        text.chars()
-            .filter(|c| !c.is_control())
-            .take(length)
-            .collect()
-    };
-    json!({"id": id, "name": text("name", 64), "version": text("version", 32), "platform": text("platform", 64)})
+    let said = |key: &str| hello["node"][key].as_str().unwrap_or_default();
+    let text = |key: &str, length: usize| plain(said(key)).chars().take(length).collect::<String>();
+    json!({
+        "id": id,
+        "name": claimed_name(said("name")),
+        "version": text("version", 32),
+        "platform": text("platform", 64),
+    })
 }
 
 /// Serves a join request whose hello has just been read. Returns the source's
@@ -430,6 +432,25 @@ pub async fn reject(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_source_calls_itself_is_plain_text() {
+        let long = "x".repeat(100);
+        let hello = json!({"node": {
+            "id": "someone else",
+            "name": "Desk\u{202e} PC\u{200b}\n(approved)",
+            "version": long,
+            "platform": "win\u{1b}[2Jdows",
+        }});
+        let summary = summary(&hello, "aaaaaaaaaaaaaaaa");
+        assert_eq!(summary["id"], "aaaaaaaaaaaaaaaa");
+        assert_eq!(summary["name"], "Desk PC (approved)");
+        assert_eq!(summary["version"], "x".repeat(32));
+        assert_eq!(summary["platform"], "win[2Jdows");
+        // Beside its own fingerprint, another one as its name would mislead
+        let hello = json!({"node": {"name": "k3xq-2mfa-q7tc-4pzr"}});
+        assert_eq!(super::summary(&hello, "aaaaaaaaaaaaaaaa")["name"], "");
+    }
 
     #[test]
     fn messages_have_nothing_but_what_is_specified() {
