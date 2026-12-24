@@ -62,7 +62,7 @@ impl Updates {
         let noted = move || {
             work.updates.kept.change_anyway(|kept| {
                 kept.approved.remove(&id);
-                kept.failed.insert(id, failure);
+                kept.failed.insert(id.clone(), failure.clone());
             });
         };
         let _ = tokio::task::spawn_blocking(noted).await;
