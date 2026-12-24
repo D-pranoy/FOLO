@@ -358,6 +358,8 @@ test("nothing else can be pressed during a save, and leaving stops what follows 
   await page.goto("/#/sources/screen/local");
   await page.getByRole("button", { name: "Use this screen" }).click();
   await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  // The question is there, so its answer isn't the one held back
+  await expect(page.getByRole("alertdialog")).toBeVisible();
   server.trouble.hold = "/zones/tv/activate";
   await page.getByRole("button", { name: "Take over" }).click();
   for (const name of ["Back", "Skip this step", "Skip setup", "TV"]) {
