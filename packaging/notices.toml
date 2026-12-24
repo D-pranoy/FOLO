@@ -10,6 +10,7 @@
 [programs.shipped]
 folo = ["windows-x64", "linux-x64", "linux-arm64", "image"]
 folo-capture = ["windows-x64", "linux-x64", "linux-arm64"]
+folo-launcher = ["windows-x64", "linux-x64", "linux-arm64"]
 "packaging/folo-source.spec" = ["windows-x64", "linux-x64", "linux-arm64"]
 
 [programs.not_shipped]
