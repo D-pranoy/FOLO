@@ -3643,7 +3643,7 @@ export interface components {
         AskController: {
             /** @description host:port, or [IPv6]:port. */
             address: string;
-            /** @description Others where it may be. Only the one that proves the key is kept. */
+            /** @description Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is. */
             addresses?: string[];
             /** @description Its static X25519 key: 32 bytes, base64url. */
             public_key: string;

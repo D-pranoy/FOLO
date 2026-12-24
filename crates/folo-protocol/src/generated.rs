@@ -435,7 +435,7 @@ impl ::std::default::Default for ApproveRequestScope {
 pub struct AskController {
     ///host:port, or [IPv6]:port.
     pub address: AskControllerAddress,
-    ///Others where it may be. Only the one that proves the key is kept.
+    ///Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub addresses: ::std::vec::Vec<AskControllerAddressesItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -5522,6 +5522,70 @@ impl<'de> ::serde::Deserialize<'de> for ControllerIdentityPublicKey {
             })
     }
 }
+///`DiscoverControllers`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverControllers {
+    ///Search only for the controller with this node id.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub id: ::std::option::Option<DiscoverControllersId>,
+}
+///Search only for the controller with this node id.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DiscoverControllersId(::std::string::String);
+impl ::std::ops::Deref for DiscoverControllersId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DiscoverControllersId> for ::std::string::String {
+    fn from(value: DiscoverControllersId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DiscoverControllersId {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        { ::regress::Regex::new("^[a-z2-7]{16}$").unwrap() });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z2-7]{16}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DiscoverControllersId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DiscoverControllersId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DiscoverControllersId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`DiscoverRequest`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -6664,7 +6728,9 @@ pub struct FoundController {
     pub id: FoundControllerId,
     ///Unix seconds.
     pub last_seen: u64,
-    ///For display only; the fingerprint when it has none, or its answers disagree.
+    ///Some of the addresses that were claimed for it are left out.
+    pub more: bool,
+    ///What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.
     pub name: FoundControllerName,
     pub public_key: FoundControllerPublicKey,
 }
@@ -6849,7 +6915,7 @@ impl<'de> ::serde::Deserialize<'de> for FoundControllerId {
             })
     }
 }
-///For display only; the fingerprint when it has none, or its answers disagree.
+///What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct FoundControllerName(::std::string::String);

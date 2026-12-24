@@ -11,7 +11,7 @@ export interface Found {
   id: string;
   /** Some of the addresses that were claimed for it are left out: asking it may fail. */
   more: boolean;
-  /** What to send to ask it. */
+  /** What to send to ask it, `addresses` too when it is empty: it says that strangers gave them. */
   ask: components["schemas"]["AskController"];
 }
 

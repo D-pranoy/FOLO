@@ -6,6 +6,7 @@ use std::time::Duration;
 use mdns_sd::{IfKind, ServiceDaemon};
 
 use crate::DiscoveryError;
+use crate::record::is_reachable;
 
 /// How long stopping waits for the goodbye to be sent.
 const STOP_WAIT: Duration = Duration::from_secs(1);
@@ -41,6 +42,15 @@ impl Network {
             loopback: ip.is_loopback(),
             only: Some(ip),
         }
+    }
+
+    /// Whether an address that an answer led to may be dialled: a private or
+    /// IPv4 link-local one, or loopback where that is the network. An answer's
+    /// own IP addresses are held to this already; what its name resolves to
+    /// isn't.
+    #[must_use]
+    pub fn allows(self, ip: IpAddr) -> bool {
+        is_reachable(&ip, self.loopback)
     }
 
     pub(crate) fn daemon(self) -> Result<Daemon, DiscoveryError> {

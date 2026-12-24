@@ -47,7 +47,8 @@ class ApproveRequest(TypedDict):
 class AskController(TypedDict):
     # host:port, or [IPv6]:port.
     address: str
-    # Others where it may be. Only the one that proves the key is kept.
+    # Others where a search found it, perhaps none. With this field every address is held to the
+    # LAN, and only the one that proves the key is kept; without it, address is dialled as it is.
     addresses: NotRequired[list[str]]
     # Its static X25519 key: 32 bytes, base64url.
     public_key: str
@@ -249,6 +250,11 @@ class ControllerIdentity(TypedDict):
     addresses: list[str]
 
 
+class DiscoverControllers(TypedDict):
+    # Search only for the controller with this node id.
+    id: NotRequired[str]
+
+
 class DiscoverRequest(TypedDict):
     kinds: NotRequired[list[Literal['hyperion', 'wled', 'hue']]]
 
@@ -314,10 +320,13 @@ class FoundController(TypedDict):
     # The id in groups, to compare with the controller's own screen.
     fingerprint: str
     public_key: str
-    # For display only; the fingerprint when it has none, or its answers disagree.
+    # What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its
+    # answers disagree, or it looks like a fingerprint.
     name: str
     # host:port, in the order to try them.
     addresses: list[str]
+    # Some of the addresses that were claimed for it are left out.
+    more: bool
     # Unix seconds.
     last_seen: int
 

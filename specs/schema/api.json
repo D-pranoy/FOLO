@@ -339,15 +339,20 @@
       "properties": {
         "address": {"description": "host:port, or [IPv6]:port.", "type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"},
         "addresses": {
-          "description": "Others where it may be. Only the one that proves the key is kept.",
+          "description": "Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is.",
           "type": "array",
           "items": {"type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"},
-          "maxItems": 31
+          "maxItems": 63
         },
         "public_key": {"description": "Its static X25519 key: 32 bytes, base64url.", "type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
         "name": {"type": "string", "maxLength": 64}
       },
       "required": ["address", "public_key"],
+      "additionalProperties": false
+    },
+    "DiscoverControllers": {
+      "type": "object",
+      "properties": {"id": {"description": "Search only for the controller with this node id.", "type": "string", "pattern": "^[a-z2-7]{16}$"}},
       "additionalProperties": false
     },
     "FoundController": {
@@ -357,17 +362,18 @@
         "id": {"description": "Its node id, made from the key.", "type": "string", "pattern": "^[a-z2-7]{16}$"},
         "fingerprint": {"description": "The id in groups, to compare with the controller's own screen.", "type": "string", "pattern": "^[a-z2-7]{4}(-[a-z2-7]{4}){3}$"},
         "public_key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
-        "name": {"description": "For display only; the fingerprint when it has none, or its answers disagree.", "type": "string", "maxLength": 64},
+        "name": {"description": "What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.", "type": "string", "maxLength": 64},
         "addresses": {
           "description": "host:port, in the order to try them.",
           "type": "array",
           "items": {"type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"},
           "minItems": 1,
-          "maxItems": 32
+          "maxItems": 64
         },
+        "more": {"description": "Some of the addresses that were claimed for it are left out.", "type": "boolean"},
         "last_seen": {"description": "Unix seconds.", "type": "integer", "minimum": 0}
       },
-      "required": ["id", "fingerprint", "public_key", "name", "addresses", "last_seen"],
+      "required": ["id", "fingerprint", "public_key", "name", "addresses", "more", "last_seen"],
       "additionalProperties": false
     },
     "FoundControllers": {

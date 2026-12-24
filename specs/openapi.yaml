@@ -831,6 +831,11 @@ paths:
       summary: Look for controllers to ask over mDNS, for 3 s; loopback only
       description: What it finds proves nothing (ADR-0058).
       security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/DiscoverControllers'}
       responses:
         '200':
           description: The controllers that answered, one entry per key.

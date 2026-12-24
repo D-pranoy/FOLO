@@ -342,15 +342,13 @@ fn a_request_ends_when_someone_says_no() {
     assert_eq!(source.ask(&address, &wrong).1["state"], "failed");
 }
 
-/// What a person types from the controller's screen, and what a list of found
-/// controllers may hold: addresses where nobody, a silent machine or another
-/// controller answers (ADR-0058 D6, D8).
+/// What a person types from the controller's screen (ADR-0058 D8), and what a
+/// search can't lead to (D6).
 #[test]
-fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
-    let homes = [Home::new(), Home::new(), Home::new()];
+fn a_source_asks_with_what_the_controller_shows() {
+    let homes = [Home::new(), Home::new()];
     let (controller, address, key) = controller(&homes[0]);
-    let (other, elsewhere, _) = self::controller(&homes[1]);
-    let source = Node::start(&homes[2], "source");
+    let source = Node::start(&homes[1], "source");
     let (status, identity) = controller.call("GET", "/system/identity", &Value::Null);
     assert_eq!(status, 200);
     serde_json::from_value::<ControllerIdentity>(identity.clone()).expect("a ControllerIdentity");
@@ -369,17 +367,17 @@ fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
         (409, json!("discovery_off"))
     );
 
-    // The commands give what the API gives, and a script can't confirm a code
+    // The commands give what the API gives, and `ask` wants a person to look
     let printed = controller.command(&homes[0], &["identity"]);
     assert_eq!(printed.0, 0, "{printed:?}");
     assert!(printed.1.contains(&folo_identity::fingerprint(id)));
     assert!(printed.1.contains(&key) && printed.1.contains(&address));
     let printed = controller.command(&homes[0], &["identity", "--json"]);
     assert_eq!(serde_json::from_str::<Value>(&printed.1).unwrap(), identity);
-    let (code, printed) = source.command(&homes[2], &["controllers"]);
+    let (code, printed) = source.command(&homes[1], &["controllers"]);
     assert!(code == 1 && printed.contains("turned off"), "{printed}");
     let asking = ["ask", "--address", &address, "--public-key", &key];
-    let (code, printed) = source.command(&homes[2], &asking);
+    let (code, printed) = source.command(&homes[1], &asking);
     assert!(
         code == 1 && printed.contains("needs a terminal"),
         "{printed}"
@@ -389,15 +387,23 @@ fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
         404
     );
 
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let nobody = gone.local_addr().unwrap().to_string();
-    drop(gone);
-    let body = json!({
-        "address": nobody,
-        "addresses": [silent.local_addr().unwrap().to_string(), elsewhere, address],
-        "public_key": key,
-    });
+    // A search can't lead to programs on this computer itself: none is dialled
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let inside = trap.local_addr().unwrap().to_string();
+    for others in [json!([]), json!([inside])] {
+        let body = json!({"address": inside, "addresses": others, "public_key": key});
+        let (status, asked) = source.call("POST", "/system/join-request", &body);
+        assert_eq!(
+            (status, &asked["state"]),
+            (200, &json!("failed")),
+            "{asked}"
+        );
+        assert!(trap.accept().is_err(), "somebody came");
+    }
+
+    // What a person typed is dialled as it is
+    let body = json!({"address": address, "public_key": key});
     let (status, asked) = source.call("POST", "/system/join-request", &body);
     assert_eq!(
         (status, &asked["state"]),
@@ -406,7 +412,6 @@ fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
     );
     assert_eq!(asked["controller"]["id"], id);
     until("the request is listed", || controller.requests().len() == 1);
-    assert_eq!(other.requests().len(), 0);
     let shown = json!({"verification_code": asked["verification_code"]});
     let approval = format!(
         "/sources/join-requests/{}/approve",
@@ -416,7 +421,7 @@ fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
     let confirmation = "/system/join-request/confirm";
     assert_eq!(source.call("POST", confirmation, &shown).0, 204);
     until("the source is paired", || source.owner() == id);
-    let owner = &homes[2].secrets()["pairing"]["owner"];
+    let owner = &homes[1].secrets()["pairing"]["owner"];
     assert_eq!(owner["addresses"], json!([address]));
 }
 

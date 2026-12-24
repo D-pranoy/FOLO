@@ -4,12 +4,13 @@
 //! code (ADR-0045), never by a name or by this list.
 
 use std::fmt::Write as _;
-use std::io::{BufRead, IsTerminal as _, Read as _, Write};
+use std::io::{BufRead, IsTerminal as _, Write as _};
 use std::time::Duration;
 
 use clap::Args;
-use folo_discovery::plain;
-use folo_identity::fingerprint;
+use folo_discovery::{claimed_name, plain};
+use folo_identity::{fingerprint, node_id};
+use folo_pairing::request::decode;
 use serde_json::{Value, json};
 
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
@@ -18,7 +19,7 @@ use crate::{client, lock, status};
 /// How often the request is looked at while the controller's admin decides.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 /// The longest line read from a person.
-const MAX_LINE: u64 = 256;
+const MAX_LINE: usize = 256;
 const REQUEST: &str = "/system/join-request";
 
 /// `folo ask`'s arguments.
@@ -120,6 +121,17 @@ fn text(value: &Value) -> String {
     plain(value.as_str().unwrap_or_default())
 }
 
+/// What a stranger calls itself, always marked as that: a name can look like
+/// anything, a fingerprint and a code too (ADR-0058 D3).
+fn called(name: &Value) -> String {
+    let name = claimed_name(name.as_str().unwrap_or_default());
+    if name.is_empty() {
+        "no name".into()
+    } else {
+        format!("calls itself \"{name}\"")
+    }
+}
+
 fn texts(value: &Value) -> Vec<String> {
     value.as_array().into_iter().flatten().map(text).collect()
 }
@@ -148,15 +160,21 @@ fn list(found: &Value, numbered: bool) -> String {
          the one that `folo identity` shows on the controller.\n",
     );
     for (index, controller) in controllers.iter().enumerate() {
-        let name = text(&controller["name"]);
-        let _ = if numbered {
-            write!(out, "\n{}. {name}\n", index + 1)
+        let number = if numbered {
+            format!("{}. ", index + 1)
         } else {
-            write!(out, "\n{name}\n")
+            String::new()
         };
-        let _ = writeln!(out, "   fingerprint  {}", text(&controller["fingerprint"]));
-        let addresses = texts(&controller["addresses"]).join(", ");
-        let _ = writeln!(out, "   says it is at {addresses}");
+        let _ = write!(
+            out,
+            "\n{number}fingerprint {}\n   {}\n   says it is at {}\n",
+            text(&controller["fingerprint"]),
+            called(&controller["name"]),
+            texts(&controller["addresses"]).join(", ")
+        );
+        if controller["more"] == true {
+            out.push_str("   more addresses were claimed for it: some are left out\n");
+        }
     }
     if found["more"] == true {
         out.push_str("\nToo many answered: one that is missing here may have been crowded out.\n");
@@ -181,27 +199,94 @@ pub fn controllers_command(location: &LocationArgs, port: Option<String>, as_jso
 // ---------------------------------------------------------------- asking
 
 /// A person at a terminal.
-struct Person<'a> {
-    input: &'a mut dyn BufRead,
-    output: &'a mut dyn Write,
+trait Person {
+    fn tell(&mut self, what: &str);
+
+    /// Throws away what was typed and not read yet.
+    ///
+    /// # Errors
+    ///
+    /// Where that can't be done, so that an old line could pass for an answer.
+    fn forget(&mut self) -> std::io::Result<()>;
+
+    /// The next line; empty for one that is too long or has no end.
+    fn line(&mut self) -> String;
+
+    /// What they type once they have seen `question`, and nothing from before.
+    fn answer(&mut self, question: &str) -> Result<String, String> {
+        self.tell(question);
+        self.forget().map_err(|error| {
+            format!("this terminal can't be asked, as its old input can't be thrown away: {error}")
+        })?;
+        Ok(self.line())
+    }
 }
 
-impl Person<'_> {
+/// The terminal this command runs in.
+struct Terminal;
+
+impl Person for Terminal {
     fn tell(&mut self, what: &str) {
-        let _ = write!(self.output, "{what}");
-        let _ = self.output.flush();
+        let mut output = std::io::stdout();
+        let _ = write!(output, "{what}");
+        let _ = output.flush();
     }
 
-    /// What they type after `question`; empty at the end of the input.
-    fn answer(&mut self, question: &str) -> String {
-        self.tell(question);
-        let mut line = String::new();
-        let mut input = (&mut *self.input).take(MAX_LINE);
-        match input.read_line(&mut line) {
-            Ok(_) => line.trim().to_owned(),
-            Err(_) => String::new(),
+    /// A terminal hands lines over one by one, and [`line`](Person::line) reads
+    /// each to its end, so all that waits is with the system.
+    fn forget(&mut self) -> std::io::Result<()> {
+        forget_input()
+    }
+
+    fn line(&mut self) -> String {
+        read_line(&mut std::io::stdin().lock())
+    }
+}
+
+/// Reads a line to its end, however long it is, so that its rest answers no
+/// later question.
+fn read_line(input: &mut dyn BufRead) -> String {
+    let mut line = Vec::new();
+    loop {
+        let read = match input.fill_buf() {
+            Ok(read) if !read.is_empty() => read,
+            // Without its end it was never entered
+            _ => return String::new(),
+        };
+        let end = read.iter().position(|&byte| byte == b'\n');
+        let taken = end.map_or(read.len(), |end| end + 1);
+        let room = MAX_LINE.saturating_sub(line.len());
+        line.extend_from_slice(&read[..taken.min(room)]);
+        input.consume(taken);
+        if end.is_some() {
+            break;
         }
     }
+    // A cut line is no answer
+    if line.last() != Some(&b'\n') {
+        return String::new();
+    }
+    let line = String::from_utf8(line).unwrap_or_default();
+    line.trim().to_owned()
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)] // one Win32 call on this process's own standard input
+fn forget_input() -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle as _;
+    let input = std::io::stdin().as_raw_handle();
+    // SAFETY: standard input's handle stays open for the whole process, and the
+    // call takes no pointer to memory of ours
+    if unsafe { windows_sys::Win32::System::Console::FlushConsoleInputBuffer(input) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn forget_input() -> std::io::Result<()> {
+    use rustix::termios::{QueueSelector, tcflush};
+    tcflush(std::io::stdin(), QueueSelector::IFlush).map_err(Into::into)
 }
 
 /// The node id a typed fingerprint stands for: all of it, or nothing.
@@ -224,7 +309,7 @@ fn request_for(controller: &Value) -> Value {
 }
 
 /// The controller to ask, found by its fingerprint or picked by a person.
-fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut Person<'_>) -> Result<Value, String> {
+fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut dyn Person) -> Result<Value, String> {
     let wanted = match wanted.map(|typed| (typed, id_of(typed))) {
         None => None,
         Some((_, Some(id))) => Some(id),
@@ -233,15 +318,22 @@ fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut Person<'_>) -> Result
         }
     };
     person.tell("Looking for controllers...\n");
-    let found = call("POST", "/system/controllers/discover", &Value::Null)?;
+    // For one controller, answers for others take no place in the search
+    let body = wanted.as_ref().map_or(Value::Null, |id| json!({"id": id}));
+    let found = call("POST", "/system/controllers/discover", &body)?;
     let controllers = found["controllers"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     if let Some(id) = wanted {
         let controller = controllers.iter().find(|c| c["id"] == id.as_str());
         return controller.map(request_for).ok_or_else(|| {
+            let crowded = if found["more"] == true {
+                " (too many others claimed to be it, so it may have been crowded out)"
+            } else {
+                ""
+            };
             format!(
-                "no controller with the fingerprint {} answered; try again, or use --address and --public-key",
+                "no controller with the fingerprint {} answered{crowded}; try again, or use --address and --public-key",
                 fingerprint(&id)
             )
         });
@@ -250,7 +342,7 @@ fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut Person<'_>) -> Result
     if controllers.is_empty() {
         return Err("nobody was asked".into());
     }
-    let typed = person.answer("\nThe number of the one to ask, or Enter for none: ");
+    let typed = person.answer("\nThe number of the one to ask, or Enter for none: ")?;
     let picked = typed.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
     let controller = picked.and_then(|index| controllers.get(index));
     controller
@@ -258,8 +350,11 @@ fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut Person<'_>) -> Result
         .ok_or_else(|| "nobody was asked".into())
 }
 
-/// Asks the controller that `body` names, and stays until the request ends.
-fn ask(call: Call<'_>, body: &Value, person: &mut Person<'_>) -> Result<(), String> {
+/// Asks the controller that `body` names, whose node id is `wanted`, and stays
+/// until the request ends. Another window can start one of its own meanwhile, and
+/// nobody here is asked about that.
+fn ask(call: Call<'_>, body: &Value, wanted: &str, person: &mut dyn Person) -> Result<(), String> {
+    person.tell("Connecting... wait for the code; what is typed before it doesn't count.\n");
     let mut asked = call("POST", REQUEST, body).map_err(|refused| {
         if refused.code == "request_open" {
             return "a request is open already; `folo ask --cancel` ends it".to_owned();
@@ -270,7 +365,8 @@ fn ask(call: Call<'_>, body: &Value, person: &mut Person<'_>) -> Result<(), Stri
     let mut waiting = false;
     loop {
         let code = asked["verification_code"].as_str().map(plain);
-        if code.is_some() && shown.is_some() && code != shown {
+        let other = asked["controller"]["id"] != wanted;
+        if other || (code.is_some() && shown.is_some() && code != shown) {
             return Err("another request was made on this computer meanwhile".into());
         }
         let controller = &asked["controller"];
@@ -290,13 +386,17 @@ fn ask(call: Call<'_>, body: &Value, person: &mut Person<'_>) -> Result<(), Stri
                 let typed = person.answer(
                     "Type yes if both codes are the same; anything else stops the request: ",
                 );
-                if !typed.eq_ignore_ascii_case("yes") {
+                if !typed
+                    .as_ref()
+                    .is_ok_and(|typed| typed.eq_ignore_ascii_case("yes"))
+                {
                     // Gone already is what was wanted
                     if let Err(refused) = call("DELETE", REQUEST, &json!({}))
                         && refused.code != "not_found"
                     {
                         return Err(refused.message);
                     }
+                    typed?;
                     return Err("Stopped. Nothing was paired.".into());
                 }
                 let body = json!({"verification_code": code});
@@ -316,13 +416,8 @@ fn ask(call: Call<'_>, body: &Value, person: &mut Person<'_>) -> Result<(), Stri
                 std::thread::sleep(POLL);
             }
             ("connected", _) => {
-                let name = text(&controller["name"]);
-                // One whose address was typed in has no name
-                person.tell(&if name.is_empty() {
-                    format!("Paired with controller {id}.\n")
-                } else {
-                    format!("Paired with {name} ({id}).\n")
-                });
+                let name = called(&controller["name"]);
+                person.tell(&format!("Paired with controller {id} ({name}).\n"));
                 return Ok(());
             }
             ("rejected", _) => {
@@ -353,19 +448,26 @@ pub fn ask_command(location: &LocationArgs, args: AskArgs) -> u8 {
             return Ok(());
         }
         let stdin = std::io::stdin();
-        // A script can't compare two screens (ADR-0058 D7)
-        if !stdin.is_terminal() {
-            return Err("`folo ask` needs a terminal, for a person who compares the code; `folo join` takes an invite without one".into());
+        // So that a person is asked, and sees the code: a pipe or a file is most
+        // likely a mistake. A program that wants to can confirm anyway, as with
+        // a pseudo-terminal or the loopback API (ADR-0058 D7)
+        if !(stdin.is_terminal() && std::io::stdout().is_terminal()) {
+            return Err("`folo ask` needs a terminal for its input and output, as it asks a person to compare the code; `folo join` takes an invite without one".into());
         }
-        let mut person = Person {
-            input: &mut stdin.lock(),
-            output: &mut std::io::stdout(),
-        };
+        let mut person = Terminal;
+        // Known before anyone is asked: the code's question depends on it
+        person.forget().map_err(|error| {
+            format!(
+                "`folo ask` can't use this terminal ({error}); on Windows, use PowerShell or cmd"
+            )
+        })?;
         let body = match (args.address, args.public_key) {
             (Some(address), Some(key)) => json!({"address": address, "public_key": key}),
             _ => pick(call, args.fingerprint.as_deref(), &mut person)?,
         };
-        ask(call, &body, &mut person)
+        let key = decode(body["public_key"].as_str().unwrap_or_default());
+        let id = node_id(&key.ok_or("that isn't a controller's public key")?);
+        ask(call, &body, &id, &mut person)
     })
 }
 
@@ -379,7 +481,8 @@ fn identity(controller: &Value) -> String {
     let mut line = |label: &str, value: &str| {
         let _ = writeln!(out, "{label:<13}{value}");
     };
-    line("name", &text(&controller["name"]));
+    let name = text(&controller["name"]);
+    line("name", if name.is_empty() { "(none)" } else { &name });
     line("fingerprint", &text(&controller["fingerprint"]));
     line("public key", &key);
     for (index, address) in addresses.iter().enumerate() {
@@ -433,6 +536,7 @@ mod tests {
             "public_key": "key",
             "name": name,
             "addresses": ["tv.local:8777", "10.0.0.5:8777"],
+            "more": false,
             "last_seen": 7,
         })
     }
@@ -445,12 +549,42 @@ mod tests {
         asked
     }
 
+    /// A person who types `typed`, a line for each question. An impatient one
+    /// has typed `yes` before each of them too.
+    struct Typist<'a> {
+        waiting: Vec<u8>,
+        impatient: bool,
+        typed: &'a [u8],
+        seen: String,
+    }
+
+    impl Person for Typist<'_> {
+        fn tell(&mut self, what: &str) {
+            self.seen.push_str(what);
+            if self.impatient {
+                self.waiting.extend_from_slice(b"yes\n");
+            }
+        }
+
+        fn forget(&mut self) -> std::io::Result<()> {
+            self.waiting.clear();
+            Ok(())
+        }
+
+        fn line(&mut self) -> String {
+            if self.waiting.is_empty() {
+                return read_line(&mut self.typed);
+            }
+            read_line(&mut std::mem::take(&mut self.waiting).as_slice())
+        }
+    }
+
     /// Plays a node that gives `answers` one after another, and a person who
     /// types `typed`: how it ended, what was sent, and what they saw.
     fn play(
         answers: Vec<Result<Value, &str>>,
         typed: &str,
-        what: impl FnOnce(Call<'_>, &mut Person<'_>) -> Result<(), String>,
+        what: impl FnOnce(Call<'_>, &mut dyn Person) -> Result<(), String>,
     ) -> (Result<(), String>, Vec<String>, String) {
         let answers = RefCell::new(VecDeque::from(answers));
         let sent = RefCell::new(Vec::new());
@@ -467,21 +601,24 @@ mod tests {
                 message: format!("refused: {code}"),
             })
         };
-        let (mut input, mut output) = (typed.as_bytes(), Vec::new());
-        let mut person = Person {
-            input: &mut input,
-            output: &mut output,
+        let mut person = Typist {
+            waiting: Vec::new(),
+            impatient: true,
+            typed: typed.as_bytes(),
+            seen: String::new(),
         };
         let ended = what(&call, &mut person);
         assert!(answers.borrow().is_empty(), "an answer wasn't asked for");
-        (ended, sent.into_inner(), String::from_utf8(output).unwrap())
+        (ended, sent.into_inner(), person.seen)
     }
 
     fn play_ask(
         answers: Vec<Result<Value, &str>>,
         typed: &str,
     ) -> (Result<(), String>, Vec<String>, String) {
-        play(answers, typed, |call, person| ask(call, &json!({}), person))
+        play(answers, typed, |call, person| {
+            ask(call, &json!({}), ID, person)
+        })
     }
 
     #[test]
@@ -504,13 +641,69 @@ mod tests {
         );
         assert!(seen.contains("012 345"), "{seen}");
         assert_eq!(seen.matches("Confirmed here").count(), 1);
-        assert!(seen.contains("Paired with TV (k3xq-2mfa-q7tc-4pzr)"));
+        assert!(seen.contains("Paired with controller k3xq-2mfa-q7tc-4pzr (calls itself \"TV\")"));
+    }
+
+    /// M2 of the review: the person of these tests always types `yes` before the
+    /// code is shown too, which must count for nothing.
+    #[test]
+    fn a_yes_from_before_the_code_confirms_nothing() {
+        let (ended, sent, seen) = play_ask(
+            vec![
+                Ok(asked("connecting")),
+                Ok(asked("pending")),
+                Ok(Value::Null),
+            ],
+            "",
+        );
+        assert_eq!(ended, Err("Stopped. Nothing was paired.".into()));
+        assert_eq!(sent[2], "DELETE /system/join-request {}");
+        let connecting = seen.find("Connecting").expect("it says that it connects");
+        assert!(connecting < seen.find("012 345").expect("the code"));
+    }
+
+    /// A terminal that can't be emptied confirms nothing either, and the request
+    /// doesn't stay open.
+    #[test]
+    fn a_terminal_that_keeps_old_input_isnt_asked() {
+        struct Stuck;
+        impl Person for Stuck {
+            fn tell(&mut self, _: &str) {}
+            fn forget(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
+            fn line(&mut self) -> String {
+                "yes".into()
+            }
+        }
+        let (ended, sent, _) = play(
+            vec![Ok(asked("pending")), Ok(Value::Null)],
+            "",
+            |call, _| ask(call, &json!({}), ID, &mut Stuck),
+        );
+        assert!(ended.unwrap_err().contains("old input"));
+        assert_eq!(sent[1], "DELETE /system/join-request {}");
+    }
+
+    #[test]
+    fn a_line_is_read_to_its_end_or_is_no_answer() {
+        let long = format!("yes{}\nno\n", " ".repeat(MAX_LINE));
+        let mut input = long.as_bytes();
+        // Neither the cut line nor its rest is an answer
+        assert_eq!(read_line(&mut input), "");
+        assert_eq!(read_line(&mut input), "no");
+        assert_eq!(read_line(&mut input), "");
+        assert_eq!(read_line(&mut "yes".as_bytes()), "", "never entered");
+        assert_eq!(read_line(&mut " yes\r\n".as_bytes()), "yes");
+        let mut small = std::io::BufReader::with_capacity(2, "yes\nno\n".as_bytes());
+        assert_eq!(read_line(&mut small), "yes");
+        assert_eq!(read_line(&mut small), "no");
     }
 
     /// Only the word itself confirms: no Enter, no `y`, no end of the input.
     #[test]
     fn anything_but_yes_cancels() {
-        for typed in ["\n", "", "y\n", "no\n", "012345\n", "yes please\n"] {
+        for typed in ["\n", "", "yes", "y\n", "no\n", "012345\n", "yes please\n"] {
             let (ended, sent, _) = play_ask(vec![Ok(asked("pending")), Ok(Value::Null)], typed);
             assert_eq!(
                 ended,
@@ -552,6 +745,12 @@ mod tests {
         );
         assert!(ended.unwrap_err().contains("another request"));
         assert_eq!(sent.len(), 3);
+        // Also before any code was shown here
+        let mut other = asked("pending");
+        other["controller"]["id"] = json!("aaaaaaaaaaaaaaaa");
+        let (ended, sent, seen) = play_ask(vec![Ok(asked("connecting")), Ok(other)], "yes\n");
+        assert!(ended.unwrap_err().contains("another request"));
+        assert!(sent.len() == 2 && !seen.contains("012 345"));
     }
 
     #[test]
@@ -581,7 +780,7 @@ mod tests {
         }
         let (picked, seen) = choose(None, "2\n");
         assert_eq!(picked, Ok(expected));
-        assert!(seen.contains("1. TV\n   fingerprint  aaaa-aaaa-aaaa-aaaa"));
+        assert!(seen.contains("1. fingerprint aaaa-aaaa-aaaa-aaaa\n   calls itself \"TV\""));
         assert!(seen.contains("Anyone on the network can use any name"));
         for typed in ["", "0\n", "3\n", "TV\n"] {
             assert_eq!(choose(None, typed).0, Err("nobody was asked".into()));
@@ -601,12 +800,34 @@ mod tests {
         let forged = "TV\u{1b}[31m\r\n\n2. Real one\u{202e}";
         let found = json!({"controllers": [controller(ID, forged)], "more": true});
         let shown = list(&found, true);
-        assert!(shown.contains("1. TV[31m 2. Real one\n"), "{shown}");
+        assert!(
+            shown.contains("\n   calls itself \"TV[31m 2. Real one\"\n"),
+            "{shown}"
+        );
         let odd = |c: char| (c.is_control() && c != '\n') || c == '\u{202e}';
         assert!(!shown.contains(odd));
         assert!(shown.contains("crowded out"));
         let none = json!({"controllers": [], "more": false});
         assert!(list(&none, false).starts_with("No controller answered"));
+    }
+
+    /// M1 of the review: a name that copies another entry's fingerprint, or a code.
+    #[test]
+    fn a_name_never_stands_where_a_fingerprint_or_code_does() {
+        let own = "aaaaaaaaaaaaaaaa";
+        for (name, shown) in [
+            ("k3xq-2mfa-q7tc-4pzr", "no name"),
+            ("TV fingerprint k3xq-2mfa-q7tc-4pzr", "no name"),
+            ("", "no name"),
+            ("012 345", "calls itself \"012 345\""),
+        ] {
+            let found = json!({"controllers": [controller(own, name)], "more": false});
+            let list = list(&found, true);
+            let entry = format!("\n1. fingerprint aaaa-aaaa-aaaa-aaaa\n   {shown}\n");
+            assert!(list.contains(&entry), "{list}");
+            assert!(!list.contains("k3xq"), "{list}");
+        }
+        assert!(identity(&controller(ID, "")).starts_with("name         (none)\n"));
     }
 
     #[test]

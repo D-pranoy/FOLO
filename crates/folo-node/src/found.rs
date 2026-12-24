@@ -20,15 +20,48 @@ use crate::server::error;
 use crate::source_links::unix_now;
 use crate::{api, discovery};
 
-/// One search at a time, with when the last one ended and what it found.
+/// One search at a time, with the last one.
 #[derive(Default)]
-pub struct Search(Mutex<Option<(Instant, Value)>>);
+pub struct Search(Mutex<Option<Searched>>);
+
+/// A search that ended: for whom, when, and what it found.
+struct Searched {
+    wanted: Option<String>,
+    ended: Instant,
+    found: Value,
+}
+
+/// The most addresses of one entry: as many as a search keeps answers, so that
+/// each of them has at least one place (ADR-0058 D2).
+const MAX_ADDRESSES: usize = MAX_CONTROLLERS;
 
 /// One answer to a search.
+#[derive(Clone)]
 pub(crate) struct Answer {
     pub key: [u8; 32],
     pub name: String,
     pub addresses: Vec<String>,
+}
+
+/// The addresses of one key's answers, and whether some were left out. They are
+/// shared out one of each answer at a time, its IP addresses first, as its name
+/// may lead nowhere: whoever sends many answers pushes out none that the search
+/// kept. What is left has the names first, as in an invite.
+fn shared_out(answers: &[&Answer]) -> (Vec<String>, bool) {
+    let is_name = |address: &String| address.contains(".local:");
+    let ordered: Vec<Vec<String>> = answers
+        .iter()
+        .map(|answer| {
+            let mut own = answer.addresses.clone();
+            own.sort_by_key(is_name);
+            own
+        })
+        .collect();
+    let mut addresses = discovery::in_turn(&ordered, &[], MAX_ADDRESSES);
+    let mut all = ordered.iter().flatten();
+    let cut = all.any(|address| !addresses.contains(address));
+    addresses.sort_by_key(|address| !is_name(address));
+    (addresses, cut)
 }
 
 /// The answers as the client API gives them: one entry per key, by name.
@@ -45,18 +78,15 @@ fn listed(answers: &[Answer], seen: u64) -> Value {
         let id = node_id(&key);
         // Which of two names is right can't be told
         let agreed = own.iter().all(|answer| answer.name == own[0].name);
-        let name = if agreed {
-            own[0].name.clone()
-        } else {
-            fingerprint(&id)
-        };
-        let addresses: Vec<Vec<String>> = own.iter().map(|a| a.addresses.clone()).collect();
+        let name = if agreed { own[0].name.as_str() } else { "" };
+        let (addresses, cut) = shared_out(&own);
         let entry = json!({
             "id": id,
             "fingerprint": fingerprint(&id),
             "public_key": URL_SAFE_NO_PAD.encode(key),
             "name": name,
-            "addresses": discovery::in_turn(&addresses, &[]),
+            "addresses": addresses,
+            "more": cut,
             "last_seen": seen,
         });
         controllers.push((name.to_lowercase(), id, entry));
@@ -66,35 +96,73 @@ fn listed(answers: &[Answer], seen: u64) -> Value {
     json!({"controllers": controllers, "more": answers.len() >= MAX_CONTROLLERS})
 }
 
+/// The node id a search is for, or `None` for every controller.
+///
+/// # Errors
+///
+/// For a body that isn't `{id?}`.
+fn wanted_of(body: &Value) -> Result<Option<String>, ()> {
+    let fields = body.as_object().ok_or(())?;
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let id = fields.get("id").and_then(Value::as_str).ok_or(())?;
+    let right = id.len() == 16 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'));
+    if right && fields.len() == 1 {
+        Ok(Some(id.to_owned()))
+    } else {
+        Err(())
+    }
+}
+
 /// `POST /system/controllers/discover`: the controllers that answer a search
-/// now. Who asks while one runs gets its answer.
+/// now, or only what answers for one `id`. Who asks the same while a search runs
+/// gets its answer.
 pub async fn discover(
     State(node): State<Arc<Node>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    body: api::Body,
 ) -> Response {
     if let Some(refused) = api::loopback_only(peer) {
         return refused;
     }
+    let body = if api::no_body(&body) {
+        json!({})
+    } else {
+        match api::read_json(body) {
+            Ok(body) => body,
+            Err(refused) => return *refused,
+        }
+    };
+    let Ok(wanted) = wanted_of(&body) else {
+        let why = "the body must be {id?}, with a controller's node id";
+        return error(StatusCode::BAD_REQUEST, "bad_body", why);
+    };
     if node.role != "source" {
         let why = "this node is a controller";
         return error(StatusCode::CONFLICT, "not_a_source", why);
     }
     let asked = Instant::now();
     let mut last = node.joiner.search.0.lock().await;
-    if let Some((ended, found)) = &*last
-        && *ended >= asked
+    if let Some(last) = &*last
+        && last.ended >= asked
+        && last.wanted == wanted
     {
-        return Json(found.clone()).into_response();
+        return Json(last.found.clone()).into_response();
     }
     // Here, as it may have been turned off while another search ran
     if !node.settings().settings.discovery.enabled {
         let why = "finding controllers over mDNS is turned off (discovery.enabled)";
         return error(StatusCode::CONFLICT, "discovery_off", why);
     }
-    match discovery::controllers().await {
+    match discovery::controllers(wanted.clone()).await {
         Ok(answers) => {
             let found = listed(&answers, unix_now());
-            *last = Some((Instant::now(), found.clone()));
+            *last = Some(Searched {
+                wanted,
+                ended: Instant::now(),
+                found: found.clone(),
+            });
             Json(found).into_response()
         }
         Err(why) => {
@@ -144,13 +212,14 @@ mod tests {
         assert_eq!(entries[0]["last_seen"], 7);
         assert_eq!(
             entries[0]["addresses"],
-            json!(["10.0.0.66:8777", "tv.local:8777", "10.0.0.5:8777"])
+            json!(["tv.local:8777", "10.0.0.66:8777", "10.0.0.5:8777"])
         );
+        assert_eq!(entries[0]["more"], false);
         assert_eq!(found["more"], false);
     }
 
     #[test]
-    fn a_name_that_its_answers_disagree_about_isnt_shown() {
+    fn a_name_that_its_answers_disagree_about_isnt_given() {
         let found = listed(
             &[
                 answer(1, "Living room", &["10.0.0.5:8777"]),
@@ -158,8 +227,7 @@ mod tests {
             ],
             7,
         );
-        let entry = &checked(&found)[0];
-        assert_eq!(entry["name"], entry["fingerprint"]);
+        assert_eq!(checked(&found)[0]["name"], "");
     }
 
     /// Two controllers with one name are two entries, each with its fingerprint,
@@ -189,23 +257,58 @@ mod tests {
         assert_eq!(fields(&entries[1]), fields(&entries[2]));
     }
 
+    /// M3 of the review: whichever comes first, and however the forged answers
+    /// sort, the address that the real one came with stays.
     #[test]
-    fn a_flood_is_cut_and_told() {
-        let many: Vec<String> = (0..17).map(|n| format!("10.9.9.{n}:8777")).collect();
-        let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        let mut flood = vec![answer(1, "Living room", &["10.0.0.5:8777"])];
-        for host in 1..u8::try_from(MAX_CONTROLLERS).unwrap() {
-            let mut forged = answer(1, "Living room", &many);
-            for address in &mut forged.addresses {
-                *address = address.replace("10.9.", &format!("10.{host}."));
-            }
-            flood.push(forged);
+    fn a_flood_pushes_no_answer_out_of_its_entry() {
+        let real = answer(1, "Living room", &["tv.local:8777", "10.0.0.5:8777"]);
+        let flood: Vec<Answer> = (1..MAX_CONTROLLERS)
+            .map(|host| {
+                let name = format!("evil{host}.local:1");
+                let ips = (0..16).map(|n| format!("10.{host}.9.{n}:1"));
+                Answer {
+                    addresses: std::iter::once(name).chain(ips).collect(),
+                    ..real.clone()
+                }
+            })
+            .collect();
+        for at in [0, 32, flood.len()] {
+            let mut answers = flood.clone();
+            answers.insert(at, real.clone());
+            let found = listed(&answers, 7);
+            assert_eq!(found["more"], true);
+            let entry = &checked(&found)[0];
+            assert_eq!(entry["more"], true);
+            let addresses = entry["addresses"].as_array().unwrap();
+            assert_eq!(addresses.len(), MAX_ADDRESSES);
+            assert!(addresses.contains(&json!("10.0.0.5:8777")), "{at}");
         }
-        let found = listed(&flood, 7);
-        assert_eq!(found["more"], true);
-        let addresses = checked(&found)[0]["addresses"].as_array().unwrap();
-        assert_eq!(addresses.len(), 32);
-        assert!(addresses.contains(&json!("10.0.0.5:8777")));
+        // Half as many leave the name in too, and it is tried early
+        let mut answers = flood[..31].to_vec();
+        answers.push(real);
+        let found = listed(&answers, 7);
+        assert_eq!(found["more"], false);
+        let addresses = checked(&found)[0]["addresses"].as_array().unwrap().clone();
+        let name = addresses.iter().position(|a| a == "tv.local:8777");
+        assert!(name.unwrap() < 32 && addresses.contains(&json!("10.0.0.5:8777")));
+    }
+
+    #[test]
+    fn a_search_is_for_every_controller_or_for_one() {
+        let id = "k3xq2mfaq7tc4pzr";
+        assert_eq!(wanted_of(&json!({})), Ok(None));
+        assert_eq!(wanted_of(&json!({"id": id})), Ok(Some(id.into())));
+        for bad in [
+            json!(null),
+            json!([]),
+            json!({"id": "k3xq-2mfa-q7tc-4pzr"}),
+            json!({"id": "k3xq"}),
+            json!({"id": 5}),
+            json!({"id": id, "more": 1}),
+            json!({"name": "TV"}),
+        ] {
+            assert!(wanted_of(&bad).is_err(), "{bad}");
+        }
     }
 
     fn source(node_toml: &str) -> (Arc<Node>, PathBuf) {
@@ -222,8 +325,12 @@ mod tests {
     }
 
     async fn ask(node: &Arc<Node>, peer: &str) -> (StatusCode, Value) {
+        ask_for(node, peer, String::new()).await
+    }
+
+    async fn ask_for(node: &Arc<Node>, peer: &str, body: String) -> (StatusCode, Value) {
         let peer = ConnectInfo(peer.parse().unwrap());
-        let answer = discover(State(Arc::clone(node)), peer).await;
+        let answer = discover(State(Arc::clone(node)), peer, Ok(body.into())).await;
         let status = answer.status();
         let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
         (status, serde_json::from_slice(&body.unwrap()).unwrap())
@@ -291,6 +398,19 @@ mod tests {
                 controller["public_key"],
                 URL_SAFE_NO_PAD.encode(key.unwrap())
             );
+        }
+        // For one of them, the other takes no place
+        let wanted = node_id(&keys[0]);
+        loop {
+            let body = json!({"id": wanted}).to_string();
+            let (status, found) = ask_for(&node, PEER, body).await;
+            assert_eq!(status, StatusCode::OK);
+            let entries = checked(&found);
+            assert!(entries.iter().all(|c| c["id"] == wanted), "{found}");
+            if !entries.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no answer: {found}");
         }
         for advertiser in adverts {
             advertiser.stop().await;

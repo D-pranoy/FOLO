@@ -916,6 +916,7 @@ dependencies = [
  "log",
  "mdns-sd",
  "tokio",
+ "unicode-width",
 ]
 
 [[package]]
@@ -979,6 +980,7 @@ dependencies = [
  "hyper-util",
  "log",
  "openssl",
+ "rustix",
  "rustls",
  "semver",
  "serde",

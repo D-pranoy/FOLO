@@ -17,7 +17,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use folo_identity::{fingerprint, node_id};
 use folo_pairing::fragment::{Assembler, split};
-use folo_pairing::invite::{Invite, Invites, IssueError, MAX_NAME, address};
+use folo_pairing::invite::{Invite, Invites, IssueError, address};
 use folo_pairing::noise::{Channel, respond};
 use folo_protocol::clamp::clamp;
 use folo_store::{Doc, StoreError};
@@ -316,7 +316,7 @@ pub async fn identity(State(node): State<Arc<Node>>) -> Response {
         "id": node.id,
         "fingerprint": fingerprint(&node.id),
         "public_key": node.identity.public_key(),
-        "name": node.name.chars().take(MAX_NAME).collect::<String>(),
+        "name": folo_discovery::claimed_name(&node.name),
         "addresses": addresses(&node),
     }))
     .into_response()
