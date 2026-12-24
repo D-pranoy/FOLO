@@ -27,15 +27,15 @@ Below, **B** is the controller that becomes a source, and **A** the one it joins
   - When B can't write its pairing or its role, it takes back what it wrote and stays a controller. A then lists a source that never links, and the error says so.
 - **D2.** **The API:** `POST /system/join` with `{code, become_source: true}`. Without `become_source` a controller still answers `409 not_a_source`, so `folo join` never switches a role by accident. The answer is a `JoinResult`; with `connected` the node starts over right after it.
   - `409 overridden` when a variable or a flag fixes the role, before anything is dialled: the next start would undo the switch.
-  - `409 switching` while another switch or handover runs.
+  - `409 switching` while another switch, a handover or a restore runs.
   - **Loopback only,** like the rest of `/system/join`. After the switch the node can only be reached at the machine, so the person had better be there. *Provisional: allowing an admin on the LAN is one line, but they lose the node's UI with the click, and only A can give it back.*
-- **D3.** **The node starts over within its process:** it stops as it does at its end, which releases its outputs, and starts again from its files, with the flags and variables it had. This works alike under the desktop app, a service manager, Docker and a terminal, and no supervisor sees an exit. It takes the port again for up to 5 s, in case the operating system still holds it. **Nothing of the old start may write after the new one has read:** a switch waits its turn behind a restore, a join request is cancelled, and the node starts over only once no request or task of it is left. After 30 s it exits instead, with status 1, and starts in its new role the next time.
+- **D3.** **The node starts over within its process:** it stops as it does at its end, which releases its outputs, and starts again from its files, with the flags and variables it had. This works alike under the desktop app, a service manager, Docker and a terminal, and no supervisor sees an exit. It takes the port again for up to 5 s, in case the operating system still holds it. **Nothing of the old start may write after the new one has read:** a switch waits its turn behind a restore, a join request is cancelled, and the node starts over only once no request or task holds it any more. Two writers don't hold it: the configuration waiting to be kept is written or dropped before, and a late consent to capture (D14) is removed once the capture agent has ended. After 30 s the node exits instead, with status 1, and starts in its new role the next time; where nothing starts it again, as in a terminal, it stays off.
 - **D4.** **Dormant configuration.** The documents, the library, the provider credentials, the client keys and the master key stay as they are, and nothing uses them. A source's own state is only in `secrets.json` (`pairing`) and `source-config.json` ([ADR-0051](ADR-0051-managing-a-source.md)).
 - **D5.** **The node remembers that it was a controller:** `pairing.was_controller` in `secrets.json`, set by D1 and gone with the pairing.
 
 ### Going back
 
-- **D6.** **Leave controller:** `POST /system/leave`, loopback only. The source forgets its owner, the owner's configuration and a waiting invite, writes `role = "controller"` and starts over (204). It works whether or not the owner can be reached, and also for a node that has always been a source. **Leaving wins:** from the click on, the owner isn't obeyed and nothing is captured, and a handover the owner asked for is given up. `409 not_a_source` on a controller, `409 overridden` when a variable or a flag fixes the role; `folo pair reset` is the way then.
+- **D6.** **Leave controller:** `POST /system/leave`, loopback only. The source forgets its owner, the owner's configuration and a waiting invite, writes `role = "controller"` and starts over (204). It works whether or not the owner can be reached, and also for a node that has always been a source. **Leaving wins:** from the click on, the owner isn't obeyed, not over a new link either, and nothing is captured. A handover the owner asked for is given up; a restore that runs is waited for. `409 not_a_source` on a controller, `409 overridden` when a variable or a flag fixes the role; `folo pair reset` is the way then.
 - **D7.** **Released by the owner:** `DELETE /sources/{id}` on A first sends `pair.remove {controller_id}` with A's own id, and waits up to 2 s for the answer. Whatever comes, A then unpairs the source as before.
   - The source takes `pair.remove` only from its owner and only with that controller's own id. It answers `{}` and forgets the owner and its configuration.
   - With `was_controller` it becomes a controller again and starts over. Otherwise it stays a source, waiting for another invite.
@@ -55,7 +55,11 @@ Below, **B** is the controller that becomes a source, and **A** the one it joins
 
 ### Consent to capture the screen
 
-- **D14.** **It isn't passed on.** On Linux the portal's restore token stands for a person's consent, given for the controller there was. Whenever the owner or the role changes (D1, D6, D7, D10, `folo pair reset`), the node forgets it, in memory and in `secrets.json`, and ends the capture. The next controller's first capture asks the person again. A refusal alone, or a new invite of the same controller, keeps it.
+- **D14.** **It isn't passed on.** On Linux the portal's restore token stands for a person's consent, given for the controller there was. The node forgets it, in memory and in `secrets.json`, and ends the capture:
+  - when the role is switched or the source changes hands (D1, D6, D7, D10), and with `folo pair reset`;
+  - when a controller becomes the owner that wasn't it before, by an invite or a join request. This covers a node made a source with a flag or a variable: its first owner doesn't get what was allowed for the node's own captures.
+  - The next controller's first capture asks the person again. While the role changes nothing is captured, so no new consent can slip in.
+  - A refusal alone, or a new invite of the same controller, keeps it. So does a source that a flag or a variable makes a controller: its captures then stay with this computer's own controller.
 
 ## Alternatives considered
 
