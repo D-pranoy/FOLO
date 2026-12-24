@@ -19,7 +19,7 @@ use folo_supervisor::config::LOCAL_SOURCE;
 use folo_supervisor::{RequestError, RpcError, SourceLink};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, MutexGuard, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::api::{self, SOURCES};
 use crate::join::{PairedOnce, Target};
@@ -41,7 +41,10 @@ const MAX_MESSAGE: usize = 500;
 
 /// What changes who a node belongs to runs one at a time.
 pub struct Switching {
-    turn: Mutex<()>,
+    turn: Arc<Semaphore>,
+    /// Somebody at this computer is leaving the controller: nothing that one
+    /// asks for is begun or gone on with.
+    leaving: watch::Sender<bool>,
     /// The node is to start over from its files.
     over: watch::Sender<bool>,
 }
@@ -49,17 +52,32 @@ pub struct Switching {
 impl Default for Switching {
     fn default() -> Self {
         Self {
-            turn: Mutex::default(),
+            turn: Arc::new(Semaphore::new(1)),
+            leaving: watch::Sender::new(false),
             over: watch::Sender::new(false),
         }
     }
 }
 
 impl Switching {
-    /// `None` while something else switches, or the node is about to start over.
-    fn begin(&self) -> Option<MutexGuard<'_, ()>> {
-        let turn = self.turn.try_lock().ok()?;
-        (!*self.over.borrow()).then_some(turn)
+    /// The turn, until it is dropped. `None` while something else has it, or
+    /// the node is leaving or about to start over.
+    pub(crate) fn begin(&self) -> Option<OwnedSemaphorePermit> {
+        let turn = Arc::clone(&self.turn).try_acquire_owned().ok()?;
+        (!self.closed()).then_some(turn)
+    }
+
+    /// Whether the node is leaving its controller, or about to start over.
+    pub(crate) fn closed(&self) -> bool {
+        *self.leaving.borrow() || *self.over.borrow()
+    }
+
+    /// Completes once somebody here leaves the controller.
+    async fn left(&self) {
+        let mut leaving = self.leaving.subscribe();
+        if leaving.wait_for(|leaving| *leaving).await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 
     fn start_over(&self) {
@@ -202,31 +220,44 @@ pub async fn leave(
     if let Some(refused) = fixed_role(&node) {
         return refused;
     }
-    let done = tokio::task::spawn_blocking(move || {
-        let Some(_turn) = node.switching.begin() else {
-            return busy();
-        };
-        node.joiner.trust_nobody();
-        let left = node
-            .secrets
-            .update(forget_pairing)
-            .map_err(|why| why.to_string());
+    // On a task of its own: a client that hangs up doesn't leave it half done
+    let done = tokio::spawn(async move { leave_now(&node).await }).await;
+    done.unwrap_or_else(|_| internal("leaving the controller failed"))
+}
+
+/// Leaves the controller, whatever that one is doing: from here on it isn't
+/// obeyed, and a handover it asked for gives up its turn.
+async fn leave_now(node: &Arc<Node>) -> Response {
+    node.switching.leaving.send_replace(true);
+    node.joiner.trust_nobody();
+    node.rest();
+    let _turn = Arc::clone(&node.switching.turn).acquire_owned().await;
+    if *node.switching.over.borrow() {
+        // Released, or left by an earlier click
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let writer = Arc::clone(node);
+    let left = tokio::task::spawn_blocking(move || {
+        let forgotten = writer.secrets.update(forget_pairing);
         // Again: a link made meanwhile was for the pairing as it was
-        node.joiner.trust_nobody();
-        node.forget_config();
-        let left = left.and_then(|()| node.set_role("controller"));
-        if let Err(why) = left {
-            log::error!("the node stays a source: {why}");
-            // Links again if the pairing is still there
-            node.joiner.start_over();
-            return internal("this can't be saved, so the node stays a source: try again");
-        }
-        log::info!("left the controller: starting over as one");
-        node.switching.start_over();
-        StatusCode::NO_CONTENT.into_response()
+        writer.joiner.trust_nobody();
+        writer.forget_config();
+        forgotten.map_err(|why| why.to_string())?;
+        writer.set_role("controller")
     });
-    done.await
-        .unwrap_or_else(|_| internal("leaving the controller failed"))
+    if let Err(why) = left
+        .await
+        .unwrap_or_else(|_| Err("the write failed".into()))
+    {
+        log::error!("the node stays a source: {why}");
+        node.switching.leaving.send_replace(false);
+        // Links again if the pairing is still there
+        node.joiner.start_over();
+        return internal("this can't be saved, so the node stays a source: try again");
+    }
+    log::info!("left the controller: starting over as one");
+    node.switching.start_over();
+    StatusCode::NO_CONTENT.into_response()
 }
 
 // ---------------------------------------------------------------- a source and its owner
@@ -276,7 +307,11 @@ async fn let_go<R: Send + 'static>(
                 node.forget_config();
                 Ok(changed)
             }
-            (Ok(()), None) => Err(gone()),
+            (Ok(()), None) => {
+                // The file names another owner than the link: go by the file
+                node.joiner.start_over();
+                Err(gone())
+            }
             (Err(why), _) => {
                 log::error!("the source stays with its controller: {why}");
                 // It missed what that one sent meanwhile: a new link brings it
@@ -312,7 +347,14 @@ pub(crate) async fn pair_with(
         ));
     }
     let target = Target::invited(code, invite);
-    match node.joiner.pair_once(&target, PAIR_WITHIN).await {
+    let paired = tokio::select! {
+        // Whoever is at this computer comes first
+        () = node.switching.left() => {
+            return Err(refusal(NOT_AVAILABLE, "the source is leaving its controller"));
+        }
+        paired = node.joiner.pair_once(&target, PAIR_WITHIN) => paired,
+    };
+    match paired {
         PairedOnce::Paired => {}
         PairedOnce::Rejected => {
             let why =
@@ -577,6 +619,39 @@ mod tests {
         assert!(!node.joiner.if_trusted(from, || panic!("it was obeyed")));
         assert!(!node.joiner.trust(from, before), "nor by an older link");
         assert!(pair_remove(&node, from, &release(&owner)).await.is_err());
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+    }
+
+    /// The owner keeps the source busy with a handover that goes nowhere:
+    /// whoever is at the source leaves all the same, and at once.
+    #[tokio::test]
+    async fn leaving_wins_over_a_handover() {
+        let dir = Dir::new();
+        let node = crate::node::for_tests(&dir.0, "role = \"source\"\n");
+        let owner = Identity::generate().unwrap();
+        let key = *owner.public_key_bytes();
+        let pairing = json!({"owner": {
+            "id": owner.node_id(), "public_key": URL_SAFE_NO_PAD.encode(key),
+            "addresses": ["127.0.0.1:1"],
+        }});
+        node.secrets.update(|all| all["pairing"] = pairing).unwrap();
+        assert!(node.joiner.trust(&key, node.joiner.departures()));
+        let (busy, params) = (
+            Arc::clone(&node),
+            json!({"invite": code_of(&Identity::generate().unwrap())}),
+        );
+        let handover = tokio::spawn(async move { pair_with(&busy, &key, &params).await });
+        while node.switching.turn.available_permits() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let peer = ConnectInfo("127.0.0.1:5000".parse().unwrap());
+        let left = leave(State(Arc::clone(&node)), peer, Ok("{}".into()));
+        let left = tokio::time::timeout(Duration::from_secs(3), left).await;
+        assert_eq!(left.expect("at once").status(), StatusCode::NO_CONTENT);
+        assert!(handover.await.unwrap().is_err());
+        assert!(node.secrets.read().get("pairing").is_none());
+        assert!(node.switching.begin().is_none(), "nothing begins after it");
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
     }

@@ -34,7 +34,7 @@ Below, **B** is the controller that becomes a source, and **A** the one it joins
 
 ### Going back
 
-- **D6.** **Leave controller:** `POST /system/leave`, loopback only. The source forgets its owner, the owner's configuration and a waiting invite, writes `role = "controller"` and starts over (204). It works whether or not the owner can be reached, and also for a node that has always been a source. `409 not_a_source` on a controller, `409 overridden` when a variable or a flag fixes the role; `folo pair reset` is the way then.
+- **D6.** **Leave controller:** `POST /system/leave`, loopback only. The source forgets its owner, the owner's configuration and a waiting invite, writes `role = "controller"` and starts over (204). It works whether or not the owner can be reached, and also for a node that has always been a source. **Leaving wins:** from the click on, the owner isn't obeyed and nothing is captured, and a handover the owner asked for is given up. `409 not_a_source` on a controller, `409 overridden` when a variable or a flag fixes the role; `folo pair reset` is the way then.
 - **D7.** **Released by the owner:** `DELETE /sources/{id}` on A first sends `pair.remove {controller_id}` with A's own id, and waits up to 2 s for the answer. Whatever comes, A then unpairs the source as before.
   - The source takes `pair.remove` only from its owner and only with that controller's own id. It answers `{}` and forgets the owner and its configuration.
   - With `was_controller` it becomes a controller again and starts over. Otherwise it stays a source, waiting for another invite.
