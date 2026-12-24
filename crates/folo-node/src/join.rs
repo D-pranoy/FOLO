@@ -1000,7 +1000,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, code: Option<Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::Ordering;
 
     use folo_protocol::generated::Hello;
@@ -1048,7 +1048,7 @@ mod tests {
 
     /// Accepts one source and proves the key of `me` to it; `None` when the source
     /// leaves before that, or pinned another key.
-    async fn prove(
+    pub(crate) async fn prove(
         listener: &tokio::net::TcpListener,
         me: &Identity,
     ) -> Option<(tokio_tungstenite::WebSocketStream<TcpStream>, Channel)> {
@@ -1093,7 +1093,7 @@ mod tests {
         take(&listener, &me).await;
     }
 
-    async fn listen() -> (tokio::net::TcpListener, String) {
+    pub(crate) async fn listen() -> (tokio::net::TcpListener, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         (listener, address)
