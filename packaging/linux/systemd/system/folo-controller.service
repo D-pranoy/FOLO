@@ -16,8 +16,9 @@ Description=FOLO controller
 Documentation=https://github.com/D-pranoy/FOLO/blob/v1/docs/architecture/platform-and-packaging.md
 Wants=network-online.target
 After=network-online.target
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Nobody may be there to start it again: it is tried for as long as it fails, for
+# example while the address it listens on isn't up yet
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
@@ -32,7 +33,7 @@ WorkingDirectory=/var/lib/folo
 StateDirectory=folo
 StateDirectoryMode=0700
 Restart=on-failure
-RestartSec=5
+RestartSec=10
 # 2: a usage error. 3: another node holds the home
 RestartPreventExitStatus=2 3
 # Only the node gets SIGTERM: it stops its workers itself, 5 s each at the most
