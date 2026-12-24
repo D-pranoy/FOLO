@@ -19,7 +19,7 @@
   } from "../../sources/sources";
   import type { Session } from "../../stores/session";
   import { writeSource, type Source } from "../../stores/source";
-  import { undoToast } from "../../stores/toasts";
+  import { toast, undoToast } from "../../stores/toasts";
   import { watchSource } from "../../stores/topics";
   import { activate } from "../../zones/draft";
   import Wizard from "../Wizard.svelte";
@@ -39,6 +39,16 @@
     type Choices,
     type Preset,
   } from "./screen";
+  import {
+    activation,
+    arrangement,
+    canonical,
+    changedZone,
+    swapped,
+    takeBack,
+    type Change,
+    type ScreenChange,
+  } from "./undo";
 
   interface Props {
     session: Session;
@@ -112,7 +122,11 @@
     wizard.store("screen", progress);
     problem = "";
     conflicts = [];
-    if (progress.closed) onclose();
+    offerUndo();
+    if (progress.closed) {
+      offerScreens();
+      onclose();
+    }
   }
   const forward = (): void => move(wizard.complete);
 
@@ -171,6 +185,7 @@
     const chosen = row.input;
     void attempt(async () => {
       choose({ source: source.id, screen: chosen.id });
+      noteScreens(source, chosen.id);
       writeSource(session, source, (s) => (s.inputs.screens = onlyScreen(s.inputs.screens, chosen)));
       await saveAll();
       forward();
@@ -192,46 +207,124 @@
   const newId = (): string =>
     Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
 
-  /** Gives the zone's surface to the source, and its scene the Screen effect. */
-  function give(to: Zone): void {
-    if (!source || !surface) return;
-    const [zoneId, surfaceId, role, sourceId] = [to.id, surface.id, surface.role, source.id];
-    const order = [...surface.sources];
-    const scene = $show.doc?.active[zoneId];
-    writeSource(session, source, (s) => {
-      if (!s.surfaces.includes(surfaceId)) s.surfaces.push(surfaceId);
-    });
-    const drivenBy = (list: string[]): void =>
-      zones.edit(zoneId, (doc) => {
-        const at = doc.zones.find((z) => z.id === zoneId)?.surfaces.find((s) => s.id === surfaceId);
-        if (at) at.sources = list;
-      });
-    if (order[0] !== sourceId) drivenBy([sourceId, ...order.filter((each) => each !== sourceId)]);
-    show.edit(zoneId, (doc) => putScreen(doc, to, role, newId));
-    undoToast(`${to.name} shows the screen`, () => {
-      show.edit(zoneId, (doc) => {
-        if (scene) doc.active[zoneId] = scene;
-        else doc.active = Object.fromEntries(Object.entries(doc.active).filter(([each]) => each !== zoneId));
-      });
-      if (order[0] !== sourceId) drivenBy(order);
+  // What the zone step has changed and Undo wasn't offered for yet: also what a failed save left behind
+  let done: Change | undefined;
+  let finished = false;
+
+  const NO_SCREENS: { screens: ScreenChange[] } = { screens: [] };
+  const chosenScreens = (): ScreenChange[] => swapped(wizard.load("screen-undo", NO_SCREENS).screens);
+
+  function offerUndo(): void {
+    if (!done || !(finished || changedZone(done))) return;
+    const change = done;
+    const text = finished ? `${change.zone.name} shows the screen` : `${change.zone.name} is only partly set up`;
+    done = undefined;
+    finished = false;
+    if (!changedZone(change) && !change.screens.length) return;
+    // The screens go with this one
+    wizard.store("screen-undo", NO_SCREENS);
+    offer(change, text);
+  }
+
+  /** At the end, for a screen that was chosen without a zone. */
+  function offerScreens(): void {
+    const screens = chosenScreens();
+    wizard.store("screen-undo", NO_SCREENS);
+    if (!screens.length) return;
+    offer({ zone: { id: "", name: "" }, source: "", surface: "", screens }, "Another screen is chosen");
+  }
+  // Leaving the page is no reason to lose it
+  $effect(() => offerUndo);
+
+  function offer(change: Change, message: string): void {
+    undoToast(message, () => {
+      takeBack(session, change).then(
+        (left) => {
+          // With a button, as one of those stays long enough to be read
+          if (left.length) toast(`Undone, except: ${left.join("; ")}.`, { label: "OK", run: () => undefined });
+        },
+        (cause: unknown) => offer(change, `Couldn't undo all of it: ${(cause as Error).message}`),
+      );
     });
   }
 
+  /** The screens that were on, for Undo; kept over a reload, as the zone may be chosen after one. */
+  function noteScreens(of: Source, now: string): void {
+    const { screens } = wizard.load("screen-undo", NO_SCREENS);
+    const known = screens.find((s) => s.source === of.id);
+    const was = known?.was ?? of.inputs.screens.filter((s) => s.enabled).map((s) => s.id);
+    wizard.store("screen-undo", {
+      screens: [...screens.filter((s) => s.source !== of.id), { source: of.id, was, now }],
+    });
+  }
+
+  /** Gives the zone's surface to the source, and its scene the Screen effect; notes what it changed. */
+  function give(change: Change, to: Zone): void {
+    if (!source || !surface) return;
+    const [zoneId, surfaceId, role, sourceId] = [to.id, surface.id, surface.role, source.id];
+    if (!source.surfaces.includes(surfaceId)) {
+      writeSource(session, source, (s) => s.surfaces.push(surfaceId));
+      change.assigned = true;
+    }
+    const was = [...surface.sources];
+    if (was[0] !== sourceId) {
+      const now = [sourceId, ...was.filter((each) => each !== sourceId)];
+      zones.edit(zoneId, (doc) => {
+        const at = doc.zones.find((z) => z.id === zoneId)?.surfaces.find((s) => s.id === surfaceId);
+        if (at) at.sources = now;
+      });
+      change.order = { was: change.order?.was ?? was, now };
+    }
+    const before = $show.doc;
+    const scene = before?.active[zoneId];
+    show.edit(zoneId, (doc) => putScreen(doc, to, role, newId));
+    const now = show.value?.active[zoneId];
+    if (now && now !== scene) {
+      const isNew = !before?.scenes.some((s) => s.id === now);
+      change.scene = { was: scene, now, ...(isNew ? { copy: "" } : {}) };
+    }
+  }
+
+  /** The added scene as the node stored it, to know later whether anyone changed it. */
+  function noteCopy(change: Change): void {
+    if (change.scene?.copy === undefined) return;
+    change.scene.copy = canonical(show.value?.scenes.find((s) => s.id === change.scene?.now));
+  }
+
   function showHere(takeOver: boolean): void {
-    if (!zone) return;
+    if (!zone || !source || !surface) return;
     const to = zone;
+    const holders = conflicts;
+    // After a failed save it goes on with what it had changed
+    if (done && (done.zone.id !== to.id || done.source !== source.id)) {
+      offerUndo();
+      done = undefined;
+    }
+    const change = (done ??= {
+      zone: { id: to.id, name: to.name },
+      source: source.id,
+      surface: surface.id,
+      screens: chosenScreens(),
+    });
     void attempt(async () => {
       choose({ zone: to.id });
       conflicts = [];
       if (!to.active) {
         // First, as it may be refused: the scene is changed only for a zone that is on
-        conflicts = await session.run((client) => activate(client, to.id, takeOver));
+        let before = $zones.doc ? arrangement($zones.doc) : [];
+        conflicts = await session.run((client) => {
+          if (zones.value) before = arrangement(zones.value);
+          return activate(client, to.id, takeOver);
+        });
         if (conflicts.length) return;
+        if ($zones.doc) change.on = activation(before, $zones.doc, to.id, holders);
       }
       if (!shows) {
-        give(to);
+        give(change, to);
         await saveAll();
+        noteCopy(change);
       }
+      finished = true;
       forward();
     });
   }

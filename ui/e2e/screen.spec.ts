@@ -12,6 +12,7 @@ interface Zone {
   id: string;
   name: string;
   active: boolean;
+  targets: { id: string }[];
   surfaces: Surface[];
 }
 interface Layer {
@@ -42,6 +43,7 @@ async function node(page: Page) {
   const state = structuredClone(fixture);
   const [music] = state.zones.zones;
   if (!music) throw new Error("the fixture has no zone");
+  music.targets = [{ id: "lamp" }];
   state.zones.zones.push({
     ...structuredClone(music),
     id: "tv",
@@ -49,7 +51,7 @@ async function node(page: Page) {
     active: false,
     ...{
       type: "screen",
-      targets: [],
+      targets: [{ id: "lamp" }],
       mappings: [{ id: "m1", surface: "panel", target: "lamp", method: "plane" }],
     },
     surfaces: [
@@ -84,7 +86,8 @@ async function node(page: Page) {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
 
-  const tv = (): Zone => state.zones.zones.find((z) => z.id === "tv") as Zone;
+  const zone = (id: string): Zone => state.zones.zones.find((z) => z.id === id) as Zone;
+  const tv = (): Zone => zone("tv");
   const scene = () => state.show.scenes.find((s) => s.id === state.show.active.tv);
   const source = (): Source | undefined => state.sources.sources.find((s) => s.id === "local");
   /** The node's rule for when capture is wanted (ADR-0037 D3). */
@@ -125,14 +128,22 @@ async function node(page: Page) {
     }
     if (path === "/sources/local") return route.fulfill({ json: source() ?? local });
     if (path === "/sources") return route.fulfill({ json: state.sources });
-    if (path === "/zones/tv/activate") {
-      const body = request.postDataJSON() as { take_over: boolean };
-      activations.push(body);
-      if (!body.take_over) return route.fulfill({ json: { active: false, conflicts: [music.id] } });
-      tv().active = true;
+    const [, , id = "", action] = path.split("/");
+    if (action === "activate" || action === "deactivate") {
+      // Both zones have the one lamp
+      const other = zone(id === "tv" ? music.id : "tv");
+      if (action === "activate") {
+        const body = request.postDataJSON() as { take_over: boolean };
+        if (id === "tv") activations.push(body);
+        if (other.active && !body.take_over) {
+          return route.fulfill({ json: { zone: id, active: false, conflicts: [other.id] } });
+        }
+        other.active = false;
+      }
+      zone(id).active = action === "activate";
       state.zones.revision++;
       changed();
-      return route.fulfill({ json: { active: true, conflicts: [] } });
+      return route.fulfill({ json: { zone: id, active: zone(id).active, conflicts: [] } });
     }
     if (path.startsWith("/zones/") && put) {
       const item = request.postDataJSON() as Zone;
@@ -170,6 +181,7 @@ async function node(page: Page) {
     });
   });
   return {
+    state,
     source,
     tv,
     scene,
@@ -241,13 +253,34 @@ test("screen sync is set up, from the screen to its black bars", async ({ page }
   expect(server.problems).toEqual([]);
 });
 
-test("a zone says when protected content or the privacy setting stops it", async ({ page }) => {
-  const server = await node(page);
-  await page.goto("/#/sources/screen/local");
+/** To the step after the zone, taking the lamp over. */
+async function showOnTv(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Use this screen" }).click();
   await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
   await page.getByRole("button", { name: "Take over" }).click();
   await step(page, "Permission to capture");
+}
+
+test("Undo leaves nothing of the setup behind", async ({ page }) => {
+  const server = await node(page);
+  const before = structuredClone(server.state);
+  await page.goto("/#/sources/screen/local");
+  await showOnTv(page);
+  expect(server.state.show.scenes).toHaveLength(before.show.scenes.length + 1);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  await expect.poll(() => server.state.show.scenes).toEqual(before.show.scenes);
+  expect(server.state.show.active).toEqual(before.show.active);
+  expect(server.tv().surfaces).toEqual(before.zones.zones[1]?.surfaces);
+  expect(server.source()?.surfaces).toEqual(["s1"]);
+  expect(server.source()?.inputs.screens.filter((s) => s.enabled)).toEqual([]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a zone says when protected content or the privacy setting stops it", async ({ page }) => {
+  const server = await node(page);
+  await page.goto("/#/sources/screen/local");
+  await showOnTv(page);
 
   server.report({ state: "paused", message: "denied", settings_uri: SETTING });
   await expect(page.getByText("Not allowed")).toBeVisible();
