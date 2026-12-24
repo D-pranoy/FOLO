@@ -54,6 +54,7 @@ Date: 2026-12-24
 
 - **D21. No update cuts off a source.** A release speaks two source-link versions: its own and the minor version before. A controller with paired sources therefore refuses a release whose source link is more than one minor version ahead of what any of them speaks, or of another major version: with `cuts_off_sources`, in every mode. It says so in the table, and offers the newest release in between instead. A source goes one minor version at a time too, so it finds the version its controller stops at. So all of them reach the newest release in steps: the controller, its sources, the controller again.
   - What a source speaks is kept in `updates.json` with its pairing, so it counts while the source is off and after the controller's own restart. One that has never said so counts as speaking the oldest version the controller can link with.
+  - A release with the source link the controller speaks already is never refused: it cuts off nobody new.
   - A controller without paired sources goes straight to the newest release.
   - The source link of a release comes from its verified manifest. Passing a verified release over is no falling back: one that fails its check still ends the search (ADR-0047 D9). A check reads at most 20 manifests.
   - **Provisional:** a new major version has no release in between, so a controller with sources never installs one by itself. The release that brings one needs a decision of its own.

@@ -430,7 +430,8 @@ impl Updates {
             .into_iter()
             .map(|(_, speaks)| speaks)
             .min()
-            .map(reach_from)
+            // What this node speaks already cuts off nobody new
+            .map(|speaks| reach_from(speaks).max(own))
     }
 
     /// The name of each paired source, and the newest source link it speaks.

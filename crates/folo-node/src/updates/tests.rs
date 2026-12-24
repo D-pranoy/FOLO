@@ -1255,3 +1255,20 @@ async fn an_unanswered_cancel_doesnt_keep_the_next_approval_back() {
     assert_eq!(told(false), (false, false), "the stop is sent again");
     setup.stop().await;
 }
+
+/// Brought ahead of a source by hand, a controller still gets the patches of
+/// its own source link: they cut off nobody who isn't cut off already.
+#[tokio::test]
+async fn a_controller_that_is_far_ahead_still_gets_patches() {
+    let (setup, releases) = with_source("1.2.0").await;
+    let node = &setup.node;
+    let old = |kept: &mut Kept| kept.speaks.insert(SOURCE.into(), "1.2".into());
+    node.updates.kept.change(old).unwrap();
+    node.updates.state().remotes.clear();
+    releases.publish("1.3.0", "1.8");
+    let basis = node.updates.basis(node, &node.updates.kept.now());
+    assert_eq!(basis.reach, Some((1, 7)));
+    node.updates.check(basis).await;
+    assert_eq!(outcome(&node.updates).0.as_deref(), Some("1.2.0"));
+    setup.stop().await;
+}
