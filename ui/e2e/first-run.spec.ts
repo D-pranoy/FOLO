@@ -94,3 +94,22 @@ test("continuing without the limiter takes an earlier choice back", async ({ pag
   const saved = await page.evaluate(() => localStorage.getItem("folo.wizards") ?? "{}");
   expect((JSON.parse(saved) as { limiter: object }).limiter).toEqual({ on: false, zones: [] });
 });
+
+test("reading the warning again keeps the limiter choice", async ({ page }) => {
+  await node(page);
+  await page.goto("/");
+  await button(page, "Start").click();
+  await button(page, "Turn on the flash limiter for all zones").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  const choice = () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem("folo.wizards") ?? "{}").limiter.on as boolean);
+  await button(page, "Flashing lights").click();
+  await expect(button(page, "Continue without it")).toHaveCount(0);
+  await button(page, "Continue").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  expect(await choice()).toBe(true);
+  // Taking it back is a choice of its own
+  await button(page, "Flashing lights").click();
+  await button(page, "Don't turn it on in new zones").click();
+  expect(await choice()).toBe(false);
+});
