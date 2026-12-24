@@ -169,19 +169,32 @@ async fn approve_one(
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
-/// The node ids of a request for several.
-fn nodes(members: &Map<String, Value>) -> Result<Option<Vec<String>>, api::Refusal> {
-    let Some(nodes) = members.get("nodes") else {
+/// The nodes of a request for several, each with the version that was shown.
+fn listed(members: &Map<String, Value>) -> Result<Option<Vec<(String, String)>>, api::Refusal> {
+    let Some(updates) = members.get("updates") else {
         return Ok(None);
     };
-    let ids = nodes.as_array().filter(|ids| ids.len() <= 256);
-    let id = |id: &Value| {
-        let id = id.as_str().filter(|id| id.chars().count() <= 64)?;
-        Some(id.to_owned())
+    let text = |value: &Value, longest: usize| {
+        let text = value
+            .as_str()
+            .filter(|text| text.chars().count() <= longest)?;
+        Some(text.to_owned())
     };
-    ids.and_then(|ids| ids.iter().map(id).collect::<Option<Vec<_>>>())
+    let one = |update: &Value| {
+        let update = update.as_object().filter(|update| update.len() == 2)?;
+        Some((
+            text(update.get("node")?, 64)?,
+            text(update.get("version")?, 32)?,
+        ))
+    };
+    let updates = updates.as_array().filter(|updates| updates.len() <= 256);
+    updates
+        .and_then(|updates| updates.iter().map(one).collect::<Option<Vec<_>>>())
         .map(Some)
-        .ok_or_else(|| Box::new(bad_body("nodes must be a list of at most 256 node ids")))
+        .ok_or_else(|| {
+            let why = "updates must be a list of at most 256 nodes, each with its version";
+            Box::new(bad_body(why))
+        })
 }
 
 pub async fn approve_several(
@@ -198,26 +211,24 @@ async fn approve_listed(
     body: api::Body,
 ) -> Result<Response, api::Refusal> {
     approving_allowed(node)?;
-    let members = members(body, &["nodes", "version"])?;
-    let version = shown(&members)?;
+    let members = members(body, &["updates"])?;
     let rows = node.updates.rows(node);
     let (mut approved, mut refused) = (Vec::<Row>::new(), Vec::new());
-    if let Some(mut ids) = nodes(&members)? {
+    if let Some(mut updates) = listed(&members)? {
         let mut seen = HashSet::new();
-        ids.retain(|id| seen.insert(id.clone()));
-        for id in ids {
+        updates.retain(|(id, _)| seen.insert(id.clone()));
+        for (id, version) in updates {
             let row = rows.iter().find(|row| row.node == id);
             let row = row.ok_or(Refusal::NotFound);
-            match row.and_then(|row| row.may_approve(version).map(|()| row)) {
+            match row.and_then(|row| row.may_approve(Some(&version)).map(|()| row)) {
                 Ok(row) => approved.push(row.clone()),
                 Err(why) => refused.push(json!({"node": id, "code": why.code()})),
             }
         }
     } else {
-        approved.extend(
-            rows.into_iter()
-                .filter(|row| row.may_approve(version).is_ok()),
-        );
+        let kept = node.updates.kept.now();
+        let may = |row: &Row| row.may_approve(None).is_ok() && !row.set_aside(&kept);
+        approved.extend(rows.into_iter().filter(may));
     }
     approve_all(node, caller.name(), &approved).await?;
     let approved: Vec<_> = approved.into_iter().map(|row| row.node).collect();

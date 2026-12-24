@@ -317,8 +317,10 @@ async fn bodies_that_break_the_contract_are_refused() {
     for (path, body) in [
         ("/updates/check", json!({"now": true})),
         ("/updates/approve", json!([])),
-        ("/updates/approve", json!({"nodes": "all"})),
-        ("/updates/approve", json!({"nodes": [1]})),
+        ("/updates/approve", json!({"updates": "all"})),
+        ("/updates/approve", json!({"updates": [OWN]})),
+        ("/updates/approve", json!({"updates": [{"node": OWN}]})),
+        ("/updates/approve", json!({"nodes": [OWN]})),
         (&one, json!({"version": 1})),
         (&one, json!({"version": "1".repeat(33)})),
         (&one, json!({"other": 1})),
@@ -589,12 +591,13 @@ async fn every_paired_source_has_a_row_and_keeps_its_approval_while_it_is_away()
         (&row["node"], &row["current"]),
         (&json!(SOURCE), &json!("1.0.0"))
     );
-    let nodes = json!({"nodes": [SOURCE, "gone"]});
+    let nodes = json!({"updates": [{"node": SOURCE, "version": "1.2.0"},
+        {"node": "gone", "version": "1.2.0"}, {"node": OWN, "version": "1.1.9"}]});
     let answer = setup
         .ask(LOCAL, "POST", "/updates/approve", &[], &nodes)
         .await;
     let refused = json!([{"node": SOURCE, "code": "not_installable"},
-        {"node": "gone", "code": "not_found"}]);
+        {"node": "gone", "code": "not_found"}, {"node": OWN, "code": "other_version"}]);
     assert_eq!(answer.body, json!({"approved": [], "refused": refused}));
     {
         let mut state = setup.node.updates.state();
@@ -853,5 +856,24 @@ async fn an_old_window_doesnt_hold_back_what_the_owner_approved() {
         .await
         .unwrap();
     until(&setup, "installing").await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn approving_all_leaves_out_what_was_skipped() {
+    let applier = Arc::new(FakeApplier::default());
+    let (setup, _releases) = found("1.2.0", &applier).await;
+    let skip = format!("/updates/{OWN}/skip");
+    setup.ask(LOCAL, "POST", &skip, &[], &NONE).await;
+    let all = setup
+        .ask(LOCAL, "POST", "/updates/approve", &[], &NONE)
+        .await;
+    assert_eq!(all.body, json!({"approved": [], "refused": []}));
+    // Named with its version, it is what a person wants
+    let named = json!({"updates": [{"node": OWN, "version": "1.2.0"}]});
+    let one = setup
+        .ask(LOCAL, "POST", "/updates/approve", &[], &named)
+        .await;
+    assert_eq!(one.body["approved"], json!([OWN]));
     setup.stop().await;
 }

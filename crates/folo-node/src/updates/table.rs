@@ -93,7 +93,7 @@ impl Row {
         }
         let version = self.version();
         let is = |other: Option<&String>| other == Some(&version);
-        if is(kept.skipped.get(&self.node)) || self.failed(kept).is_some() {
+        if self.set_aside(kept) {
             return false;
         }
         match kept.policy.mode {
@@ -114,6 +114,13 @@ impl Row {
     fn failed<'a>(&self, kept: &'a Kept) -> Option<&'a str> {
         let failure = kept.failed.get(&self.node)?;
         (failure.version == self.version()).then_some(failure.message.as_str())
+    }
+
+    /// Whether its update was skipped or has failed: only a person who names it
+    /// takes that back.
+    #[must_use]
+    pub fn set_aside(&self, kept: &Kept) -> bool {
+        kept.skipped.get(&self.node) == Some(&self.version()) || self.failed(kept).is_some()
     }
 
     /// Whether it may be approved now; `version` is the one the client showed.

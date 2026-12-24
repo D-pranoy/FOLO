@@ -29,6 +29,17 @@ export function approvable(row: NodeUpdate, policy: UpdatePolicy | null): boolea
   return policy !== null && policy.mode !== "notify" && row.state !== "installing";
 }
 
+/** The rows as "Update all" approves them: each with the version it shows. */
+export function shownUpdates(rows: readonly NodeUpdate[]): { node: string; version: string }[] {
+  return rows.map((row) => ({ node: row.node, version: row.available }));
+}
+
+export function refusedMessage(count: number): string {
+  return count === 1
+    ? "One update has changed and wasn't approved. Look at it again."
+    : `${count} updates have changed and weren't approved. Look at them again.`;
+}
+
 const WAITS: Record<NodeUpdate["waiting"], string> = {
   "": "",
   controller: "Approved, after the controller's own update",

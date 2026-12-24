@@ -7,7 +7,17 @@
   import Switch from "../components/Switch.svelte";
   import type { Session } from "../stores/session";
   import { toast } from "../stores/toasts";
-  import { approvable, busy, byHand, lastChecked, pill, type NodeUpdate, type UpdatePolicy } from "./updates";
+  import {
+    approvable,
+    busy,
+    byHand,
+    lastChecked,
+    pill,
+    refusedMessage,
+    shownUpdates,
+    type NodeUpdate,
+    type UpdatePolicy,
+  } from "./updates";
 
   interface Props {
     session: Session;
@@ -78,10 +88,14 @@
       }),
     );
 
-  const approveAll = () =>
-    act("approve the updates", () =>
-      session.client.post("/updates/approve", { body: { nodes: offered.map((row) => row.node) } }),
-    );
+  /** What was on the screen: a node whose update has changed since is refused. */
+  const approveAll = () => {
+    const updates = shownUpdates(offered);
+    return act("approve the updates", async () => {
+      const { refused } = await session.client.post("/updates/approve", { body: { updates } });
+      if (refused.length) toast(refusedMessage(refused.length));
+    });
+  };
 
   const skip = (row: NodeUpdate) =>
     act("skip the update", () =>
@@ -106,7 +120,7 @@
     return $sources.doc?.sources.find((source) => source.id === row.node)?.name || row.node;
   }
 
-  const offered = $derived(rows.filter((row) => approvable(row, policy)));
+  const offered = $derived(rows.filter((row) => approvable(row, policy) && !row.skipped));
 </script>
 
 {#each rows as row (row.node)}

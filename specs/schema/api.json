@@ -487,9 +487,17 @@
     "ApproveUpdatesRequest": {
       "type": "object",
       "properties": {
-        "nodes": {"description": "Left out: every node with an update that can be approved.", "type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 256},
-        "version": {"description": "The version the client showed; another one is refused.", "type": "string", "maxLength": 32}
+        "updates": {"description": "The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.", "type": "array", "items": {"$ref": "#/$defs/ShownUpdate"}, "maxItems": 256}
       },
+      "additionalProperties": false
+    },
+    "ShownUpdate": {
+      "type": "object",
+      "properties": {
+        "node": {"type": "string", "maxLength": 64},
+        "version": {"description": "Another one is refused.", "type": "string", "maxLength": 32}
+      },
+      "required": ["node", "version"],
       "additionalProperties": false
     },
     "ApprovedUpdates": {
@@ -505,7 +513,7 @@
       "type": "object",
       "properties": {
         "node": {"type": "string", "maxLength": 64},
-        "code": {"enum": ["not_found", "up_to_date", "other_version", "not_installable"]}
+        "code": {"enum": ["not_found", "up_to_date", "other_version", "not_installable", "cuts_off_sources"]}
       },
       "required": ["node", "code"],
       "additionalProperties": false
