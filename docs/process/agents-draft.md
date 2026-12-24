@@ -77,6 +77,9 @@ Tests that need something from the system are skipped without it. A variable tur
 
 - **Never test on someone's lights, bridge or live configuration without their consent.** Use demo mode, or a home folder and a port of your own. The full rules are in the [testing policy](testing-policy.md#live-device-safety-rules).
 - **A first run imports `studio.json`** from the home or the folder it is started in, and then drives the strip that file names. Don't start a node with a new home in a folder that holds a real one.
+- **Flashing light can cause seizures.** The flash limiter is off by default. Turn it on for every test on real lights. Never weaken it, and never let a change switch it off by itself ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md) D6).
+- **The photosensitivity warning** is ADR-0033 D5's text, word for word, wherever it appears in full: in the UI, the README and the guides.
+- **Before a step that deletes or overwrites** someone's settings: a backup, and a check that it can be read. Never delete a `studio.json`.
 - **Fakes first.** Each provider has a fake device in its `testing` module: `FakeHyperion`, `FakeDevice` for WLED, `FakeBridge` for Hue. The effect engine and the capture agent have made-up inputs too: `folo-source --demo`, and `folo-capture --backend synthetic` or `replay:<file>`.
 - **Discovery reaches the network.** Tests use fake browsers. The conformance run leaves the request out.
 - **Never press play, pause, next or previous** on a person's real player in a test.

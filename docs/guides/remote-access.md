@@ -4,6 +4,8 @@ Status: Accepted
 
 At first, only the computer that runs FOLO can open it. **Remote access** lets other devices on your home network in, with a key each.
 
+The commands and addresses here use port **8778**, as in [Run FOLO from source](run-from-source.md). A node started without `--port` uses 8777: change the number everywhere then. On Linux, write `curl` in place of `curl.exe`.
+
 - **Home network only.** FOLO refuses devices with a public address. Don't forward its port in your router.
 - **Not encrypted.** Pages and keys travel as plain HTTP. Someone who can listen in on your network could copy a key. Use it on a network you trust. (The link between two FOLO computers is encrypted.)
 
@@ -20,10 +22,10 @@ At first, only the computer that runs FOLO can open it. **Remote access** lets o
 Until the sign-in page exists, another **computer** can open FOLO through SSH, if the controller runs an SSH server:
 
 ```
-ssh -L 8777:127.0.0.1:8777 <user>@<controller>
+ssh -L 8778:127.0.0.1:8778 <user>@<controller>
 ```
 
-Then open `http://127.0.0.1:8777/` there. FOLO takes you for someone at the controller itself, so you can change everything.
+Then open `http://127.0.0.1:8778/` there. FOLO takes you for someone at the controller itself, so you can change everything.
 
 ## Turn on remote access
 
@@ -38,12 +40,14 @@ Then open `http://127.0.0.1:8777/` there. FOLO takes you for someone at the cont
 3. Allow the port in the firewall of the controller. FOLO doesn't do that by itself yet. On Windows, in PowerShell as administrator:
 
    ```
-   New-NetFirewallRule -DisplayName "FOLO" -Direction Inbound -Protocol TCP -LocalPort 8777 -Profile Private -Action Allow
+   New-NetFirewallRule -DisplayName "FOLO" -Direction Inbound -Protocol TCP -LocalPort 8778 -Profile Private -Action Allow
    ```
 
    The rule works on networks that Windows calls private.
 
-FOLO now answers to the computer's name, that name with `.local`, and its private IP address: `http://<name>.local:8777/`. If your network has another name for the computer, add it:
+   On Linux, if a firewall is on, allow incoming TCP connections to port 8778 from your home network's addresses only, such as `192.168.1.0/24`. With `ufw`: `sudo ufw allow from 192.168.1.0/24 to any port 8778 proto tcp`.
+
+FOLO now answers to the computer's name, that name with `.local`, and its private IP address: `http://<name>.local:8778/`. If your network has another name for the computer, add it:
 
 ```toml
 allowed_hosts = ["folo.home.example"]
@@ -62,7 +66,7 @@ Give each device a key of its own, so that you can take one back without touchin
 ```
 
 ```
-curl.exe --json "@client.json" "http://127.0.0.1:8777/api/v1/clients"
+curl.exe --json "@client.json" "http://127.0.0.1:8778/api/v1/clients"
 ```
 
 | Scope | May |
@@ -72,16 +76,22 @@ curl.exe --json "@client.json" "http://127.0.0.1:8777/api/v1/clients"
 
 The answer holds the `key` and a `connect_code`. **They are shown this once.** The key starts with `folo_c_`. The connect code is a link with the key, the addresses and the controller's id, for apps that can read it. Treat both like a password.
 
-A program sends the key with each request:
+A program sends the key with each request, in the header `Authorization`. To try it, put this line in a file, `key.txt`, so that the key doesn't stay in the shell's history:
 
 ```
-curl.exe -H "Authorization: Bearer <key>" "http://<name>.local:8777/api/v1/state"
+Authorization: Bearer <key>
 ```
+
+```
+curl.exe -H "@key.txt" "http://<name>.local:8778/api/v1/state"
+```
+
+Delete the file afterwards.
 
 **Take a key back:** find its `id` with `GET /clients`, then:
 
 ```
-curl.exe -X DELETE -H "Content-Type: application/json" "http://127.0.0.1:8777/api/v1/clients/<id>"
+curl.exe -X DELETE -H "Content-Type: application/json" "http://127.0.0.1:8778/api/v1/clients/<id>"
 ```
 
 The device is out at once. If a key was lost or copied, see [replace keys](../operations/rotate-keys.md).

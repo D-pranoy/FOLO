@@ -8,7 +8,9 @@ How to run the rebuild's node (`folo`) with the new UI from a checkout of `v1`, 
 - The new UI is partial ([RB-11](../runbooks/m4-interface.md) has the status). The studio (`studio.py`) stays the complete interface until the UI reaches parity. Where the UI has no screen yet, the other guides give [the request to send](api-requests.md).
 - The Hyperion, WLED and Hue outputs are tested against fake devices. Read the [live-device safety rules](../process/testing-policy.md#live-device-safety-rules) before pointing the node at real lights.
 
-> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns, which can trigger seizures in some people. The flash limiter is a setting of each zone and is **off by default** ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)).
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
+
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
 ## What you need
 
@@ -63,7 +65,9 @@ The node reads a studio configuration once and writes its own documents. It neve
 - **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as it runs.
 - **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from.
 
-To import on purpose, with the node stopped:
+The imported zone has the flash limiter **off**. If anyone needs it, use [the safe order](../operations/migrate-from-studio.md#the-safe-order-with-the-lights-off-first) instead.
+
+To import on purpose, with the node stopped, and after a [checked backup](../operations/backup-and-restore.md#check-a-backup) if the node has settings already:
 
 ```
 uv run cargo run -p folo-node -- config import <path to studio.json> --home <folder>

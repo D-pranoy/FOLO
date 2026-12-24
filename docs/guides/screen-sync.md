@@ -6,7 +6,11 @@ Screen sync colours the lights around a TV or monitor like the picture on it.
 
 **Early:** the parts work together in tests with a made-up screen. They haven't been checked on real screens and lights yet, and the UI has no wizard. Today you set part of it up [through the API](api-requests.md).
 
-> **Photosensitivity warning.** Films and games can flash. The flash limiter covers screen sync too. It is off by default: see [zones and scenes](zones-and-scenes.md).
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
+
+Films and games can flash too. The flash limiter covers screen sync. **The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+
+The commands and addresses here use port **8778**, as in [Run FOLO from source](run-from-source.md). A node started without `--port` uses 8777: change the number everywhere then. On Linux, write `curl` in place of `curl.exe`.
 
 ## What you need
 
@@ -21,9 +25,11 @@ One screen per computer. FOLO captures only while a zone that is on shows it.
 
 ## Set it up
 
+First [make a backup](../operations/backup-and-restore.md#make-a-backup) and [check it](../operations/backup-and-restore.md#check-a-backup): these steps overwrite settings.
+
 1. **Make the zone.** In **Zones**, make a zone of the type **TV or screen** with the lights around your screen ([how](zones-and-scenes.md#make-a-zone)). Place them on the map around the TV. The TV is 1.2 m wide and stands at the front of the room.
 2. **Switch the screen on.** In **Sources**, on the card of your computer, switch on your screen under **Screens**. On Linux there is one entry, `portal`: your desktop asks which screen later.
-3. **Find the ids.** Save the zone with `curl.exe -o zone.json "http://127.0.0.1:8777/api/v1/zones/<zone id>"`. In its `surfaces`, note the `id` of the one with the role `canvas.screen`: the **screen surface**.
+3. **Find the ids.** Save the zone with `curl.exe -o zone.json "http://127.0.0.1:8778/api/v1/zones/<zone id>"`. In its `surfaces`, note the `id` of the one with the role `canvas.screen`: the **screen surface**.
 4. **Point strips at the screen.** Single lamps and matrices of a TV zone follow the screen surface already. A strip doesn't. In `zone.json`, under `mappings`, find the entry whose `target` is the strip, and change these fields:
 
    ```json
@@ -32,9 +38,9 @@ One screen per computer. FOLO captures only while a zone that is on shows it.
    "ranges": []
    ```
 
-   Send it back with `curl.exe -X PUT --json "@zone.json" "http://127.0.0.1:8777/api/v1/zones/<zone id>"`.
+   Send it back with `curl.exe -X PUT --json "@zone.json" "http://127.0.0.1:8778/api/v1/zones/<zone id>"`.
 5. **Give the screen surface to your computer:** add its id to `surfaces` of the source, as in [give the zone to a source](zones-and-scenes.md#give-the-zone-to-a-source).
-6. **Add the scene.** Save the show with `curl.exe -o show.json "http://127.0.0.1:8777/api/v1/show"`. Add this to its list `scenes`:
+6. **Add the scene.** Save the show with `curl.exe -o show.json "http://127.0.0.1:8778/api/v1/show"`. Add this to its list `scenes`:
 
    ```json
    {
@@ -48,7 +54,7 @@ One screen per computer. FOLO captures only while a zone that is on shows it.
    }
    ```
 
-   In `active`, add `"<zone id>": "screen"`. Send it back with `curl.exe -X PUT --json "@show.json" "http://127.0.0.1:8777/api/v1/show"`.
+   In `active`, add `"<zone id>": "screen"`. Send it back with `curl.exe -X PUT --json "@show.json" "http://127.0.0.1:8778/api/v1/show"`.
 7. Turn the zone on.
 
 Don't pick a scene from the gallery for this zone: it takes the place of the screen scene.

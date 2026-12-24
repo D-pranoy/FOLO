@@ -2,6 +2,12 @@
 
 Status: Accepted
 
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
+
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+
+The commands and addresses here use port **8778**, as in [Run FOLO from source](run-from-source.md). A node started without `--port` uses 8777: change the number everywhere then. On Linux, write `curl` in place of `curl.exe`.
+
 You need a square Hue Bridge (v2) or a Hue Bridge Pro, with current software, and lights that can show colour. Older round bridges can't stream.
 
 FOLO's Hue support was tested with a simulated bridge. Read the [safety rules](../process/testing-policy.md#live-device-safety-rules) before the first try.
@@ -22,16 +28,16 @@ The bridge now shows "not paired with the bridge: press its link button".
 
 **Not built yet:** the UI has no Pair button. [Send the request](api-requests.md) instead.
 
-1. Find the bridge's `id` in the answer to:
+1. In the answer to this, find the entry whose `kind` is `hue`, and note its own `id` (not the `bridge_id` in its `settings`):
 
    ```
-   curl.exe "http://127.0.0.1:8777/api/v1/providers"
+   curl.exe "http://127.0.0.1:8778/api/v1/providers"
    ```
 
 2. Start pairing. You have 30 seconds to press the round button on the bridge:
 
    ```
-   curl.exe -X POST -H "Content-Type: application/json" "http://127.0.0.1:8777/api/v1/providers/<id>/hue/pair"
+   curl.exe -X POST -H "Content-Type: application/json" "http://127.0.0.1:8778/api/v1/providers/<id>/hue/pair"
    ```
 
 3. Send the same request again, once a second or so, until `state` isn't `waiting` any more:
@@ -52,7 +58,7 @@ The bridge now shows "not paired with the bridge: press its link button".
 Then pair again with it:
 
 ```
-curl.exe --json "@confirm.json" "http://127.0.0.1:8777/api/v1/providers/<id>/hue/pair"
+curl.exe --json "@confirm.json" "http://127.0.0.1:8778/api/v1/providers/<id>/hue/pair"
 ```
 
 ## 3. Make a zone
@@ -75,6 +81,8 @@ A lamp is one light. A gradient strip is a line with a few parts. A zone of lamp
 
 A zone can follow a Hue area: changes to its name, type or light positions on one side are made on the other. It is off by default.
 
+It can change a Hue area that you made, or your zone. So first note or photograph the area's lights and their places in the Hue app, [make a backup](../operations/backup-and-restore.md#make-a-backup) of FOLO, and [check it](../operations/backup-and-restore.md#check-a-backup).
+
 **Not built yet:** the UI has no control for it. In the zone's document, set `hue_sync`:
 
 ```json
@@ -90,9 +98,9 @@ A zone can follow a Hue area: changes to its name, type or light positions on on
 The bridge shows "in use by another app". FOLO never takes the stream by itself. Stop the other app, and FOLO starts by itself soon after. To take the stream over instead:
 
 ```
-curl.exe -X POST -H "Content-Type: application/json" "http://127.0.0.1:8777/api/v1/providers/<id>/admin/entertainment_take_over"
+curl.exe -X POST -H "Content-Type: application/json" "http://127.0.0.1:8778/api/v1/providers/<id>/admin/entertainment_take_over"
 ```
 
 ## Remove the bridge
 
-**Devices → Remove** forgets the pairing. Adding the bridge again needs its button. In the Hue app you can then delete the area **FOLO**.
+**Devices → Remove** forgets the pairing, which is in no backup. Adding the bridge again needs its button. In the Hue app you can then delete the area **FOLO**.

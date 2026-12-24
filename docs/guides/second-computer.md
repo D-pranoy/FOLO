@@ -2,9 +2,15 @@
 
 Status: Accepted
 
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
+
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**. Do this on the controller: its zones have the limiter, whichever computer draws them.
+
 One computer is the **controller**: it drives the lights. Another computer can be a **source**: it listens to its own sound, draws the scenes and sends the colours to the controller. Its sound never leaves it.
 
 In this guide `folo` is the node. From a checkout, write `uv run cargo run -p folo-node --` in its place ([run FOLO from source](run-from-source.md)). If you use `--home` or `--port`, give them to every command.
+
+The commands and addresses here use port **8778**, as in [Run FOLO from source](run-from-source.md). A node started without `--port` uses 8777: change the number everywhere then. On Linux, write `curl` in place of `curl.exe`.
 
 ## 1. Let the controller be reached
 
@@ -28,11 +34,13 @@ To make this last, put `role = "source"` in the `node.toml` in its home folder. 
 1. On the controller, open **Sources → Add a source** and press **Create invite**. It works once, for 10 minutes, unless you choose otherwise.
 2. Copy the link to the second computer. **Treat it like a password.** Whoever uses it first can send light to your zones.
 3. On the second computer, do one of these:
-   - open its page, `http://127.0.0.1:8777/`, and paste the link under **Sources → Join a controller**
+   - open its page, `http://127.0.0.1:8778/`, and paste the link under **Sources → Join a controller**
    - run `folo join`, and paste the link when it asks. This keeps the link out of the shell's history
    - start the node with the link in the variable `FOLO_JOIN`. It is used once, and ignored after that
 
 The controller's **Sources** page then lists the new source as **Connected**. From now on the two find each other again after a restart.
+
+**If the source belonged to another controller before,** or to this one before it was set up new, [reset its pairing](../operations/recover-a-source.md#reset-the-pairing) first. It refuses the invite otherwise.
 
 An invite ends when the controller restarts. You can cancel an open one under **Add a source**.
 
@@ -43,11 +51,11 @@ An invite ends when the controller restarts. You can cancel an open one under **
 A new source draws nothing until it is given a zone.
 
 1. On the controller, in **Sources → Priority**, find the zone's surface, and pick the source under **Add a source…**.
-2. **Not built yet:** the UI can't tell the source to draw that surface. [Send it through the API](api-requests.md), on the controller:
+2. **Not built yet:** the UI can't tell the source to draw that surface. [Send it through the API](api-requests.md), on the controller, after you [made a backup](../operations/backup-and-restore.md#make-a-backup) and [checked it](../operations/backup-and-restore.md#check-a-backup):
    1. Get the ids of the zone's surfaces from `GET /zones`, and the id of the source from `GET /sources`.
-   2. Save the source with `curl.exe -o source.json "http://127.0.0.1:8777/api/v1/sources/<source id>"`.
+   2. Save the source with `curl.exe -o source.json "http://127.0.0.1:8778/api/v1/sources/<source id>"`.
    3. Add the surface ids to its list `surfaces`.
-   4. Send it back with `curl.exe -X PUT --json "@source.json" "http://127.0.0.1:8777/api/v1/sources/<source id>"`.
+   4. Send it back with `curl.exe -X PUT --json "@source.json" "http://127.0.0.1:8778/api/v1/sources/<source id>"`.
 
 **Which computer wins?** In **Priority**, the first source in the list that has sound drives the lights. When it goes quiet, the next one that has sound takes over with a short fade.
 

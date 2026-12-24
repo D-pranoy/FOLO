@@ -38,6 +38,7 @@ For maintainers. The checklist itself is in the [workflow](../process/workflow.m
    - the checksums match
    - `gh attestation verify <file> --repo D-pranoy/FOLO` accepts the files
    - one installation per platform starts, and an update from the last release works
+   - during a key rotation: the signatures are made with [the key that this step needs](rotate-update-key.md#rotate-it)
 5. Approve the `release` environment. This publishes the release.
 6. Do the steps after a release: the AUR package, the Python client library if it changed, document statuses, the announcement.
 
@@ -45,9 +46,9 @@ For maintainers. The checklist itself is in the [workflow](../process/workflow.m
 
 | When | What to do |
 |---|---|
-| The draft is bad | Don't approve it. Delete the draft and its tag, fix the cause, and make a new version |
+| The draft is bad | Don't approve it. Fix the cause, and make a new version. Keep the draft until the new one is out |
 | A published release is bad | Publish a newer version with the fix. **Nodes never go back to an older version**, and never fall back to one ([ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md)) |
-| It must not reach more nodes | Take the release back to a draft, or delete it. Nodes that have it keep it until there is a newer one |
+| It must not reach more nodes | Take the release back to a draft. Don't delete it: its files show what nodes got. Nodes that have it keep it until there is a newer one |
 | The signing key may have leaked | Stop releasing, and follow [rotate the update key](rotate-update-key.md#if-the-key-leaked) |
 
 Never replace a file in a published release. Its checksum and signature are in the manifest, so nodes would refuse it.

@@ -2,12 +2,16 @@
 
 Status: Accepted
 
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
+
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+
 ## Look here first
 
 - **Home** shows what FOLO hears and whether the zone's output works.
 - **System → Status** shows the parts of FOLO. `folo-source` listens and draws, `folo-capture` reads the screen.
 - **System → Logs** has the reason for most problems. Set the lowest level to `warn`.
-- In a terminal, `folo status` shows the same, and where the log file is. From a checkout, write `uv run cargo run -p folo-node -- status`, with the same `--home` and `--port` as the node.
+- In a terminal, `folo status` shows the same, and where the log file is. From a checkout, write `uv run cargo run -p folo-node -- status`, with the same `--home` and `--port` as the node. Addresses in the guides use port 8778, and a node started without `--port` uses 8777.
 
 ## A dark strip, and everything else works
 
@@ -20,7 +24,7 @@ Go down this list:
 5. **Does the zone have several strips?** A built-in scene lights only one of them.
 6. **Is Audio reactive off, or the brightness near 0?** With **Off** you see the ambient light only.
 7. **Does the scene wait for a beat?** Beat segments stay dark until FOLO finds a steady beat, after a few seconds, and in music without one.
-8. **Test the lights:** **Zones → Edit → Test on the lights… → Identify**. If they pulse, the connection is fine and the reason is above. If not, it is the device:
+8. **Test the lights.** Anyone sensitive to flashing light should look away or leave the room first: **Zones → Edit → Test on the lights… → Identify**. If they pulse, the connection is fine and the reason is above. If not, it is the device:
    - **Hyperion:** another source may hide FOLO. See the priorities in **Devices → Settings on the device**, press **Automatic source**, and switch the component **AUDIO** off.
    - **WLED:** open its **Settings on the device** and read the warnings. Its own brightness may be 0.
    - **Hue:** see below.
@@ -63,7 +67,7 @@ A source tries again by itself, at least once a minute. If the controller still 
 | "refused this source: it isn't paired there any more" | It was unpaired, or a backup from before it joined was restored on the controller. Make a new invite, and [join again](second-computer.md#3-join-with-an-invite) |
 | "refused the invite: it was used, has expired or isn't known" | Make a new invite. A restart of the controller ends old ones |
 | "it didn't answer in time", or another network error | The controller is off, its remote access is off, the firewall blocks it, or its address changed |
-| "it isn't the controller this source trusts, or it refused the handshake" | Another computer has that address now, or the controller got a new data folder. In that case [recover the source](../operations/recover-a-source.md) |
+| "it isn't the controller this source trusts, or it refused the handshake" | Another computer has that address now, or the controller got a new data folder. In that case reset the source's pairing before a new invite: [recover the source](../operations/recover-a-source.md) |
 
 **Changed address:** a source keeps the addresses from its invite. Finding a moved controller by itself isn't built yet. Give the controller a fixed address in your router, or join again with a new invite.
 

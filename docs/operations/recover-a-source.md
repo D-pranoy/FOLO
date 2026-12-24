@@ -19,13 +19,14 @@ A source has one owner. It refuses an invite from another controller: "this sour
 You need to be at the source, with access to its files. This can't be done over the network.
 
 1. Stop the node on the source.
-2. Run this with the same `--home` as the node. For a node that runs with `--service`, add `--service`:
+2. Only a copy can bring the old pairing back. If you may need it again, copy `secrets.json` from the source's data folder to a private place first, and open the copy to check it. It holds secrets: delete it when the source works.
+3. Run this with the same `--home` as the node. For a node that runs with `--service`, add `--service`:
 
    ```
    folo pair reset
    ```
 
-3. Read the answer:
+4. Read the answer:
 
    | Answer | Meaning |
    |---|---|
@@ -35,8 +36,8 @@ You need to be at the source, with access to its files. This can't be done over 
    | `not paired: no node has run on <folder>` | This is the wrong home folder |
    | `a node runs on <folder>; stop it first` | The node still runs (exit status 3) |
 
-4. If the old controller still runs, unpair the source there: **Sources**, its card, **Unpair**.
-5. Start the node again and [join](../guides/second-computer.md#3-join-with-an-invite).
+5. If the old controller still runs, unpair the source there: **Sources**, its card, **Unpair**.
+6. Start the node again and [join](../guides/second-computer.md#3-join-with-an-invite).
 
 The source keeps its own identity, its settings and its files. A controller that it joins again knows it under the same id.
 
