@@ -21,14 +21,30 @@
     primary?: Action;
     secondary?: Action;
     onback?: () => void;
+    /** A step people look for again, from any other. */
+    find?: Action;
     /** Leaves this decision for later. */
     onskip?: () => void;
     /** Leaves the whole wizard for later. */
     onskipall?: () => void;
+    /** What leaving the whole wizard is called. */
+    leave?: string;
     children: Snippet;
   }
 
-  let { title, step, steps, primary, secondary, onback, onskip, onskipall, children }: Props = $props();
+  let {
+    title,
+    step,
+    steps,
+    primary,
+    secondary,
+    onback,
+    find,
+    onskip,
+    onskipall,
+    leave = "Skip setup",
+    children,
+  }: Props = $props();
   let heading = $state<HTMLHeadingElement>();
 
   // Each new step starts at its title, for keyboards and screen readers
@@ -57,12 +73,13 @@
         </button>
       {/if}
     </div>
-    {#if onback || onskip || onskipall}
+    {#if onback || find || onskip || onskipall}
       <div class="ways">
         {#if onback}<button type="button" class="btn" onclick={onback}>Back</button>{/if}
+        {#if find}<button type="button" class="btn" onclick={find.onclick}>{find.label}</button>{/if}
         <span></span>
         {#if onskip}<button type="button" class="btn" onclick={onskip}>Skip this step</button>{/if}
-        {#if onskipall}<button type="button" class="btn" onclick={onskipall}>Skip setup</button>{/if}
+        {#if onskipall}<button type="button" class="btn" onclick={onskipall}>{leave}</button>{/if}
       </div>
     {/if}
   </Panel>

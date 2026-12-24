@@ -17,6 +17,9 @@
   import { createSession } from "./lib/stores/session";
   import { toast } from "./lib/stores/toasts";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
+  import { BUILT } from "./lib/wizards/registry";
+  import TaskLinks from "./lib/wizards/TaskLinks.svelte";
+  import { fits, taskHref, taskOf, TASKS, type TaskId } from "./lib/wizards/tasks";
 
   const session = createSession({
     onNotice: ({ reason }) =>
@@ -28,9 +31,22 @@
   let route = $state(routeOf(location.hash));
   let subroute = $state(subrouteOf(location.hash));
   let firstRun = $state<FirstRun>();
-  let settingUp = $state(false);
+  // Until the first run has said otherwise: no section and no task is there
+  // before the photosensitivity warning is answered, whatever the address says
+  let settingUp = $state(true);
+  let warned = $state(false);
+  let task = $state(taskOf(location.hash));
+  const Task = $derived(warned && task && fits(task, $app.info?.role) ? BUILT[task] : undefined);
+
+  /** Back to the first run, which kept its place, or to the task's section. */
+  function closeTask(next?: TaskId): void {
+    location.hash = next ? taskHref(next) : routeHref(settingUp || !task ? "home" : TASKS[task].section);
+  }
   // The zone Home and Scenes show, kept while another section is open
   let picked = $state("");
+
+  /** Sources that ask to join, on any page: a request lasts 10 minutes. */
+  const asking = $derived(Object.values($live.status?.sources ?? {}).filter((s) => s.state === "pending").length);
 
   let reduce = $state(reduceTransparency());
   let palettes = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
@@ -71,6 +87,7 @@
   onhashchange={() => {
     route = routeOf(location.hash);
     subroute = subrouteOf(location.hash);
+    task = taskOf(location.hash);
   }}
 />
 
@@ -80,6 +97,11 @@
     <span class="pills">
       {#if $app.loaded && $live.state !== "online"}
         <Pill label="Offline" status="err" />
+      {/if}
+      {#if asking && !settingUp && !Task && route !== "sources"}
+        <a href={routeHref("sources")}>
+          <Pill label={asking === 1 ? "A source asks to join" : `${asking} sources ask to join`} status="warn" />
+        </a>
       {/if}
       {#if $saveState === "failed"}
         <Pill label="Save failed" status="err" />
@@ -91,11 +113,11 @@
   </header>
 
   {#if $app.loaded}
-    <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
+    <FirstRun bind:this={firstRun} bind:open={settingUp} bind:warned {session} paused={!!Task} />
   {/if}
 
-  <!-- The first run has the page to itself -->
-  <nav aria-label="Sections" hidden={settingUp}>
+  <!-- A wizard has the page to itself -->
+  <nav aria-label="Sections" hidden={($app.loaded && settingUp) || !!Task}>
     {#each ROUTES as [id, name] (id)}
       <a class="btn" href={routeHref(id)} aria-current={route === id ? "page" : undefined}>{name}</a>
     {/each}
@@ -106,6 +128,8 @@
     <Panel>
       <p>{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
     </Panel>
+  {:else if Task}
+    <Task {session} onclose={closeTask} />
   {:else if settingUp}
     <!-- Nothing else until it is done or skipped -->
   {:else if route === "home"}
@@ -114,13 +138,14 @@
     <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
   {:else}
     {const Section = $derived(SECTIONS[route])}
+    <TaskLinks section={route} role={$app.info?.role} />
     <Section {session} advanced={$advanced} />
   {/if}
 
   <footer>
     <Switch label="Reduce transparency" bind:checked={reduce} onchange={setReduceTransparency} />
     <a href="./gallery.html">Component gallery</a>
-    {#if $app.loaded && !settingUp}
+    {#if $app.loaded && !settingUp && !Task}
       <button type="button" class="btn" onclick={() => firstRun?.resume()}>Open setup</button>
     {/if}
   </footer>

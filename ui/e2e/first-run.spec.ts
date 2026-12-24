@@ -61,7 +61,7 @@ test("setup resumes after a reload, and reopens at what was skipped", async ({ p
   await button(page, "Skip this step").click();
   await button(page, "Finish").click();
   await button(page, "Open setup").click();
-  await expect(page.getByRole("heading", { name: "Add a source" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add other devices" })).toBeVisible();
 });
 
 /** A browser that had the limiter turned on for every zone, which were switched off again since. */
@@ -93,4 +93,23 @@ test("continuing without the limiter takes an earlier choice back", async ({ pag
   await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
   const saved = await page.evaluate(() => localStorage.getItem("folo.wizards") ?? "{}");
   expect((JSON.parse(saved) as { limiter: object }).limiter).toEqual({ on: false, zones: [] });
+});
+
+test("reading the warning again keeps the limiter choice", async ({ page }) => {
+  await node(page);
+  await page.goto("/");
+  await button(page, "Start").click();
+  await button(page, "Turn on the flash limiter for all zones").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  const choice = () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem("folo.wizards") ?? "{}").limiter.on as boolean);
+  await button(page, "Flashing lights").click();
+  await expect(button(page, "Continue without it")).toHaveCount(0);
+  await button(page, "Continue").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  expect(await choice()).toBe(true);
+  // Taking it back is a choice of its own
+  await button(page, "Flashing lights").click();
+  await button(page, "Don't turn it on in new zones").click();
+  expect(await choice()).toBe(false);
 });

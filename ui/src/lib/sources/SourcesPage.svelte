@@ -6,9 +6,12 @@
   import Card from "../components/Card.svelte";
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
+  import Ask from "./Ask.svelte";
+  import Fingerprint from "./Fingerprint.svelte";
   import Invite from "./Invite.svelte";
   import Join from "./Join.svelte";
   import Priority from "./Priority.svelte";
+  import Requests from "./Requests.svelte";
   import SourceCard from "./SourceCard.svelte";
   import { listed, LOCAL } from "./sources";
 
@@ -40,19 +43,32 @@
   const startDrag = (): (() => void) => session.drag();
 </script>
 
+{#if $app.info?.role === "controller"}
+  <!-- First, so that a source that joins or leaves the list moves no request -->
+  <Card title="Requests" key="source-requests">
+    <Requests {session} />
+  </Card>
+{/if}
+
 {#each sources as source (source.id)}
   <SourceCard {session} {source} {startDrag} />
 {/each}
 
 {#if $app.info?.role === "controller"}
-  <Card title="Priority" key="source-priority">
-    <Priority {session} {sources} />
-  </Card>
   <Card title="Add a source" key="source-invite">
     <Invite {session} />
   </Card>
+  <Card title="Priority" key="source-priority">
+    <Priority {session} {sources} />
+  </Card>
 {:else if $app.info?.role === "source"}
   <Card title="Join a controller" key="source-join">
+    <p>This computer's fingerprint, as the controller shows it:</p>
+    <Fingerprint id={$app.info.id} />
     <Join {session} />
+  </Card>
+  <Card title="Join without an invite" key="source-ask">
+    <p>Ask a controller, and compare a code on both screens.</p>
+    <Ask {session} />
   </Card>
 {/if}
