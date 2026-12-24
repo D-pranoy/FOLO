@@ -1,5 +1,7 @@
-# A FOLO controller on a bridge network (RB-22), for hosts without host
-# networking. The guide is docs/guides/docker.md.
+# A FOLO controller on a bridge network (RB-22), for Linux hosts where host
+# networking isn't possible. The guide is docs/guides/docker.md. Docker Desktop
+# and rootless Docker aren't supported: there FOLO can't tell the LAN from the
+# internet.
 #
 #   FOLO_HOST=192.168.1.10 docker compose -f docker/compose.bridge.yaml up -d --build
 #
@@ -19,8 +21,11 @@ services:
     hostname: folo
     restart: unless-stopped
     ports:
-      # The same number on both sides, and in FOLO_LISTEN_PORT: invites hold it
-      - '${FOLO_PORT:-8777}:${FOLO_PORT:-8777}'
+      # - The address in front keeps this on IPv4. Without one Docker publishes on
+      #   IPv6 too, and hides every IPv6 client behind the network's gateway: FOLO
+      #   then takes the whole internet for the LAN. Don't publish on [::].
+      # - The same port on both sides, and in FOLO_LISTEN_PORT: invites hold it.
+      - '${FOLO_BIND:-0.0.0.0}:${FOLO_PORT:-8777}:${FOLO_PORT:-8777}'
     environment:
       FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'
       # Without it nothing outside the container reaches FOLO. Each client needs a key.

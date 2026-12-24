@@ -70,5 +70,7 @@ def test_both_compose_files_run_the_same_locked_down_container():
         assert "FOLO_REMOTE_ACCESS_ENABLED: 'on'" in text, name
     assert 'network_mode: host' in COMPOSE['compose.yaml']
     # An invite holds the port the node listens on (ADR-0055 D7)
-    assert "'${FOLO_PORT:-8777}:${FOLO_PORT:-8777}'" in COMPOSE['compose.bridge.yaml']
+    ports = re.findall(r"^      - '(.+)'$", COMPOSE['compose.bridge.yaml'], re.MULTILINE)
+    # With an IPv4 address in front: on IPv6 Docker hides the clients (D9)
+    assert ports == ['${FOLO_BIND:-0.0.0.0}:${FOLO_PORT:-8777}:${FOLO_PORT:-8777}']
     assert "FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'" in COMPOSE['compose.bridge.yaml']

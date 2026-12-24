@@ -35,6 +35,11 @@ Date: 2026-12-24
   - The routes for loopback clients only stay so, and need an `admin` key.
   - **The commands** (`folo status`, `folo reload`) run beside the node, in its container. They read the admin key from the node's `master-key` file, as `folo token show` does, and send it over loopback. That gives nobody a new right: whoever can run a command in the container can read the file. They send it only while a node holds the home's lock, to the port in the settings. `folo health` sends no key, so the health check holds no secret.
 
+- **D9. IPv4 only.**
+  - The bridge file publishes on an IPv4 address (`FOLO_BIND`, `0.0.0.0` by default). Without an address Docker publishes on IPv6 too, forwards those connections to the container's IPv4 address, and so shows the node the bridge's gateway in place of the client. A machine with a public IPv6 address would then serve the internet with no port forwarded.
+  - With host networking the node listens on `0.0.0.0` by default, which takes IPv4 only. With `FOLO_LISTEN_ADDRESS` set to an IPv6 address or `::` it sees each client's own address, and the filter works.
+- **D10. Docker Desktop and rootless Docker aren't supported.** The LAN-only filter does nothing there ([consequences](#consequences)). The guide says so.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |

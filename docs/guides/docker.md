@@ -14,6 +14,7 @@ FOLO is made for your own network. It speaks plain HTTP, and its rule that only 
 
 - **Don't forward its port** in your router, and don't open it to the internet in any other way.
 - **Don't put a reverse proxy or a tunnel in front of it on the same machine** (nginx, Traefik, Caddy, cloudflared and the like), nor in a container that shares its network. To FOLO everybody then comes from this machine, so the LAN rule lets everybody in, and only the key is left between them and your lights.
+- **Docker Desktop and rootless Docker aren't supported.** They hide where a client comes from, so FOLO's LAN rule does **nothing** there: whoever reaches the port gets as far as the key check. Host networking in Docker Desktop doesn't change that. If you run FOLO there all the same, only your router and the machine's firewall protect it.
 - **To reach it from outside, use a VPN** into your network.
 - **Every client needs a key**, on this machine too. That is stricter than FOLO on a desktop, for the reason above.
 
@@ -69,7 +70,7 @@ The computer needs no open port: it connects to the controller. The link is encr
 
 ## On a bridge network
 
-For Docker Desktop, and for hosts where host networking isn't possible:
+For Linux machines where host networking isn't possible. It isn't a way to run FOLO on Docker Desktop, which [isn't supported](#before-you-start-keep-it-inside-your-lan).
 
 ```
 FOLO_HOST=192.168.1.10 docker compose -f docker/compose.bridge.yaml up -d --build
@@ -78,7 +79,8 @@ FOLO_HOST=192.168.1.10 docker compose -f docker/compose.bridge.yaml up -d --buil
 - **`FOLO_HOST`** is the address or name of the Docker machine on your LAN. The container only knows its own address, so invites would otherwise lead nowhere. Give the machine a fixed address in your router.
 - **Another port:** set `FOLO_PORT`. The container and the host must use the same number, because invites hold it. Don't change only one side of `ports`.
 - **Nothing is found by itself:** add Hue bridges and WLED devices by their address, and pair sources by invite.
-- **Clients may all look alike:** Docker Desktop, and some setups on Linux, hide each client's address behind the network's gateway. FOLO's rule that only LAN clients may connect can't tell them apart then, so make sure that the port can't be reached from outside your LAN.
+- **IPv4 only:** the file publishes on `0.0.0.0`, or on the address in `FOLO_BIND`; the machine's LAN address is the best choice. Don't publish the port on IPv6 or take the address away: Docker hides IPv6 clients from FOLO, and the LAN rule would let the whole internet in.
+- **Docker goes around `ufw`** for published ports, so a rule there doesn't close this one.
 
 ## Settings
 
