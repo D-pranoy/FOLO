@@ -597,13 +597,13 @@ mod tests {
         let typed = wanted_of(&good).unwrap();
         assert_eq!(typed.target.key, [7; 32]);
         assert_eq!(typed.target.addresses, ["tv.local:8777"]);
-        assert!(typed.found.is_empty());
+        assert_eq!(typed.found, Vec::<String>::new());
         let with = |addresses: Value| {
             let mut body = good.clone();
             body["addresses"] = addresses;
             // A stranger's address never passes for one that a person typed
             wanted_of(&body).map(|wanted| {
-                assert!(wanted.target.addresses.is_empty());
+                assert_eq!(wanted.target.addresses, Vec::<String>::new());
                 wanted.found
             })
         };

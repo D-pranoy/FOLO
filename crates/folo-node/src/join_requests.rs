@@ -482,7 +482,8 @@ mod tests {
         let node = summary(&hello, "own");
         assert_eq!(node["id"], "own", "from its key");
         let name = node["name"].as_str().unwrap();
-        assert!(name.starts_with("TVx") && name.len() == 64);
+        // A line break becomes a space (ADR-0058 D4)
+        assert!(name.starts_with("TV x") && name.len() == 64);
         assert_eq!(node["platform"], "");
     }
 }
