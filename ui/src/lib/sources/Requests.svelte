@@ -17,6 +17,7 @@
     type JoinRequest,
     type Shown,
   } from "./requests";
+  import Steady from "./Steady.svelte";
   import Stranger from "./Stranger.svelte";
 
   interface Props {
@@ -118,17 +119,10 @@
     });
 </script>
 
-<p class="note" role="status">
-  {#if open.length}
-    {open.length === 1 ? "One computer asks" : `${open.length} computers ask`} to join.
-  {:else}
-    No computer asks to join. On the other one, open Sources and ask this controller.
-  {/if}
-</p>
-
+<!-- Nothing that changes by itself goes above the requests: they stay where they are -->
 {#each shown as each (each.request.id)}
   {const request = $derived(each.request)}
-  <div class="request" role="group" aria-label={`Request of ${request.node.name || "an unnamed computer"}`}>
+  <Steady label={`Request of ${request.node.name || "an unnamed computer"}`}>
     <Stranger name={request.node.name} id={request.node.id} platform={request.node.platform} />
     {#if isOver(each)}
       <p role="status">{outcome(each)}</p>
@@ -164,8 +158,16 @@
         {timeLeft(request.expires, now)}.
       </p>
     {/if}
-  </div>
+  </Steady>
 {/each}
+
+<p class="note" role="status">
+  {#if open.length}
+    {open.length === 1 ? "One computer asks" : `${open.length} computers ask`} to join.
+  {:else}
+    No computer asks to join. On the other one, open Sources and ask this controller.
+  {/if}
+</p>
 
 {#if limitedUntil}
   <p class="note">
@@ -175,17 +177,6 @@
 {#if failed}<p class="warning" role="alert">{failed}</p>{/if}
 
 <style>
-  .request {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 10px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-row);
-  }
-
   .note {
     color: var(--muted);
     font-size: 12.5px;

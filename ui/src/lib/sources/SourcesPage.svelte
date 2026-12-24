@@ -42,14 +42,18 @@
   const startDrag = (): (() => void) => session.drag();
 </script>
 
+{#if $app.info?.role === "controller"}
+  <!-- First, so that a source that joins or leaves the list moves no request -->
+  <Card title="Requests" key="source-requests">
+    <Requests {session} />
+  </Card>
+{/if}
+
 {#each sources as source (source.id)}
   <SourceCard {session} {source} {startDrag} />
 {/each}
 
 {#if $app.info?.role === "controller"}
-  <Card title="Requests" key="source-requests">
-    <Requests {session} />
-  </Card>
   <Card title="Add a source" key="source-invite">
     <Invite {session} />
   </Card>

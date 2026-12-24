@@ -98,7 +98,7 @@
       {#if $app.loaded && $live.state !== "online"}
         <Pill label="Offline" status="err" />
       {/if}
-      {#if asking && !settingUp && !Task}
+      {#if asking && !settingUp && !Task && route !== "sources"}
         <a href={routeHref("sources")}>
           <Pill label={asking === 1 ? "A source asks to join" : `${asking} sources ask to join`} status="warn" />
         </a>

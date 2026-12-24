@@ -1,9 +1,12 @@
 <!--
   The comparison of the two codes, the same on both screens (ADR-0045 D6). It
   gives nothing a head start: refusing comes first, confirming never has the
-  focus by itself, and takes no click before a person can have read the code.
+  focus by itself, and takes no click before the code and the button have been
+  in one place for a second (still.ts).
 -->
 <script lang="ts">
+  import { createStill, placeOf } from "./still";
+
   interface Props {
     /** The 6 digits, as this node made them. */
     code: string;
@@ -19,14 +22,18 @@
 
   let { code, where, refuse, confirm, busy = false, onrefuse, onconfirm }: Props = $props();
 
-  const READ_MS = 1000;
-  /** The code that has been on the screen for long enough. */
-  let read = $state("");
+  const LOOK_MS = 100;
+  let button = $state<HTMLButtonElement>();
+  let ready = $state(false);
+  const still = createStill();
+
+  /** Looks where the button is at this moment. */
+  const look = (): boolean => (ready = !!button && still(placeOf(button, code), performance.now()));
 
   $effect(() => {
-    const shown = code;
-    const timer = setTimeout(() => (read = shown), READ_MS);
-    return () => clearTimeout(timer);
+    look();
+    const timer = setInterval(look, LOOK_MS);
+    return () => clearInterval(timer);
   });
 </script>
 
@@ -39,7 +46,17 @@
 </p>
 <div class="answers">
   <button type="button" class="btn" disabled={busy} onclick={onrefuse}>{refuse}</button>
-  <button type="button" class="btn" disabled={busy || read !== code} onclick={() => onconfirm(code)}>{confirm}</button>
+  <!-- Not \`disabled\`, which would take the keyboard's focus away each time the page moves -->
+  <button
+    bind:this={button}
+    type="button"
+    class="btn"
+    disabled={busy}
+    aria-disabled={!ready}
+    onclick={() => look() && onconfirm(code)}
+  >
+    {confirm}
+  </button>
 </div>
 
 <style>
@@ -59,5 +76,10 @@
 
   .answers .btn {
     min-height: 48px;
+  }
+
+  .btn[aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: default;
   }
 </style>

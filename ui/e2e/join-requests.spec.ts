@@ -144,6 +144,41 @@ test("the last answer pairs it, whichever side gives it, also after a reload", a
   expect(problems).toEqual([]);
 });
 
+test("a request keeps its place when others end, and nothing that moves can approve it", async ({ page }) => {
+  let requests = [asks("a2aa", "First", "111111"), asks("b2yz", "Second", "222222")];
+  const sent: string[] = [];
+  const { state } = await node(page, "controller", (method, path) => {
+    if (path === "/sources/join-requests") return { json: { requests } };
+    if (method === "POST") sent.push(path);
+    return method === "POST" ? { status: 204 } : null;
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  await page.goto("/#/sources");
+  const allow = page.getByRole("button", { name: "The codes match, let it in" });
+  await expect(allow).toHaveCount(2);
+  await expect(allow.last()).toBeEnabled();
+  const before = await allow.last().boundingBox();
+  // The one above ends, and a source above in the page's list appears
+  state.sources = { ...state.sources, revision: 999, sources: [source({ id: "desk", name: "Desk PC" })] };
+  requests = requests.slice(1);
+  await expect(allow).toHaveCount(1);
+  expect(await allow.boundingBox()).toEqual(before);
+
+  // Something else pushes it: the press that lands in the same moment doesn't count
+  await expect(allow).toBeEnabled();
+  await allow.evaluate((button: HTMLButtonElement) => {
+    const above = document.createElement("div");
+    above.style.height = "60px";
+    document.querySelector("main")?.prepend(above);
+    button.click();
+  });
+  await expect(allow).toBeDisabled();
+  expect(sent).toEqual([]);
+  // Once it has stayed, it does
+  await allow.click();
+  await expect.poll(() => sent).toEqual(["/sources/join-requests/b2yz/approve"]);
+});
+
 /** A source as the document holds it, whatever the fixture has. */
 const source = (item: { id: string; name: string }) => ({
   role: "owner",
