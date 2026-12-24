@@ -184,8 +184,9 @@ impl Node {
         if self.role != "controller" {
             return self.supervisor.with_config(|config| capture_of(config?));
         }
+        // The effective activation, as the engine gets it: a zone that lost a target shows no screen
         capture_request(
-            &self.store.get(Doc::Zones),
+            &zones::with_effective(&self.store.get(Doc::Zones)),
             &self.store.get(Doc::Show),
             &self.store.get(Doc::Sources),
         )
