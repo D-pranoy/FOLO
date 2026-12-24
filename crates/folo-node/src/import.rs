@@ -63,7 +63,10 @@ pub fn first_run(engine: &EngineCommand, home: &Path, cwd: &Path, data: &Path) {
         return;
     };
     log::info!("first run: importing {}", studio.display());
-    match migrate(engine, &studio, data) {
+    // The warning may have been answered before there were zones (ADR-0049 D15)
+    let imported =
+        migrate(engine, &studio, data).and_then(|()| flash_warning::after_import(None, data));
+    match imported {
         Ok(()) => log::info!("imported {}", studio.display()),
         Err(why) => log::error!("importing {} failed: {why}", studio.display()),
     }

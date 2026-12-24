@@ -55,7 +55,7 @@ This adds to ADR-0033 D4 and D6, and changes neither.
   - Nothing else about zone writes changes: turning a limiter on, and every other field, still work without `If-Match`.
   - The interface sends a zone's limiter only when the person switched it. When it is refused it keeps the person's other edits, shows the limiter as on, and says so.
 - **D14.** **A restore never turns one off.** A zone that is limited now stays limited when the backup has it, by its id, without. A restored zone that isn't there now is limited when the choice is "all zones".
-- **D15.** **`folo config import` follows the same rule** as a restore. When the imported zones can't be limited, the answer is forgotten and the output is held again.
+- **D15.** **Every import follows the same rule** as a restore: `folo config import`, and the one a start makes by itself when the node has no zones yet. That start can come after the answer, which a person may give before there is any zone. When the imported zones can't be limited, the answer is forgotten and the output is held again.
 - **D16.** Turning a zone's limiter off stays possible, by an admin, in that zone. The node doesn't turn it on again. A document edited by hand and reloaded is taken as it is written.
 
 ### The other cases

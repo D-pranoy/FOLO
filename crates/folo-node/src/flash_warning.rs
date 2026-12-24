@@ -333,8 +333,7 @@ pub(crate) fn keep_limiters(now: &Value, all: bool, next: &mut Value) -> bool {
     })
 }
 
-/// After `folo config import` replaced the zones `before` in `data`: the
-/// same rule (D15). When the zones can't be saved the output is held again.
+/// After an import replaced the zones `before` in `data`: the same rule (D15). When the zones can't be saved the output is held again.
 ///
 /// # Errors
 ///

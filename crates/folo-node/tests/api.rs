@@ -215,8 +215,29 @@ async fn engine(url: &str, token: &str) -> i32 {
     }
 }
 
+/// The engine's `migrate-v1 <studio.json> <folder>`, when the node asks for it: one zone with a
+/// light and no flash limiter. A studio.json that says `killed` ends it after the zones.
+fn fake_migration() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(at) = args.iter().position(|arg| arg == "migrate-v1") else {
+        return false;
+    };
+    let (studio, data) = (&args[at + 1], PathBuf::from(&args[at + 2]));
+    let zones = json!({"schema_version": 2, "zones": [{
+        "id": "imported", "name": "Default", "targets": [{"id": "strip", "kind": "line"}],
+    }]});
+    std::fs::write(data.join("zones.json"), zones.to_string()).unwrap();
+    if std::fs::read_to_string(studio).unwrap().contains("killed") {
+        std::process::exit(1);
+    }
+    true
+}
+
 #[test]
 fn fake_engine_streaming() {
+    if fake_migration() {
+        return;
+    }
     let (Ok(url), Ok(token)) = (
         std::env::var("FOLO_SOURCE_LINK"),
         std::env::var("FOLO_SOURCE_TOKEN"),
@@ -1601,6 +1622,27 @@ async fn a_limiter_is_turned_off_on_purpose_only() {
     assert!(!limited().await);
     // Off already: nothing to protect, so no revision is asked for
     assert_eq!(put_zone_at(&node, &path, &off, None).await.status, 200);
+    assert_eq!(node.stop().await, 0);
+}
+
+/// The limiter chosen for all zones before there was any reaches those a later start imports
+/// (ADR-0049 D15).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_import_after_the_answer_is_limited() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let node = Running::start(&home, false).await;
+    let answer = json!({"limiter": true});
+    let answered = node.send_json("POST", FLASH_WARNING, &answer).await;
+    assert_eq!(answered.status, 200);
+    assert_eq!(node.stop().await, 0);
+    assert!(!home.0.join("zones.json").exists());
+
+    std::fs::write(home.0.join("studio.json"), "{}").unwrap();
+    let node = Running::start(&home, false).await;
+    let zone = node.get("/api/v1/zones/imported").await.json();
+    assert_eq!(zone["flash_limiter"]["enabled"], true, "{zone}");
+    assert_eq!(node.get(FLASH_WARNING).await.json(), answered.json());
     assert_eq!(node.stop().await, 0);
 }
 
