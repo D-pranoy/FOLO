@@ -326,6 +326,8 @@ impl Node {
         }
         if documents.contains(&Doc::Zones) {
             self.check_zones();
+        } else if documents.contains(&Doc::Sources) {
+            self.check_surfaces();
         }
         if !documents.is_empty() || found.applied.contains(&"local_source.enabled") {
             self.refresh_engine();
