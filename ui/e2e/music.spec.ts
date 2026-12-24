@@ -144,6 +144,21 @@ async function node(
   };
 }
 
+/** On phones the inspector and the editor's tools are sheets, and the canvases are folded. */
+const onPhone = (page: Page): boolean => (page.viewportSize()?.width ?? 0) < 600;
+
+async function openSegment(page: Page, name: string): Promise<void> {
+  if (onPhone(page)) await page.getByRole("button", { name: `Select ${name}` }).click();
+}
+
+async function openTool(page: Page, title: string): Promise<void> {
+  if (onPhone(page)) await page.getByRole("button", { name: title }).click();
+}
+
+async function closeSheet(page: Page): Promise<void> {
+  if (onPhone(page)) await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+}
+
 test("segments are listed, edited, saved and brought back", async ({ page }, info) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
@@ -243,6 +258,7 @@ test("a second finger leaves the first drag its end", async ({ page, browserName
   await node(page, (made) => (now = made));
   await page.goto("/#/scenes/edit");
   await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  if (onPhone(page)) await page.getByRole("button", { name: "LEDs", exact: true }).click();
   const track = page.getByLabel("Segment track");
   await track.scrollIntoViewIfNeeded();
   const box = await track.boundingBox();
@@ -275,6 +291,7 @@ test("the inspector edits the selected segment", async ({ page }, info) => {
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows).toHaveCount(3);
 
+  await openSegment(page, "Bass");
   await page.getByLabel("Segment name").fill("Kick");
   await expect.poll(() => server.names()[0]).toBe("Kick");
   const triggers = page.getByRole("group", { name: "Trigger" });
@@ -289,7 +306,9 @@ test("the inspector edits the selected segment", async ({ page }, info) => {
   await page.screenshot({ path: `screenshots/${info.project.name}-inspector.png`, fullPage: true });
 
   await page.getByRole("button", { name: "Duplicate" }).click();
+  await closeSheet(page);
   await expect(rows).toHaveCount(4);
+  await openSegment(page, "Kick copy");
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await page.getByRole("button", { name: "Confirm delete" }).click();
   await expect(rows).toHaveCount(3);
@@ -301,6 +320,7 @@ test("the inspector edits the selected segment", async ({ page }, info) => {
 test("a cleared name can be typed anew, spaces and all", async ({ page }) => {
   const server = await node(page);
   await page.goto("/#/scenes/edit");
+  await openSegment(page, "Bass");
   const name = page.getByLabel("Segment name");
   await name.click();
   await page.keyboard.press("ControlOrMeta+A");
@@ -322,17 +342,23 @@ test("presets and range colours change the segments", async ({ page }, info) => 
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows).toHaveCount(3);
 
+  await openTool(page, "Reactive presets");
   const strobe = page.getByRole("button", { name: /^.*Bass strobe/ });
   await strobe.click();
   await expect(strobe).toHaveAttribute("aria-pressed", "true");
+  await closeSheet(page);
   await expect(rows.first()).toContainText("Pulse · Hits");
 
+  await openTool(page, "Colours by range");
   await page.getByLabel("All segments: use a palette").selectOption("Fire");
   await expect(page.getByLabel("All segments: color 4 of 4")).toHaveValue("#fff1a0");
   await expect(page.getByText("These segments have different colors")).toHaveCount(0);
+  await closeSheet(page);
 
+  await openTool(page, "Reactive presets");
   await page.getByRole("group", { name: "Apply presets to" }).getByRole("button", { name: "As new segment" }).click();
   await page.getByRole("button", { name: /Slow breathe/ }).click();
+  await closeSheet(page);
   await expect(rows).toHaveCount(4);
   await page.waitForTimeout(500);
   await page.screenshot({ path: `screenshots/${info.project.name}-presets.png`, fullPage: true });
@@ -350,16 +376,20 @@ test("applying a preset offers Undo, and two of one name are both listed", async
   await page.goto("/#/scenes/edit");
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows.first()).toContainText("Fill");
+  await openTool(page, "Reactive presets");
   await expect(page.getByRole("button", { name: /Bass strobe/ })).toHaveCount(2);
   await page
     .getByRole("button", { name: /Bass strobe/ })
     .first()
     .click();
+  await closeSheet(page);
   await expect(rows.first()).toContainText("Pulse · Hits");
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(rows.first()).toContainText("Fill");
+  await openTool(page, "Reactive presets");
   await page.getByRole("group", { name: "Apply presets to" }).getByRole("button", { name: "As new segment" }).click();
   await page.getByRole("button", { name: /Slow breathe/ }).click();
+  await closeSheet(page);
   await expect(rows).toHaveCount(4);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(rows).toHaveCount(3);
