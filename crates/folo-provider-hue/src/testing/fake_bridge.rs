@@ -50,6 +50,8 @@ pub enum Certificate {
 pub struct State_ {
     pub api_version: String,
     pub model: String,
+    /// After this many more reads of the areas, the first one has this name.
+    pub rename_after_reads: Option<(u32, String)>,
     /// When set, what `/api/config` answers instead of the bridge's own.
     pub claims: Option<Value>,
     /// Pairing answers "link button not pressed" until this many attempts were made.
@@ -215,6 +217,7 @@ impl FakeBridge {
         let state: Shared = Arc::new(Mutex::new(State_ {
             api_version: "1.65.0".into(),
             model: "BSB002".into(),
+            rename_after_reads: None,
             claims: None,
             presses_after: 0,
             pair_attempts: 0,
@@ -524,10 +527,20 @@ async fn list(
     if !authorized(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match resources(&state.lock().unwrap(), &rtype) {
-        Some(list) => data(&list),
-        None => error(StatusCode::NOT_FOUND, "no such resource"),
+    let mut s = state.lock().unwrap();
+    let Some(list) = resources(&s, &rtype) else {
+        return error(StatusCode::NOT_FOUND, "no such resource");
+    };
+    if rtype == "entertainment_configuration"
+        && let Some((reads, name)) = s.rename_after_reads.take()
+    {
+        if reads > 1 {
+            s.rename_after_reads = Some((reads - 1, name));
+        } else {
+            s.configurations[0]["metadata"]["name"] = json!(name);
+        }
     }
+    data(&list)
 }
 
 /// The channels the bridge derives for these locations: one per segment of each light.

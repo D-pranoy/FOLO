@@ -283,6 +283,60 @@ async fn two_way_sync_applies_each_sides_changes_and_asks_about_conflicts() {
 }
 
 #[tokio::test]
+async fn a_write_happens_only_as_it_was_previewed() {
+    let bridge = FakeBridge::start().await;
+    let provider = connected(&bridge).await;
+    let mut zone = imported(&provider).await["zone"].clone();
+    zone["name"] = json!("Mine");
+    let ask = |zone: &Value, change: Value| {
+        let mut body = json!({"mode": "export", "zone": zone, "configuration_id": AREA});
+        for (key, value) in change.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    let shown = sync(&provider, ask(&zone, json!({"dry_run": true})))
+        .await
+        .unwrap();
+    let seen = &shown["seen"];
+    assert_eq!(seen.as_str().unwrap().len(), 64);
+    assert_eq!(shown["lights"].as_array().unwrap().len(), 2);
+
+    // Another zone, another mode, or another area on the bridge than the one previewed
+    let mut moved = zone.clone();
+    moved["bounds"]["x"] = json!(9.0);
+    let mut renamed = zone.clone();
+    renamed["name"] = json!("Other");
+    let mut fewer = zone.clone();
+    fewer["targets"].as_array_mut().unwrap().pop();
+    let mut asked = vec![ask(&zone, json!({"if_seen": seen, "mode": "import"}))];
+    for zone in [&moved, &renamed, &fewer] {
+        asked.push(ask(zone, json!({"if_seen": seen})));
+    }
+    for body in asked {
+        let refused = sync(&provider, body).await.unwrap_err();
+        assert!(matches!(refused, AdminError::Changed(_)), "{refused}");
+    }
+    bridge.state().configurations[0]["metadata"]["name"] = json!("Renamed in the app");
+    let refused = sync(&provider, ask(&zone, json!({"if_seen": seen})))
+        .await
+        .unwrap_err();
+    assert_eq!((refused.status(), refused.code()), (409, "changed"));
+    assert_eq!(writes(&bridge), 0);
+
+    // `hue_sync` isn't part of it: the write may be of the zone linked by then
+    let shown = sync(&provider, ask(&zone, json!({"dry_run": true})))
+        .await
+        .unwrap();
+    zone["hue_sync"] = json!({"mode": "export", "configuration_id": AREA});
+    let done = sync(&provider, ask(&zone, json!({"if_seen": shown["seen"]})))
+        .await
+        .unwrap();
+    assert_eq!(done["applied"], true);
+    assert_eq!(bridge.area(AREA)["metadata"]["name"], "Mine");
+}
+
+#[tokio::test]
 async fn sync_refuses_the_managed_area_an_off_zone_and_lights_that_do_not_fit() {
     let bridge = FakeBridge::start().await;
     let areas = Arc::new(MemoryAreas::default());

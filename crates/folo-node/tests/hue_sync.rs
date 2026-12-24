@@ -421,6 +421,91 @@ async fn zones_that_share_an_area_from_before_load_and_wait_until_one_is_off() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_zone_is_linked_only_with_the_sync_that_was_previewed() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge).await;
+    let id = node.make_zone(linked("TV", "off")).await;
+    let link = json!({"mode": "import", "configuration_id": AREA});
+    let zone = node.zone(&id).await;
+    let mut draft = link.clone();
+    draft["zone"] = zone;
+    draft["dry_run"] = json!(true);
+    let shown = node.sync(draft.clone()).await.1;
+    assert_eq!(shown["zone"]["name"], "TV", "{shown}");
+
+    // Renamed in the Hue app since: the zone stays off, and the node syncs nothing by itself
+    rename_on_bridge(&bridge, "Theirs", true);
+    let ask = |seen: &Value| json!({"zone_id": id, "link": link, "if_seen": seen});
+    let (status, refused) = node.sync(ask(&shown["seen"])).await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (409, &json!("changed"))
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let zone = node.zone(&id).await;
+    assert_eq!(
+        (&zone["name"], &zone["hue_sync"]["mode"]),
+        (&json!("TV"), &json!("off"))
+    );
+
+    // Seen as it is now, it is linked and synced in one step
+    let shown = node.sync(draft).await.1;
+    let (status, done) = node.sync(ask(&shown["seen"])).await;
+    assert_eq!((status, &done["applied"]), (200, &json!(true)), "{done}");
+    let zone = node.zone(&id).await;
+    assert_eq!(zone["name"], "Theirs");
+    assert_eq!(zone["hue_sync"], link);
+    assert_eq!(
+        node.sync(ask(&shown["seen"])).await.0,
+        400,
+        "linked already"
+    );
+    for link in [
+        json!({"mode": "off"}),
+        json!({"mode": "import", "x": 1}),
+        json!("import"),
+    ] {
+        let asked = json!({"zone_id": id, "link": link});
+        assert_eq!(node.sync(asked).await.0, 400);
+    }
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_with_a_conflict_or_that_the_bridge_changes_under_isnt_kept() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge).await;
+    let id = node.make_zone(linked("Mine", "off")).await;
+    let link = json!({"mode": "two_way", "configuration_id": AREA});
+    let (status, asked) = node.sync(json!({"zone_id": id, "link": link})).await;
+    assert_eq!((status, &asked["applied"]), (200, &json!(false)), "{asked}");
+    assert_eq!(asked["conflicts"][0]["key"], "name");
+    assert_eq!(node.zone(&id).await["hue_sync"]["mode"], "off");
+
+    // The bridge changes between the node's look and its write
+    let body = json!({
+        "zone_id": id, "link": link, "resolutions": {"name": "folo"}, "dry_run": true,
+    });
+    let shown = node.sync(body.clone()).await.1;
+    let mut body = body;
+    body["dry_run"] = json!(false);
+    body["if_seen"] = shown["seen"].clone();
+    // The look and the write each read the areas once
+    bridge.state().rename_after_reads = Some((1, "Theirs".to_owned()));
+    let (status, refused) = node.sync(body).await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (409, &json!("changed")),
+        "{refused}"
+    );
+    assert_eq!(node.zone(&id).await["hue_sync"]["mode"], "off");
+    assert_eq!(writes(&bridge), Vec::<String>::new());
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_exported_zone_gets_one_area_and_its_id_is_kept() {
     let _one = ONE_AT_A_TIME.lock().await;
     let bridge = FakeBridge::start().await;

@@ -31,7 +31,7 @@ pub const NAME_LIMIT: usize = 32;
 const TOLERANCE: f64 = 1e-3;
 
 /// What a zone does with its Hue area.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncMode {
     Off,
@@ -41,7 +41,7 @@ pub enum SyncMode {
 }
 
 /// Which side wins a conflict.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Folo,
@@ -462,6 +462,8 @@ struct Request {
     resolutions: BTreeMap<String, Side>,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    if_seen: Option<String>,
 }
 
 fn invalid(message: impl Into<String>) -> AdminError {
@@ -605,6 +607,32 @@ impl HueProvider {
             _ => (folo.clone(), Vec::new()),
         };
 
+        // All that decides what is written, from the one read of the bridge above
+        let channels: BTreeMap<&str, usize> = lights
+            .iter()
+            .filter(|l| merged.lights.contains_key(&l.id))
+            .map(|l| (l.id.as_str(), l.channels.len()))
+            .collect();
+        let seen = json!([
+            self.bridge_id.to_ascii_lowercase(),
+            request.mode,
+            area.map(|a| &a.id),
+            folo,
+            hue,
+            bounds_of(&zone),
+            request.base,
+            request.resolutions,
+            merged,
+            conflicts,
+            channels,
+        ]);
+        let seen = hex::encode(openssl::sha::sha256(seen.to_string().as_bytes()));
+        if request.if_seen.is_some_and(|expected| expected != seen) {
+            return Err(AdminError::Changed(
+                "the zone, its Hue area or the choices aren't as they were in the preview".into(),
+            ));
+        }
+
         let writes_bridge = conflicts.is_empty()
             && request.mode != SyncMode::Import
             && !hue.as_ref().is_some_and(|hue| same_area(hue, &merged));
@@ -646,6 +674,8 @@ impl HueProvider {
             "zone": zone,
             "base": conflicts.is_empty().then_some(&merged),
             "conflicts": conflicts,
+            "lights": merged.lights.keys().collect::<Vec<_>>(),
+            "seen": seen,
         }))
     }
 
