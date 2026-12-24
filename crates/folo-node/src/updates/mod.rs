@@ -249,13 +249,13 @@ impl Updates {
                 .as_ref()
                 .map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), ToString::to_string),
             available: state.found.as_ref().map(|found| found.version.clone()),
-            cuts_off: self.cuts_off(node, &state),
+            cuts_off: Self::cuts_off(node, &state),
             ordered: state.ordered.is_some()
                 && state.ordered == state.found.as_ref().map(|found| found.version.clone()),
             install_type,
             installs: self.installs(&state),
             activity: state.activity,
-            message: self.message(self.cuts_off(node, &state), &state),
+            message: self.message(Self::cuts_off(node, &state), &state),
             checked: state.checked,
         }
     }
@@ -493,7 +493,7 @@ impl Updates {
     }
 
     /// Whether what was found would cut off sources, some of which came later.
-    fn cuts_off(&self, node: &Node, state: &State) -> bool {
+    fn cuts_off(node: &Node, state: &State) -> bool {
         let found = state.found.as_ref();
         found.is_some_and(|found| !within(found.source_link, Self::reach(node, state)))
     }
