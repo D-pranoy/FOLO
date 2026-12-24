@@ -80,6 +80,7 @@ Each FOLO zone with Hue lights has a sync mode:
 - **Types map** as follows: screen/monitor ↔ TV/Screen; music ↔ Music; 3dspace ↔ Room; other ↔ Custom or Desk.
 - **Positions** convert between metres and Hue's [-1, 1] with the zone bounds ([spatial model](../architecture/spatial-model.md#coordinate-conversion-with-hue)). Gradient lights use 1–2 positions.
 - **Only Hue lights sync.** Other targets in the zone stay FOLO-only.
+- **Who can change the bridge this way.** In `export` and `two_way`, an edit of the zone's name, type or bounds reaches the bridge, so it needs an `admin` key, as the sync mode and the targets do ([scopes](../specs/client-api.md#scopes)). A `control` key keeps the zone's everyday settings. In `import` nothing is written to the bridge, so a `control` key may still edit them.
 
 ## Basic administration
 

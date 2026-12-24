@@ -258,6 +258,70 @@ async fn control_keys_reach_everyday_use_only() {
     setup.stop().await;
 }
 
+/// The node sends these to the Hue bridge by itself: a control key would rename an area there,
+/// change its type or move its lights.
+#[tokio::test]
+async fn what_syncs_to_a_hue_bridge_is_an_admins_to_change() {
+    let setup = Setup::new(REMOTE);
+    let (_, control) = setup.issue("control").await;
+    let (_, admin) = setup.issue("admin").await;
+    let zone = json!({"name": "TV", "type": "screen"});
+    let made = setup.with_key(&admin, "POST", "/zones", &zone).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let path = format!("/zones/{}", made.body["id"].as_str().unwrap());
+    let edits = [
+        ("name", json!("Party")),
+        ("type", json!("music")),
+        ("bounds", json!({"x": 9.0, "y": 9.0, "z": 9.0})),
+    ];
+    for (mode, writes) in [
+        ("off", false),
+        ("import", false),
+        ("export", true),
+        ("two_way", true),
+    ] {
+        let mut zone = made.body.clone();
+        zone["hue_sync"]["mode"] = json!(mode);
+        let linked = setup.with_key(&admin, "PUT", &path, &zone).await;
+        assert_eq!(linked.status, StatusCode::OK, "{}", linked.body);
+        let zone = linked.body;
+        for (field, value) in &edits {
+            let mut changed = zone.clone();
+            changed[*field] = value.clone();
+            let answer = setup.with_key(&control, "PUT", &path, &changed).await;
+            let now = setup.with_key(&control, "GET", &path, &NONE).await.body;
+            if writes {
+                answer.is(403, "insufficient_scope");
+                assert_eq!(now[*field], zone[*field], "{mode} {field}");
+            } else {
+                assert_eq!(answer.status, StatusCode::OK, "{mode} {field}");
+                assert_ne!(now[*field], zone[*field], "{mode} {field}");
+            }
+            let answer = setup.with_key(&admin, "PUT", &path, &changed).await;
+            assert_eq!(answer.status, StatusCode::OK, "{mode} {field}");
+            // On this machine no key is needed
+            let answer = setup.ask(LOCAL, "PUT", &path, &[], &zone).await;
+            assert_eq!(answer.status, StatusCode::OK, "{mode} {field}");
+        }
+        // What stays in FOLO is everyday use in every mode
+        let mut everyday = zone.clone();
+        everyday["ambient"]["level"] = json!(0.5);
+        everyday["reactive"] = json!("auto");
+        // The same size, as a browser writes whole numbers
+        everyday["bounds"] = json!({"x": 4, "y": 4, "z": 2.5});
+        let answer = setup.with_key(&control, "PUT", &path, &everyday).await;
+        assert_eq!(answer.status, StatusCode::OK, "{mode}: {}", answer.body);
+        // A body that leaves a synced field out sets its default, which is a change too
+        if writes {
+            let mut without = zone.clone();
+            without.as_object_mut().unwrap().remove("type");
+            let answer = setup.with_key(&control, "PUT", &path, &without).await;
+            answer.is(403, "insufficient_scope");
+        }
+    }
+    setup.stop().await;
+}
+
 #[tokio::test]
 async fn the_master_key_is_an_admin_until_it_is_rotated() {
     let setup = Setup::new(REMOTE);

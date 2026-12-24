@@ -503,9 +503,19 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
 /// What a zone's `control` writers can't change: the devices it drives, and
 /// the limiter that protects people (docs/specs/client-api.md#scopes).
 const ADMIN_FIELDS: [&str; 3] = ["targets", "hue_sync", "flash_limiter"];
+/// And what the node sends to the Hue bridge by itself while the zone is synced to it: its
+/// area's name and type, and the lights' positions, which the bounds scale.
+const SYNCED_FIELDS: [&str; 3] = ["name", "type", "bounds"];
+
+/// Whether putting `body` in the place of the zone `stored` takes an `admin`.
+fn admins_only(stored: &Value, body: &Value) -> bool {
+    let changed = |fields: &[&str]| fields.iter().any(|f| stored[*f] != body[*f]);
+    changed(&ADMIN_FIELDS) || (hue_sync::writes_to_bridge(stored) && changed(&SYNCED_FIELDS))
+}
 
 /// `PUT`: replaces the item with that id, which keeps the id in the path.
-/// `add` adds it when there is none. Without `admin`, [`ADMIN_FIELDS`] must stay as they are.
+/// `add` adds it when there is none. Without `admin`, a change that [`admins_only`] names is
+/// refused.
 fn put_item(
     node: &Node,
     items: Items,
@@ -537,7 +547,7 @@ fn put_item(
         }
         let mut all = list(document, items).to_vec();
         match all.iter().position(|item| item["id"] == id) {
-            Some(at) if !admin && ADMIN_FIELDS.iter().any(|f| all[at][*f] != body[*f]) => {
+            Some(at) if !admin && admins_only(&all[at], &body) => {
                 return Err(Refused::Raw(Box::new(access::insufficient_scope())));
             }
             Some(at) => all[at] = body,
