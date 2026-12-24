@@ -13,11 +13,11 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use folo_protocol::generated::{
-    ProviderInstance, ProviderInstanceKind, ProviderSecrets, ProviderSettings,
+    HueSettings, ProviderInstance, ProviderInstanceKind, ProviderSecrets, ProviderSettings,
 };
 use folo_provider::{PairFailure, PairRequest};
 use folo_provider_hue::endpoint::Endpoint;
-use folo_store::Doc;
+use folo_store::{Doc, StoreError};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -57,6 +57,8 @@ struct Progress {
 }
 
 struct Running {
+    /// Where the bridge is asked.
+    address: String,
     progress: watch::Receiver<Progress>,
     task: JoinHandle<()>,
 }
@@ -102,6 +104,38 @@ fn hue_instance(node: &Node, id: &str) -> Option<ProviderInstance> {
         .filter(|i| i.kind == ProviderInstanceKind::Hue)
 }
 
+fn hue_settings(instance: &ProviderInstance) -> Option<&HueSettings> {
+    match &instance.settings {
+        ProviderSettings::HueSettings(settings) => Some(settings),
+        _ => None,
+    }
+}
+
+/// The instance with the bridge at `address`, when the settings take it.
+fn moved(instance: &ProviderInstance, address: &str) -> Option<ProviderInstance> {
+    Endpoint::parse(address).ok()?;
+    let mut moved = instance.clone();
+    if let ProviderSettings::HueSettings(settings) = &mut moved.settings {
+        settings.address = address.trim().parse().ok()?;
+    }
+    Some(moved)
+}
+
+/// The Hue instances with the bridge `bridge_id`, by id.
+fn instances_of(node: &Node, bridge_id: &str) -> Vec<String> {
+    let document = node.store.get(Doc::Providers);
+    let all = document["providers"].as_array().into_iter().flatten();
+    all.filter_map(|raw| folo_provider::instance_of(raw).ok())
+        .filter(|i| hue_settings(i).is_some_and(|s| s.bridge_id.eq_ignore_ascii_case(bridge_id)))
+        .map(|i| i.id.as_str().to_owned())
+        .collect()
+}
+
+fn has_keys(node: &Node, id: &str) -> bool {
+    let held = node.secrets.credentials(id);
+    held.is_some_and(|held| held.app_key.is_some())
+}
+
 /// Whether the instance is stored as it was when its pairing started.
 fn unchanged(node: &Node, instance: &ProviderInstance) -> bool {
     hue_instance(node, &instance.id).is_some_and(|now| {
@@ -110,14 +144,20 @@ fn unchanged(node: &Node, instance: &ProviderInstance) -> bool {
 }
 
 /// Keeps the credentials and the certificate they came with in place of the old ones, and makes
-/// the instance's provider again with them.
-fn keep(node: &Node, instance: &ProviderInstance, held: &ProviderSecrets) -> Result<(), String> {
-    let id = instance.id.as_str();
-    let ProviderSettings::HueSettings(settings) = &instance.settings else {
-        return Err("the instance has no Hue settings".into());
-    };
+/// the instance's provider again with them. `paired` is the instance `stored` at the address it
+/// was paired at. The keys come first: they are good for no other certificate, wherever they go.
+fn keep(
+    node: &Node,
+    stored: &ProviderInstance,
+    paired: &ProviderInstance,
+    held: &ProviderSecrets,
+) -> Result<(), String> {
+    let id = paired.id.as_str();
+    let settings = hue_settings(paired).ok_or("the instance has no Hue settings")?;
+    let mut others = instances_of(node, &settings.bridge_id);
+    others.retain(|other| other != id && has_keys(node, other));
     node.secrets
-        .keep_pairing(id, &settings.bridge_id, held)
+        .keep_pairing(id, &settings.bridge_id, held, &others)
         .map_err(|error| format!("the credentials can't be written to secrets.json: {error}"))?;
     // Read back: the bridge gives them once
     let stored = node.secrets.read();
@@ -129,14 +169,34 @@ fn keep(node: &Node, instance: &ProviderInstance, held: &ProviderSecrets) -> Res
     if !all {
         return Err("the credentials can't be written to secrets.json: see the log".into());
     }
+    let address = &settings.address;
+    if hue_settings(stored).is_none_or(|old| old.address != *address) {
+        node.store
+            .update(Doc::Providers, |document| {
+                let mut document = document.clone();
+                let all = document["providers"].as_array_mut();
+                if let Some(raw) = all.and_then(|all| all.iter_mut().find(|raw| raw["id"] == id)) {
+                    raw["settings"]["address"] = json!(address.as_str());
+                }
+                Ok::<_, StoreError>(document)
+            })
+            .map_err(|error| format!("paired, but the new address can't be saved: {error}"))?;
+        crate::api::written(node, Doc::Providers);
+    }
     node.output.renew(node, id);
+    // One that lost its keys must stop using them
+    for other in others.iter().filter(|other| !has_keys(node, other)) {
+        node.output.renew(node, other);
+    }
     Ok(())
 }
 
-/// Pairs `instance`, telling `progress` how it goes.
+/// Pairs `target`, which is `instance` as stored but for its address, telling `progress` how it
+/// goes.
 async fn pair(
     node: Arc<Node>,
     instance: ProviderInstance,
+    target: ProviderInstance,
     certificate: Option<String>,
     progress: watch::Sender<Progress>,
 ) {
@@ -144,14 +204,14 @@ async fn pair(
     let request = PairRequest {
         device_name: node.name.clone(),
         certificate_sha256: certificate,
-        paired_before: node
-            .secrets
-            .credentials(&id)
-            .is_some_and(|held| held.app_key.is_some()),
+        paired_before: hue_settings(&target).is_some_and(|settings| {
+            let all = instances_of(&node, &settings.bridge_id);
+            all.iter().any(|id| has_keys(&node, id))
+        }),
     };
     let (waiting, mut told) = mpsc::channel(1);
     let changed = || PairFailure::Failed("the instance changed while pairing: pair again".into());
-    let result = match node.output.registry().pair(&instance, request, waiting) {
+    let result = match node.output.registry().pair(&target, request, waiting) {
         Some(mut pairing) => {
             let mut look = tokio::time::interval(LOOK_EVERY);
             let deadline = tokio::time::sleep(PAIR_AT_MOST);
@@ -187,7 +247,7 @@ async fn pair(
         if !unchanged(&node, &instance) {
             return Err(changed());
         }
-        keep(&node, &instance, &held).map_err(PairFailure::Failed)
+        keep(&node, &instance, &target, &held).map_err(PairFailure::Failed)
     });
     let mut certificate = None;
     let (state, message) = match result {
@@ -220,24 +280,37 @@ async fn pair(
     });
 }
 
-/// The certificate a `HuePairRequest` confirms; the body may be empty.
-fn certificate_of(body: Body) -> Result<Option<String>, Box<Response>> {
+/// What a `HuePairRequest` says: the certificate it confirms, and where the bridge is.
+#[derive(Default)]
+struct Wanted {
+    certificate: Option<String>,
+    address: Option<String>,
+}
+
+/// Reads a `HuePairRequest`; the body may be empty.
+fn wanted_of(body: Body) -> Result<Wanted, Box<Response>> {
     if no_body(&body) {
-        return Ok(None);
+        return Ok(Wanted::default());
     }
     let request = read_json(body)?;
-    let certificate = request.as_object().and_then(|fields| {
-        let known = fields.keys().all(|key| key == "certificate_sha256");
-        let value = fields.get("certificate_sha256");
-        let text = value.map(Value::as_str);
-        match (known, text) {
-            (true, None) => Some(None),
+    let wanted = request.as_object().and_then(|fields| {
+        let mut wanted = Wanted::default();
+        for (key, value) in fields {
+            let text = value.as_str()?;
             // The contract counts characters, not bytes
-            (true, Some(Some(text))) if text.chars().count() <= 95 => Some(Some(text.to_owned())),
-            _ => None,
+            match key.as_str() {
+                "certificate_sha256" if text.chars().count() <= 95 => {
+                    wanted.certificate = Some(text.to_owned());
+                }
+                "address" if Endpoint::parse(text).is_ok() => {
+                    wanted.address = Some(text.trim().to_owned());
+                }
+                _ => return None,
+            }
         }
+        Some(wanted)
     });
-    certificate.ok_or_else(|| {
+    wanted.ok_or_else(|| {
         Box::new(error(
             StatusCode::BAD_REQUEST,
             "bad_body",
@@ -252,8 +325,11 @@ pub async fn hue_pair(
     Path(id): Path<String>,
     body: Body,
 ) -> Response {
-    let certificate = match certificate_of(body) {
-        Ok(certificate) => certificate,
+    let Wanted {
+        certificate,
+        address,
+    } = match wanted_of(body) {
+        Ok(wanted) => wanted,
         Err(refused) => return *refused,
     };
     let Some(instance) = hue_instance(&node, &id) else {
@@ -266,18 +342,33 @@ pub async fn hue_pair(
             "the controller is dormant in the source role",
         );
     }
+    let target = match &address {
+        None => Some(instance.clone()),
+        Some(address) => moved(&instance, address),
+    };
+    let Some(target) = target else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "bad_body",
+            "the body isn't a HuePairRequest",
+        );
+    };
+    let at = hue_settings(&target).map_or_else(String::new, |s| s.address.to_string());
     let mut progress = {
         let mut running = node.pairings.running();
+        // Without an address the request is about the pairing there is
+        let elsewhere = address.is_some() && running.get(&id).is_some_and(|p| p.address != at);
         let current = running
             .get(&id)
             .map(|p| (p.progress.borrow().ended, p.task.is_finished()));
         // A pairing under way is followed; so is a fresh result, unless this request confirms a
         // certificate, which asks for a new try
-        let follow = current.is_some_and(|(ended, finished)| match ended {
-            Some(at) => certificate.is_none() && at.elapsed() < KEEP_RESULT,
-            // A task that ended without a result is over
-            None => !finished,
-        });
+        let follow = !elsewhere
+            && current.is_some_and(|(ended, finished)| match ended {
+                Some(at) => certificate.is_none() && at.elapsed() < KEEP_RESULT,
+                // A task that ended without a result is over
+                None => !finished,
+            });
         if !follow {
             let (tell, progress) = watch::channel(Progress {
                 state: "waiting",
@@ -286,8 +377,15 @@ pub async fn hue_pair(
                 certificate: None,
                 ended: None,
             });
-            let task = tokio::spawn(pair(Arc::clone(&node), instance, certificate, tell));
-            running.insert(id.clone(), Running { progress, task });
+            let paired = pair(Arc::clone(&node), instance, target, certificate, tell);
+            let new = Running {
+                address: at,
+                progress,
+                task: tokio::spawn(paired),
+            };
+            if let Some(old) = running.insert(id.clone(), new) {
+                old.task.abort();
+            }
         }
         running[&id].progress.clone()
     };

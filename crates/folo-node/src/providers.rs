@@ -164,7 +164,8 @@ impl SecretsFile {
     }
 
     /// Keeps what a pairing with the Hue bridge `bridge_id` gave: the instance's old keys and
-    /// the bridge's old pin go, in the same write as the new ones come.
+    /// the bridge's old pin go, in the same write as the new ones come. So do the keys of the
+    /// `others`, the instances with the same bridge, that were given under another certificate.
     ///
     /// # Errors
     /// [`StoreError`] when the file can't be read or written; nothing has changed then.
@@ -173,6 +174,7 @@ impl SecretsFile {
         instance: &str,
         bridge_id: &str,
         held: &ProviderSecrets,
+        others: &[String],
     ) -> Result<(), StoreError> {
         let new = serde_json::to_value(held).unwrap_or_default();
         let bridge = bridge_id.to_ascii_lowercase();
@@ -187,7 +189,16 @@ impl SecretsFile {
                     pins.remove(&bridge);
                 }
             }
-            object_at(secrets, "providers").insert(instance.to_owned(), new);
+            let providers = object_at(secrets, "providers");
+            for other in others {
+                let same = providers.get(other).is_none_or(|keys| {
+                    keys.get("certificate_sha256") == new.get("certificate_sha256")
+                });
+                if !same {
+                    providers.remove(other);
+                }
+            }
+            providers.insert(instance.to_owned(), new);
         })
     }
 }
@@ -334,7 +345,7 @@ mod tests {
             "app_key": "old", "client_key": "psk", "certificate_sha256": "07".repeat(32),
         }));
         secrets
-            .keep_pairing("hue", "ECB5FAFFFE000001", &unsigned)
+            .keep_pairing("hue", "ECB5FAFFFE000001", &unsigned, &[])
             .unwrap();
         // a new store over the same file sees it: it was written, not held
         let again = SecretsPins::new(SecretsFile::in_dir(&dir, "abcd1234"));
@@ -344,14 +355,25 @@ mod tests {
             stored["pinned_certificates"]["ecb5fafffe000001"],
             "07".repeat(32)
         );
-        // One Signify signed: nothing of the earlier pairing is left
+        // One Signify signed: nothing of the earlier pairing is left, here or with another
+        // instance of the bridge; what an instance of another bridge has isn't touched
+        secrets
+            .keep_pairing("elsewhere", "ecb5fafffe000002", &unsigned, &[])
+            .unwrap();
+        secrets
+            .keep_pairing("second", "ecb5fafffe000001", &unsigned, &["hue".into()])
+            .unwrap();
+        let stored = folo_store::read_secrets(&dir).unwrap();
+        assert_eq!(stored["providers"]["hue"]["app_key"], "old");
         let signed = held(json!({"app_key": "new"}));
         secrets
-            .keep_pairing("hue", "ecb5fafffe000001", &signed)
+            .keep_pairing("hue", "ecb5fafffe000001", &signed, &["second".into()])
             .unwrap();
         assert_eq!(again.pinned("ecb5fafffe000001"), None);
         let stored = folo_store::read_secrets(&dir).unwrap();
         assert_eq!(stored["providers"]["hue"], json!({"app_key": "new"}));
+        assert_eq!(stored["providers"]["second"], Value::Null);
+        assert_eq!(stored["providers"]["elsewhere"]["app_key"], "old");
         let _ = std::fs::remove_dir_all(dir);
     }
 

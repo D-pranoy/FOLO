@@ -1999,6 +1999,12 @@
      "description": "The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).",
      "type": "string",
      "maxLength": 95
+    },
+    "address": {
+     "description": "Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
     }
    },
    "additionalProperties": false

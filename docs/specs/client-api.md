@@ -153,15 +153,16 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 
 ### Hue pairing
 
-`POST /providers/{id}/hue/pair` pairs the Hue instance `{id}` with the bridge in its settings. The answer is a `HuePairing`: `state` (`waiting`, `paired`, `failed` or `timeout`), a `message` for the person and, where they apply, two fields for a program:
+`POST /providers/{id}/hue/pair` pairs the Hue instance `{id}` with the bridge in its settings. The answer is a `HuePairing`: `state` (`waiting`, `paired`, `failed` or `timeout`), a `message` for the person and, where they apply, fields for a program:
 - `seconds_left`, while the link button is waited for
 - `certificate_sha256`, when `failed` only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, 64 lowercase hexadecimal digits), to confirm and send back
-- `certificate_changed`, with `certificate_sha256`: `true` when FOLO trusted this bridge before, by another confirmed certificate or because the instance is paired already. That isn't the first meeting with an older bridge: something changed on it, or another device answers in its place. A client warns about it clearly and never confirms by itself.
+- `certificate_changed`, with `certificate_sha256`: `true` when FOLO trusted this bridge before, by another confirmed certificate or because an instance with its bridge id is paired already. That isn't the first meeting with an older bridge: something changed on it, or another device answers in its place. A client warns about it clearly and never confirms by itself.
 
-A client never reads either out of the `message`, whose wording may change.
+A client never reads them out of the `message`, whose wording may change.
 
 - The first request starts the pairing and the next ones follow it, so a client repeats the request (once a second is enough) while the state is `waiting`. The link button is waited for 30 s. An instance has one pairing at a time. It needs the `admin` [scope](#scopes).
 - A result is kept for 10 s, so that every client following the pairing gets it. In that time a request without `certificate_sha256` is answered with it; after it, a request starts a new pairing.
+- `{"address": "..."}` pairs with the bridge at that address (as in the instance's settings) in place of the stored one, which is replaced only once pairing has succeeded. A request with another address than the pairing under way, or the last result, starts a new one. An address that isn't one is `400 bad_body`.
 - Deleting the instance, or changing its settings, ends its pairing. A pairing is also given up after 90 s.
 - A bridge whose certificate Signify didn't sign (older firmware, diyHue) is `failed` at first, with the certificate's SHA-256 fingerprint in `certificate_sha256` (and in the message). After the person confirms it, the request is sent with `{"certificate_sha256": "..."}` and pairing starts. The fingerprint is stored only together with the keys, once pairing has succeeded; until then the earlier pin and keys stay in use, and none of them is sent to this device. A new try after a timeout therefore sends the confirmed fingerprint again.
 - The keys go to `secrets.json` and the instance connects with them. No answer and no log holds them.

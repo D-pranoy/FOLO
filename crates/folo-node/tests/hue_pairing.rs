@@ -322,6 +322,79 @@ async fn a_paired_bridge_with_another_certificate_is_a_change_and_not_accepted()
     node.stop().await;
 }
 
+fn second(bridge: &FakeBridge) -> Value {
+    json!({
+        "id": "hue2", "kind": "hue", "name": "Again",
+        "settings": {"kind": "hue", "bridge_id": BRIDGE_ID.to_uppercase(), "address": address_of(bridge)},
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_certificate_takes_the_old_keys_from_every_instance_of_the_bridge() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge, Duration::from_secs(30)).await;
+    let made = node
+        .call("POST", "/api/v1/providers", Some(&second(&bridge)))
+        .await;
+    assert_eq!(made.0, 201, "{}", made.1);
+    // Only the second one is paired, with the bridge Signify signed
+    let path = "/api/v1/providers/hue2/hue/pair";
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while node.call("POST", path, None).await.1["state"] != "paired" {
+        assert!(Instant::now() < deadline, "timed out pairing");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(node.secrets()["providers"]["hue2"]["app_key"], USERNAME);
+
+    let other = FakeBridge::with_certificate(Certificate::SelfSigned).await;
+    let at = json!({"address": address_of(&other)});
+    let refused = node.paired_result(Some(&at)).await;
+    // The first instance was never paired, but its bridge was
+    assert_eq!(refused["certificate_changed"], true, "{refused}");
+    let mut accepted = at.clone();
+    accepted["certificate_sha256"] = refused["certificate_sha256"].clone();
+    assert_eq!(node.paired_result(Some(&accepted)).await["state"], "paired");
+    let stored = node.secrets();
+    assert_eq!(stored["providers"]["hue1"]["app_key"], USERNAME);
+    assert_eq!(stored["providers"]["hue2"], Value::Null);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_instance_moves_to_an_address_only_once_it_is_paired_there() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge, Duration::from_secs(2)).await;
+    assert_eq!(node.paired_result(None).await["state"], "paired");
+    let path = "/api/v1/providers/hue1";
+    let before = node.call("GET", path, None).await.1;
+
+    let other = FakeBridge::with_certificate(Certificate::SelfSigned).await;
+    other.state().presses_after = 1000;
+    let mut at = json!({"address": address_of(&other)});
+    // Another address isn't answered with the last result
+    let refused = node.paired_result(Some(&at)).await;
+    assert_eq!(refused["state"], "failed", "{refused}");
+    assert_eq!(node.call("GET", path, None).await.1, before);
+    at["certificate_sha256"] = refused["certificate_sha256"].clone();
+    assert_eq!(node.paired_result(Some(&at)).await["state"], "timeout");
+    assert_eq!(node.call("GET", path, None).await.1, before);
+
+    other.state().presses_after = 0;
+    assert_eq!(node.paired_result(Some(&at)).await["state"], "paired");
+    let after = node.call("GET", path, None).await.1;
+    assert_eq!(after["settings"]["address"], address_of(&other));
+    for bad in [
+        json!({"address": "host/path"}),
+        json!({"address": ""}),
+        json!({"address": 1}),
+    ] {
+        assert_eq!(node.pair(Some(&bad)).await.0, 400, "{bad}");
+    }
+    node.stop().await;
+}
+
 const PROBE: &str = "/api/v1/providers/hue/probe";
 
 fn address_of(bridge: &FakeBridge) -> String {
