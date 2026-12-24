@@ -618,7 +618,12 @@ async fn source_link(
         .protocols([SUBPROTOCOL])
         .on_upgrade(move |socket| async move {
             let mut socket = Socket::new(socket);
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()).await {
+            let evicted = turn.as_mut().map(|(_, evicted)| evicted);
+            let first = tokio::select! {
+                first = tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()) => first,
+                () = source_links::until_evicted(evicted) => Ok(None),
+            };
+            match first {
                 Ok(Some(Message::Binary(first))) => {
                     source_links::serve(node, socket.socket, &first, peer.ip(), turn).await;
                 }

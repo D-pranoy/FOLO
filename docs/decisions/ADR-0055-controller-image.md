@@ -40,6 +40,12 @@ Date: 2026-12-24
   - With host networking the node listens on `0.0.0.0` by default, which takes IPv4 only. With `FOLO_LISTEN_ADDRESS` set to an IPv6 address or `::` it sees each client's own address, and the filter works.
 - **D10. Docker Desktop and rootless Docker aren't supported.** The LAN-only filter does nothing there ([consequences](#consequences)). The guide says so.
 
+- **D11. One stranger doesn't shut out everybody at a shared address.** Behind a gateway or a proxy all clients have one address, and ADR-0044 D5 would make them all wait for one stranger's wrong keys. In the controller-only build:
+  - **A key that has proved right from an address since the node started isn't made to wait there.** Every other key is, a right one that is new to the address included, with the same answer as a wrong one. So the wait still says nothing about a guess, and guessing is as slow as before: what passes is a key its sender already has. An open browser session goes on as before.
+  - A right key clears its address's count only the first time. Otherwise each request of a working client would give the stranger a new start, which D5 allows today.
+  - **A source link in the handshake loses its place to a newer one** from the same address when the address has its share (four). A paired source sends its first message at once and is done in a moment, so the place goes from those that only hold connections open.
+  - **What remains:** while a stranger keeps guessing, a client that is new, or the first one after a restart, may have to try again for up to a minute at a time. A stranger that opens connections very fast can still delay a source, and two waiting approval requests still fill the address's share. `docker compose exec folo folo status` works throughout: inside the container the address is another one.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |
@@ -48,6 +54,7 @@ Date: 2026-12-24
 | A second binary for the controller | No unused code | ADR-0003 D1 decides on one binary; the parts left out are small |
 | rustls for the Hue stream | No OpenSSL | It has no DTLS |
 | Logging the admin key once, as RB-22 said | One step less at the first start | A secret in the container's log, in every log collector behind it and in `/system/logs` |
+| No wait at all at a shared address | Nobody is shut out | Guessing gets as fast as the node answers, and D5 is gone where strangers are likeliest |
 | Trust loopback, and refuse requests with `Forwarded`, `X-Forwarded-For` or `Via` | The commands need no key | nginx adds none of them by itself; a guard that misses the most common case |
 | Trust loopback, and only warn in the guide | No change of ADR-0009 | One forgotten line in a proxy's configuration makes everybody an admin |
 | A Unix socket for the commands | No key on the wire, even on loopback | A second way into the API with checks of its own, and none on Windows; ADR-0034 decided against it |

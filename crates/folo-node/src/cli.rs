@@ -28,6 +28,11 @@ pub const HAS_LOCAL_SOURCE: bool = cfg!(feature = "local-source");
 /// stranger look like this machine (ADR-0055 D8, provisional).
 pub const LOOPBACK_NEEDS_KEY: bool = !HAS_LOCAL_SOURCE;
 
+/// Whether many clients may share one address, as behind the gateway of a
+/// container network: what one of them does wrong mustn't shut out the others
+/// (ADR-0055 D11).
+pub const SHARED_ADDRESSES: bool = !HAS_LOCAL_SOURCE;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "folo",

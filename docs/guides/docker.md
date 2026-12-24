@@ -133,6 +133,7 @@ The volume stays. Make a backup first: an older FOLO refuses documents that a ne
 | Other machines can't connect | Is `FOLO_REMOTE_ACCESS_ENABLED` `on`? The status shows `listen 127.0.0.1` when it isn't. Is the port open in the machine's firewall? |
 | `403` in the browser | The name in the address bar must be the machine's host name, that name with `.local`, a private IP address or a name in `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` |
 | `401` on the same machine | That is normal: every client needs the key. `folo status` and the other commands in the container read it by themselves |
+| `429` with a right key | Somebody at the same address keeps sending wrong keys. On a bridge network many clients can have one address. Keys that have worked there since the start go on working; a new one has to wait up to a minute, and maybe again. `docker compose exec folo folo status` works meanwhile. Look at the log for `audit:` lines, and find out who can reach the port |
 | `/data` can't be written | A mounted folder doesn't belong to `65532:65532` |
 | "this controller-only build can't be a source" | `FOLO_ROLE` is `source`. Run a full FOLO on that computer |
 | A source keeps trying to connect | On a bridge network: `FOLO_HOST` is wrong, or `ports` has two different numbers. Make a new invite after correcting it |
