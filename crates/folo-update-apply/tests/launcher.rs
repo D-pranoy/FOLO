@@ -49,11 +49,27 @@ fn fake_node() {
         "crash" => 9,
         "newer documents, then crash" => {
             // As a first start of a version with new schemas would
-            assert_eq!(fs::read(root.join("data/zones.json")).unwrap(), b"old");
             fs::write(root.join("data/zones.json"), "newer").unwrap();
             fs::write(root.join("data/sources.json"), "newer").unwrap();
             fs::write(root.join("home/node.toml"), "newer").unwrap();
             9
+        }
+        #[cfg(unix)]
+        "wait for a stop" => {
+            fs::write(root.join("pid.new"), std::process::id().to_string()).unwrap();
+            fs::rename(root.join("pid.new"), root.join("pid")).unwrap();
+            std::thread::sleep(Duration::from_secs(120));
+            0
+        }
+        #[cfg(unix)]
+        "stop the launcher, then update" => {
+            let trial = json!({"previous": version, "started": false});
+            write_state(&root, &json!({"current": "1.2.0", "trial": trial}));
+            let launcher = rustix::process::getppid().unwrap();
+            rustix::process::kill_process(launcher, rustix::process::Signal::TERM).unwrap();
+            // The signal it passes on may end this process first
+            std::thread::sleep(Duration::from_millis(200));
+            i32::from(EXIT_RESTART)
         }
         "crash on trial" => {
             assert!(matches!(start(), Startup::Trial(_)));
@@ -216,37 +232,149 @@ fn an_unhealthy_version_is_rolled_back_once() {
     }
 }
 
-/// The old version finds its documents as it left them, whichever way the
-/// trial ended.
+/// An install with documents of its own, on trial.
+fn install_with_documents(new: &str) -> Folder {
+    let root = Folder::new();
+    let (home, data) = (root.join("home"), root.join("data"));
+    let mut state = on_trial(false);
+    state["trial"]["documents"] = json!({"home": home, "data": data});
+    let root = install_in(root, &state, &[("1.1.0", "report"), ("1.2.0", new)]);
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(home.join("node.toml"), "old").unwrap();
+    fs::write(data.join("zones.json"), "old").unwrap();
+    root
+}
+
+/// The program goes back, the documents don't: they stay as the new version
+/// left them, and the copy from before is there for a person.
 #[test]
-fn a_rollback_brings_the_documents_back() {
-    for no_copy in [false, true] {
-        let root = Folder::new();
-        let (home, data) = (root.join("home"), root.join("data"));
-        let mut state = on_trial(false);
-        state["trial"]["documents"] = json!({"home": home, "data": data});
-        let behaviour = "newer documents, then crash";
-        let root = install_in(root, &state, &[("1.1.0", "report"), ("1.2.0", behaviour)]);
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&data).unwrap();
-        fs::write(home.join("node.toml"), "old").unwrap();
-        fs::write(data.join("zones.json"), "old").unwrap();
-        if no_copy {
-            // No room for the copy: the new version doesn't even start
-            fs::create_dir(data.join("updates")).unwrap();
-            fs::write(data.join("updates/before-update"), "in the way").unwrap();
+fn a_rollback_keeps_a_copy_of_the_documents_and_leaves_them_alone() {
+    let root = install_with_documents("newer documents, then crash");
+    assert_eq!(launch(&root), 6);
+    assert_eq!(starts(&root), ["1.2.0", "1.1.0"]);
+    assert_rolled_back(&root);
+    let read = |name: &str| fs::read_to_string(root.join(name)).ok();
+    assert_eq!(read("data/zones.json").as_deref(), Some("newer"));
+    assert_eq!(read("data/sources.json").as_deref(), Some("newer"));
+    assert_eq!(read("home/node.toml").as_deref(), Some("newer"));
+    let copy = root.join("data/updates/before-update");
+    // An administrator gets none (ADR-0053 D12): CI's Windows runner is one
+    if copy.exists() {
+        assert_eq!(fs::read(copy.join("zones.json")).unwrap(), b"old");
+        assert_eq!(fs::read(copy.join("node.toml")).unwrap(), b"old");
+        assert!(!copy.join("sources.json").exists());
+    }
+
+    // And no later start touches them either
+    fs::write(root.join("data/zones.json"), "weeks later").unwrap();
+    assert_eq!(launch(&root), 6);
+    assert_eq!(read("data/zones.json").as_deref(), Some("weeks later"));
+}
+
+/// The launcher was ended, and its node runs on: neither the trial nor the
+/// documents are touched, before the trial and after its start.
+#[test]
+fn a_node_that_still_runs_is_left_alone() {
+    let root = install_with_documents("healthy");
+    let lock = testing::home_lock(&root.join("home"));
+    for started in [false, true] {
+        let mut state = read_state(&root);
+        state["trial"]["started"] = json!(started);
+        write_state(&root, &state);
+        assert_eq!(launch(&root), 3);
+        assert!(starts(&root).is_empty());
+        assert_eq!(read_state(&root), state);
+        assert!(!root.join("data/updates").exists());
+    }
+    drop(lock);
+    let mut state = read_state(&root);
+    state["trial"]["started"] = json!(false);
+    write_state(&root, &state);
+    assert_eq!(launch(&root), 4);
+    assert_eq!(starts(&root), ["1.2.0"]);
+    // Healthy: the copy is no longer needed
+    assert!(!root.join("data/updates/before-update").exists());
+}
+
+/// Without room for the copy the new version doesn't start.
+#[test]
+fn an_update_without_its_copy_does_not_start() {
+    let root = install_with_documents("newer documents, then crash");
+    fs::remove_file(root.join("data/zones.json")).unwrap();
+    fs::create_dir(root.join("data/zones.json")).unwrap();
+    let code = launch(&root);
+    if starts(&root) == ["1.2.0", "1.1.0"] {
+        return; // an administrator's launcher makes no copy
+    }
+    assert_eq!(code, 6);
+    assert_eq!(starts(&root), ["1.1.0"]);
+    assert_rolled_back(&root);
+}
+
+#[cfg(unix)]
+mod signals {
+    use std::process::{Child, Stdio};
+
+    use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+
+    use super::*;
+
+    fn start_launcher(root: &Path) -> Child {
+        let program = root.join(PROGRAM);
+        place(Path::new(env!("CARGO_BIN_EXE_folo-launcher")), &program);
+        Command::new(&program)
+            .args(args())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    fn wait(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(launch(&root), 6);
-        let expected: &[&str] = if no_copy {
-            &["1.1.0"]
-        } else {
-            &["1.2.0", "1.1.0"]
-        };
-        assert_eq!(starts(&root), expected);
-        assert_rolled_back(&root);
-        assert_eq!(fs::read(data.join("zones.json")).unwrap(), b"old");
-        assert_eq!(fs::read(home.join("node.toml")).unwrap(), b"old");
-        assert!(!data.join("sources.json").exists());
+    }
+
+    /// systemd stops a service like this. The node gets the signal, the
+    /// launcher waits for it, and nothing is left or started again.
+    #[test]
+    fn a_termination_signal_reaches_the_node() {
+        let root = install(
+            &json!({"current": "1.1.0"}),
+            &[("1.1.0", "wait for a stop")],
+        );
+        let mut launcher = start_launcher(&root);
+        let node = || fs::read_to_string(root.join("pid")).ok()?.parse().ok();
+        wait("the node starts", || node().is_some());
+        let node = Pid::from_raw(node().unwrap()).unwrap();
+        kill_process(Pid::from_child(&launcher), Signal::TERM).unwrap();
+        wait("the launcher ends", || {
+            launcher.try_wait().unwrap().is_some()
+        });
+        assert!(test_kill_process(node).is_err(), "the node still runs");
+        assert_eq!(starts(&root), ["1.1.0"]);
+    }
+
+    /// The signal comes as one version ends and before the next one starts.
+    #[test]
+    fn a_termination_signal_between_two_versions_stops_there() {
+        let root = install(
+            &json!({"current": "1.1.0"}),
+            &[
+                ("1.1.0", "stop the launcher, then update"),
+                ("1.2.0", "healthy"),
+            ],
+        );
+        let mut launcher = start_launcher(&root);
+        wait("the launcher ends", || {
+            launcher.try_wait().unwrap().is_some()
+        });
+        assert_eq!(starts(&root), ["1.1.0"]);
+        // The update waits for the next start
+        assert_eq!(read_state(&root)["trial"]["started"], false);
     }
 }
 

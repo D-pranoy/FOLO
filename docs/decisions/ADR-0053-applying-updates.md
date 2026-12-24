@@ -44,12 +44,12 @@ Date: 2026-12-24
 - **D10. deb, rpm, AUR and Docker** get a text, the commands and the release's page. Nothing is downloaded or run.
 - **D11. An install the node can't replace is treated like D10**, before anything is downloaded: an archive install that its launcher didn't start, and an archive or AppImage in a folder the node can't write to. The node tries to write there, because a service's sandbox doesn't show in the file's rights.
   - This is so for `folo-controller.service`, which runs as a user that may only read `/usr/lib/folo`. The versions aren't moved to its data folder: the service could then replace the program it runs.
-- **D12. A rollback also puts the documents back.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so without this an old version might not start after a new one has rewritten them.
-  - Before the first start of the new version, when no node runs, the launcher copies `node.toml` and everything in the data folder but `updates/`, `logs/` and the lock into `updates/before-update/`. If that fails, the new version isn't started and the update has failed.
-  - When it goes back, it moves the copies into place and removes files that are new. This needs no free space, and goes on after an interruption. If it can't finish, the old version starts all the same and the next start tries again.
-  - What was changed during the trial, two minutes at most, is lost with the failed version. After a healthy report the copy is deleted.
-  - There is one trial per install, so only the documents of the node that applied the update are copied.
-  - This is for archive installs. With the installer and the AppImage nothing rolls back (D9). **Someone who puts their old version back by hand may find that it refuses the documents**, and needs a backup from before the update.
+- **D12. The documents are copied before an update, and never put back by FOLO.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so after a rollback the old version may refuse what the new one saved.
+  - Before the first start of the new version, when no node runs, the launcher copies `node.toml`, the documents, `secrets.json`, `led-counts.json`, `hue-areas.json` and `hue-sync.json` into `updates/before-update/`. The library isn't copied. If the copy fails, the new version isn't started and the update has failed. A document that is a link makes the node refuse the update.
+  - A rollback leaves the documents as they are. The copy stays until a later update is healthy, and the notice of the failed update says where it is and how to put it back.
+  - **A launcher with administrator rights, as root, or on another user's data folder makes no copy** and says so: it keeps away from folders that others may write to.
+  - While a node still runs with the same home, the launcher decides nothing about an open trial. It ends with status 3.
+  - The Windows installer and the AppImage make no copy. Their notice says that settings saved by the new version may not work in the old one, and to use a backup.
 
 ## Alternatives considered
 
@@ -60,8 +60,11 @@ Date: 2026-12-24
 | The new version rolls itself back | No launcher | A version that can't start can't roll back |
 | The service manager rolls back | No launcher of our own | Doesn't exist for portable installs, and differs per system |
 | Several trials before giving up | A power loss in the first two minutes doesn't cost the update | A version that damages something does it several times |
+| The launcher puts the documents back by itself | Nothing for a person to do | They can't be switched in one step: they share the data folder with the library, the logs and the updates, and `node.toml` may be on another drive. A restore that breaks off mixes two versions, and with administrator rights it could be led to write elsewhere |
 
 ## Provisional, for the maintainers
+
+- After a rollback a person may have to put the documents back by hand (D12). The safe choice: no released version changes a schema yet, and the first that does can make this easier.
 
 - Stopping the node on purpose during the two minutes gives up the update (D5). The safe choice: a version is trusted only once it has reported healthy.
 - The node doesn't raise a Windows administrator prompt (D7). In user mode the desktop app can start the installer instead (RB-19).
@@ -76,7 +79,8 @@ Date: 2026-12-24
 
 - **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json` and the version's folder. Until then an archive holds only the version's files: nodes can update from it, but an install made from it has no launcher and is updated by hand (D11).
 - **Portable mode: still to do in the node.** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. Today the node looks for them beside its own executable, as [folders](../architecture/control-plane.md#folders) says, and so an install behind the launcher would come up empty. The node must ask `launcher_folder` first, and that document changes with it. **No archive with a launcher may be published before that.**
-- **The data folder** may not be in `versions/`, and may not contain the program: an install like that is refused. The copy of D12 takes as much space as the library, 128 MB at most, and the documents.
+- **The data folder** may not be in `versions/`, and may not contain the program: an install like that is refused.
+- **`%ProgramData%\FOLO` must be protected** ([RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer)): made by the installer so that only the system, administrators and the service's account can write there. Otherwise another user can own the folder above `updates/`. They can't get a program run that way, but they can stop updates.
 - On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).
 - New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0).
 - To verify with real packages: the NSIS flags with the real installer, how the AppImage's mount is named, and a power cut during a switch on NTFS, ext4 and Btrfs.

@@ -31,8 +31,10 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md), the manifest and it
 3. **Order.** When the source-link protocol version changes, the controller updates first. Controllers support sources of the same major version and up to one minor version older.
 4. **Apply.** The node downloads, verifies the signature and checksum, and applies the update for its install type (table below).
 5. **Health.** After restarting, the node must report healthy within 120 seconds. Otherwise:
-   - archive-based installs roll back automatically, with their documents as they were before the update
+   - archive-based installs roll back automatically. Their documents stay as the new version left them; a copy from before the update is kept
    - the Windows installer and the AppImage notify the admin
+
+   The notice of a failed update says that settings saved by the new version may not work in the old one, and where the copy is, if there is one ([ADR-0053](../decisions/ADR-0053-applying-updates.md) D12).
 
    There is one attempt: a version that failed isn't applied again until an admin approves it again.
 6. **Report.** Results appear in the update table on the controller.

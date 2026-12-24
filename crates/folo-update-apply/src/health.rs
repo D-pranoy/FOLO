@@ -310,3 +310,48 @@ pub(crate) fn undo_trial(updates: &Path, before: Option<&State>) -> Result<(), A
         None => Ok(std::fs::remove_file(path)?),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::v;
+
+    fn failure(rolled_back: bool) -> FailedUpdate {
+        FailedUpdate {
+            version: v("1.2.0"),
+            rolled_back,
+            previous_file: None,
+            documents: None,
+            belong: (PathBuf::from("the-home"), PathBuf::from("the-data")),
+        }
+    }
+
+    /// Whichever way back there is, a person hears what it does to the settings.
+    #[test]
+    fn the_text_warns_about_the_settings() {
+        let archive = FailedUpdate {
+            documents: Some(PathBuf::from("the-copy")),
+            ..failure(true)
+        };
+        let text = archive.text();
+        for part in [
+            "runs again",
+            "may not work in this one",
+            "the-copy",
+            "the-home",
+            "the-data",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let appimage = FailedUpdate {
+            previous_file: Some(PathBuf::from("previous.AppImage")),
+            ..failure(false)
+        };
+        for failure in [appimage, failure(false)] {
+            let text = failure.text();
+            assert!(text.contains("If you go back"), "{text}");
+            assert!(text.contains("may not work in it"), "{text}");
+            assert!(text.contains("use a backup"), "{text}");
+        }
+    }
+}
