@@ -184,8 +184,9 @@
     return { label, onclick: forward };
   });
 
-  // Turned on before and only read again: going on takes nothing back
-  const kept = $derived(warned && choice.on);
+  // Turned on before, in every zone there is, and only read again: going on
+  // takes nothing back, also in a setup that starts over
+  const kept = $derived(choice.on && !waiting.length && !problem);
   const secondary = $derived(
     step?.id === "warning" && which === "controller"
       ? kept
