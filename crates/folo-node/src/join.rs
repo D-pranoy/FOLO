@@ -1369,9 +1369,10 @@ mod tests {
             }
         }
 
-        async fn look_up(&self, _: String) -> std::io::Result<Vec<IpAddr>> {
+        fn look_up(&self, _: String) -> std::future::Ready<std::io::Result<Vec<IpAddr>>> {
             let before = self.lookups.fetch_add(1, Ordering::Relaxed);
-            Ok(self.answers[before.min(self.answers.len() - 1)].clone())
+            let answer = &self.answers[before.min(self.answers.len() - 1)];
+            std::future::ready(Ok(answer.clone()))
         }
     }
 
