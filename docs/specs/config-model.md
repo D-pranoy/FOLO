@@ -135,7 +135,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 **Limits carried over:** 64 layers per surface, 16 lanes, 2000 elements per strip surface, 60 saved presets, 16 tags of up to 24 characters.
 
-**Source** (in `sources.json`): `id`, `name`, `role` (`owner` or `consumer`: this controller's relation to the source), `public_key` (base64url), `surfaces` (assigned surface ids) and `inputs`:
+**Source** (in `sources.json`): `id`, `name`, `role` (`owner` or `consumer`: this controller's relation to the source), `public_key` (base64url), `surfaces` (surface ids assigned to it first, in this order; it also renders every surface that names it in the surface's `sources`, [ADR-0057](../decisions/ADR-0057-surfaces-a-source-renders.md)) and `inputs`:
 
 | Field | Range / values | Default |
 |---|---|---|
