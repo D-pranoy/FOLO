@@ -82,6 +82,11 @@ FOLO drives real lights in people's homes. Device-facing work is built and teste
 
 - FOLO is MIT-licensed ([LICENSE](LICENSE)), and contributions are accepted under the same licence.
 - Code copied from elsewhere must have a compatible licence and be recorded in `THIRD_PARTY_NOTICES`. Never copy diyHue's `Lights/` (CC BY-NC) or Signify's documentation.
+- **After adding, removing or updating a dependency,** build the UI with source maps and rewrite the generated half of `THIRD_PARTY_NOTICES`. CI fails when it is out of date.
+  ```
+  cd ui && npx vite build --sourcemap --outDir ../target/ui-maps && cd ..
+  uv run python scripts/notices.py generate --ui-maps target/ui-maps
+  ```
 - **LedFx is GPL-3.0.** Don't copy or translate its code. The LedFx-inspired modes and effects are rewritten clean-room from behaviour specifications ([ADR-0023](docs/decisions/ADR-0023-legacy-code-and-licensing.md)).
 
 ## Security
