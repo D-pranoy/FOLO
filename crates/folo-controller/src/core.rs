@@ -67,7 +67,8 @@ pub struct StepOutput {
     /// here drives nothing, and its sender gets an empty frame, which releases its targets.
     pub frames: BTreeMap<String, ElementFrame>,
     /// Per driven target, its projected colours after the ambient light and before the adapters,
-    /// or its test pattern, as `rgb8` (the `target:<id>` topic, ADR-0036 D19).
+    /// or its test pattern, as `rgb8` (the `target:<id>` topic, ADR-0036 D19). The topic has no
+    /// instance: of driven targets with the same id, the first zone's is here (ADR-0046 D3).
     pub targets: BTreeMap<String, Vec<u8>>,
     /// Every zone's reactive state.
     pub zones: BTreeMap<String, ZoneLive>,
@@ -97,6 +98,10 @@ struct SurfaceSlot {
     sources: Vec<String>,
 }
 
+/// What a target is, across zones: its provider instance (empty when none) and its id there.
+/// Two devices may name a target alike, as every WLED strip is `strip` (ADR-0046).
+type TargetKey = (String, String);
+
 /// One target of a zone: its chain and what it showed last.
 struct TargetSlot {
     id: String,
@@ -110,6 +115,16 @@ struct TargetSlot {
     /// The projected colours of the last step that projected it. A frame of another size than
     /// the plans were made for leaves them as they were (`docs/architecture/spatial-model.md`).
     projected: Vec<[f32; 3]>,
+}
+
+impl TargetSlot {
+    fn key(&self) -> TargetKey {
+        (self.instance.clone(), self.id.clone())
+    }
+
+    fn is(&self, (instance, id): &TargetKey) -> bool {
+        self.instance == *instance && self.id == *id
+    }
 }
 
 struct ZoneOutput {
@@ -250,11 +265,11 @@ pub struct OutputCore {
     revision: Option<u64>,
     projector: CpuProjector,
     zones: Vec<ZoneOutput>,
-    patterns: HashMap<String, Running>,
+    patterns: HashMap<TargetKey, Running>,
     media: HashMap<String, Media>,
     /// The zone that last drove each target, so a zone taking a target over takes its flash
     /// limiter's history too.
-    drivers: HashMap<String, String>,
+    drivers: HashMap<TargetKey, String>,
 }
 
 impl OutputCore {
@@ -293,7 +308,7 @@ impl OutputCore {
         // target (overlapping addresses under another id are the caller's to end: `stop_pattern`)
         let zones = &self.zones;
         self.patterns.retain(|target, running| {
-            let has = |z: &ZoneOutput| z.targets.iter().any(|t| t.id == *target);
+            let has = |z: &ZoneOutput| z.targets.iter().any(|t| t.is(target));
             zones.iter().any(|z| z.id == running.zone && has(z))
                 && !zones
                     .iter()
@@ -307,13 +322,14 @@ impl OutputCore {
     pub fn patterns(&self) -> Vec<(String, String)> {
         self.patterns
             .iter()
-            .map(|(target, running)| (running.zone.clone(), target.clone()))
+            .map(|((_, id), running)| (running.zone.clone(), id.clone()))
             .collect()
     }
 
-    /// Ends the pattern on `target`, if one runs.
-    pub fn stop_pattern(&mut self, target: &str) {
-        self.patterns.remove(target);
+    /// Ends the pattern `zone` runs on its target `target`, if it runs one.
+    pub fn stop_pattern(&mut self, zone: &str, target: &str) {
+        self.patterns
+            .retain(|(_, id), running| running.zone != zone || id != target);
     }
 
     /// The first effectively active zone with the surface `surface`, which is the one the
@@ -420,9 +436,13 @@ impl OutputCore {
         // 1–60 s by the contract: far below 2^64 µs
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let until_us = now_us.saturating_add((seconds.clamp(0.0, 60.0) * 1e6) as u64);
-        for id in &chosen {
+        let slots = self.zones.iter().find(|z| z.id == zone);
+        for target in slots.into_iter().flat_map(|z| &z.targets) {
+            if !chosen.contains(&target.id) {
+                continue;
+            }
             self.patterns.insert(
-                id.clone(),
+                target.key(),
                 Running {
                     zone: zone.to_owned(),
                     pattern,
@@ -463,7 +483,7 @@ impl OutputCore {
                     })
                     .collect();
                 for target in &mut zone.targets {
-                    if self.patterns.contains_key(&target.id)
+                    if self.patterns.contains_key(&target.key())
                         || target.layout.shape() == Shape::Display
                     {
                         continue;
@@ -493,7 +513,10 @@ impl OutputCore {
                 out.zones.insert(zone.id.clone(), ZoneLive::INACTIVE);
             }
             for target in &mut zone.targets {
-                let Some(running) = self.patterns.get(&target.id).filter(|r| r.zone == zone.id)
+                let Some(running) = self
+                    .patterns
+                    .get(&target.key())
+                    .filter(|r| r.zone == zone.id)
                 else {
                     continue;
                 };
@@ -523,16 +546,17 @@ impl OutputCore {
     /// that has it. A target another zone drove before passes its limiter's history on, so a
     /// take-over can't open a fresh window on the same lights.
     fn hand_over(&mut self) {
-        let mut now: HashMap<String, usize> = HashMap::new();
+        let mut now: HashMap<TargetKey, usize> = HashMap::new();
         for (index, zone) in self.zones.iter().enumerate() {
             for target in &zone.targets {
-                let pattern = self.patterns.get(&target.id).map(|r| r.zone.as_str());
+                let key = target.key();
+                let pattern = self.patterns.get(&key).map(|r| r.zone.as_str());
                 let drives = match pattern {
                     Some(owner) => owner == zone.id,
                     None => zone.active,
                 };
                 if drives {
-                    now.entry(target.id.clone()).or_insert(index);
+                    now.entry(key).or_insert(index);
                 }
             }
         }
@@ -550,8 +574,8 @@ impl OutputCore {
                     (&mut right[0], &mut left[to])
                 };
                 // `a` drove it, `b` drives it now
-                let old = a.targets.iter_mut().find(|t| t.id == *target);
-                let new = b.targets.iter_mut().find(|t| t.id == *target);
+                let old = a.targets.iter_mut().find(|t| t.is(target));
+                let new = b.targets.iter_mut().find(|t| t.is(target));
                 if let (Some(old), Some(new)) = (old, new) {
                     new.chain.inherit_limiter(&mut old.chain);
                 }
@@ -585,7 +609,9 @@ fn emit(
     outputs: &mut BTreeMap<String, Vec<TargetOutput>>,
 ) {
     let shown = pattern.unwrap_or(&target.projected);
-    out.targets.insert(target.id.clone(), rgb8(shown));
+    out.targets
+        .entry(target.id.clone())
+        .or_insert_with(|| rgb8(shown));
     let colors = target.chain.run(now_us, shown);
     if !target.instance.is_empty() {
         outputs

@@ -421,3 +421,65 @@ fn a_zone_that_comes_on_again_forgets_its_delayed_frames() {
         .unwrap();
     assert_eq!(bytes(&core.step(now), "z-strip"), [200; 3]);
 }
+
+/// Two zones whose targets are both called `strip`, on the instances `one` and `two`, as two WLED
+/// devices name theirs. Their surfaces are `main` and `main-b`.
+fn two_strips(second_active: bool) -> [folo_protocol::generated::Zone; 2] {
+    let mut a = strip_zone("a", 1, "one", &json!({"flash_limiter": {"enabled": true}}));
+    let mut b = strip_zone(
+        "b",
+        1,
+        "two",
+        &json!({"flash_limiter": {"enabled": true}, "active": second_active}),
+    );
+    for zone in [&mut a, &mut b] {
+        zone.targets[0].id = "strip".parse().unwrap();
+        zone.mappings[0].target = "strip".parse().unwrap();
+    }
+    b.surfaces[0].id = "main-b".parse().unwrap();
+    b.mappings[0].surface = "main-b".parse().unwrap();
+    [a, b]
+}
+
+fn strip_of(out: &folo_controller::StepOutput, instance: &str) -> Vec<u8> {
+    let [target] = &out.frames[instance].targets[..] else {
+        panic!("{instance} gets one target");
+    };
+    assert_eq!(target.target, "strip");
+    target.colors.to_bytes()
+}
+
+#[test]
+fn the_same_target_id_on_two_instances_is_two_targets() {
+    let mut core = core_of(&two_strips(true));
+    core.activity("local", None, true, 1_000);
+    core.frame("main", "local", &strip_frame(0, &[10; 3]), 1_000)
+        .unwrap();
+    core.frame("main-b", "local", &strip_frame(0, &[20; 3]), 1_000)
+        .unwrap();
+    let out = core.step(1_000);
+    assert_eq!(strip_of(&out, "one"), [10; 3]);
+    assert_eq!(strip_of(&out, "two"), [20; 3]);
+    // the live topic has the id only: it shows the first zone's
+    assert_eq!(out.targets["strip"], [10; 3]);
+}
+
+#[test]
+fn a_pattern_leaves_the_same_id_on_another_instance_alone() {
+    let mut core = core_of(&two_strips(true));
+    core.activity("local", None, true, 1_000);
+    core.frame("main-b", "local", &strip_frame(0, &[20; 3]), 1_000)
+        .unwrap();
+    core.start_pattern("a", &[], Pattern::Sweep, 30.0, 1_000)
+        .unwrap();
+    // it goes on when the zones are written again, with the other device's zone active
+    core.configure(2, &two_strips(true));
+    assert_eq!(core.patterns(), [("a".to_owned(), "strip".to_owned())]);
+    assert_eq!(strip_of(&core.step(1_000), "two"), [20; 3]);
+    // and both can run one
+    core.start_pattern("b", &[], Pattern::Sweep, 30.0, 1_000)
+        .unwrap();
+    assert_eq!(core.patterns().len(), 2);
+    core.stop_pattern("a", "strip");
+    assert_eq!(core.patterns(), [("b".to_owned(), "strip".to_owned())]);
+}
