@@ -29,6 +29,11 @@ export function approvable(row: NodeUpdate, policy: UpdatePolicy | null): boolea
   return policy !== null && policy.mode !== "notify" && row.state !== "installing";
 }
 
+/** The rows "Update all" is for: what was skipped or has failed is approved one by one. */
+export function forAll(rows: readonly NodeUpdate[], policy: UpdatePolicy | null): NodeUpdate[] {
+  return rows.filter((row) => approvable(row, policy) && !row.skipped && row.state !== "failed");
+}
+
 /** The rows as "Update all" approves them: each with the version it shows. */
 export function shownUpdates(rows: readonly NodeUpdate[]): { node: string; version: string }[] {
   return rows.map((row) => ({ node: row.node, version: row.available }));

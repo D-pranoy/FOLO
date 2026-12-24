@@ -47,6 +47,9 @@ pub(super) struct Remote {
     channel: Option<Channel>,
     /// It didn't answer that: it is told again on its next link, not before.
     unanswered: bool,
+    /// It hasn't answered that it stopped: it has to be told again, unless it
+    /// is told to install something first.
+    cancel_due: bool,
     /// A result has come on this link.
     heard: bool,
     /// Since when it installs.
@@ -97,7 +100,13 @@ impl Updates {
     /// over: it tells again.
     pub fn linked(&self, id: &str, version: &Value, speaks: &Value) {
         let speaks = speaks.as_array().into_iter().flatten();
-        let speaks = speaks.filter_map(|v| link_version(v.as_str()?)).max();
+        let speaks = speaks.filter_map(|v| link_version(v.as_str()?));
+        // Only of this node's own major version, and no newer than its own:
+        // what else a source claims says nothing about how far it can follow
+        let own = super::order::speaks();
+        let speaks = speaks
+            .filter(|v| own.is_some_and(|own| v.0 == own.0 && *v <= own))
+            .max();
         let mut state = self.state();
         let before = state.remotes.remove(id).unwrap_or_default();
         let remote = Remote {
@@ -187,12 +196,19 @@ impl Updates {
                     None,
                 );
             }
-            if remote.told == wanted || remote.activity == Activity::Installing {
+            if remote.activity == Activity::Installing {
+                continue;
+            }
+            if remote.told == wanted {
+                if wanted.is_none() && std::mem::take(&mut remote.cancel_due) {
+                    ask(node, &row.node, "update.cancel", Value::Null, None);
+                }
                 continue;
             }
             if let Some(before) = remote.told.take() {
                 remote.activity = Activity::None;
-                ask(node, &row.node, "update.cancel", Value::Null, Some(before));
+                log::info!("source {} is told to stop FOLO {before}", row.node);
+                ask(node, &row.node, "update.cancel", Value::Null, None);
             } else if let Some(version) = wanted {
                 if kept.approved.get(&row.node) != Some(&version.to_string()) {
                     let line = format!("policy approved FOLO {version} for {}", row.node);
@@ -200,6 +216,7 @@ impl Updates {
                 }
                 let params = json!({"version": version.to_string()});
                 remote.told = Some(version.clone());
+                remote.cancel_due = false;
                 remote.activity = Activity::Downloading(0.0);
                 ask(node, &row.node, "update.approve", params, Some(version));
             }
@@ -221,6 +238,22 @@ fn expects(kept: &Kept, id: &str, failed: &Failed, first: bool) -> bool {
 }
 
 impl Remote {
+    /// Nobody knows whether it stopped, which is history once it was told to
+    /// install something else.
+    pub(super) fn stop_unanswered(&mut self) {
+        self.cancel_due = self.told.is_none();
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_told(&self, version: &ReleaseVersion) -> bool {
+        self.told.as_ref() == Some(version)
+    }
+
+    #[cfg(test)]
+    pub(super) fn owes_a_stop(&self) -> bool {
+        self.cancel_due
+    }
+
     /// The version whose install has taken too long, gone or not.
     fn overdue(&mut self) -> Option<ReleaseVersion> {
         let late = self
@@ -288,7 +321,7 @@ impl Remote {
 }
 
 /// Sends a source a request. When it can't be delivered, it is due again;
-/// `version` is what an approval, or taking it back, is about.
+/// `version` is what an approval is about.
 fn ask(
     node: &Arc<Node>,
     id: &str,
@@ -330,8 +363,7 @@ fn ask(
                             remote.channel = None;
                         }
                     } else if method == "update.cancel" {
-                        // Nobody knows whether it stopped: it is told again
-                        remote.told = remote.told.take().or(version);
+                        remote.stop_unanswered();
                     } else if remote.told == version {
                         remote.told = None;
                         remote.activity = Activity::None;
@@ -468,7 +500,7 @@ impl Updates {
             if let Ok(Some(install_type)) = &self.own.install_type {
                 available["install_type"] = json!(install_type.id());
             }
-            let message = self.message(false, &state);
+            let message = self.message(node, &state);
             if !message.is_empty() {
                 available["message"] = json!(message);
             }

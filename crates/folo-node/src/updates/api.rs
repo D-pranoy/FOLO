@@ -126,8 +126,8 @@ async fn approve_all(node: &Arc<Node>, who: &str, rows: &[Row]) -> Result<(), ap
     Ok(())
 }
 
-pub async fn list(State(node): Shared) -> Json<Value> {
-    Json(node.updates.table(&node))
+pub async fn list(State(node): Shared, Extension(caller): Extension<Caller>) -> Json<Value> {
+    Json(node.updates.table(&node, caller.admin))
 }
 
 pub async fn check(State(node): Shared, body: api::Body) -> Response {

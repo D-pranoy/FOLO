@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { approvable, busy, byHand, lastChecked, pill, shownUpdates, type NodeUpdate, type UpdatePolicy } from "./updates";
+import { approvable, busy, byHand, forAll, lastChecked, pill, shownUpdates, type NodeUpdate, type UpdatePolicy } from "./updates";
 
 const row = (change: Partial<NodeUpdate> = {}): NodeUpdate => ({
   node: "n",
@@ -41,6 +41,12 @@ describe("approvable", () => {
 });
 
 describe("updating all", () => {
+  it("leaves out what was skipped or has failed", () => {
+    const rows = [row({ node: "a" }), row({ node: "b", skipped: true }), row({ node: "c", state: "failed" })];
+    expect(rows.every((each) => approvable(each, policy()))).toBe(true);
+    expect(forAll(rows, policy()).map((each) => each.node)).toEqual(["a"]);
+  });
+
   it("sends the version each row shows", () => {
     const rows = [row(), row({ node: "m", available: "1.3.0" })];
     expect(shownUpdates(rows)).toEqual([

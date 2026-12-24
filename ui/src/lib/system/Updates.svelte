@@ -11,6 +11,7 @@
     approvable,
     busy,
     byHand,
+    forAll,
     lastChecked,
     pill,
     refusedMessage,
@@ -120,7 +121,7 @@
     return $sources.doc?.sources.find((source) => source.id === row.node)?.name || row.node;
   }
 
-  const offered = $derived(rows.filter((row) => approvable(row, policy) && !row.skipped));
+  const offered = $derived(forAll(rows, policy));
 </script>
 
 {#each rows as row (row.node)}

@@ -258,7 +258,7 @@ impl Updates {
             install_type,
             installs: self.installs(&state),
             activity: state.activity,
-            message: self.message(self.cuts_off(node, &state), &state),
+            message: self.message(node, &state),
             checked: state.checked,
         }
     }
@@ -308,14 +308,20 @@ impl Updates {
 
     /// `GET /updates`: the API's `UpdateStatus`.
     #[must_use]
-    pub fn table(&self, node: &Node) -> Value {
+    pub fn table(&self, node: &Node, admin: bool) -> Value {
         let kept = self.kept.now();
         let order = self.order(node, &kept);
         let rows = self.rows(node);
         let rows = rows
             .iter()
             .map(|row| row.json(&kept, order.waits_for(row, &kept)));
-        let rows: Vec<Value> = rows.collect();
+        let mut rows: Vec<Value> = rows.collect();
+        if !admin {
+            // Messages may name folders, and with them the computer's user
+            for row in rows.iter_mut().filter(|row| row["message"] != "") {
+                row["message"] = json!("A client with admin access is told more.");
+            }
+        }
         json!({"nodes": rows})
     }
 
@@ -418,6 +424,21 @@ impl Updates {
         if node.role != "controller" {
             return Some(reach_from(own));
         }
+        let speaks = self.sources_speak(node, state, own);
+        speaks
+            .into_iter()
+            .map(|(_, speaks)| speaks)
+            .min()
+            .map(reach_from)
+    }
+
+    /// The name of each paired source, and the newest source link it speaks.
+    fn sources_speak(
+        &self,
+        node: &Node,
+        state: &State,
+        own: (u32, u32),
+    ) -> Vec<(String, (u32, u32))> {
         let sources = node.store.get(Doc::Sources);
         let paired = list(&sources, SOURCES).iter().filter(|source| {
             let key = source["public_key"].as_str();
@@ -431,9 +452,21 @@ impl Updates {
             let id = source["id"].as_str().unwrap_or_default();
             let known = state.remotes.get(id).and_then(|remote| remote.speaks);
             let before = || link_version(kept.speaks.get(id)?);
-            known.or_else(before).or(oldest).unwrap_or(own)
+            let name = source["name"].as_str().filter(|name| !name.is_empty());
+            let speaks = known.or_else(before).or(oldest).unwrap_or(own);
+            (name.unwrap_or(id).to_owned(), speaks)
         });
-        speaks.min().map(reach_from)
+        speaks.collect()
+    }
+
+    /// The sources that keep this controller from going as far as it could.
+    fn held_back_by(&self, node: &Node, state: &State) -> Vec<String> {
+        let Some(own) = speaks().filter(|_| node.role == "controller") else {
+            return Vec::new();
+        };
+        let speaks = self.sources_speak(node, state, own);
+        let behind = speaks.into_iter().filter(|(_, speaks)| *speaks < own);
+        behind.map(|(name, _)| name).collect()
     }
 
     /// What this node's checks go by now. When that has changed since the last
@@ -516,7 +549,8 @@ impl Updates {
     }
 
     /// What a person should know of this node's updates.
-    fn message(&self, cuts_off: bool, state: &State) -> String {
+    fn message(&self, node: &Node, state: &State) -> String {
+        let cuts_off = node.role == "controller" && self.cuts_off(node, state);
         if let Some(why) = self.why_not() {
             return why;
         }
@@ -545,6 +579,13 @@ impl Updates {
                 "FOLO {beyond} is out, but it couldn't talk to the other paired nodes, and there is no version in between. Update the paired sources first. Or unpair them, update every node by hand, and pair them again."
             )),
             (None, _) => {}
+        }
+        let behind = self.held_back_by(node, state);
+        if !behind.is_empty() && (cuts_off || state.beyond.is_some()) {
+            parts.push(format!(
+                "These sources are behind and have to be updated first: {}.",
+                behind.join(", ")
+            ));
         }
         limited(&parts.join("\n"))
     }
@@ -604,14 +645,12 @@ impl Updates {
     }
 }
 
-/// A changed row, as the live channel's `Event`.
+/// A changed row, as the live channel's `Event`. Every client gets it, so it
+/// leaves the message out: `GET /updates` has it for admins.
 fn event(row: &Value) -> Value {
     let mut event = json!({"kind": "update", "id": row["node"], "state": row["state"]});
     if row["state"] == "downloading" {
         event["progress"] = row["progress"].clone();
-    }
-    if row["message"] != "" {
-        event["message"] = row["message"].clone();
     }
     event
 }

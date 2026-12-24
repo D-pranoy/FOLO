@@ -323,6 +323,22 @@ async fn changing_anything_about_updates_needs_the_admin_scope() {
     let (_, key) = setup.issue("control").await;
     let table = setup.with_key(&key, "GET", "/updates", &NONE).await;
     assert_eq!(table.status, StatusCode::OK);
+    // What is wrong may name folders: only an admin reads it
+    let message = |table: &Value| table["nodes"][0]["message"].as_str().unwrap().to_owned();
+    let (_, admin) = setup.issue("admin").await;
+    let full = setup.with_key(&admin, "GET", "/updates", &NONE).await;
+    assert!(!message(&full.body).contains("told more"));
+    assert!(message(&table.body).contains("told more"));
+    setup.node.updates.tell_changes(
+        &setup.node,
+        &setup.node.updates.rows(&setup.node),
+        &Kept::default(),
+    );
+    let (_, events) = setup.node.updates.events_since(0);
+    assert!(
+        events.len() == 1 && events[0].get("message").is_none(),
+        "{events:?}"
+    );
     for (method, path) in [
         ("POST", "/updates/check".to_owned()),
         ("POST", "/updates/approve".to_owned()),
@@ -1179,4 +1195,63 @@ async fn a_start_that_isnt_sound_is_shown_and_holds_the_sources_back() {
         }
         setup.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_source_that_is_behind_is_named_and_one_that_boasts_isnt_believed() {
+    let (setup, releases) = with_source("1.2.0").await;
+    let node = &setup.node;
+    let reach = |node: &Node| node.updates.basis(node, &node.updates.kept.now()).reach;
+    for boast in [json!(["1.7", "2.0"]), json!(["1.99", "1.7"])] {
+        node.updates.linked(SOURCE, &json!("1.0.0"), &boast);
+        assert_eq!(reach(node), Some((1, 8)), "{boast}");
+    }
+    releases.publish("1.3.0", "1.8");
+    node.updates
+        .linked(SOURCE, &json!("1.0.0"), &json!(["1.6"]));
+    let basis = node.updates.basis(node, &node.updates.kept.now());
+    node.updates.check(basis).await;
+    let table = setup.ask(LOCAL, "GET", "/updates", &[], &NONE).await;
+    let message = table.body["nodes"][0]["message"].as_str().unwrap();
+    assert!(message.contains("updated first: Desk."), "{message}");
+    setup.stop().await;
+}
+
+/// The source never says that it stopped, and the same version is approved again.
+#[tokio::test]
+async fn an_unanswered_cancel_doesnt_keep_the_next_approval_back() {
+    let (setup, _releases) = with_source("1.2.0").await;
+    let node = &setup.node;
+    let version = ReleaseVersion::parse("1.2.0").unwrap();
+    let told = |approved: bool| {
+        let row = Row {
+            node: SOURCE.into(),
+            role: "source",
+            remote: true,
+            linked: true,
+            available: Some(version.clone()),
+            installs: true,
+            ..Row::default()
+        };
+        let mut kept = Kept::default();
+        if approved {
+            kept.approved.insert(SOURCE.into(), "1.2.0".into());
+        }
+        Updates::tell(node, &[row], &kept, &node.updates.order(node, &kept));
+        let state = node.updates.state();
+        let remote = &state.remotes[SOURCE];
+        (remote.is_told(&version), remote.owes_a_stop())
+    };
+    assert_eq!(told(true), (true, false));
+    assert_eq!(told(false), (false, false));
+    let unanswered = || {
+        let mut state = node.updates.state();
+        state.remotes.get_mut(SOURCE).unwrap().stop_unanswered();
+    };
+    unanswered();
+    assert_eq!(told(true), (true, false), "told again at once");
+    told(false);
+    unanswered();
+    assert_eq!(told(false), (false, false), "the stop is sent again");
+    setup.stop().await;
 }
