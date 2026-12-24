@@ -135,7 +135,7 @@ class Container:
     def wait_until_healthy(self) -> None:
         def healthy() -> bool:
             state = self.inspect('{{.State.Status}} {{.State.Health.Status}}')
-            check(state.startswith('running'), f'the container is {state}\n{self.log()}')
+            check(state.startswith('running'), f'the container is {state}')
             return state == 'running healthy'
 
         # The first check may come only after the interval of 30 s
@@ -199,7 +199,8 @@ class Node:
         wait_for(f'the {self.role} node starts', self.healthy)
 
     def healthy(self) -> bool:
-        check(self.process is not None and self.process.poll() is None, f'it ended\n{self.log()}')
+        runs = self.process is not None and self.process.poll() is None
+        check(runs, f'the {self.role} node ended')
         return self.command('health').returncode == 0
 
     def command(
@@ -224,9 +225,7 @@ class Node:
         if self.process is None:
             return
         process, self.process = self.process, None
-        process.send_signal(
-            signal.CTRL_BREAK_EVENT if sys.platform == 'win32' else signal.SIGTERM
-        )
+        process.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == 'win32' else signal.SIGTERM)
         try:
             status = process.wait(STOP_TIMEOUT)
         except subprocess.TimeoutExpired:
