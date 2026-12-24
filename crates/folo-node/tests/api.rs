@@ -908,7 +908,8 @@ async fn a_zones_surfaces_reach_the_sources_they_name() {
     assert_eq!(put.await.status, 200);
     renders(&node, &[strip, room], "a listed surface").await;
 
-    assert_eq!(node.call("DELETE", &path, &[], None).await.status, 204);
+    let deleted = node.send_json("DELETE", &path, &json!({})).await;
+    assert_eq!(deleted.status, 204);
     renders(&node, &[], "a deleted zone").await;
     assert_eq!(node.stop().await, 0);
 }
