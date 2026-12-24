@@ -59,7 +59,10 @@ describe("the zone bar", () => {
   });
 
   it("lights the ambient indicator while the ambient light shows", () => {
-    expect(bar({ state: "connected" }, {}, 0.5)).toMatch(/class="lit/);
+    const lit = bar({ state: "connected" }, { ambient: { ...zone.ambient, color: "#FF3399" } }, 0.5);
+    expect(lit).toMatch(/class="lit/);
+    // The dot takes its colour from the button's own
+    expect(lit).toMatch(/class="btn ambient[^>]*style="--amb: ?#FF3399/);
     expect(bar({ state: "connected" })).not.toMatch(/class="lit/);
   });
 

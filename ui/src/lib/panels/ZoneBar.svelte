@@ -52,7 +52,7 @@
   <div class="pills">
     <Pill label={audio.label} status={audio.status} />
     <Pill label={output.label} status={output.status} />
-    <span class="fps" title="Frames rendered a second: one for each packet of audio">{fpsLabel(online, input)}</span>
+    <span class="fps" title="Frames rendered a second">{fpsLabel(online, input, source?.screen)}</span>
     {#if media && (media.state === "playing" || media.state === "paused")}
       <button type="button" class={["btn", "playing", { paused: media.state === "paused" }]} onclick={onmusic}>
         {#if media.art}

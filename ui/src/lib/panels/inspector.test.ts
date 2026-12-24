@@ -109,6 +109,12 @@ describe("the colours", () => {
     expect(add.exec(editor(Array(16).fill("#FF0000") as string[]))?.[0]).toContain("disabled");
     expect(words(editor(["#FF0000"]))).toContain("⇄ Reverse");
   });
+
+  it("can be any of the nine palettes", () => {
+    const nine = new Map(Array.from({ length: 9 }, (_, i) => [`Palette ${i}`, ["#000000"]]));
+    const shown = html(PaletteEditor, { colors: ["#FF0000"], palettes: nine, onchange: nothing });
+    for (const name of nine.keys()) expect(words(shown)).toContain(name);
+  });
 });
 
 describe("the other layers", () => {

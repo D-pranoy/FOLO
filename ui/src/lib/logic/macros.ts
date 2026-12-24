@@ -27,8 +27,8 @@ const layerOf = (scene: Scene, id: string): Layer | undefined => layersOf(scene)
 const keyOf = (macro: Macro, target: Pick<MacroTarget, "layer" | "param">): string =>
   `${macro.id}/${targetKey(target)}`;
 
-/** What a knob says by itself: `min` + `value` x (`max` - `min`), ends included exactly. */
-const said = ({ min, max }: MacroTarget, value: number): number => (value === 1 ? max : min + value * (max - min));
+/** What a knob says by itself: `min` + `value` x (`max` - `min`), written so that both ends are exact. */
+const said = ({ min, max }: MacroTarget, value: number): number => min * (1 - value) + max * value;
 
 /**
  * What a knob at `value` writes to a layer, by parameter. It stops where the
@@ -230,17 +230,22 @@ export function newMacro(
   });
   if (middle.length) return { id, name, value: 0.5, targets: middle.slice(0, MAX_TARGETS) };
   const low = able.filter((a) => a.now === a.min);
-  const targets = (low.length ? low : able)
-    .slice(0, MAX_TARGETS)
-    .map(({ layer, min, max }) => ({ layer: layer.id, param, min, max }));
+  const ends = low.length ? low : able.filter((a) => a.now === a.max);
+  if (!ends.length) return null;
+  const targets = ends.slice(0, MAX_TARGETS).map(({ layer, min, max }) => ({ layer: layer.id, param, min, max }));
   return { id, name, value: low.length ? 0 : 1, targets };
 }
 
 /** A target with `now` in its middle to the last bit, so that a knob brought back there restores it. */
 function centred(layer: Layer, param: string, now: number, room: number, effects: Effects): MacroTarget | null {
-  for (let i = 0; i < 60 && room > 0; i++) {
-    const reach = room * (1 - i / 64);
-    const target = { layer: layer.id, param, min: now - reach, max: now + reach };
+  if (room <= 0) return null;
+  // Ends without the arithmetic's own noise first; then as they come, with a little less room until it is exact
+  const clean = (v: number): number => Number(v.toPrecision(12));
+  const tries = [[clean(now - room), clean(now + room)] as const].concat(
+    Array.from({ length: 80 }, (_, i) => room * (1 - i / 2048)).map((reach) => [now - reach, now + reach] as const),
+  );
+  for (const [min, max] of tries) {
+    const target = { layer: layer.id, param, min, max };
     if (written([target], 0.5, layer, effects).get(param) === now) return target;
   }
   return null;

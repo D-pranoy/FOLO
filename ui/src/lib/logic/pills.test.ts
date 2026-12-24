@@ -41,5 +41,10 @@ describe("the status pills", () => {
     expect(fpsLabel(true, input({ packets_per_s: 0 }))).toBe("0 fps");
     expect(fpsLabel(true, undefined)).toBe("– fps");
     expect(fpsLabel(false, input())).toBe("– fps");
+    // A screen drives the engine while it is silent
+    const screen = (state: string) => ({ state, fps: 29.7 }) as never;
+    expect(fpsLabel(true, input({ packets_per_s: 0 }), screen("capturing"))).toBe("30 fps");
+    expect(fpsLabel(true, input(), screen("capturing"))).toBe("100 fps");
+    expect(fpsLabel(true, input({ packets_per_s: 0 }), screen("paused"))).toBe("0 fps");
   });
 });

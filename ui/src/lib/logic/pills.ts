@@ -6,6 +6,7 @@ export interface PillState {
   status: "ok" | "warn" | "err" | "off";
 }
 
+type Screen = LiveStatus["sources"][string]["screen"];
 type Input = LiveStatus["sources"][string]["input"];
 
 /** The audio device, or why there is none. `online` is whether the live channel is up. */
@@ -30,8 +31,12 @@ export function outputPill(zone: Pick<Zone, "active" | "targets">, status: LiveS
 }
 
 /**
- * Frames a second. The engine renders one for each packet of audio, so this is
- * the packet rate, and 0 while nothing plays, as the studio showed it.
+ * Frames a second. The engine renders one for each packet of audio, and one for
+ * each picture of the screen while no audio comes (ADR-0037 D11); 0 while
+ * nothing plays, as the studio showed it.
  */
-export const fpsLabel = (online: boolean, input: Input): string =>
-  online && input ? `${Math.round(input.packets_per_s)} fps` : "– fps";
+export function fpsLabel(online: boolean, input: Input, screen?: Screen): string {
+  if (!online || (!input && !screen)) return "– fps";
+  const pictures = screen?.state === "capturing" ? screen.fps : 0;
+  return `${Math.round(input?.packets_per_s || pictures)} fps`;
+}

@@ -88,6 +88,14 @@ function numberOf(schema: FieldSchema, hint: Hint, range: { min: number; max: nu
   return { ...range, step, scale, digits, unit: hint.unit ?? "", log: hint.log ?? false, power: hint.power ?? 0 };
 }
 
+/** The limits of a number; one without any gets room around what it is, which grows with it. */
+function openRange({ minimum, maximum, default: usual }: FieldSchema, value: unknown): { min: number; max: number } {
+  const seen = [value, usual].filter((v) => typeof v === "number");
+  const reach = Math.max(1, ...seen.map((v) => 2 * Math.abs(v)), 2 * Math.abs(minimum ?? 0));
+  const min = minimum ?? (seen.some((v) => v < 0) ? -reach : 0);
+  return { min, max: maximum ?? Math.max(reach, min + 1) };
+}
+
 const known = (value: unknown, schema: FieldSchema): unknown => (value === undefined ? schema.default : value);
 
 /** One field per parameter in the schema's order; an object's own parameters are fields too. */
@@ -113,7 +121,7 @@ export function fieldsOf(schema: ParamsSchema | undefined, params: Params, hints
     }
     if (rule.type === "boolean") return [{ ...common, kind: "switch" }];
     if (rule.type === "number" || rule.type === "integer") {
-      const own = { min: rule.minimum ?? 0, max: rule.maximum ?? 1 };
+      const own = openRange(rule, value);
       const range = path.length === 1 ? rangeOf(schema, key, own, trigger) : own;
       return [{ ...common, kind: "number", ...numberOf(rule, hint, range) }];
     }

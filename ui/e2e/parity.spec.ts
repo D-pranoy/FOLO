@@ -62,6 +62,17 @@ test("the brightness is one value in two places, clamped, and never written over
   await expect(number).toHaveValue("7");
   await number.press("Enter");
   await expect(slider).toHaveValue("7");
+  // The slider too: in use it stays, and follows once it is left
+  await expect(page.getByText("Unsaved")).toHaveCount(0);
+  await slider.focus();
+  node.zone().surfaces[0].master = 0.2176;
+  node.changed("zones");
+  await expect(number).toHaveValue("50");
+  await expect(slider).toHaveValue("7");
+  await slider.blur();
+  await expect(slider).toHaveValue("50");
+  await number.fill("7");
+  await number.press("Enter");
 
   await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Home" }).click();
   await expect(page.getByLabel("Brightness, %")).toHaveValue("7");
@@ -295,6 +306,7 @@ test("a light the zone has already is refused, after an Undo and from another pa
 
   // Another page adds it while this one has it ticked, and this one hasn't heard yet
   const full = structuredClone(node.zone()) as { targets: object[]; mappings: object[] };
+  await page.getByRole("button", { name: /^Shelf strip · 30 LEDs/ }).click();
   await page.getByRole("button", { name: /^Take out of the zone/ }).click();
   await page.getByRole("button", { name: /^Take it out\?/ }).click();
   await expect.poll(() => node.zone().targets).toHaveLength(0);
@@ -388,7 +400,16 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
 
 test("segments are split, reset and changed from the keyboard, but not while typing", async ({ page }) => {
   const problems = problemsOf(page);
-  const node = await parityNode(page);
+  const node = await parityNode(page, {
+    // The node's own Reset: one layer in place of the scene's
+    answer: ({ path }) => {
+      if (path !== "/show/reset") return undefined;
+      const roles = node.state.show.scenes[0].layers_by_role;
+      roles["strip.main"] = [{ ...roles["strip.main"][0], name: "Reset" }];
+      node.state.show.revision++;
+      return {};
+    },
+  });
   await page.goto("/#/scenes/edit");
   await expect(rows(page)).toHaveCount(3);
 
@@ -427,7 +448,13 @@ test("segments are split, reset and changed from the keyboard, but not while typ
   await expect
     .poll(() => node.sent.filter((s) => s.path === "/show/reset").map((s) => s.body))
     .toEqual([{ zones: [node.zone().id] }]);
-  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect.poll(() => node.layers().map((l) => (l as { name: string }).name)).toEqual(["Reset"]);
+  await undo(page);
+  await expect(rows(page)).toHaveCount(4);
+  await expect.poll(() => node.layers()).toHaveLength(4);
+  // Each kind is added
+  await page.getByRole("button", { name: "+ Mids" }).click();
+  await expect.poll(() => node.layers().map((l) => (l as { name: string }).name)).toContain("Mids 2");
   // Every segment has a row of its own from the start
   await page.getByRole("button", { name: "+ Highs" }).click();
   await expect.poll(() => node.layers().every((l: { lane: number }) => l.lane >= 0)).toBe(true);
@@ -564,6 +591,19 @@ test("Home shows what plays, controls it, and says when it is offline", async ({
     zones: { [node.zone().id]: { active: true, ambient: 1, quiet_s: 9 } },
   });
   await expect(page.getByText("100 fps")).toBeVisible();
+  // The tempo's dot starts anew on each beat, by opacity alone
+  const dot = page.locator(".tempo .dot");
+  // Slowed down, so that a busy machine still sees it
+  await page.addStyleTag({ content: ".tempo .dot { animation-duration: 60s !important; }" });
+  const flashes = () =>
+    dot.evaluate((e) =>
+      e.getAnimations().flatMap((a) => (a.effect as KeyframeEffect).getKeyframes().flatMap((k) => Object.keys(k))),
+    );
+  node.live({ sources: { local: { state: "connected", input: calm, media, beat: { ...beat, bar_beat: 1 } } } });
+  await expect
+    .poll(async () => (await flashes()).filter((k) => !["offset", "computedOffset", "easing", "composite"].includes(k)))
+    .toEqual(["opacity", "opacity"]);
+  await expect(dot).not.toHaveClass(/first/);
   await page.getByRole("button", { name: /A song · A band/ }).click();
   await expect(page.getByRole("button", { name: "Music", exact: true })).toBeInViewport();
   for (const name of ["Previous track", "Play or pause", "Next track"])

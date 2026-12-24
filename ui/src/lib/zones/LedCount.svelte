@@ -4,7 +4,7 @@
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
   import { countOf, type Target } from "./lights";
-  import { resizeLine } from "./zone-edit";
+  import { MAX_LINE, resizeLine } from "./zone-edit";
 
   let { session, zone, light }: { session: Session; zone: Zone; light: Target } = $props();
 
@@ -26,6 +26,8 @@
     try {
       const leds = await countOf(session.client, light);
       if (leds === null) toast(`The device no longer offers ${name}`);
+      else if (leds > MAX_LINE && had === MAX_LINE)
+        toast(`${name} has ${leds} LEDs. FOLO drives the first ${MAX_LINE}`);
       else if (leds === had) toast(`${name} still has ${leds} LEDs`);
       else {
         resize(leds);

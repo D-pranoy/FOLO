@@ -15,7 +15,8 @@ type Vec = readonly [number, number, number];
 const MAX_ROLE = 64;
 const MAX_SURFACES = 64;
 const MAX_TARGETS = 256;
-const MAX_LINE = 2000;
+/** The most elements a line counts (its schema's limit). */
+export const MAX_LINE = 2000;
 const MAX_MAPPINGS = 512;
 const LOCAL_SOURCE = "local";
 
@@ -102,7 +103,8 @@ function lengthOf({ geometry: g }: Target): number {
 }
 
 /** Whether a canvas can reach it: a line without a path has no places. */
-const isPlaced = ({ geometry: g }: Target): boolean => g.kind !== "line" || g.path.length > 1 || g.positions.length > 0;
+export const isPlaced = ({ geometry: g }: Target): boolean =>
+  g.kind !== "line" || g.path.length > 1 || g.positions.length > 0;
 
 const without = <T extends object>(value: T, key: keyof T): T =>
   Object.fromEntries(Object.entries(value).filter(([name]) => name !== key)) as T;

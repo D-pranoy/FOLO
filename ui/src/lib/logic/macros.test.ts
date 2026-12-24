@@ -93,7 +93,7 @@ describe("a knob", () => {
       seen = detached(now, effects, seen);
       expect(outOf(seen), String(value)).toEqual(["m/2/gain"]);
     }
-    expect(gains(now)).toEqual([1.3, 1.2, 1]);
+    expect(gains(now)).toEqual([expect.closeTo(1.3), 1.2, 1]);
   });
 
   it("takes a parameter back when asked, or when it is set to what the knob says", () => {
@@ -231,6 +231,15 @@ describe("a new knob", () => {
     expect(labels).toEqual(expect.arrayContaining(["Gain", "Idle glow", "Release"]));
     expect(labels).not.toContain("Mode");
     expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it("has the round ends that a person expects", () => {
+    expect(newMacro("n", { param: "gain", label: "Gain" }, layers, effects)?.targets[0]).toEqual({
+      layer: "1",
+      param: "gain",
+      min: 0.1,
+      max: 1.9,
+    });
   });
 
   it("starts in its middle, or at the end where every layer is", () => {

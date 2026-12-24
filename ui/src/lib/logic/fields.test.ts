@@ -68,6 +68,20 @@ describe("fields from a parameter schema", () => {
     expect(made[6]).toMatchObject({ path: ["margins", "top"], value: 0 });
   });
 
+  it("leave a number without limits room around what it is", () => {
+    const range = (rule: object, value: number): number[] => {
+      const [made] = fieldsOf({ properties: { x: { type: "number", ...rule } } } as unknown as ParamsSchema, {
+        x: value,
+      });
+      return made?.kind === "number" ? [made.min, made.max] : [];
+    };
+    expect(range({}, 0.4)).toEqual([0, 1]);
+    expect(range({}, 5)).toEqual([0, 10]);
+    expect(range({}, -5)).toEqual([-10, 10]);
+    expect(range({ minimum: 2 }, 5)).toEqual([2, 10]);
+    expect(range({ maximum: 8 }, 5)).toEqual([0, 8]);
+  });
+
   it("show only what does something in the mode and trigger", () => {
     const fill = labels(fields({ mode: "fill" }));
     expect(fill).toContain("Peak hold marker");
