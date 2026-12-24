@@ -8,6 +8,7 @@ pub mod access;
 mod access_tests;
 pub mod api;
 pub mod apply_api;
+pub mod ask_cli;
 pub mod asking;
 pub mod auth_api;
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub mod clients_api;
 pub mod defaults;
 pub mod demo;
 mod discovery;
+pub mod found;
 pub mod hue_sync;
 pub mod import;
 pub mod join;

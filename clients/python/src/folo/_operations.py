@@ -1142,6 +1142,42 @@ class Operations(Transport):
             body=body,
         )
 
+    async def discover_controllers(
+        self,
+        body: models.DiscoverControllers | None = None,
+        *,
+        timeout: float = 20,
+    ) -> models.FoundControllers:
+        """Look for controllers to ask over mDNS, for 3 s; loopback only."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'system',
+                'controllers',
+                'discover',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def get_controller_identity(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.ControllerIdentity:
+        """
+        This controller's name, fingerprint, public key and addresses, for a source without an
+        invite (admin).
+        """
+        return await self._fetch_json(
+            'GET',
+            (
+                'system',
+                'identity',
+            ),
+            timeout=timeout,
+        )
+
     async def get_logs(
         self,
         *,

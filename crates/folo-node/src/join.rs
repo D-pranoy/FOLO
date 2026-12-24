@@ -34,6 +34,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::asking::Asking;
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
+use crate::found::Search;
 use crate::node::Node;
 use crate::providers::SecretsFile;
 use crate::server::error;
@@ -140,9 +141,9 @@ impl Target {
 /// The most addresses kept of the controller (secrets.json).
 const MAX_ADDRESSES: usize = 32;
 
-/// How long the addresses of one search are dialled in all, before the known
-/// ones get their turn again.
-const FOUND_TIME: Duration = Duration::from_secs(10);
+/// How long the addresses of one search are tried in all: before the known ones
+/// get their turn again, or before a request to join ends (ADR-0058 D6).
+pub(crate) const FOUND_TIME: Duration = Duration::from_secs(10);
 /// The same with the time lost to those who proved the key and then failed. No
 /// new dial starts after it.
 const FOUND_LIMIT: Duration = Duration::from_secs(30);
@@ -181,16 +182,16 @@ impl Doubts {
 }
 
 /// A connection on which the controller has proved its key.
-type Proven = (Socket, Channel);
+pub(crate) type Proven = (Socket, Channel);
 
 /// Where a search found the controller.
-struct Found {
+pub(crate) struct Found {
     /// The address as the search gave it, perhaps with a name.
     given: String,
     /// The IP address and port that were dialled. Only this is kept: the name
     /// could lead elsewhere next time.
-    address: String,
-    proven: Proven,
+    pub address: String,
+    pub proven: Proven,
 }
 
 /// How one dial ended.
@@ -223,6 +224,8 @@ pub struct Joiner {
     state: watch::Sender<(u64, LinkState)>,
     /// The request to join without an invite (ADR-0045).
     pub(crate) asking: Asking,
+    /// Looking for controllers to ask (ADR-0058).
+    pub(crate) search: Search,
     doubts: Mutex<Doubts>,
 }
 
@@ -236,6 +239,7 @@ impl Joiner {
             joins: watch::Sender::new(0),
             state: watch::Sender::new((0, LinkState::Idle)),
             asking: Asking::default(),
+            search: Search::default(),
             doubts: Mutex::default(),
         }
     }
@@ -696,7 +700,7 @@ fn opening(address: &str) -> Result<(ClientRequest, WebSocketConfig), String> {
 /// Dials these addresses, which a search found, side by side: the first where
 /// the handshake proves the controller's key, with its connection. `None` when
 /// there is none by `until`.
-async fn first_proven(
+pub(crate) async fn first_proven(
     node: &Arc<Node>,
     target: &Target,
     addresses: &[String],
@@ -719,7 +723,7 @@ async fn first_proven(
                     proven,
                 }),
                 Err(why) => {
-                    log::info!("the controller isn't at {given}, which a search found: {why}");
+                    log::info!("the controller isn't at {given}: {why}");
                     None
                 }
             }
@@ -996,7 +1000,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, code: Option<Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::Ordering;
 
     use folo_protocol::generated::Hello;
@@ -1044,7 +1048,7 @@ mod tests {
 
     /// Accepts one source and proves the key of `me` to it; `None` when the source
     /// leaves before that, or pinned another key.
-    async fn prove(
+    pub(crate) async fn prove(
         listener: &tokio::net::TcpListener,
         me: &Identity,
     ) -> Option<(tokio_tungstenite::WebSocketStream<TcpStream>, Channel)> {
@@ -1089,7 +1093,7 @@ mod tests {
         take(&listener, &me).await;
     }
 
-    async fn listen() -> (tokio::net::TcpListener, String) {
+    pub(crate) async fn listen() -> (tokio::net::TcpListener, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         (listener, address)
