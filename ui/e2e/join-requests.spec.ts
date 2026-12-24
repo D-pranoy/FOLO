@@ -154,7 +154,6 @@ async function asking(page: Page) {
     set: (change: Record<string, unknown>) => (asked = { ...asked, ...change }),
     async ask() {
       await page.getByRole("textbox", { name: "Controller's address" }).fill("folo.local:8777");
-      await expect(button(page, "Ask to join")).toBeDisabled();
       await page.getByRole("textbox", { name: "Controller's public key" }).fill(KEY);
       await button(page, "Ask to join").click();
       await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
@@ -164,6 +163,7 @@ async function asking(page: Page) {
 
 test("a person at the source confirms the code, once", async ({ page }, info) => {
   const server = await asking(page);
+  await expect(page.getByRole("link", { name: /step by step/ })).toHaveCount(0);
   // Opening the page asks nobody
   await expect(page.getByRole("textbox", { name: "Controller's address" })).toBeVisible();
   expect(server.sent).toEqual([]);

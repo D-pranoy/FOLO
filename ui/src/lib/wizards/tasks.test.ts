@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { routeOf } from "../logic/routes";
-import { ADD_SOURCE, ADD_WLED, CREATE_ZONE, taskHref, taskOf, TASKS, type TaskId, type TaskStep } from "./tasks";
+import { ADD_SOURCE, ADD_WLED, CREATE_ZONE, fits, taskHref, taskOf, TASKS, type TaskId, type TaskStep } from "./tasks";
 import * as wizard from "./wizard";
 
 describe("the task in the hash", () => {
@@ -18,6 +18,13 @@ describe("the task in the hash", () => {
   it("leaves the sections alone", () => {
     expect(routeOf(taskHref("add-wled"))).toBe("home");
   });
+});
+
+it("offers a source only what a source can do", () => {
+  const ids = Object.keys(TASKS) as TaskId[];
+  expect(ids.filter((id) => fits(id, "source"))).toEqual(["screen-sync"]);
+  expect(ids.every((id) => fits(id, "controller"))).toBe(true);
+  expect(ids.some((id) => fits(id, undefined))).toBe(false);
 });
 
 const all: [string, readonly TaskStep[]][] = [

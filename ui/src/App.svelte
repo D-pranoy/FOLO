@@ -19,7 +19,7 @@
   import FirstRun from "./lib/wizards/FirstRun.svelte";
   import { BUILT } from "./lib/wizards/registry";
   import TaskLinks from "./lib/wizards/TaskLinks.svelte";
-  import { taskHref, taskOf, TASKS, type TaskId } from "./lib/wizards/tasks";
+  import { fits, taskHref, taskOf, TASKS, type TaskId } from "./lib/wizards/tasks";
 
   const session = createSession({
     onNotice: ({ reason }) =>
@@ -33,7 +33,7 @@
   let firstRun = $state<FirstRun>();
   let settingUp = $state(false);
   let task = $state(taskOf(location.hash));
-  const Task = $derived(task && BUILT[task]);
+  const Task = $derived(task && fits(task, $app.info?.role) ? BUILT[task] : undefined);
 
   /** Back to the first run, which kept its place, or to the task's section. */
   function closeTask(next?: TaskId): void {
@@ -135,7 +135,7 @@
     <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
   {:else}
     {const Section = $derived(SECTIONS[route])}
-    <TaskLinks section={route} />
+    <TaskLinks section={route} role={$app.info?.role} />
     <Section {session} advanced={$advanced} />
   {/if}
 

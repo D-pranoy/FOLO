@@ -2,14 +2,14 @@
 <script lang="ts">
   import type { Route } from "../logic/routes";
   import { BUILT } from "./registry";
-  import { taskHref, TASKS, type TaskId } from "./tasks";
+  import { fits, taskHref, TASKS, type TaskId } from "./tasks";
   import * as wizard from "./wizard";
 
-  let { section }: { section: Route } = $props();
+  let { section, role }: { section: Route; role: string | undefined } = $props();
 
   const offered = $derived(
     (Object.keys(TASKS) as TaskId[])
-      .filter((id) => TASKS[id].section === section && BUILT[id])
+      .filter((id) => TASKS[id].section === section && BUILT[id] && fits(id, role))
       .map((id) => ({ id, name: TASKS[id].name, started: !!wizard.load(id, wizard.START).at })),
   );
 </script>

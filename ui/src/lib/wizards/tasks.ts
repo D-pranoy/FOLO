@@ -10,16 +10,22 @@ export interface Task {
   name: string;
   /** The section that offers it, and where it goes back to. */
   section: Route;
+  /** A source can do it too; the others need a controller. */
+  onSource?: boolean;
 }
 
 export const TASKS: Record<TaskId, Task> = {
   "add-source": { name: "Add a source", section: "sources" },
-  "screen-sync": { name: "Set up screen sync", section: "sources" },
+  "screen-sync": { name: "Set up screen sync", section: "sources", onSource: true },
   "create-zone": { name: "Create a zone", section: "zones" },
   "add-wled": { name: "Add WLED", section: "devices" },
   "pair-hue": { name: "Pair a Hue bridge", section: "devices" },
   "add-device": { name: "Add a phone or tablet", section: "system" },
 };
+
+/** Whether a node of this role can do the task. */
+export const fits = (task: TaskId, role: string | undefined): boolean =>
+  role === "controller" || (role === "source" && !!TASKS[task].onSource);
 
 /** The task is in the hash, so a reload resumes it. */
 export const taskHref = (task: TaskId): string => `#/setup/${task}`;
