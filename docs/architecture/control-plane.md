@@ -19,7 +19,7 @@ Covers roles, ports, pairing, links, settings, supervision and status. Decided i
 | Path | How |
 |---|---|
 | UI | On controller B: System → **Join another controller**. Scan or paste controller A's invite, or pick A from the discovered list and approve on A. |
-| Environment | `FOLO_ROLE=source` with `FOLO_JOIN=<invite>` (Docker, headless installs) |
+| Environment | `FOLO_ROLE=source` with `FOLO_JOIN=<invite>` (headless installs; the [controller image](platform-and-packaging.md#docker-controller) has no effect engine and refuses the role) |
 | CLI | `folo --role source`, then `folo join <invite>` |
 
 When a controller becomes a source:
@@ -129,12 +129,13 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 
 ## Command line
 
-`folo` without a command runs the node, as `folo run` does. Every command takes `--home <folder>` and `--service`, so it finds the same home as the node it is about. `folo status` and `folo reload` reach a running node through its loopback API, at `127.0.0.1` and the port that `node.toml`, `FOLO_LISTEN_PORT` and `--port` give, in that order ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D5).
+`folo` without a command runs the node, as `folo run` does. Every command takes `--home <folder>` and `--service`, so it finds the same home as the node it is about. `folo health`, `folo status` and `folo reload` reach a running node through its loopback API, at `127.0.0.1` and the port that `node.toml`, `FOLO_LISTEN_PORT` and `--port` give, in that order ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D5).
 
 | Command | What it does | Exit status |
 |---|---|---|
 | `folo run [flags]` | Runs the node until it is stopped | 0 after a clean stop; 1 on a failure; 3 when another node holds the home |
 | `folo run --demo [--port <port>] [--log-level <level>]` | Runs the node in [demo mode](../process/testing-policy.md#demo-mode) until it is stopped: a temporary home, synthetic inputs and fake devices | as `folo run`; 2 with any other flag |
+| `folo health` | Whether the node on this machine answers `/api/v1/health`, for a container's health check ([ADR-0055](../decisions/ADR-0055-controller-image.md) D3) | 0 when it does; 1 when it doesn't |
 | `folo status [--json]` | The [status](#status-and-health), from the running node or, when none runs, from the home's files | 0 while a node runs; 1 when it doesn't answer; 3 when none runs |
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |

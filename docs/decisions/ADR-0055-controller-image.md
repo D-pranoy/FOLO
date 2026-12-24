@@ -1,0 +1,48 @@
+# ADR-0055: The controller image
+
+Status: Proposed
+Date: 2026-12-24
+
+## Context
+
+[ADR-0018](ADR-0018-packaging-and-supported-platforms.md) D5 decides on a static musl controller in a distroless image, run as a non-root user with its data in `/data`. [RB-22](../runbooks/m8-release.md#rb-22-docker-image) builds it. These points are open:
+
+- **What "controller-only" leaves out.** The node has no audio or capture code of its own: it starts `folo-source` and `folo-capture` as processes. It does carry the fake devices of its demo mode.
+- **OpenSSL.** The Hue stream needs it (DTLS), and a static binary can't use the system's.
+- **The health check.** A distroless image has no shell and no HTTP client.
+- **The admin key.** RB-22 step 4 says that the first start logs it. [ADR-0044](ADR-0044-client-access-in-detail.md) D2 and the [security rules](../architecture/security.md#rules) say that no log holds it, and a container's log is easy to read, copy and forward.
+- **Remote access** is off by default ([ADR-0009](ADR-0009-client-access.md) D1), and a node then listens on `127.0.0.1` only. In a container with its own network, that is reachable from nowhere else.
+
+## Decision
+
+- **D1. The controller-only build** is `folo-node` with `--no-default-features`. Its two features are on by default, so other builds don't change:
+  - `local-source`: starting an effect engine and a capture agent. Without it, `local_source.enabled` is off whatever the settings say, a node with the role `source` refuses to start, and a `studio.json` can't be imported.
+  - `demo`: `folo run --demo` and the fake devices.
+- **D2. Musl builds compile their own OpenSSL** (the `vendored` feature of the `openssl` crate), as Windows builds do. Other Linux builds keep using the system's.
+- **D3. `folo health`** asks the node on this machine for `/api/v1/health` and exits with 0 when it answers 200, and with 1 otherwise. It is the image's health check.
+- **D4. The image:**
+  - The node is `/opt/folo/folo`, on the `PATH`, with the install-type marker `docker` beside it ([ADR-0047](ADR-0047-update-manifest-and-verification.md) D2).
+  - It runs as user and group 65532 (distroless' `nonroot`), and nothing but `/data` needs to be writable.
+  - It sets `FOLO_HOME=/data`, `FOLO_ROLE=controller` and `FOLO_LOCAL_SOURCE_ENABLED=off`.
+  - Base images are pinned by digest.
+- **D5. The admin key is never logged.** A controller-only node's first start logs how to read it (`docker exec <container> folo token show`) and how to go on to an invite.
+- **D6. The image leaves remote access off; the compose files turn it on.** Someone who runs a controller in a container wants to reach it from other machines, and the compose file is where they say so. Every request from another machine still needs a key.
+- **D7. One port number.** An invite holds the port the node listens on. With a bridge network the published port must therefore be the same number, and `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` must name the host, because the container knows only its own name and address.
+
+## Alternatives considered
+
+| Option | Pros | Cons |
+|---|---|---|
+| A negative feature `controller-only` that switches things off | The name in the run book | Cargo adds up the features that anything in a build asks for, so features must only add; `--all-features` would build a node without its engine |
+| A second binary for the controller | No unused code | ADR-0003 D1 decides on one binary; the parts left out are small |
+| rustls for the Hue stream | No OpenSSL | It has no DTLS |
+| Logging the admin key once, as RB-22 said | One step less at the first start | A secret in the container's log, in every log collector behind it and in `/system/logs` |
+| Remote access on in the image | `docker run -p` works at once | Changes a security default where nobody sees it |
+
+## Consequences
+
+- RB-22 step 4 changes: the first start logs how to get the key, not the key.
+- The image can't be a [source](../architecture/control-plane.md#switching-roles). Headless sources use the headless archives.
+- A setting given by a variable is locked in the UI, so remote access can't be switched off there while the compose file sets it.
+- Docker Desktop and Docker's user-land proxy hide the client's address behind the container network's gateway. The LAN-only filter and the backoff after wrong keys then see one address for every client. Host networking doesn't have this problem.
+- CI builds the controller-only node, and runs the image on both architectures.

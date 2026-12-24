@@ -190,6 +190,33 @@ pub(crate) fn port_of(place: &Place) -> u16 {
     u16::try_from(place.layered.settings.listen.port.get()).unwrap_or(u16::MAX)
 }
 
+/// `folo health`: 0 when the node answers its health endpoint, 1 when it
+/// doesn't. It needs no shell or HTTP client beside it (ADR-0055 D3).
+#[must_use]
+pub fn health_command(location: &LocationArgs, port: Option<String>) -> u8 {
+    let port = match place_for(location, port) {
+        Ok(place) => port_of(&place),
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            return EXIT_FAILED;
+        }
+    };
+    match client::request(port, "GET", "/api/v1/health", None) {
+        Ok((200, _)) => {
+            println!("ok");
+            EXIT_OK
+        }
+        Ok((code, _)) => {
+            eprintln!("the node answered {code}");
+            EXIT_FAILED
+        }
+        Err(error) => {
+            eprintln!("no answer on port {port}: {error}");
+            EXIT_FAILED
+        }
+    }
+}
+
 /// `folo status [--json]`: 0 while a node runs, 1 when it doesn't answer,
 /// 3 when none runs.
 #[must_use]

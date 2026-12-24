@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::cli::{
-    EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, LocationArgs, Place, RunArgs,
-    env_var, locate,
+    EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, HAS_LOCAL_SOURCE, LocationArgs,
+    Place, RunArgs, env_var, fit_build, locate,
 };
 use crate::{
     access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
@@ -267,6 +267,7 @@ impl Node {
         };
         let fresh = folo_settings::layer(file.as_deref(), &env_var, &self.flags, self.place.launch)
             .map_err(|e| format!("{}: {e}", file_path.display()))?;
+        let fresh = fit_build(fresh);
         // Read first: when this fails, nothing has changed
         self.secrets.load().map_err(|e| e.to_string())?;
         let documents = self.store.reload().map_err(|e| e.to_string())?;
@@ -459,6 +460,10 @@ impl CaptureSink for CaptureLog {
 /// `folo run` from the command line: a Tokio runtime, stopped by signals.
 #[must_use]
 pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
+    if args.demo && cfg!(not(feature = "demo")) {
+        eprintln!("this controller-only build has no demo mode (ADR-0055 D1)");
+        return EXIT_USAGE;
+    }
     // The demo ignores them too: they may name a real node's folders
     if args.managed || args.demo {
         drop_folo_variables();
@@ -474,6 +479,7 @@ pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
             return EXIT_FAILED;
         }
     };
+    #[cfg(feature = "demo")]
     if args.demo {
         return runtime.block_on(crate::demo::run(location, args, stop_signal()));
     }
@@ -627,6 +633,13 @@ async fn start(
         folders.home.display(),
         folders.data.display()
     );
+    let role = role_of(&place.layered);
+    if role == "source" && !HAS_LOCAL_SOURCE {
+        return Err(Failure::new(
+            EXIT_FAILED,
+            "this controller-only build can't be a source: it has no effect engine (ADR-0055 D1)",
+        ));
+    }
     let engine = engine.unwrap_or_else(|| EngineCommand::find(&place.exe_dir));
     std::fs::create_dir_all(&folders.data)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", folders.data.display())))?;
@@ -639,7 +652,6 @@ async fn start(
     let identity = Arc::new(ensure_identity(&store)?);
     let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    let role = role_of(&place.layered);
     access::ensure_master(&role, &place.folders.data);
     let (listeners, listen) = bind(&place.layered, listener).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());

@@ -19,6 +19,10 @@ pub const EXIT_USAGE: u8 = 2;
 /// `config import`: the node runs.
 pub const EXIT_NOT_HERE: u8 = 3;
 
+/// Whether this build can run an effect engine and a capture agent on this
+/// machine. A controller-only build can't (ADR-0055 D1).
+pub const HAS_LOCAL_SOURCE: bool = cfg!(feature = "local-source");
+
 #[derive(Parser, Debug)]
 #[command(
     name = "folo",
@@ -144,6 +148,13 @@ impl RunArgs {
 pub enum Command {
     /// Run the node until it is stopped.
     Run(RunArgs),
+    /// Whether the node on this machine answers: exit status 0 or 1. For a container's
+    /// health check.
+    Health {
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
     /// The node's status, from the running node or from the home's files.
     Status {
         /// Print the status as JSON.
@@ -285,6 +296,7 @@ pub fn locate(
     };
     let layered = folo_settings::layer(file.as_deref(), &env_var, flags, launch)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", settings_file.display())))?;
+    let layered = fit_build(layered);
     let folders = folders::folders(&place, mode, &home, &layered.settings.data_dir)
         .map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     Ok(Place {
@@ -297,6 +309,24 @@ pub fn locate(
     })
 }
 
+/// The settings this build can follow: a controller-only build has no local
+/// source, whatever they say (ADR-0055 D1).
+pub(crate) fn fit_build(mut layered: Layered) -> Layered {
+    if HAS_LOCAL_SOURCE {
+        return layered;
+    }
+    let asked =
+        |o: &folo_settings::Override| o.setting == "local_source.enabled" && o.value == true;
+    if layered.overrides.iter().any(asked) {
+        layered.warnings.push(
+            "local_source.enabled is ignored: this is a controller-only build, without an effect engine".into(),
+        );
+    }
+    layered.json["local_source"]["enabled"] = false.into();
+    layered.settings.local_source.enabled = false;
+    layered
+}
+
 /// Runs the command line, as `main` does.
 #[must_use]
 pub fn main() -> ExitCode {
@@ -304,6 +334,7 @@ pub fn main() -> ExitCode {
     let status = match cli.command {
         None => crate::node::main(&cli.location, &cli.run),
         Some(Command::Run(run)) => crate::node::main(&cli.location, &run),
+        Some(Command::Health { port }) => crate::status::health_command(&cli.location, port),
         Some(Command::Status { json, port }) => crate::status::command(&cli.location, port, json),
         Some(Command::Reload { port }) => crate::status::reload_command(&cli.location, port),
         Some(Command::Config {
@@ -417,6 +448,7 @@ mod tests {
         }
         for command in [
             "folo run",
+            "folo health",
             "folo status",
             "folo reload",
             "folo config import",

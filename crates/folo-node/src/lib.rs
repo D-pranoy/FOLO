@@ -17,6 +17,7 @@ pub mod cli;
 pub mod client;
 pub mod clients_api;
 pub mod defaults;
+#[cfg(feature = "demo")]
 pub mod demo;
 mod discovery;
 pub mod hue_sync;
