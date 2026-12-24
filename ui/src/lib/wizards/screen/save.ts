@@ -1,8 +1,12 @@
 // The zone step's saves, one after the other. The screen's switch comes last,
-// once the zone and its scene are stored: until then nothing the wizard did has
-// a screen captured that wasn't, however it ends. That holds without the notes
-// too. They live in the page only, so a reload after a failed save loses them
-// and the next run takes the zone as it finds it, but no screen was switched.
+// once the zone and its scene are stored, so a setup that ends before that has
+// switched no screen. That holds without the notes too: they live in the page
+// only, and a reload after a failed save loses them, so that the next run takes
+// the zone as it finds it.
+//
+// It doesn't mean that nothing new is captured. With another screen of the
+// source on already, the zone shows that one from the scene's save until the
+// switch, and when the switch fails, until Undo or a retry. The report says so.
 
 import type { ZonesDocument } from "../../api/types";
 import type { ScreenInput } from "../../sources/sources";
@@ -18,6 +22,10 @@ type Part = "on" | "place" | "scene" | "screen";
 export interface Setup {
   change: Change;
   stored: Set<Part>;
+  /** Whether the last try got as far as the screen's switch. */
+  switching: boolean;
+  /** After a failed try, the screen that is captured for the zone though it wasn't chosen. */
+  captured: string;
 }
 
 export interface Plan {
@@ -25,6 +33,8 @@ export interface Plan {
   sourceName: string;
   /** What to switch on; without one the screens stay as they are. */
   screen?: { input: ScreenInput; name: string };
+  /** The names of the source's screens. */
+  screenName: (id: string) => string;
   /** Take the lights over from these zones, as was agreed to. */
   takeOver: readonly string[];
 }
@@ -35,10 +45,21 @@ const newId = (): string =>
 export const newSetup = (zone: { id: string; name: string }, source: string): Setup => ({
   change: { zone: { id: zone.id, name: zone.name }, source, surface: "" },
   stored: new Set(),
+  switching: false,
+  captured: "",
 });
 
 const switchedOn = (source: Source | undefined): string[] =>
   (source?.inputs.screens ?? []).filter((s) => s.enabled).map((s) => s.id);
+
+/** Whether the source has the zone's surface: first on it, and assigned to it. */
+function placed({ zones, sources }: Session, change: Change, surface: string): boolean {
+  const zone = zones.value?.zones.find((z) => z.id === change.zone.id);
+  const source = sources.value?.sources.find((s) => s.id === change.source);
+  return (
+    zone?.surfaces.find((s) => s.id === surface)?.sources[0] === change.source && !!source?.surfaces.includes(surface)
+  );
+}
 
 /** Notes that the zone was turned on; what an earlier try noted stays. */
 function noteOn(change: Change, before: Arrangement, after: ZonesDocument, held: readonly string[]): void {
@@ -67,9 +88,15 @@ async function turnOn(session: Session, { change, stored }: Setup, agreed: reado
       return activate(client, id, true);
     });
     // It saved what an earlier try couldn't
-    if (change.order || change.assigned) stored.add("place");
+    if ((change.order || change.assigned) && placed(session, change, change.surface)) stored.add("place");
     if (change.scene) stored.add("scene");
-    if (before && zones.value && canonical(arrangement(zones.value)) !== canonical(before)) {
+    if (blocked.length) return blocked;
+    const after = arrangement(await client.get("/zones"));
+    // `run` passes over a failed read. Going on with a zone that is off here would write it so
+    if (!zones.value || canonical(arrangement(zones.value)) !== canonical(after)) {
+      throw new Error("the zones couldn't be read");
+    }
+    if (before && canonical(after) !== canonical(before)) {
       noteOn(change, before, zones.value, held);
       stored.add("on");
     }
@@ -100,6 +127,8 @@ export async function save(session: Session, setup: Setup, plan: Plan, here: () 
   const keep = async (store: { flush(): Promise<boolean> }): Promise<void> => {
     if (!(await store.flush())) throw new Error();
   };
+  setup.switching = false;
+  setup.captured = "";
   const blocked = await turnOn(session, setup, plan.takeOver);
   if (blocked.length) return blocked;
 
@@ -153,8 +182,11 @@ export async function save(session: Session, setup: Setup, plan: Plan, here: () 
 
 async function switchOn(session: Session, setup: Setup, source: Source, screen: ScreenInput): Promise<void> {
   const { sources } = session;
+  const { change } = setup;
   const on = switchedOn(source);
-  noteScreens(setup.change, on, screen.id);
+  const earlier = change.screens;
+  setup.switching = true;
+  noteScreens(change, on, screen.id);
   if (on.length === 1 && on[0] === screen.id) return;
   const input = source.inputs.screens.find((s) => s.id === screen.id) ?? screen;
   writeSource(session, source, (s) => (s.inputs.screens = onlyScreen(s.inputs.screens, input)));
@@ -164,17 +196,37 @@ async function switchOn(session: Session, setup: Setup, source: Source, screen: 
   }
   // A failed save is kept for later, and that one would switch the screen on out of the blue.
   // So it is taken back, which also undoes one of which only the answer was lost
-  writeSource(session, source, (s) => {
-    for (const each of s.inputs.screens) each.enabled = on.includes(each.id);
-  });
-  await sources.flush();
+  const only = (ids: readonly string[]): void =>
+    writeSource(session, source, (s) => {
+      for (const each of s.inputs.screens) each.enabled = ids.includes(each.id);
+    });
+  only(on);
+  let back = await sources.flush();
+  if (!back) {
+    try {
+      // Drops the edit that waits, and shows which one the node has
+      await sources.discard();
+      back = !switchedOn(sources.value?.sources.find((s) => s.id === source.id)).includes(screen.id);
+    } catch {
+      // In doubt they go off: the edit that waits and Undo switch none of them on
+      only([]);
+      change.screens = { was: [], now: screen.id, ...(on.length ? { lost: true } : {}) };
+      throw new Error();
+    }
+  }
+  if (back) {
+    // The switch didn't happen, so nothing of it is left for Undo
+    if (earlier) change.screens = earlier;
+    else delete change.screens;
+  }
   throw new Error();
 }
 
 /** What a failed save has done and what not, looked up where it can be. */
-export async function report(session: Session, { change, stored }: Setup, plan: Plan, cause: unknown): Promise<string> {
+export async function report(session: Session, setup: Setup, plan: Plan, cause: unknown): Promise<string> {
+  const { change, stored } = setup;
   const { zone } = change;
-  const { zones, show, sources } = session;
+  const { zones, show } = session;
   const nameOf = (id: string): string => zones.value?.zones.find((z) => z.id === id)?.name ?? id;
   const lit = (change.on?.lit ?? []).map(nameOf).join(", ");
   const saved: string[] = [];
@@ -183,12 +235,10 @@ export async function report(session: Session, { change, stored }: Setup, plan: 
   if (stored.has("on")) saved.push(lit ? `${zone.name} is on, and ${lit} off` : `${zone.name} is on`);
   else if (change.on || !zones.value?.zones.find((z) => z.id === zone.id)?.active) not.push(`turning ${zone.name} on`);
 
-  if (stored.has("place")) saved.push(`${plan.sourceName} drives its screen surface`);
   const at = zones.value?.zones.find((z) => z.id === zone.id);
   const surface = at && show.value ? surfaceFor(at, show.value) : undefined;
-  const assigned =
-    !!surface && !!sources.value?.sources.find((s) => s.id === change.source)?.surfaces.includes(surface.id);
-  if (!stored.has("place") && (change.order || change.assigned || surface?.sources[0] !== change.source || !assigned)) {
+  if (stored.has("place")) saved.push(`${plan.sourceName} drives its screen surface`);
+  else if (change.order || change.assigned || !surface || !placed(session, change, surface.id)) {
     not.push(`giving its screen surface to ${plan.sourceName}`);
   }
 
@@ -198,21 +248,32 @@ export async function report(session: Session, { change, stored }: Setup, plan: 
 
   let screens = "";
   if (plan.screen) {
-    not.push(`switching ${plan.screen.name} on`);
-    const own = await session.client.get("/sources").then(
+    const { name, input } = plan.screen;
+    const on = await session.client.get("/sources").then(
       (doc) => switchedOn(doc.sources.find((s) => s.id === change.source)),
       () => undefined,
     );
-    // Before its own step the wizard has written nothing about a screen
-    if (!change.screens) screens = ` No screen of ${plan.sourceName} was switched.`;
-    else if (!own) screens = ` Whether ${plan.screen.name} is on can't be told, as FOLO doesn't answer.`;
-    else if (own.includes(plan.screen.input.id)) screens = ` ${plan.screen.name} is on all the same.`;
-    else screens = ` The screens of ${plan.sourceName} are as they were.`;
+    // All but the switch is there, so what is on is captured
+    const ready = !not.length;
+    if (on?.includes(input.id)) screens = ` ${name} is on${setup.switching ? " all the same" : " already"}.`;
+    else {
+      not.push(`switching ${name} on`);
+      if (on || !setup.switching) screens = ` No screen of ${plan.sourceName} was switched.`;
+      else
+        screens = ` Whether ${name} is on can't be told, as FOLO doesn't answer. All its screens go off once it does.`;
+    }
+    // The first that is on is the one captured
+    if (ready && on?.[0] && on[0] !== input.id) {
+      setup.captured = plan.screenName(on[0]);
+      screens += ` ${setup.captured} is still on, so it is being captured for ${zone.name} now, until you undo this or try again.`;
+    }
   }
   const why = cause instanceof Error && cause.message ? ` (${cause.message.replace(/\.$/, "")})` : "";
   return (
     (saved.length
       ? `Not everything could be saved${why}. Saved: ${saved.join("; ")}.`
-      : `Nothing could be saved${why}.`) + ` Not saved: ${not.join("; ")}.${screens}`
+      : `Nothing could be saved${why}.`) +
+    (not.length ? ` Not saved: ${not.join("; ")}.` : "") +
+    screens
   );
 }

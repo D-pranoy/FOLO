@@ -35,6 +35,7 @@
     showsScreen,
     stepsFor,
     strayLights,
+    alsoCaptured,
     surfaceFor,
     wizardHref,
     type Choices,
@@ -63,6 +64,10 @@
     ["21:9", "21:9", "Always leaves out the bars of a wide film"],
     ["4:3", "4:3", "Always leaves out the bars of an old show"],
   ] as const satisfies readonly (readonly [Preset, string, string])[];
+
+  const ALSO =
+    "also on this zone, with a screen switched on. That screen is captured too while the zone is on. " +
+    "To stop that, switch it off in Sources.";
 
   // The node's own engine by id, for while the document doesn't list it
   let local = $state.raw<Source | undefined>(undefined);
@@ -228,6 +233,14 @@
   );
   const surface = $derived(zone && $show.doc ? surfaceFor(zone, $show.doc) : undefined);
   const shows = $derived(!!zone && !!source && !!$show.doc && showsScreen(zone, $show.doc, source, $live.status));
+  /** Whose screens are captured for the zone beside the one chosen: they keep their place on it. */
+  const others = $derived(
+    surface
+      ? alsoCaptured(surface, sources, id)
+          .map((s) => sourceName(sources, s.id))
+          .join(", ")
+      : "",
+  );
   /** The zone's save has nothing to change, as far as this page knows. */
   const settled = $derived(shows && (!picked || picked.input.id === input?.id));
   let conflicts = $state.raw<string[]>([]);
@@ -243,11 +256,11 @@
   /** Hands the Undo over to a message, which outlives this page. */
   function offerUndo(): void {
     if (setup && changed(setup.change)) {
-      const { change, stored } = setup;
+      const { change, stored, captured } = setup;
       const text = finished
         ? `${change.zone.name} shows the screen`
         : stored.size
-          ? `${change.zone.name} is only partly set up`
+          ? `${change.zone.name} is only partly set up${captured ? `, and ${captured} is captured for it` : ""}`
           : `The setup of ${change.zone.name} wasn't saved`;
       offer(change, text);
     }
@@ -297,6 +310,7 @@
       source,
       sourceName: name,
       takeOver: conflicts,
+      screenName: (each) => known.find((r) => r.input.id === each)?.name ?? each,
       ...(picked ? { screen: { input: picked.input, name: picked.name } } : {}),
     };
     choose({ zone: zone.id });
@@ -472,6 +486,9 @@
           {#if strayLights(zone, surface)}
             <p class="warning">{strayLights(zone, surface)}</p>
           {/if}
+          {#if others}
+            <p class="warning">{others}: {ALSO}</p>
+          {/if}
           {#if conflicts.length}
             <ConfirmChange
               summary={`${conflicts.map(nameOf).join(", ")} drives some of these lights. Turning this zone on turns ${conflicts.length === 1 ? "it" : "them"} off.`}
@@ -519,6 +536,9 @@
         <p>
           {outcome(view, { source: name, zone: shows ? zone?.name : undefined, screen: input?.id ?? "" })}
         </p>
+        {#if others && shows}
+          <p class="warning">{others}: {ALSO}</p>
+        {/if}
         <p class="note">The screen's settings are in Sources, and the zone's scene is in Scenes.</p>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}

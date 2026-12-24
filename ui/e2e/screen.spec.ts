@@ -454,8 +454,39 @@ test("a failed save says what was saved and what wasn't", async ({ page }) => {
   await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
   await page.getByRole("button", { name: "Take over" }).click();
   await expect(alert).toContainText("Not saved: switching Desk display");
-  await expect(alert).toContainText("The screens of This computer are as they were.");
+  // Its scene is there, so the screen that was on is captured for it, though another was chosen
+  await expect(alert).toContainText("No screen of This computer was switched.");
+  await expect(alert).toContainText("TV (3840×2160) is still on, so it is being captured for TV now");
   expect(server.on()).toEqual(["two"]);
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "System" }).click();
+  await expect(page.getByText("only partly set up, and TV (3840×2160) is captured for it")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("Undo after a failed switch leaves a screen that was chosen elsewhere since", async ({ page }) => {
+  const server = await node(page);
+  server.switchScreens("two");
+  await failAt(page, server, "screen");
+  server.trouble.fail = "";
+  server.switchScreens("one");
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  expect(server.on()).toEqual(["one"]);
+  expect(server.problems).toEqual([]);
+});
+
+test("the zone step names another computer whose screen is captured too", async ({ page }) => {
+  const server = await node(page, ["desk"]);
+  server.switchScreens("one");
+  server.source()?.surfaces.push("panel");
+  await page.goto("/#/sources/screen/desk");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Use this screen" }).click();
+  await step(page, "Which zone shows it?");
+  await expect(page.getByText(/^This computer: also on this zone, with a screen switched on/)).toBeVisible();
+  // Not once its screens are off
+  server.switchScreens();
+  await expect(page.getByText(/also on this zone/)).toHaveCount(0);
   expect(server.problems).toEqual([]);
 });
 

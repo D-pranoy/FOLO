@@ -29,7 +29,8 @@ export interface Change {
   source: string;
   surface: string;
   /** The source's screens that were on, and the one the save switched on in their place. */
-  screens?: { was: string[]; now: string };
+  /** `lost`: some were on, but it couldn't be told any more which, so none goes back on. */
+  screens?: { was: string[]; now: string; lost?: boolean };
   /** The zone was turned on. */
   on?: Activation;
   /** The surface was added to the source's own list. */
@@ -65,9 +66,10 @@ export const changed = (change: Change): boolean =>
  * it finds is someone's choice since, and is what Undo goes back to.
  */
 export function noteScreens(change: Change, on: readonly string[], now: string): void {
-  const first = change.screens && sameSet(on, [change.screens.now]) ? change.screens.was : [...on];
+  const { screens } = change;
+  const first = screens && sameSet(on, [screens.now]) ? screens.was : [...on];
   if (sameSet(first, [now])) delete change.screens;
-  else change.screens = { was: first, now };
+  else change.screens = { was: first, now, ...(screens?.lost && !first.length ? { lost: true } : {}) };
 }
 
 /** Each of these changes `doc` where it can, and answers what it had to leave. */
@@ -112,17 +114,18 @@ export function undoSources(doc: SourcesDocument, change: Change): string[] {
   if (!source) return [];
   if (change.assigned) source.surfaces = source.surfaces.filter((id) => id !== change.surface);
   if (!change.screens) return [];
-  const { was, now } = change.screens;
+  const { was, now, lost } = change.screens;
   const { screens } = source.inputs;
+  const whose = change.source === "local" ? "this computer" : source.name;
+  const lostText = lost ? [`the screens of ${whose} stay off, as it couldn't be told which was on`] : [];
   const on = screens.filter((s) => s.enabled).map((s) => s.id);
-  if (sameSet(on, was)) return [];
+  if (sameSet(on, was)) return lostText;
   // Only the switches: what was set about the bars meanwhile stays
   if (sameSet(on, [now])) {
     for (const screen of screens) screen.enabled = was.includes(screen.id);
-    return [];
+    return lostText;
   }
   for (const screen of screens) if (screen.id === now) screen.enabled = false;
-  const whose = change.source === "local" ? "this computer" : source.name;
   return on.some((id) => id !== now)
     ? [`another screen of ${whose} was switched on since, and stays on`]
     : [`the screen of ${whose} was switched off since, so none is on now`];

@@ -4,7 +4,7 @@
 // (ADR-0037 D9), and nothing here subscribes to a surface.
 
 import type { components } from "../../api/schema";
-import type { LiveStatus, Scene, ShowDocument, Zone } from "../../api/types";
+import type { LiveStatus, Scene, ShowDocument, Source, Zone } from "../../api/types";
 import type { Layer } from "../../logic/layers";
 import type { ScreenInput } from "../../sources/sources";
 import type { Step } from "../wizard";
@@ -118,6 +118,15 @@ export function showsScreen(
     screenSurfaces(zone, show).some((s) => s.sources[0] === source.id && source.surfaces.includes(s.id))
   );
 }
+
+/**
+ * The other sources whose screens the node has captured for the surface too:
+ * those it is assigned to, wherever they come in its order, with a screen on.
+ */
+export const alsoCaptured = (surface: Surface, sources: readonly Source[], chosen: string): Source[] =>
+  sources.filter(
+    (s) => s.id !== chosen && s.surfaces.includes(surface.id) && s.inputs.screens.some((each) => each.enabled),
+  );
 
 const SCENE = "Screen sync";
 

@@ -4,6 +4,7 @@ import { createClient } from "../../api/client";
 import type { State } from "../../api/types";
 import { createSession, type Session } from "../../stores/session";
 import { captureAgain } from "./again";
+import { newSetup, save, type Plan } from "./save";
 import { activation, arrangement, canonical, noteScreens, takeBack, undoneText, type Change } from "./undo";
 
 const screen = (id: string, enabled: boolean) => ({ id, enabled, profile: "video", black_bars: { preset: "auto" } });
@@ -38,7 +39,11 @@ function after() {
       default_scene: "",
       scenes: [
         { id: "calm", name: "Calm", layers_by_role: {} },
-        { id: "copy", name: "Screen sync", layers_by_role: { "canvas.screen": [{ id: "l" }] } },
+        {
+          id: "copy",
+          name: "Screen sync",
+          layers_by_role: { "canvas.screen": [{ id: "l", effect: { id: "screen" }, enabled: true }] },
+        },
       ],
     },
     sources: {
@@ -76,7 +81,7 @@ function change(docs: Documents, over: Partial<Change> = {}): Change {
 }
 
 /** A node over a fake fetch, with activation as folo-node's zones.rs does it: the first zone keeps a light. */
-async function load(docs: Documents, fail: { path?: string } = {}) {
+async function load(docs: Documents, fail: { path?: string; paths?: string[] } = {}) {
   const log: string[] = [];
   const answer = (body: unknown, status = 200): Response =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -87,7 +92,8 @@ async function load(docs: Documents, fail: { path?: string } = {}) {
       const method = init?.method ?? "GET";
       const body = init?.body ? (JSON.parse(String(init.body)) as never) : undefined;
       if (method !== "GET") log.push(`${method} ${path}`);
-      if (path === fail.path) return Promise.resolve(answer({ error: { code: "internal", message: "no" } }, 500));
+      if (path === fail.path || fail.paths?.includes(path))
+        return Promise.resolve(answer({ error: { code: "internal", message: "no" } }, 500));
       const [, list, id = "", action] = path.split("/");
       const zone = docs.zones.zones.find((z) => z.id === id);
       if (path === "/state") return Promise.resolve(answer(docs));
@@ -96,7 +102,9 @@ async function load(docs: Documents, fail: { path?: string } = {}) {
         if (action === "deactivate") zone.active = false;
         else {
           const conflicts = docs.zones.zones.filter((z) => z.id !== id && z.active && lamp(z.id) === lamp(id));
-          if (conflicts.length)
+          const over = !!(body as { take_over?: boolean } | undefined)?.take_over;
+          if (over) for (const each of conflicts) each.active = false;
+          else if (conflicts.length)
             return Promise.resolve(answer({ zone: id, active: false, conflicts: conflicts.map((z) => z.id) }));
           zone.active = true;
         }
@@ -258,6 +266,58 @@ it("ends a retry that is waiting, which then switches nothing on", async () => {
   expect(enabled(docs)).toEqual([]);
   expect(docs.show.active.tv).toBe("calm");
   session.stop();
+});
+
+describe("save", () => {
+  /** The documents before the wizard, with the surface TV's already: only the zone and the screen are to do. */
+  const start = (): Documents => {
+    const docs = after();
+    for (const z of docs.zones.zones) z.active = z.id !== "tv";
+    docs.sources.sources[0]?.inputs.screens.forEach((s) => (s.enabled = s.id === "two"));
+    return docs;
+  };
+  const plan = (session: Session): Plan => ({
+    source: session.sources.value?.sources[0] as Plan["source"],
+    sourceName: "This computer",
+    screen: { input: screen("one", false) as NonNullable<Plan["screen"]>["input"], name: "Desk" },
+    screenName: (id) => id,
+    takeOver: ["music"],
+  });
+
+  it("keeps a zone it turned on in its notes when the documents can't be read after it", async () => {
+    const docs = start();
+    const fail: { path?: string } = {};
+    const { session } = await load(docs, fail);
+    const setup = newSetup({ id: "tv", name: "TV" }, "local");
+    fail.path = "/state";
+    await expect(save(session, setup, plan(session), () => true)).rejects.toThrow("couldn't be read");
+    expect(zoneOf(docs, "tv")?.active).toBe(true);
+    expect(setup.change.on?.lit).toEqual(["music"]);
+    expect(enabled(docs)).toEqual(["two"]);
+    delete fail.path;
+    await takeBack(session, setup.change);
+    expect([zoneOf(docs, "music")?.active, zoneOf(docs, "tv")?.active]).toEqual([true, false]);
+    session.stop();
+  });
+
+  it("leaves the screens off when it can't tell which one is on", async () => {
+    const docs = start();
+    const fail: { paths?: string[] } = { paths: ["/sources/local", "/sources"] };
+    const { session } = await load(docs, fail);
+    const setup = newSetup({ id: "tv", name: "TV" }, "local");
+    await expect(save(session, setup, plan(session), () => true)).rejects.toThrow();
+    expect(setup.change.screens).toEqual({ was: [], now: "one", lost: true });
+    delete fail.paths;
+    // Someone switches the old one off before the node answers this page again
+    docs.sources.sources[0]?.inputs.screens.forEach((s) => (s.enabled = false));
+    const { left, failed } = await takeBack(session, setup.change);
+    expect(enabled(docs)).toEqual([]);
+    expect([left, failed]).toEqual([
+      ["the screens of this computer stay off, as it couldn't be told which was on"],
+      [],
+    ]);
+    session.stop();
+  });
 });
 
 it("notes the screens a save changes, and keeps the note only for its second try", () => {
