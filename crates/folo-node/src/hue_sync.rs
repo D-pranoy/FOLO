@@ -59,6 +59,12 @@ fn mode_of(zone: &Value) -> &str {
     zone["hue_sync"]["mode"].as_str().unwrap_or("off")
 }
 
+/// Whether the zone's sync writes to the bridge, so that an edit of the parts that sync changes
+/// a device. `import` only reads. A mode this doesn't know counts as writing.
+pub(crate) fn writes_to_bridge(zone: &Value) -> bool {
+    !matches!(mode_of(zone), "off" | "import")
+}
+
 fn configuration_of(zone: &Value) -> &str {
     zone["hue_sync"]["configuration_id"]
         .as_str()
