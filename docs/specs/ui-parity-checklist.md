@@ -21,7 +21,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
 - [ ] **Tempo pill:** "N BPM", with a dot that flashes on each beat (accent) and on the bar's first beat (accent-2), by opacity only.
 - [ ] **Audio-reactive switch:** On, Auto, Off. It sets the zone's reactive mode (it was the global `reactive` setting).
 - [ ] **Ambient indicator:** glows in the ambient colour while the ambient light shows; clicking it opens the Ambient light settings.
-- [ ] **Output toggle:** on/off. **New:** a switch named "Lights" (`role="switch"`), apart from the audio-reactive modes, which show their name.
+- [ ] **Lights switch** (the studio's output toggle): on/off. **New:** `role="switch"`, with the zone's name when there are more zones, apart from the audio-reactive modes, which show their name.
 - [ ] **Brightness:**
   - two synced sliders, perceptual: `master = (p/100)^2.2`
   - the slider that has focus is skipped when syncing; `--pct` drives the gradient track

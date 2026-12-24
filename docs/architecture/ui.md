@@ -24,7 +24,7 @@ Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and host
 
 | Section | Contents |
 |---|---|
-| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, and the **Lights** switch (the output on/off). Then zones with their active scene and source, each with a link to its scenes, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
+| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, and the **Lights** switch, which turns the zone's lights on and off and names the zone when there are more. Then zones with their active scene and source, each with a link to its scenes, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
 | **Zones** | Zone list and editor: placement, surfaces, Hue sync, **reactive mode and ambient light** (colour, solid or breathe, brightness, "switch after", on pause) |
 | **Scenes** | Gallery, apply to a zone, macros, **Edit** (the advanced editor) |
 | **Sources** | Sources and their **inputs**: the audio input (listen to output, input or app; meters, stats, gain, auto level), screens, media session. Pairing, per-surface priority, external ingest tokens. |

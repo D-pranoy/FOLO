@@ -7,6 +7,7 @@
   import RangeField from "../components/RangeField.svelte";
   import type { Reactive } from "../logic/ambient";
   import { percentFromScale, scaleFromPercent } from "../logic/brightness";
+  import { stripZones } from "../logic/strip-zones";
   import type { Session } from "../stores/session";
   import { watchSource } from "../stores/topics";
 
@@ -30,6 +31,14 @@
 
   // svelte-ignore state_referenced_locally
   const live = session.live;
+  // svelte-ignore state_referenced_locally
+  const zones = session.zones;
+  /** With more zones than one, the switch says whose lights it means. */
+  const whose = $derived.by(() => {
+    const all = stripZones($zones.doc?.zones ?? []);
+    const name = all.find((each) => each.id === zone.id)?.name;
+    return all.length > 1 && name ? ` in ${name}` : "";
+  });
 
   const MODES = [
     ["on", "On", "The segments follow the music"],
@@ -81,7 +90,8 @@
 <div class="bar">
   <!-- The state is the zone's own: it moves once the controller has done it -->
   <button type="button" role="switch" class="btn lights" aria-checked={zone.active} onclick={onoutput}>
-    <span class="track" aria-hidden="true"></span>Lights
+    <span class="track" aria-hidden="true"></span>
+    <span class="whose">Lights{whose}</span>
   </button>
   <div class="pills">
     <Pill label={audio.label} status={audio.status} />
@@ -173,6 +183,12 @@
     min-height: 48px;
     font-size: 15px;
     font-weight: 650;
+  }
+
+  .whose {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
 
   .track {

@@ -7,7 +7,7 @@
   import Panel from "../components/Panel.svelte";
   import Segmented from "../components/Segmented.svelte";
   import { routeHref } from "../logic/routes";
-  import { uniqueName } from "../logic/segments";
+  import { stripZones } from "../logic/strip-zones";
   import type { Session } from "../stores/session";
 
   interface Props {
@@ -24,19 +24,9 @@
   // svelte-ignore state_referenced_locally
   const zones = session.zones;
 
-  // Zones with a strip; the music zone first
-  const playable = $derived(
-    ($zones.doc?.zones ?? [])
-      .filter((z) => z.surfaces.some((s) => s.kind === "strip"))
-      .sort((a, b) => Number(b.type === "music") - Number(a.type === "music")),
-  );
   // Two zones may have one name, so each is picked by its id
-  const names = $derived(
-    playable.reduce<{ name: string; id: string }[]>(
-      (made, z) => [...made, { id: z.id, name: uniqueName(made, z.name) }],
-      [],
-    ),
-  );
+  const names = $derived(stripZones($zones.doc?.zones ?? []));
+  const playable = $derived(names.map((n) => n.zone));
   const zone = $derived(playable.find((z) => z.id === picked) ?? playable[0]);
   const surface = $derived(zone?.surfaces.find((s) => s.kind === "strip"));
 
