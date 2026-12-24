@@ -11,6 +11,8 @@ pub const LOCAL_SOURCE: &str = "local";
 const RATE_HZ: u32 = 60;
 /// Canvases are published at most this size (docs/specs/source-link.md).
 const CANVAS_MAX: (u64, u64) = (128, 72);
+/// The most surfaces a `config.apply` holds (its schema's `maxItems`).
+const MAX_SURFACES: usize = 64;
 
 /// What live clients want from a source besides its surfaces
 /// (docs/specs/client-api.md#topics-and-delivery).
@@ -31,7 +33,8 @@ pub fn local_config(zones: &Value, show: &Value, sources: &Value, wanted: Wanted
 }
 
 /// `config.apply`'s params for the source `id`, without `revision`, which
-/// the link adds when it sends them. Only zones whose `active` is not false
+/// the link adds when it sends them. The surfaces are those the source lists,
+/// then those that name it (ADR-0057). Only zones whose `active` is not false
 /// have surfaces assigned (ADR-0036 D6). Each signal keeps its index whatever
 /// else is wanted (`beat` 0, `spectrum` 1), so a frame that arrives after
 /// the wanted signals change is never taken for another signal's.
@@ -43,27 +46,16 @@ pub fn source_config(
     id: &str,
     wanted: Wanted,
 ) -> Value {
-    let source = sources["sources"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|s| s["id"] == id);
-    let inputs = source.map_or_else(default_inputs, |s| s["inputs"].clone());
-    let surface_ids: Vec<&str> = source
-        .and_then(|s| s["surfaces"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let inputs = find_source(sources, id).map_or_else(default_inputs, |s| s["inputs"].clone());
 
     let mut assigned = Vec::new();
     let mut publish = Vec::new();
     let mut scene_ids: Vec<String> = Vec::new();
     let mut stretched = Vec::new();
-    for id in surface_ids {
-        let Some((zone, surface)) = find_surface(zones, id) else {
-            continue;
-        };
+    for (zone, surface) in wanted_surfaces(zones, sources, id)
+        .into_iter()
+        .take(MAX_SURFACES)
+    {
         let index = assigned.len();
         let mut scene = show["active"][zone["id"].as_str().unwrap_or_default()]
             .as_str()
@@ -232,20 +224,49 @@ fn default_inputs() -> Value {
         .expect("an empty object clamps to the defaults")
 }
 
-/// The zone holding the surface `id`, and the surface. Only active zones
-/// have surfaces to assign (ADR-0036 D6): `zones` holds the **effective**
-/// `active` flags, which the node works out (`folo-node`'s `zones` module).
-fn find_surface<'a>(zones: &'a Value, id: &str) -> Option<(&'a Value, &'a Value)> {
-    zones["zones"].as_array()?.iter().find_map(|zone| {
-        if zone["active"] == false {
-            return None;
+/// How many surfaces of the source `id` don't fit in its configuration and
+/// get no frames from it (ADR-0057 D4).
+#[must_use]
+pub fn surfaces_left_out(zones: &Value, sources: &Value, id: &str) -> usize {
+    wanted_surfaces(zones, sources, id)
+        .len()
+        .saturating_sub(MAX_SURFACES)
+}
+
+fn find_source<'a>(sources: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut all = sources["sources"].as_array().into_iter().flatten();
+    all.find(|s| s["id"] == id)
+}
+
+/// The surfaces the source `source` should render, each with its zone: the
+/// ones it lists in their order, then the others that name it in their
+/// `sources`, in the documents' order (ADR-0057). Only active zones have
+/// surfaces to assign (ADR-0036 D6): `zones` holds the **effective** `active`
+/// flags, which the node works out (`folo-node`'s `zones` module).
+fn wanted_surfaces<'a>(
+    zones: &'a Value,
+    sources: &'a Value,
+    source: &str,
+) -> Vec<(&'a Value, &'a Value)> {
+    let items = |list: &'a Value| list.as_array().into_iter().flatten();
+    let all: Vec<_> = items(&zones["zones"])
+        .filter(|zone| zone["active"] != false)
+        .flat_map(|zone| items(&zone["surfaces"]).map(move |surface| (zone, surface)))
+        .collect();
+    let listed = find_source(sources, source)
+        .into_iter()
+        .flat_map(|s| items(&s["surfaces"]))
+        .filter_map(|id| all.iter().find(|(_, s)| s["id"] == *id));
+    let naming = all
+        .iter()
+        .filter(|(_, s)| items(&s["sources"]).any(|id| id == source));
+    let mut wanted: Vec<(&Value, &Value)> = Vec::new();
+    for &(zone, surface) in listed.chain(naming) {
+        if !wanted.iter().any(|(_, s)| s["id"] == surface["id"]) {
+            wanted.push((zone, surface));
         }
-        zone["surfaces"]
-            .as_array()?
-            .iter()
-            .find(|s| s["id"] == id)
-            .map(|surface| (zone, surface))
-    })
+    }
+    wanted
 }
 
 fn published_size(surface: &Value) -> (u64, u64) {
@@ -380,6 +401,54 @@ mod tests {
         let scenes = config["scenes"].as_array().unwrap();
         assert_eq!(scenes.len(), 1);
         assert_eq!(scenes[0]["id"], "current");
+    }
+
+    /// The ids of the surfaces a source is assigned.
+    fn ids(zones: &Value, sources: &Value, source: &str) -> Vec<String> {
+        let config = source_config(zones, &json!({}), sources, source, Wanted::default());
+        let surfaces = config["surfaces"].as_array().unwrap();
+        for (index, assigned) in surfaces.iter().enumerate() {
+            assert_eq!(assigned["index"], index);
+        }
+        let ids = surfaces.iter().map(|s| s["surface"]["id"].as_str());
+        ids.map(|id| id.unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn surfaces_that_name_the_source_follow_the_listed_ones() {
+        let (mut zones, _, sources) = documents();
+        zones["zones"].as_array_mut().unwrap().push(json!({
+            "id": "tv", "active": true, "surfaces": [
+                {"id": "room", "sources": ["local"]},
+                {"id": "screen", "sources": ["attic", "local"]},
+                {"id": "nobody", "sources": []},
+            ],
+        }));
+        zones["zones"][1]["surfaces"][0]["sources"] = json!(["local"]);
+        // `main` is listed and names the source: it is assigned once
+        assert_eq!(
+            ids(&zones, &sources, "local"),
+            ["main", "wall", "room", "screen"]
+        );
+        // Neither source has to be in `sources.json`
+        let empty = json!({"sources": []});
+        assert_eq!(ids(&zones, &empty, "local"), ["main", "room", "screen"]);
+        assert_eq!(ids(&zones, &empty, "attic"), ["screen"]);
+        zones["zones"][2]["active"] = json!(false);
+        assert_eq!(ids(&zones, &sources, "local"), ["main", "wall"]);
+    }
+
+    #[test]
+    fn at_most_64_surfaces_are_assigned() {
+        let surface = |n: usize| json!({"id": format!("s{n}"), "sources": ["local"]});
+        let surfaces: Vec<Value> = (0..70).map(surface).collect();
+        let zones = json!({"zones": [{"id": "z", "surfaces": surfaces}]});
+        let sources = json!({"sources": [{"id": "local", "surfaces": ["s69"]}]});
+        let assigned = ids(&zones, &sources, "local");
+        assert_eq!(assigned.len(), 64);
+        assert_eq!((&*assigned[0], &*assigned[63]), ("s69", "s62"));
+        assert_eq!(surfaces_left_out(&zones, &sources, "local"), 6);
+        assert_eq!(surfaces_left_out(&zones, &sources, "attic"), 0);
     }
 
     #[test]
