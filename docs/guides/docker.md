@@ -13,6 +13,8 @@ How to run a FOLO controller in a container, let your computers and phones reach
 
 **The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
+**In this version that button doesn't work with the image yet,** because the page can't ask for the key (above). Until it can, create every zone with the limiter on: put `"flash_limiter": {"enabled": true}` in the body of `POST /api/v1/zones` ([client API](../specs/client-api.md)), sent with the admin key.
+
 ## Before you start: keep it inside your LAN
 
 FOLO is made for your own network. It speaks plain HTTP, and its rule that only LAN clients may connect works only while it sees each client's own address.
