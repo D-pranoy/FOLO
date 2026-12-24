@@ -97,6 +97,9 @@ pub struct Node {
     pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
+    /// Held while the sources' configurations are worked out and set, so an
+    /// older one can't win.
+    configuring: Mutex<()>,
 }
 
 impl Node {
@@ -167,6 +170,7 @@ impl Node {
     /// So does every paired source. In the source role the controller's
     /// configuration stays.
     pub fn refresh_engine(&self) {
+        let _order = locked(&self.configuring);
         if self.role == "controller" {
             self.supervisor.set_config(self.engine_config());
             self.sources.configure(self);
@@ -388,6 +392,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         live: live::Hub::default(),
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
+        configuring: Mutex::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
@@ -693,6 +698,7 @@ async fn start(
         requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
+        configuring: Mutex::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         name: host_name(),
