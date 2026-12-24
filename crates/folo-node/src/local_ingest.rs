@@ -330,7 +330,7 @@ mod tests {
         let out = local.merge(Vec::new(), &chosen, false);
         assert_eq!(activities(&out), [true]);
         assert_eq!(activities(&local.merge(Vec::new(), &[], false)), [false]);
-        assert!(local.merge(Vec::new(), &[], false).is_empty());
+        assert_eq!(local.merge(Vec::new(), &[], false), Vec::<Vec<u8>>::new());
     }
 
     #[test]
