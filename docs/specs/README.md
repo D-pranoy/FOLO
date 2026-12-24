@@ -27,6 +27,7 @@ Once a machine-readable form exists, it and this prose must agree. A change to e
 | [Pairing and connect](pairing-and-connect.md) | Partial (the node's identity and source invites) |
 | [Pack format](pack-format.md) | Partial (JSON Schemas for the manifest and the items; the library service reads and applies packs) |
 | [Update manifest](update-manifest.md) | Partial (the reader and its checks; nothing writes or downloads it) |
+| [Archive install](archive-install.md) | Partial (updating, the launcher and rolling back; no packaging makes the archives) |
 | [Effect specifications](effects/README.md) | Partial (the gate test; the six moving modes and the 18 LedFx-inspired scenes are specified, 10 of the scenes are rewritten; the gate is tracked there) |
 | [UI parity checklist](ui-parity-checklist.md) | Partial |
 | [Visual design](visual-design.md) | Partial (the current studio implements the visual language) |
