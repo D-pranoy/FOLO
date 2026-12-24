@@ -7556,6 +7556,261 @@ impl<'de> ::serde::Deserialize<'de> for InfoVersion {
             })
     }
 }
+///A surface of one zone. One that can't be read names nothing.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct IngestBinding {
+    #[serde(default = "defaults::ingest_binding_surface")]
+    pub surface: Ref,
+    #[serde(default = "defaults::ingest_binding_zone")]
+    pub zone: Ref,
+}
+impl ::std::default::Default for IngestBinding {
+    fn default() -> Self {
+        Self {
+            surface: defaults::ingest_binding_surface(),
+            zone: defaults::ingest_binding_zone(),
+        }
+    }
+}
+///A surface by its zone's id and its own: surface ids are unique within a zone only.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct IngestPlace {
+    pub surface: IngestPlaceSurface,
+    pub zone: IngestPlaceZone,
+}
+///`IngestPlaceInfo`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct IngestPlaceInfo {
+    ///False once the zone has no such surface: the token reaches nothing there.
+    pub exists: bool,
+    pub surface: IngestPlaceInfoSurface,
+    pub zone: IngestPlaceInfoZone,
+}
+///`IngestPlaceInfoSurface`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct IngestPlaceInfoSurface(::std::string::String);
+impl ::std::ops::Deref for IngestPlaceInfoSurface {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<IngestPlaceInfoSurface> for ::std::string::String {
+    fn from(value: IngestPlaceInfoSurface) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for IngestPlaceInfoSurface {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for IngestPlaceInfoSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for IngestPlaceInfoSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for IngestPlaceInfoSurface {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`IngestPlaceInfoZone`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct IngestPlaceInfoZone(::std::string::String);
+impl ::std::ops::Deref for IngestPlaceInfoZone {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<IngestPlaceInfoZone> for ::std::string::String {
+    fn from(value: IngestPlaceInfoZone) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for IngestPlaceInfoZone {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for IngestPlaceInfoZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for IngestPlaceInfoZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for IngestPlaceInfoZone {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`IngestPlaceSurface`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct IngestPlaceSurface(::std::string::String);
+impl ::std::ops::Deref for IngestPlaceSurface {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<IngestPlaceSurface> for ::std::string::String {
+    fn from(value: IngestPlaceSurface) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for IngestPlaceSurface {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for IngestPlaceSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for IngestPlaceSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for IngestPlaceSurface {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`IngestPlaceZone`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct IngestPlaceZone(::std::string::String);
+impl ::std::ops::Deref for IngestPlaceZone {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<IngestPlaceZone> for ::std::string::String {
+    fn from(value: IngestPlaceZone) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for IngestPlaceZone {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for IngestPlaceZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for IngestPlaceZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for IngestPlaceZone {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`IngestSurface`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -7569,6 +7824,9 @@ pub struct IngestSurface {
     pub index: u16,
     ///Cells across that frames must have.
     pub width: ::std::num::NonZeroU64,
+    ///The surface's zone. Left out on a source.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub zone: ::std::option::Option<IngestSurfaceZone>,
 }
 ///`IngestSurfaceId`
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -7624,6 +7882,60 @@ impl<'de> ::serde::Deserialize<'de> for IngestSurfaceId {
             })
     }
 }
+///The surface's zone. Left out on a source.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct IngestSurfaceZone(::std::string::String);
+impl ::std::ops::Deref for IngestSurfaceZone {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<IngestSurfaceZone> for ::std::string::String {
+    fn from(value: IngestSurfaceZone) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for IngestSurfaceZone {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for IngestSurfaceZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for IngestSurfaceZone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for IngestSurfaceZone {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`IngestSurfaces`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -7662,9 +7974,9 @@ pub struct IngestToken {
     pub last_used: i64,
     #[serde(default = "defaults::ingest_token_name")]
     pub name: Name,
-    ///The surface ids it may draw on, in the order of their frame indices. None for a local token.
+    ///The surfaces it may draw on, in the order of their frame indices. None for a local token.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    pub surfaces: ::std::vec::Vec<Ref>,
+    pub surfaces: ::std::vec::Vec<IngestBinding>,
 }
 impl ::std::default::Default for IngestToken {
     fn default() -> Self {
@@ -7691,7 +8003,7 @@ pub struct IngestTokenInfo {
     pub kind: IngestTokenInfoKind,
     pub last_used: u64,
     pub name: IngestTokenInfoName,
-    pub surfaces: ::std::vec::Vec<IngestTokenInfoSurfacesItem>,
+    pub surfaces: ::std::vec::Vec<IngestPlaceInfo>,
 }
 ///Also the source id in its surfaces' `sources`.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -7856,60 +8168,6 @@ impl<'de> ::serde::Deserialize<'de> for IngestTokenInfoName {
             })
     }
 }
-///`IngestTokenInfoSurfacesItem`
-#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct IngestTokenInfoSurfacesItem(::std::string::String);
-impl ::std::ops::Deref for IngestTokenInfoSurfacesItem {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<IngestTokenInfoSurfacesItem> for ::std::string::String {
-    fn from(value: IngestTokenInfoSurfacesItem) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for IngestTokenInfoSurfacesItem {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        if value.chars().count() > 64usize {
-            return Err("longer than 64 characters".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str> for IngestTokenInfoSurfacesItem {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for IngestTokenInfoSurfacesItem {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for IngestTokenInfoSurfacesItem {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
-}
 ///The token's hash; the token itself is never stored.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
@@ -8034,9 +8292,9 @@ impl ::std::default::Default for IngestTokenKind {
 #[serde(deny_unknown_fields)]
 pub struct IngestTokenRequest {
     pub name: IngestTokenRequestName,
-    ///On a controller, the ids of the surfaces the token may draw on: 1 to 16. Left out on a source.
+    ///On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    pub surfaces: ::std::vec::Vec<IngestTokenRequestSurfacesItem>,
+    pub surfaces: ::std::vec::Vec<IngestPlace>,
 }
 ///`IngestTokenRequestName`
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -8081,63 +8339,6 @@ impl ::std::convert::TryFrom<::std::string::String> for IngestTokenRequestName {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for IngestTokenRequestName {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
-}
-///`IngestTokenRequestSurfacesItem`
-#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct IngestTokenRequestSurfacesItem(::std::string::String);
-impl ::std::ops::Deref for IngestTokenRequestSurfacesItem {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<IngestTokenRequestSurfacesItem> for ::std::string::String {
-    fn from(value: IngestTokenRequestSurfacesItem) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for IngestTokenRequestSurfacesItem {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        if value.chars().count() > 64usize {
-            return Err("longer than 64 characters".into());
-        }
-        if value.chars().count() < 1usize {
-            return Err("shorter than 1 characters".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str> for IngestTokenRequestSurfacesItem {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for IngestTokenRequestSurfacesItem {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for IngestTokenRequestSurfacesItem {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -23903,6 +24104,12 @@ pub mod defaults {
     }
     pub(super) fn identity_public_key() -> super::IdentityPublicKey {
         super::IdentityPublicKey("".to_string())
+    }
+    pub(super) fn ingest_binding_surface() -> super::Ref {
+        super::Ref("".to_string())
+    }
+    pub(super) fn ingest_binding_zone() -> super::Ref {
+        super::Ref("".to_string())
     }
     pub(super) fn ingest_token_id() -> super::Id {
         super::Id("".to_string())
