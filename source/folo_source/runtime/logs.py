@@ -2,11 +2,14 @@
 The engine's logs: stdlib logging, written to stderr as JSON lines for the
 node to collect (docs/architecture/control-plane.md#supervision). Each line
 is one object: `ts` (UTC, RFC 3339 with milliseconds), `level`, `logger`,
-`msg`, and `exc` with the traceback when there is one.
+`msg`, and `exc` with the traceback when there is one. With `--dump-crashes`,
+native errors add plain lines to that: see dump_crashes().
 """
 
 from __future__ import annotations
 
+import faulthandler
+import io
 import json
 import logging
 import sys
@@ -59,6 +62,21 @@ def setup(level: int | str = logging.INFO, stream: TextIO | None = None) -> logg
     sys.excepthook = _log_uncaught
     threading.excepthook = _log_uncaught_in_thread
     return handler
+
+
+def dump_crashes() -> None:
+    """
+    Has a crash in native code (an access violation, a segmentation fault) write the
+    Python traceback of every thread to stderr, as plain lines, before the process ends
+    as it would have. For finding a crash only (`--dump-crashes`), never on by itself:
+    on Windows it also reports native errors that are caught right after, as COM's and
+    RPC's are when a player closes. Such a report doesn't mean that anything crashed,
+    and a node would log each of its lines as an error.
+    """
+    try:
+        faulthandler.enable(file=sys.stderr, all_threads=True)
+    except (AttributeError, RuntimeError, io.UnsupportedOperation) as error:
+        log.debug('crashes will leave no traceback: %s', error)  # stderr isn't a file
 
 
 def _log_uncaught(

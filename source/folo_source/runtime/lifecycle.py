@@ -102,10 +102,15 @@ class Shutdown:
             log.warning('could not watch for console events')
 
 
-def join(threads: Iterable[threading.Thread | None], timeout: float = JOIN_TIMEOUT) -> list[str]:
+def join(
+    threads: Iterable[threading.Thread | None],
+    timeout: float = JOIN_TIMEOUT,
+    limit: float | None = None,
+) -> list[str]:
     """
     Joins threads that have been told to stop, all within one `timeout`.
-    Returns the names of those still running, and logs them.
+    Returns the names of those still running, and logs them. `limit`: the time the
+    whole stop had, when `timeout` is only what is left of it.
     """
     deadline = time.monotonic() + timeout
     late: list[str] = []
@@ -116,7 +121,8 @@ def join(threads: Iterable[threading.Thread | None], timeout: float = JOIN_TIMEO
         if thread.is_alive():
             late.append(thread.name)
     if late:
-        log.warning('still running after %.1f s: %s', timeout, ', '.join(late))
+        waited = timeout if limit is None else limit
+        log.warning('still running after %.1f s: %s', waited, ', '.join(late))
     return late
 
 

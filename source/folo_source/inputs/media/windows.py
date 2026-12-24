@@ -17,6 +17,11 @@ from folo_source.inputs.media.art import ART_PIXELS, MAX_ART_BYTES, cover_colors
 
 # Optional, and only on Windows: the type checker may not find them either
 try:
+    from winrt.runtime import (  # pyright: ignore[reportMissingImports]
+        ApartmentType,
+        init_apartment,
+        uninit_apartment,
+    )
     from winrt.windows.foundation import AsyncStatus  # pyright: ignore[reportMissingImports]
     from winrt.windows.graphics.imaging import (  # pyright: ignore[reportMissingImports]
         BitmapAlphaMode,
@@ -141,8 +146,24 @@ class NowPlaying:
         Play/pause, next or previous on the session shown. True if the player
         took it, False too when it doesn't answer within CONTROL_TIMEOUT.
         """
+        if self._session is None or action not in ACTIONS:
+            return False
+        if SessionManager is None:
+            return self._ask(action)
+        # On the caller's thread, which may outlive the media thread and its apartment
+        try:
+            init_apartment(ApartmentType.MULTI_THREADED)
+        except OSError:  # it has an apartment of another kind, which does as well
+            return self._ask(action)
+        try:
+            return self._ask(action)
+        finally:
+            uninit_apartment()
+
+    def _ask(self, action) -> bool:
+        """Has the player do it. It leaves no WinRT object behind on this thread."""
         session = self._session
-        if session is None or action not in ACTIONS:
+        if session is None:
             return False
         call = {
             'play_pause': session.try_toggle_play_pause_async,
@@ -163,6 +184,34 @@ class NowPlaying:
     # -------------------------------------------------------------- thread
 
     def _loop(self):
+        """
+        Follows the sessions with WinRT initialised on this thread, multithreaded.
+        Without that the thread only borrows the apartment of whichever other thread
+        has one (the audio capture's), and loses it when that thread ends. Every
+        WinRT object of this thread's is released before its apartment is.
+        """
+        if SessionManager is None:
+            self._follow()  # only says that it's unavailable
+            return
+        while self.running:
+            try:
+                init_apartment(ApartmentType.MULTI_THREADED)
+                break
+            except OSError as exc:  # tried again, as every other error is
+                self._clear('error', f'Windows Runtime did not start: {exc}')
+            self._wake.wait(CHECK_EVERY)
+            self._wake.clear()
+        else:
+            return
+        try:
+            try:
+                self._follow()
+            finally:
+                self._release()
+        finally:
+            uninit_apartment()
+
+    def _follow(self):
         while self.running:
             if not self.enabled():
                 self._release()
@@ -183,7 +232,6 @@ class NowPlaying:
                     self._clear('error', str(exc))
             self._wake.wait(CHECK_EVERY)
             self._wake.clear()
-        self._release()
 
     def _changed(self, sender, args):  # pylint: disable=unused-argument
         # WinRT calls these on its own threads: only flag and wake

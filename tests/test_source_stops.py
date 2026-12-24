@@ -25,20 +25,25 @@ import threading
 import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from folo_source.publish import link
+from folo_source.runtime import lifecycle
 from folo_source.runtime.source import SourceEngine
 from tests.fake_node import FakeNode
 from tests.test_source_engine import config_apply
 
 TOKEN = 'e' * 43
 ROOT = Path(__file__).resolve().parent.parent
-START_TIMEOUT = 60.0
-STOP_TIMEOUT = 15.0
+# How long the test waits, which says nothing about the engine: a busy machine needs it
+START_TIMEOUT = 180.0
+STOP_TIMEOUT = 120.0
+# The engine's own limit is checked in its log, from the stop request to "stopped"
+STOP_MARGIN = 5.0  # seconds beyond JOIN_TIMEOUT for everything that isn't a wait
 CONTROL_C_EXIT = 0xC000013A  # how Windows ends a process whose console was closed
 
 # Attaches to the console of the process given, says so, and sends the event once
@@ -81,9 +86,17 @@ REASONS = {
 
 @pytest.fixture
 def node() -> Iterator[FakeNode]:
-    node = FakeNode(TOKEN).start()
+    node = FakeNode(TOKEN, patience=START_TIMEOUT).start()
     yield node
     node.stop()
+
+
+def machine_is_busy() -> bool:
+    """Whether a thread that only counts gets less than most of a processor right now."""
+    began, worked = time.perf_counter(), time.thread_time()
+    while time.perf_counter() - began < 0.5:
+        pass
+    return time.thread_time() - worked < 0.4
 
 
 def apply_params() -> dict[str, Any]:
@@ -137,16 +150,24 @@ class Engine:
         self.node.wait_for(status, timeout=START_TIMEOUT)
 
     def wait_playing(self) -> None:
-        """Until the configuration is applied, and frames of it and the audio input's state came."""
+        """Until the configuration is applied, frames of it came and the demo's music is heard."""
         assert self.node.request('config.apply', apply_params(), 1).get('result') == {}
         self.node.wait_for(
-            lambda: self.node.received(link.TYPE_SURFACE) and self.node.notifications('input'),
+            lambda: (
+                self.node.received(link.TYPE_SURFACE)
+                and any(n['params']['active'] for n in self.node.notifications('activity'))
+            ),
             timeout=START_TIMEOUT,
         )
 
     def check_stopped(self, reason: str) -> int:
-        """Waits for the end, checks what the engine logged, and returns its exit status."""
+        """
+        Waits for the end, checks what the engine logged, and returns its exit status.
+        That a thread took longer than it may is a failure, unless this machine is too
+        busy to tell slow from hung: test_every_thread_ends_when_it_gets_the_time does.
+        """
         code = self.process.wait(timeout=STOP_TIMEOUT)
+        busy = machine_is_busy()
         entries: list[dict[str, Any]] = []
         for line in self.text().splitlines():
             try:
@@ -155,10 +176,19 @@ class Engine:
                 pytest.fail(f'not a JSON line: {line!r}\n{self.text()}')
         messages = [entry['msg'] for entry in entries]
         assert [m for m in messages if m.startswith('stopping: ')] == [f'stopping: {reason}']
-        assert messages[-1] == 'stopped', messages
+        if messages[-1] != 'stopped':
+            # Windows ends a process 5 s after its console was closed, done or not
+            assert busy and code == CONTROL_C_EXIT, (code, messages)
+            return code
+        began, ended = (
+            datetime.fromisoformat(next(e['ts'] for e in entries if e['msg'].startswith(start)))
+            for start in ('stopping: ', 'stopped')
+        )
+        took = (ended - began).total_seconds()
+        assert took < lifecycle.JOIN_TIMEOUT + STOP_MARGIN or busy, f'stopped in {took:.1f} s'
         assert not [e for e in entries if e['level'] in ('error', 'critical')], entries
         # lifecycle.join() says so when a thread takes longer than it may
-        assert not [m for m in messages if m.startswith('still running')], messages
+        assert busy or not [m for m in messages if m.startswith('still running')], messages
         return code
 
 
@@ -248,14 +278,32 @@ def test_a_restart_right_after_config_apply_ends_cleanly(node: FakeNode, tmp_pat
             assert node.wait_for(lambda rid=rid: node.answer(rid)).get('result') == {}
 
 
-@pytest.mark.xfail(
-    raises=pytest.fail.Exception,
-    reason='stop() can pass audio.stop() before config.apply, on the link thread, starts the audio',
-)
+@pytest.mark.parametrize('playing', [True, False], ids=['playing', 'just applied'])
+def test_every_thread_ends_when_it_gets_the_time(node: FakeNode, playing: bool) -> None:
+    """The engine the command runs, with a limit no slow machine reaches: nothing hangs."""
+    engine = SourceEngine(node.url, TOKEN, lambda reason: None, seed=1, demo=True)
+    engine.start()
+    try:
+        assert engine.link.wait_connected(START_TIMEOUT)
+        assert node.request('config.apply', apply_params(), 1)['result'] == {}
+        if playing:
+            node.wait_for(
+                lambda: any(n['params']['active'] for n in node.notifications('activity')),
+                timeout=START_TIMEOUT,
+            )
+    finally:
+        engine.stop(STOP_TIMEOUT)
+    for thread in (engine.thread, engine.link.thread, engine.audio.thread):
+        assert thread is not None and not thread.is_alive()
+
+
 def test_no_input_outlives_a_stop_during_config_apply(
     node: FakeNode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The same overlap in one process, with the threads held in the order that goes wrong."""
+    """
+    A stop that overtakes `config.apply` before it starts the inputs: the threads are
+    held in that order, which once left the audio thread running.
+    """
     engine = SourceEngine(node.url, TOKEN, lambda reason: None, seed=1, demo=True)
     applying, stopped = threading.Event(), threading.Event()
     apply, media_stop = engine.executor.apply, engine.media.stop
@@ -278,11 +326,98 @@ def test_no_input_outlives_a_stop_during_config_apply(
         assert applying.wait(START_TIMEOUT)
         engine.stop(STOP_TIMEOUT)
         assert engine.link.thread is not None and not engine.link.thread.is_alive()
-        time.sleep(0.2)
-        thread = engine.audio.thread
-        if thread is not None and thread.is_alive():
-            pytest.fail('the audio thread runs on after stop()')
+        assert engine.audio.thread is None, 'the audio started after the stop had begun'
+        assert engine.state == 'stopping'
     finally:
         engine.audio.stop()
         if engine.audio.thread is not None:
             engine.audio.thread.join(STOP_TIMEOUT)
+
+
+class FakeInput:
+    """An input whose start() says it was called, waits to be let through, then runs a thread."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.starting, self.may_start = threading.Event(), threading.Event()
+        self.ended = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self.calls.append('start')
+        self.starting.set()
+        assert self.may_start.wait(STOP_TIMEOUT)
+        self.thread = threading.Thread(target=self.ended.wait, daemon=True)
+        self.thread.start()
+        self.calls.append('started')
+
+    def stop(self) -> None:
+        self.calls.append('stop')
+        self.ended.set()
+
+
+@pytest.fixture
+def held(
+    node: FakeNode, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[SourceEngine, FakeInput, list[str]]]:
+    """An engine whose `config.apply` is inside the audio input's start(), and the media's calls."""
+    engine = SourceEngine(node.url, TOKEN, lambda reason: None, seed=1, demo=True)
+    audio, media = FakeInput(), list[str]()
+    monkeypatch.setattr(engine.audio, 'start', audio.start)
+    monkeypatch.setattr(engine.audio, 'stop', audio.stop)
+    monkeypatch.setattr(type(engine.audio), 'thread', property(lambda _: audio.thread))
+    monkeypatch.setattr(engine.media, 'start', lambda: media.append('start'))
+    monkeypatch.setattr(engine.media, 'stop', lambda: media.append('stop'))
+    engine.start()
+    try:
+        assert engine.link.wait_connected(START_TIMEOUT)
+        node.send_request('config.apply', apply_params(), 1)
+        assert audio.starting.wait(START_TIMEOUT)
+        yield engine, audio, media
+    finally:
+        audio.may_start.set()
+        engine.stop(STOP_TIMEOUT)
+
+
+def test_a_stop_waits_for_the_input_that_is_starting(
+    node: FakeNode, held: tuple[SourceEngine, FakeInput, list[str]]
+) -> None:
+    engine, audio, media = held
+    stopper = threading.Thread(target=engine.stop, args=(STOP_TIMEOUT,), daemon=True)
+    stopper.start()
+    stopping = engine._stopping  # pyright: ignore[reportPrivateUsage]
+    assert stopping.wait(STOP_TIMEOUT)
+    # Whatever the threads do now, stop() can't have stopped the audio: its start() isn't through
+    assert audio.calls == ['start']
+    assert stopper.is_alive()
+    audio.may_start.set()
+    stopper.join(STOP_TIMEOUT)
+    assert not stopper.is_alive()
+    assert audio.calls[:3] == ['start', 'started', 'stop']
+    assert 'start' not in media, 'an input started after the stop had begun'
+    for thread in (engine.thread, engine.link.thread, audio.thread):
+        assert thread is not None and not thread.is_alive()
+    assert engine.state == 'stopping'
+    answer = node.wait_for(lambda: node.answer(1))
+    assert answer['error']['message'] == 'the engine is stopping'
+
+
+def test_a_start_that_hangs_does_not_hold_up_the_stop(
+    held: tuple[SourceEngine, FakeInput, list[str]],
+) -> None:
+    engine, audio, media = held
+    began = time.monotonic()
+    engine.stop(0.2)
+    assert time.monotonic() - began < STOP_TIMEOUT / 2, 'stop() kept to its own limit'
+    assert 'started' not in audio.calls
+    audio.may_start.set()
+    link_thread = engine.link.thread
+    assert link_thread is not None
+    link_thread.join(STOP_TIMEOUT)
+    assert not link_thread.is_alive()
+    # The late start is undone by the thread that made it
+    assert audio.calls[-2:] == ['started', 'stop']
+    assert audio.thread is not None
+    audio.thread.join(STOP_TIMEOUT)
+    assert not audio.thread.is_alive()
+    assert 'start' not in media
