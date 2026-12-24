@@ -107,7 +107,7 @@ Status: Accepted · Implementation: Not started
 
 1. **`build.yml`** (reusable and manual), on a matrix of `windows-latest` (x64), `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64):
    1. Build the UI.
-   2. Freeze the effect engine (PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
+   2. Freeze the effect engine with the Python version of [`packaging/notices.toml`](../../packaging/notices.toml) ([RB-24](#rb-24-documentation-completion) step 5; PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
    3. Build the node and the capture agent.
    4. Bundle them into the Tauri app.
    5. `tauri build` (Windows: NSIS; Linux: deb, rpm, AppImage) with updater artifacts.
@@ -147,7 +147,10 @@ Status: Accepted · Implementation: Not started
    - The file ships with every program, package and image. Copied code and the certificates are written by hand; `scripts/notices.py generate` writes the rest: every dependency per system, with the full licence texts.
    - **CI:** `scripts/notices.py check` fails when the file is out of date, when a dependency has no licence text, and when a licence isn't accepted (`deny.toml`, [`packaging/notices.toml`](../../packaging/notices.toml)). `scripts/notices.py engine` compares each frozen engine with it.
    - **Known gaps and open decisions** are in `packaging/notices.toml`, each with its reason. They pass in CI, but `check --release` fails until there are none.
-   - **To close a gap in a wheel,** install the engine's packages for the other system into a folder (`uv pip install --target <folder> --python-platform …`) and give that folder to `generate` with `--wheels`.
+   - **Texts that no installed package has** are in [`packaging/licences/`](../../packaging/licences), read from the project's own source at the version FOLO ships. `packaging/notices.toml` records the address and the SHA-256 of each. A text of another version is never put in its place.
+   - **After an update,** `generate` stops when `notices.toml` describes another version (the Rust toolchain, a wheel's inner libraries, the locked wheels). Read the new version's texts, and record them, before changing the version there.
+   - **Wheels for another system:** unpack the `.dist-info` folders of the locked wheels into a folder, and give it to `generate` with `--wheels`.
+   - **Python:** `[python]` in `notices.toml` names the version whose texts are in the file. The jobs of RB-23 that freeze the engine for a release have to ask for exactly that one, with `UV_PYTHON=<version>` and `UV_MANAGED_PYTHON=1`, and run `scripts/notices.py engine build/folo-source --release`, which fails for any other. `.python-version` stays at `3.13`: it also decides what every other job and every checkout uses.
 6. Optional: publish the docs as a site (mkdocs-material on GitHub Pages) from the default branch.
 
 **Done when:** a fresh install on every Tier 1 platform can be completed from the documentation alone.
