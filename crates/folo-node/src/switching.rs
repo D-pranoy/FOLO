@@ -42,9 +42,10 @@ const MAX_MESSAGE: usize = 500;
 /// What changes who a node belongs to runs one at a time.
 pub struct Switching {
     turn: Arc<Semaphore>,
-    /// Somebody at this computer is leaving the controller: nothing that one
-    /// asks for is begun or gone on with.
-    leaving: watch::Sender<bool>,
+    /// The role is changing: somebody at this computer is leaving the
+    /// controller, or another one has just paired this one. Nothing is
+    /// captured, and nothing a controller asks for is begun or gone on with.
+    closing: watch::Sender<bool>,
     /// The node is to start over from its files.
     over: watch::Sender<bool>,
 }
@@ -53,7 +54,7 @@ impl Default for Switching {
     fn default() -> Self {
         Self {
             turn: Arc::new(Semaphore::new(1)),
-            leaving: watch::Sender::new(false),
+            closing: watch::Sender::new(false),
             over: watch::Sender::new(false),
         }
     }
@@ -67,9 +68,14 @@ impl Switching {
         (!self.closed()).then_some(turn)
     }
 
+    /// The role is changing, or that failed.
+    pub(crate) fn close(&self, closing: bool) {
+        self.closing.send_replace(closing);
+    }
+
     /// Whether the node is leaving its controller, or about to start over.
     pub(crate) fn closed(&self) -> bool {
-        *self.leaving.borrow() || *self.over.borrow()
+        *self.closing.borrow() || *self.over.borrow()
     }
 
     /// Whether something has the turn, or nothing may begin.
@@ -79,8 +85,8 @@ impl Switching {
 
     /// Completes once somebody here leaves the controller.
     async fn left(&self) {
-        let mut leaving = self.leaving.subscribe();
-        if leaving.wait_for(|leaving| *leaving).await.is_err() {
+        let mut closing = self.closing.subscribe();
+        if closing.wait_for(|closing| *closing).await.is_err() {
             std::future::pending::<()>().await;
         }
     }
@@ -167,6 +173,7 @@ async fn become_source_now(node: &Arc<Node>, code: &str) -> Response {
     let written = tokio::task::spawn_blocking(move || belong_to(&writer, &owner)).await;
     if let Err(why) = written.unwrap_or_else(|_| Err("the write failed".into())) {
         log::error!("the node stays a controller: {why}");
+        node.switching.close(false);
         // Its screen capture goes on, once somebody here allows it again
         node.refresh_engine();
         return internal(
@@ -184,6 +191,8 @@ async fn become_source_now(node: &Arc<Node>, code: &str) -> Response {
 /// Writes that this controller is a source of `owner` from its next start on;
 /// what can't be written whole is taken back.
 fn belong_to(node: &Node, owner: &Value) -> Result<(), String> {
+    // First: nothing starts a capture any more, whose consent the new owner would get
+    node.switching.close(true);
     // Of an owner it had once, if any
     node.kept.forget();
     node.forget_consent();
@@ -245,7 +254,7 @@ pub async fn leave(
 /// Leaves the controller, whatever that one is doing: from here on it isn't
 /// obeyed, and a handover it asked for gives up its turn.
 async fn leave_now(node: &Arc<Node>) -> Response {
-    node.switching.leaving.send_replace(true);
+    node.switching.close(true);
     node.joiner.trust_nobody();
     node.rest();
     let _turn = Arc::clone(&node.switching.turn).acquire_owned().await;
@@ -273,7 +282,7 @@ async fn leave_now(node: &Arc<Node>) -> Response {
         .unwrap_or_else(|_| Err("the write failed".into()))
     {
         log::error!("the node stays a source: {why}");
-        node.switching.leaving.send_replace(false);
+        node.switching.close(false);
         // Links again if the pairing is still there
         node.joiner.start_over();
         return internal("this can't be saved, so the node stays a source: try again");

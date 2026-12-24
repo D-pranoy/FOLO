@@ -187,6 +187,7 @@ impl Node {
         if self.role == "source" {
             self.rest();
         } else {
+            let _order = locked(&self.configuring);
             self.capture.set_wanted(None);
         }
         self.capture.forget_consent();
@@ -221,8 +222,9 @@ impl Node {
     /// while the node's own engine runs, which draws the Screen effect from
     /// the agent's frames. A source captures what its controller's
     /// configuration asks for.
+    /// Nothing while the role changes (ADR-0056 D14).
     fn capture_wanted(&self) -> Option<Value> {
-        if !self.engine_runs() {
+        if !self.engine_runs() || self.switching.closed() {
             return None;
         }
         if self.role != "controller" {
@@ -1017,6 +1019,13 @@ async fn serve_until(
         log::error!("something of the node still runs; exiting instead of starting over");
         (status, over) = (EXIT_FAILED, false);
     }
+    if over {
+        // The agent is gone, so no other token comes: whatever came late goes
+        node.capture.forget_consent();
+        if let Err(error) = node.secrets.update(switching::forget_consent) {
+            log::error!("the consent to capture can't be removed: {error}");
+        }
+    }
     if let Err(error) = node.store.flush() {
         log::error!("{error}");
         status = EXIT_FAILED;
@@ -1110,6 +1119,12 @@ mod tests {
             "publish": {"surfaces": [{"index": 0, "width": 16, "height": 9}]},
         });
         node.take_config(config);
+        assert!(node.capture_wanted().is_some());
+        // Nor while the role changes, whoever refreshes the wishes then
+        node.switching.close(true);
+        node.refresh_engine();
+        assert_eq!(node.capture.screen_live()["state"], "off");
+        node.switching.close(false);
         assert!(node.capture_wanted().is_some());
         node.rest();
         assert_eq!(node.capture_wanted(), None);
