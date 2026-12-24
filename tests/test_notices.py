@@ -759,6 +759,13 @@ def test_what_is_linked_in_statically_has_a_row() -> None:
     } <= names
 
 
+def test_the_image_base_is_described_as_it_is() -> None:
+    licences = {part.name: part.licence for part in committed().parts}
+    assert licences['ca-certificates (image)'] == 'MPL-2.0'  # without Debian's scripts
+    assert licences['media-types (image)'] == 'LicenseRef-ad-hoc'  # not the public domain
+    assert licences['PyInstaller'].endswith(' AND Apache-2.0')  # its run-time hooks
+
+
 def test_the_committed_notices_have_the_locked_versions() -> None:
     found = committed()
 

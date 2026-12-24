@@ -79,8 +79,8 @@ RUST, RUST_STD, ENGINE, UI, NATIVE = SECTIONS = (
     'Bundled native code',
 )
 ABOUT = {
-    RUST: 'The crates in `folo` and `folo-capture`.',
-    RUST_STD: 'The Rust standard library in both programs, and the crates inside it.',
+    RUST: "The crates in FOLO's own programs.",
+    RUST_STD: 'The Rust standard library in the same programs, and the crates inside it.',
     ENGINE: 'The Python packages in `folo-source`.',
     UI: 'The npm packages in the interface, which the node carries.',
     NATIVE: 'Code that no package manager lists: libraries inside other packages, the Python '

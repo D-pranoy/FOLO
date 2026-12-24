@@ -64,7 +64,7 @@ Not shipped with FOLO; loaded from the operating system. On Linux: OpenSSL (Apac
 
 ### Rust programs
 
-The crates in `folo` and `folo-capture`.
+The crates in FOLO's own programs.
 
 | Part | Version | Licence | Ships in | Texts |
 |---|---|---|---|---|
@@ -314,7 +314,7 @@ The crates in `folo` and `folo-capture`.
 
 ### Rust standard library
 
-The Rust standard library in both programs, and the crates inside it.
+The Rust standard library in the same programs, and the crates inside it.
 
 | Part | Version | Licence | Ships in | Texts |
 |---|---|---|---|---|
@@ -373,7 +373,7 @@ Code that no package manager lists: libraries inside other packages, the Python 
 | Brotli (in Pillow) | 1.2.0 | MIT | linux-x64, linux-arm64 | 62b280c1bcf9 |
 | bzip2 (in Pillow) | not stated | bzip2-1.0.6 | linux-x64, linux-arm64 | 62b280c1bcf9 |
 | bzip2 (in Python) | 1.0.8 | bzip2-1.0.6 | windows-x64, linux-x64, linux-arm64 | 52383b434d5c |
-| ca-certificates (image) | 20250419+deb13u1 | MPL-2.0 AND GPL-2.0-or-later | image | 745f66c2b689, 4b89d4518bd1, de124e5a899a |
+| ca-certificates (image) | 20250419+deb13u1 | MPL-2.0 | image | 745f66c2b689, 4b89d4518bd1 |
 | dav1d (in Pillow) | not stated | BSD-2-Clause | linux-x64, linux-arm64 | 62b280c1bcf9 |
 | expat (in Python) | 2.8.5 | MIT | windows-x64 | fd786b745cd8 |
 | expat (in Python) | 2.9.0 | MIT | linux-x64, linux-arm64 | fd786b745cd8 |
@@ -404,7 +404,7 @@ Code that no package manager lists: libraries inside other packages, the Python 
 | Little CMS (in Pillow) | 2.19.1 | MIT | linux-x64, linux-arm64 | 62b280c1bcf9 |
 | LLVM libunwind | in Rust 1.99.0 | Apache-2.0 WITH LLVM-exception | image | d26712ae3358 |
 | LZ4 (in lz4) | 1.9.4 | BSD-2-Clause | windows-x64, linux-x64, linux-arm64 | 99b8d2d8011d, 8cc864fc2614 |
-| media-types (image) | 13.0.0 | LicenseRef-public-domain | image | ea47a40d76a8 |
+| media-types (image) | 13.0.0 | LicenseRef-ad-hoc | image | ea47a40d76a8 |
 | Microsoft C runtime in the programs | of the release's Visual Studio | Microsoft Distributable Code | windows-x64 | missing |
 | Microsoft Visual C++ runtime | 14 | Microsoft Distributable Code | windows-x64 | bb781ea93506 |
 | mpdecimal (in Python) | 4.0.0 | BSD-2-Clause | windows-x64, linux-x64, linux-arm64 | ff90b1c72dbd |
@@ -417,7 +417,7 @@ Code that no package manager lists: libraries inside other packages, the Python 
 | OpenSSL | 3.6.3 | Apache-2.0 | windows-x64 | 251d674e588a |
 | OpenSSL (in Python) | 3.5.9 | Apache-2.0 | windows-x64, linux-x64, linux-arm64 | 251d674e588a |
 | Other code in Python | 3.13.16 | PSF-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Unicode-3.0 | windows-x64, linux-x64, linux-arm64 | 5853571189ea |
-| PyInstaller | 6.22.3 | GPL-2.0-or-later WITH Bootloader-exception | windows-x64, linux-x64, linux-arm64 | 6394451e4bed |
+| PyInstaller | 6.22.3 | GPL-2.0-or-later WITH Bootloader-exception AND Apache-2.0 | windows-x64, linux-x64, linux-arm64 | 6394451e4bed |
 | Python | 3.13.16 | PSF-2.0 | linux-x64, linux-arm64 | 6c7d72a28214 |
 | Python | 3.13.16 | PSF-2.0 | windows-x64 | bb781ea93506 |
 | Raqm (in Pillow) | 0.11.0 | MIT | linux-x64, linux-arm64 | 62b280c1bcf9 |
@@ -3590,7 +3590,7 @@ License: verbatim
 
 ### Text de124e5a899a
 
-For base-files (image) 13.8+deb13u8, ca-certificates (image) 20250419+deb13u1, netbase (image) 6.5.
+For base-files (image) 13.8+deb13u8, netbase (image) 6.5.
 
 ~~~~~~text
                     GNU GENERAL PUBLIC LICENSE

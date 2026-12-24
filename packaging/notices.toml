@@ -28,7 +28,7 @@ xtask = "the generator of the contracts' Rust types"
 part = "PyInstaller"
 licences = ["GPL-2.0-or-later WITH Bootloader-exception"]
 settled = false
-facts = "Every frozen engine starts with PyInstaller's bootloader and contains its loader. The exception allows distributing them inside a program under any licence. It doesn't cover changed copies of PyInstaller's own files."
+facts = "Every frozen engine starts with PyInstaller's bootloader and contains its loader. The exception allows distributing them inside a program under any licence. It doesn't cover changed copies of PyInstaller's own files. The run-time hooks, which are frozen too, are under Apache-2.0."
 requires = "that PyInstaller's files are used as they come"
 instead = "an unfrozen Python folder with a start program of FOLO's own, or another freezer"
 
@@ -76,6 +76,14 @@ source_of = ["base-files 13.8+deb13u8"]
 offer = ""
 
 [[decision]]
+part = "media-types (image)"
+licences = ["LicenseRef-ad-hoc"]
+settled = false
+facts = "Debian's list of file types in the image's base. Its copyright file calls the licence ad-hoc and says only that it is public information, compiled from around the net and by many people. Nobody states a permission."
+requires = "accepting that risk"
+instead = "an image without this package: FROM scratch, with only the files the node needs"
+
+[[decision]]
 part = "netbase (image)"
 licences = ["GPL-2.0-only"]
 settled = false
@@ -87,12 +95,12 @@ offer = ""
 
 [[decision]]
 part = "ca-certificates (image)"
-licences = ["MPL-2.0", "GPL-2.0-or-later"]
+licences = ["MPL-2.0"]
 settled = false
-facts = "Mozilla's list of root certificates, under MPL-2.0, and Debian's scripts around it, under GPL-2.0. The node reads the certificates to check Hue's public discovery server. No offer of the source has been written."
-requires = "MPL-2.0: telling where the source of the list is; GPL-2.0 for the scripts: as for base-files"
-instead = "an image with only the certificate file, which leaves MPL-2.0, or certificates from the host"
-source_of = ["ca-certificates 20250419+deb13u1"]
+facts = "Mozilla's list of root certificates, as one file. Debian's scripts for it, under GPL-2.0, are not in the image. The node reads the certificates to check Hue's public discovery server. The notices don't say yet where the source of the list is."
+requires = "telling people where they can get the source of the list, Mozilla's certdata.txt, and keeping it available"
+instead = "an image without the list, with certificates from the host"
+source_of = ["Mozilla's certdata.txt, as in ca-certificates 20250419+deb13u1"]
 offer = ""
 
 [[decision]]
@@ -219,7 +227,7 @@ instead = "leaving out the parts under it"
 part = "*"
 licences = ["LicenseRef-public-domain"]
 settled = false
-facts = "no licence: the authors gave up their rights, which not every country's law knows."
+facts = "SQLite and the time zone database: no licence, because the authors gave up their rights, which not every country's law knows."
 requires = "the text in this file"
 instead = "leaving out the parts under it"
 
@@ -253,6 +261,14 @@ why = "OpenSSL's build and test tools, which nothing of ends up in the library"
 part = "openssl-src"
 files = ["openssl/crypto/x509/v3_usernotice.c"]
 why = "code for a certificate field of that name"
+
+[[not_a_licence]]
+part = "windows*"
+files = [
+  "src/Windows/Win32/Security/LicenseProtection/mod.rs",
+  "src/Windows/Win32/System/DeveloperLicensing/mod.rs",
+]
+why = "code for two interfaces of Windows with these names"
 
 # ---- Texts of packages that come without one, by name and version, so that an update asks
 # for them again
@@ -505,7 +521,8 @@ why = "the build passes GCC's libatomic.a to the linker for linux-x64, but nothi
 [[native]]
 name = "PyInstaller"
 locked = "pyinstaller"
-licence = "GPL-2.0-or-later WITH Bootloader-exception"
+# The run-time hooks are under Apache-2.0
+licence = "GPL-2.0-or-later WITH Bootloader-exception AND Apache-2.0"
 ships = ["windows-x64", "linux-x64", "linux-arm64"]
 texts = ["project:pyinstaller/licenses/COPYING.txt"]
 
@@ -829,18 +846,15 @@ texts = ["file:image-base/base-files.txt", "file:image-base/GPL-2.txt"]
 [[native]]
 name = "ca-certificates (image)"
 version = "20250419+deb13u1"
-licence = "MPL-2.0 AND GPL-2.0-or-later"
+# Only the list is in the image, not Debian's files under GPL-2.0
+licence = "MPL-2.0"
 ships = ["image"]
-texts = [
-  "file:image-base/ca-certificates.txt",
-  "file:image-base/MPL-2.0.txt",
-  "file:image-base/GPL-2.txt",
-]
+texts = ["file:image-base/ca-certificates.txt", "file:image-base/MPL-2.0.txt"]
 
 [[native]]
 name = "media-types (image)"
 version = "13.0.0"
-licence = "LicenseRef-public-domain"
+licence = "LicenseRef-ad-hoc"
 ships = ["image"]
 texts = ["file:image-base/media-types.txt"]
 
