@@ -3,12 +3,15 @@
   import { tick } from "svelte";
 
   import { createPress } from "../gestures/longpress";
-  import { closeSheet, sheet, showInfo } from "../stores/sheets";
+  import { closeSheet, sheet, showInfo, type SheetContent } from "../stores/sheets";
   import Sheet from "./Sheet.svelte";
 
   const press = createPress();
+  /** The sheet that was open when the finger or the mouse button went down. */
+  let before: SheetContent | null = null;
 
   function down(event: PointerEvent): void {
+    if (event.isPrimary) before = $sheet;
     const target = event.target;
     // A mouse has the tooltip itself, and a menu's own long press comes first
     if (event.pointerType === "mouse" || !(target instanceof Element) || target.closest("[data-long-press]")) {
@@ -23,6 +26,12 @@
   }
 
   function click(event: MouseEvent): void {
+    // A long press opens its menu under the finger: lifting it chooses nothing there
+    if ($sheet && $sheet !== before && event.detail !== 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     // The click that ends the long press; one from the keyboard has none before it
     if (!press.fired || event.detail === 0) return;
     if (!(event.target instanceof Element) || !event.target.closest("[title]")) return;

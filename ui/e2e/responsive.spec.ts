@@ -346,6 +346,48 @@ test.describe("on a phone", () => {
     await hold(page.getByRole("button", { name: "Reset all" }));
     await expect(page.getByRole("dialog")).toContainText("Back to the default scene");
   });
+
+  test("lifting the finger after a long press chooses nothing in the menu", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "only Chromium's protocol can hold a finger down");
+    const server = await node(page);
+    await settled(page, "editor");
+    const row = page.getByRole("button", { name: "Select Bass" });
+    const menu = page.getByRole("dialog", { name: "Bass" });
+    const item = menu.getByRole("button", { name: "Duplicate" });
+    await hold(row);
+    await page.waitForTimeout(300);
+    const under = await box(item);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+
+    // The row where Duplicate will be, and a real finger on it
+    const y = under.y + under.height / 2;
+    await row.evaluate((node, to) => {
+      // Room to scroll up, as the row is near the top
+      document.body.style.paddingTop = "100vh";
+      const { top, height } = node.getBoundingClientRect();
+      scrollBy({ top: top + height / 2 - to, behavior: "instant" });
+    }, y);
+    const at = await box(row);
+    const x = at.x + at.width / 2;
+    expect(Math.abs(at.y + at.height / 2 - y)).toBeLessThan(5);
+    const finger = await page.context().newCDPSession(page);
+    await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await expect(menu).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.textContent.trim(), [x, y] as const)).toBe(
+      "Duplicate",
+    );
+    await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(300);
+    await expect(menu).toBeVisible();
+    expect(server.segments()).not.toContain("Bass copy");
+
+    // A new press does choose
+    await item.tap();
+    await expect(menu).toHaveCount(0);
+    await expect.poll(() => server.segments()).toContain("Bass copy");
+  });
 });
 
 test("a tablet has two panes, with the inspector beside the list", async ({ browser, browserName }) => {
