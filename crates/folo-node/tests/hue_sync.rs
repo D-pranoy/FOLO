@@ -326,6 +326,101 @@ async fn a_zone_linked_again_at_once_starts_without_its_old_base() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_area_that_a_linked_zone_has_is_refused_to_every_other() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge).await;
+    let taken = |answer: &(u16, Value)| {
+        (answer.0, answer.1["error"]["code"].as_str()) == (409, Some("area_taken"))
+    };
+    let unlinked = |name: &str| {
+        let mut zone = linked(name, "off");
+        zone["type"] = json!("music");
+        zone
+    };
+    // It comes first in the document, and that gives it no right to the area
+    let early = node.make_zone(unlinked("Early")).await;
+    let holder = node.make_zone(linked("TV", "two_way")).await;
+    until("the first sync", || !node.base(&holder).is_null()).await;
+    let writes_before = writes(&bridge).len();
+
+    let made = node
+        .call("POST", "/api/v1/zones", Some(&linked("New", "export")))
+        .await;
+    assert!(taken(&made), "{made:?}");
+    let path = format!("/api/v1/zones/{early}");
+    let mut zone = node.zone(&early).await;
+    zone["hue_sync"]["mode"] = json!("export");
+    let put = node.call("PUT", &path, Some(&zone)).await;
+    assert!(taken(&put), "{put:?}");
+    assert!(put.1["error"]["message"].as_str().unwrap().contains("TV"));
+    assert_eq!(node.zone(&early).await["hue_sync"]["mode"], "off");
+    // Nor by a whole request of its own
+    let asked = json!({"mode": "export", "zone": zone, "configuration_id": AREA});
+    let asked = node.sync(asked).await;
+    assert!(taken(&asked), "{asked:?}");
+    assert_eq!(writes(&bridge).len(), writes_before);
+
+    // Free again: of two that link at once, one gets it
+    let mut off = node.zone(&holder).await;
+    off["hue_sync"]["mode"] = json!("off");
+    let holder_path = format!("/api/v1/zones/{holder}");
+    assert_eq!(node.call("PUT", &holder_path, Some(&off)).await.0, 200);
+    let mut other = off.clone();
+    other["hue_sync"]["mode"] = json!("two_way");
+    let (one, two) = tokio::join!(
+        node.call("PUT", &path, Some(&zone)),
+        node.call("PUT", &holder_path, Some(&other)),
+    );
+    let refused = [&one, &two].into_iter().filter(|a| taken(a)).count();
+    let stored = [&one, &two].into_iter().filter(|a| a.0 == 200).count();
+    assert_eq!((stored, refused), (1, 1), "{one:?} {two:?}");
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zones_that_share_an_area_from_before_load_and_wait_until_one_is_off() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge).await;
+    let first = node.make_zone(linked("TV", "off")).await;
+    let second = node.make_zone(linked("Den", "off")).await;
+    node.stop().await;
+    let file = node.home.join("zones.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for zone in document["zones"].as_array_mut().unwrap() {
+        if zone["hue_sync"]["configuration_id"] == AREA {
+            zone["hue_sync"]["mode"] = json!("export");
+        }
+    }
+    std::fs::write(&file, document.to_string()).unwrap();
+    let area = bridge.area(AREA);
+    node.run(&bridge).await;
+
+    // Both are there, neither writes, by itself or when asked, and either can be edited
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for id in [&first, &second] {
+        assert_eq!(node.zone(id).await["hue_sync"]["mode"], "export");
+        let (status, answer) = node.sync(json!({"zone_id": id})).await;
+        assert_eq!(
+            (status, &answer["error"]["code"]),
+            (409, &json!("area_taken"))
+        );
+    }
+    assert_eq!(bridge.area(AREA), area);
+    let path = format!("/api/v1/zones/{second}");
+    let mut zone = node.zone(&second).await;
+    zone["name"] = json!("Study");
+    assert_eq!(node.call("PUT", &path, Some(&zone)).await.0, 200);
+    zone["hue_sync"]["mode"] = json!("off");
+    assert_eq!(node.call("PUT", &path, Some(&zone)).await.0, 200);
+    // The other one is synced now; it has no light, which the bridge isn't given
+    let (_, answer) = node.sync(json!({"zone_id": first})).await;
+    assert_ne!(answer["error"]["code"], "area_taken", "{answer}");
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_exported_zone_gets_one_area_and_its_id_is_kept() {
     let _one = ONE_AT_A_TIME.lock().await;
     let bridge = FakeBridge::start().await;

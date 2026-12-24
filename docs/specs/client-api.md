@@ -44,6 +44,7 @@ The zones, show, providers and sources documents are read and written through th
 - `POST /zones` and `POST /providers` add an item. An id that is missing, empty or already taken gets a new one. The answer is 201 with the item as stored.
 - A list that already holds as many items as its schema allows refuses another with 409 `list_full`.
 - `PUT /zones/{id}`, `PUT /providers/{id}` and `PUT /sources/{id}` replace the item with that id, which keeps the id in the path. There is none: 404 `not_found`.
+- `POST` and `PUT` of a zone that newly links it (`hue_sync`) to a Hue area which another linked zone has: 409 `area_taken` ([Hue](../integrations/hue.md#implementation-notes)).
 - `DELETE /zones/{id}` and `DELETE /providers/{id}` remove it (204), or answer 404 `not_found`.
 - **`If-Match`** names the revision of the document the item is in, as `12` or `"12"`, at most 32 characters (a longer one matches no revision). When the document has moved on, the write is refused with 412 `revision_mismatch` and the current revision in `details.revision`.
 - A body that isn't JSON (only spaces, say) gets 400 `bad_body`; one with a [structural error](config-model.md#clamping-rules) gets 422 `structural_error`.

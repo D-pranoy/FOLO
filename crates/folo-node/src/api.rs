@@ -475,6 +475,11 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
                 why: e.to_string(),
             }
         })?;
+        if items.doc == Doc::Zones
+            && let Some(name) = hue_sync::newly_taken(document, &item)
+        {
+            return Err(Refused::Raw(Box::new(area_taken(&name))));
+        }
         if let Some(fill) = items.defaults {
             fill(&body, &mut item, &mut folo_store::new_id);
         }
@@ -534,6 +539,11 @@ fn put_item(
             // The key pinned by pairing isn't the client's to change (ADR-0040 D2)
             let pinned = find(document, items, id).map(|source| source["public_key"].clone());
             body["public_key"] = pinned.unwrap_or_else(|| Value::String(String::new()));
+        }
+        if items.doc == Doc::Zones
+            && let Some(name) = hue_sync::newly_taken(document, &body)
+        {
+            return Err(Refused::Raw(Box::new(area_taken(&name))));
         }
         let mut all = list(document, items).to_vec();
         match all.iter().position(|item| item["id"] == id) {
@@ -884,6 +894,25 @@ pub async fn discover_providers(State(node): Shared, body: Body) -> Response {
     Json(json!(found)).into_response()
 }
 
+/// `409 area_taken`: the linked zone `name` has the Hue area.
+fn area_taken(name: &str) -> Response {
+    error(
+        StatusCode::CONFLICT,
+        "area_taken",
+        &format!("the zone {name} is linked to this Hue area: switch its Hue sync off first"),
+    )
+}
+
+/// The answer to a sync that didn't run, unless it is the provider's to give.
+fn sync_failure(why: SyncError) -> Result<AdminError, Response> {
+    match why {
+        SyncError::Admin(failure) => Ok(failure),
+        SyncError::Taken(name) => Err(area_taken(&name)),
+        SyncError::Unkept(why) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &why)),
+        SyncError::NoZone => Err(error(StatusCode::NOT_FOUND, "not_found", "no such zone")),
+    }
+}
+
 /// `GET` and `POST /providers/{id}/admin/{action}` through the instance's provider
 /// (docs/architecture/providers.md#describe-discover-and-administration).
 async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: Value) -> Response {
@@ -946,18 +975,20 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
                     );
                 }
             };
-            match hue_sync::sync_zone(node, &*provider, id, zone, resolutions, dry_run).await {
-                Ok(answer) => Ok(answer),
-                Err(SyncError::Admin(failure)) => Err(failure),
-                Err(SyncError::Unkept(why)) => {
-                    return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &why);
-                }
-                Err(SyncError::NoZone) => {
-                    return error(StatusCode::NOT_FOUND, "not_found", "no such zone");
-                }
-            }
+            hue_sync::sync_zone(node, &*provider, id, zone, resolutions, dry_run).await
         }
-        _ => provider.admin(action, method, body).await,
+        None if action == "zone_sync" && method == AdminMethod::Change => {
+            hue_sync::sync_as_asked(node, &*provider, body).await
+        }
+        _ => provider
+            .admin(action, method, body)
+            .await
+            .map_err(SyncError::Admin),
+    };
+    let result = match result.map_err(sync_failure) {
+        Ok(answer) => Ok(answer),
+        Err(Ok(failure)) => Err(failure),
+        Err(Err(answer)) => return answer,
     };
     match result {
         Ok(answer) => {

@@ -46,6 +46,8 @@ pub struct HueSync {
 #[derive(Debug)]
 pub(crate) enum SyncError {
     NoZone,
+    /// Another linked zone, by name, has the area.
+    Taken(String),
     Admin(AdminError),
     /// An area may have been made and its id isn't kept, or couldn't be noted beforehand.
     Unkept(String),
@@ -63,6 +65,33 @@ fn configuration_of(zone: &Value) -> &str {
     zone["hue_sync"]["configuration_id"]
         .as_str()
         .unwrap_or_default()
+}
+
+/// Another linked zone than `id` that has the area.
+fn other_holder<'a>(document: &'a Value, id: &str, area: &str) -> Option<&'a Value> {
+    document["zones"].as_array()?.iter().find(|zone| {
+        !area.is_empty()
+            && zone["id"] != id
+            && mode_of(zone) != "off"
+            && configuration_of(zone) == area
+    })
+}
+
+fn taken_by(holder: &Value) -> String {
+    holder["name"].as_str().unwrap_or_default().to_owned()
+}
+
+/// The zone whose area a write of `zone` would newly link it to as well. A zone that shares its
+/// area already can still be edited, or nobody could put it right.
+pub(crate) fn newly_taken(document: &Value, zone: &Value) -> Option<String> {
+    let id = zone["id"].as_str().unwrap_or_default();
+    let area = configuration_of(zone);
+    let had_it = zone_of(document, id)
+        .is_some_and(|stored| mode_of(stored) != "off" && configuration_of(stored) == area);
+    if mode_of(zone) == "off" || had_it {
+        return None;
+    }
+    other_holder(document, id, area).map(taken_by)
 }
 
 fn read_links(dir: &Path) -> Map<String, Value> {
@@ -128,6 +157,9 @@ pub(crate) async fn sync_zone(
         .cloned()
         .ok_or(SyncError::NoZone)?;
     let configuration = configuration_of(&stored).to_owned();
+    if let Some(holder) = other_holder(&node.store.get(Doc::Zones), zone_id, &configuration) {
+        return Err(SyncError::Taken(taken_by(holder)));
+    }
     let mut body = json!({"mode": mode_of(&stored), "zone": stored, "dry_run": dry_run});
     if !configuration.is_empty() {
         body["configuration_id"] = json!(configuration);
@@ -173,6 +205,31 @@ pub(crate) async fn sync_zone(
     }
     keep(node, instance, zone_id, &stored, &answer, creating)?;
     Ok(answer)
+}
+
+/// The `zone_sync` action with a whole request of the client's own, which nothing is kept of. It
+/// takes its turn too, and writes to no area that a linked zone has.
+pub(crate) async fn sync_as_asked(
+    node: &Node,
+    provider: &dyn Provider,
+    body: Value,
+) -> Result<Value, SyncError> {
+    // A preview, and an import, leave the bridge as it is
+    let writes = body["dry_run"] != true && body["mode"] != "import";
+    let _turn = if writes {
+        Some(node.hue_sync.one_at_a_time.lock().await)
+    } else {
+        None
+    };
+    let id = body["zone"]["id"].as_str().unwrap_or_default();
+    let area = body["configuration_id"].as_str().unwrap_or_default();
+    if writes && let Some(holder) = other_holder(&node.store.get(Doc::Zones), id, area) {
+        return Err(SyncError::Taken(taken_by(holder)));
+    }
+    provider
+        .admin("zone_sync", AdminMethod::Change, body)
+        .await
+        .map_err(SyncError::Admin)
 }
 
 /// Stores what a sync answered for the zone that read as `sent`.
@@ -334,8 +391,8 @@ struct Seen {
     /// The parts of the zone that sync reads, as last synced.
     read: Value,
     due: bool,
-    /// Another zone syncs its area: it isn't synced.
-    second: bool,
+    /// Another linked zone has its area: none of them is synced.
+    shared: bool,
     retry_at: Option<Instant>,
     /// What was last logged, so that the same trouble is logged once.
     told: Option<String>,
@@ -436,9 +493,16 @@ impl Automatic {
     /// Follows the documents: which zones are linked and due, and which bridges are watched.
     fn follow(&mut self, node: &Node, changes: &mpsc::Sender<(String, Vec<String>)>) {
         let document = node.store.get(Doc::Zones);
-        let mut areas = BTreeMap::new();
+        let zones = document["zones"].as_array();
+        let mut areas: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for zone in zones.into_iter().flatten() {
+            if mode_of(zone) != "off" && !configuration_of(zone).is_empty() {
+                let sharing = areas.entry(configuration_of(zone)).or_default();
+                sharing.push(zone["name"].as_str().unwrap_or_default());
+            }
+        }
         let mut linked = BTreeSet::new();
-        for zone in document["zones"].as_array().into_iter().flatten() {
+        for zone in zones.into_iter().flatten() {
             let Some(id) = zone["id"].as_str() else {
                 continue;
             };
@@ -447,17 +511,21 @@ impl Automatic {
             }
             linked.insert(id.to_owned());
             let seen = self.zones.entry(id.to_owned()).or_default();
-            // Two zones on one area would each undo the other
-            seen.second = false;
-            let area = configuration_of(zone);
-            if !area.is_empty() {
-                let first = *areas.entry(area).or_insert(id);
-                if first != id {
-                    seen.tell(id, Some(format!("zone {first} already syncs its area")));
-                    seen.second = true;
-                    seen.read = Value::Null;
-                    continue;
-                }
+            // Zones on one area would each undo the other, and which one is meant is a person's
+            // to say. Writes don't make this; a document may have it from before
+            let sharing = areas.get(configuration_of(zone));
+            seen.shared = sharing.is_some_and(|names| names.len() > 1);
+            if seen.shared {
+                let names = sharing.map(|names| names.join(", ")).unwrap_or_default();
+                seen.tell(
+                    id,
+                    Some(format!(
+                        "these zones are linked to one Hue area, and none is synced until all but one are off: {names}"
+                    )),
+                );
+                seen.read = Value::Null;
+                seen.due = false;
+                continue;
             }
             let read = read_parts(zone);
             if seen.read != read {
@@ -518,7 +586,7 @@ impl Automatic {
             if *stop.borrow() {
                 return;
             }
-            if !std::mem::take(&mut seen.due) || seen.second {
+            if !std::mem::take(&mut seen.due) || seen.shared {
                 continue;
             }
             seen.retry_at = None;
@@ -538,6 +606,9 @@ impl Automatic {
                             .await
                             .map_err(|error| match error {
                                 SyncError::NoZone => "the zone is gone".to_owned(),
+                                SyncError::Taken(name) => {
+                                    format!("the zone {name} has its area")
+                                }
                                 SyncError::Admin(AdminError::Provider(why)) => why.to_string(),
                                 SyncError::Unkept(why)
                                 | SyncError::Admin(AdminError::BadRequest(why)) => why,
