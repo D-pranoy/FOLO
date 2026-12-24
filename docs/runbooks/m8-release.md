@@ -38,7 +38,7 @@ Status: Accepted · Implementation: Not started
    - `folo service install|uninstall|start|stop|status` through the `windows-service` crate
    - name `FOLO`, delayed automatic start, restart on failure (5 s, three times, reset daily)
    - data in `%ProgramData%\FOLO`; errors also go to the Event Log
-   - **the data folder is protected before the first start:** only the system, administrators and the service's account may write there, and one that another user made is refused ([ADR-0053](../decisions/ADR-0053-applying-updates.md)). By default every user may create folders in `%ProgramData%`
+   - **the data folder is protected before the first start:** only the system, administrators and the service's account may read or write there, and one that another user made is refused ([ADR-0053](../decisions/ADR-0053-applying-updates.md)). By default every user may create folders in `%ProgramData%`
 3. **Tauri bundle:** `installMode: perMachine`, `installerHooks: nsis/hooks.nsh`, `webviewInstallMode: embedBootstrapper`. The node and its workers are bundled as resources.
 4. **`hooks.nsh`:**
    - **PREINSTALL:** stop the service and any node or worker processes.

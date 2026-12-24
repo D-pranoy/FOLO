@@ -144,10 +144,32 @@ impl Documents {
         Ok(())
     }
 
-    /// Removes the copy: the new version is healthy.
-    pub(crate) fn forget(&self) -> io::Result<()> {
+    /// Removes the copy: the new version is healthy. Like making it, that is
+    /// not for a node with every right. It has made none, and what is there
+    /// could lead it to delete somewhere else.
+    pub(crate) fn forget(&self) -> Result<(), ApplyError> {
+        if private::has_every_right()? {
+            return match fs::symlink_metadata(self.updates().join(COPY)) {
+                Err(why) if why.kind() == ErrorKind::NotFound => Ok(()),
+                _ => Err(ApplyError::Unsafe(format!(
+                    "{} isn't removed with an administrator's rights",
+                    self.updates().join(COPY).display()
+                ))),
+            };
+        }
+        self.remove_copy()
+    }
+
+    /// Removes the copy from an `updates` folder that is the node's own, and
+    /// held so that it stays that. From any other nothing is removed.
+    fn remove_copy(&self) -> Result<(), ApplyError> {
+        let _updates = match private::check(&self.updates(), false) {
+            Err(ApplyError::Io(why)) if why.kind() == ErrorKind::NotFound => return Ok(()),
+            held => held?,
+        };
         remove(&self.updates().join(UNFINISHED))?;
-        remove(&self.updates().join(COPY))
+        remove(&self.updates().join(COPY))?;
+        Ok(())
     }
 }
 
@@ -202,8 +224,8 @@ mod tests {
             assert_eq!(fs::read_to_string(copy.join("zones.json")).unwrap(), text);
             assert_eq!(names(&documents.updates()), [COPY]);
         }
-        documents.forget().unwrap();
-        documents.forget().unwrap();
+        documents.remove_copy().unwrap();
+        documents.remove_copy().unwrap();
         assert_eq!(documents.copy(), None);
     }
 
@@ -238,7 +260,7 @@ mod tests {
         for copied in copied {
             copied.unwrap();
         }
-        documents.forget().unwrap();
+        documents.remove_copy().unwrap();
     }
 
     /// A link in the place of a document, and the data folder behind one: the
@@ -262,6 +284,27 @@ mod tests {
         let result = documents.copy_all();
         assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
         assert_eq!(fs::read_dir(&secret).unwrap().count(), 0);
+    }
+
+    /// `updates` leads to a folder of someone else's that has the same name in
+    /// it: nothing there is deleted, whatever rights the node has.
+    #[test]
+    fn removing_the_copy_never_follows_a_link() {
+        let folder = Folder::new();
+        let documents = documents(&folder);
+        documents.remove_copy().unwrap(); // there never was an update
+        let theirs = folder.join("theirs");
+        for name in [COPY, UNFINISHED] {
+            fs::create_dir_all(theirs.join(name)).unwrap();
+            fs::write(theirs.join(name).join("file"), "theirs").unwrap();
+        }
+        link(&theirs, &documents.updates());
+        for result in [documents.remove_copy(), documents.forget()] {
+            assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
+        }
+        for name in [COPY, UNFINISHED] {
+            assert!(theirs.join(name).join("file").exists(), "{name}");
+        }
     }
 
     /// A link to a folder, which on Windows needs no rights as a junction.

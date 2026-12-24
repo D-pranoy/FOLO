@@ -120,7 +120,7 @@ impl Launcher {
         };
         let mut state = self.state()?;
         loop {
-            if has_running_node(&state) {
+            if has_running_node(&state).await {
                 log::error!(
                     "launcher: an update isn't finished, and a node still runs. Stop it first"
                 );
@@ -314,11 +314,23 @@ impl Launcher {
     }
 }
 
-/// Whether an update is open while a node runs with the same home, one
-/// whose launcher was ended for example. Then nothing may be decided.
-fn has_running_node(state: &State) -> bool {
+/// Whether an update is open while a node runs with the same home, one whose
+/// launcher was ended for example. Then nothing may be decided.
+///
+/// It asks for three seconds: a node that is just ending still holds its
+/// lock, and on Windows a virus scanner looks like one for a moment.
+async fn has_running_node(state: &State) -> bool {
     let documents = state.trial.as_ref().and_then(|t| t.documents.as_ref());
-    documents.is_some_and(Documents::node_runs)
+    let Some(documents) = documents else {
+        return false;
+    };
+    for _ in 0..30 {
+        if !documents.node_runs() {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    true
 }
 
 /// Waits for the program to end. During a trial (`limit`: the version, and

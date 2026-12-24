@@ -297,6 +297,35 @@ fn a_node_that_still_runs_is_left_alone() {
     assert!(!root.join("data/updates/before-update").exists());
 }
 
+/// One that is just ending is waited for.
+#[test]
+fn a_node_that_is_ending_is_waited_for() {
+    let root = install_with_documents("healthy");
+    let lock = testing::home_lock(&root.join("home"));
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(lock);
+    });
+    assert_eq!(launch(&root), 4);
+    ending.join().unwrap();
+    assert_eq!(starts(&root), ["1.2.0"]);
+}
+
+/// A person has read the notice of a failed update: the copy stays, also
+/// after more starts.
+#[test]
+fn reading_the_notice_keeps_the_copy() {
+    let root = install_with_documents("newer documents, then crash");
+    assert_eq!(launch(&root), 6);
+    let copy = root.join("data/updates/before-update");
+    let made = copy.exists(); // not for an administrator
+    let mut state = read_state(&root);
+    state.as_object_mut().unwrap().remove("failed");
+    write_state(&root, &state);
+    assert_eq!(launch(&root), 5);
+    assert_eq!(copy.exists(), made);
+}
+
 /// Without room for the copy the new version doesn't start.
 #[test]
 fn an_update_without_its_copy_does_not_start() {

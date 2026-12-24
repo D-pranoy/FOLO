@@ -134,15 +134,6 @@ pub fn startup(installed: &Installed) -> Result<Startup, ApplyError> {
         return Ok(Startup::Normal);
     }
     let Some(trial) = state.trial.clone() else {
-        // Left when the power went right after a healthy report. After a failed
-        // update a person may need it.
-        if installed.launched
-            && state.failed.is_none()
-            && let Some(documents) = installed.documents()
-            && let Err(why) = documents.forget()
-        {
-            log::warn!("updates: an old copy of the documents stays: {why}");
-        }
         return Ok(match &state.failed {
             // An older one is history: something newer was installed since
             Some(version) if version >= running => {
@@ -256,7 +247,7 @@ impl Trial {
 }
 
 /// Forgets a failed update: an admin approved that version again, or has
-/// read the notice.
+/// read the notice. The copy of the documents stays.
 ///
 /// # Errors
 ///

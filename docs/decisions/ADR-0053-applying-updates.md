@@ -46,9 +46,9 @@ Date: 2026-12-24
   - This is so for `folo-controller.service`, which runs as a user that may only read `/usr/lib/folo`. The versions aren't moved to its data folder: the service could then replace the program it runs.
 - **D12. The documents are copied before an update, and never put back by FOLO.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so after a rollback the old version may refuse what the new one saved.
   - Before the first start of the new version, when no node runs, the launcher copies `node.toml`, the documents, `secrets.json`, `led-counts.json`, `hue-areas.json` and `hue-sync.json` into `updates/before-update/`. The library isn't copied. If the copy fails, the new version isn't started and the update has failed. A document that is a link makes the node refuse the update.
-  - A rollback leaves the documents as they are. The copy stays until a later update is healthy, and the notice of the failed update says where it is and how to put it back.
-  - **A launcher with administrator rights, as root, or on another user's data folder makes no copy** and says so: it keeps away from folders that others may write to.
-  - While a node still runs with the same home, the launcher decides nothing about an open trial. It ends with status 3.
+  - A rollback leaves the documents as they are. The copy stays until a later update is healthy, also when someone has read the notice, and the notice of the failed update says where it is and how to put it back.
+  - **A launcher with administrator rights, as root, or on another user's data folder makes no copy, removes none** and says so: it keeps away from folders that others may write to.
+  - While a node still runs with the same home, the launcher decides nothing about an open trial. It ends with status 3 if the node is still there after three seconds.
   - The Windows installer and the AppImage make no copy. Their notice says that settings saved by the new version may not work in the old one, and to use a backup.
 
 ## Alternatives considered
@@ -74,6 +74,8 @@ Date: 2026-12-24
   - On Windows the launcher hears Ctrl+C only. When the console is closed or Windows shuts down during a trial, the update is given up. It can't be a Windows service either, because it doesn't talk to the service manager. RB-20 decides what starts a headless service.
   - An update deletes every version but the running one. A second node of the same install that still runs an older one loses its files.
   - Only the last failed version is remembered. After a newer one was tried, the older one counts as new again.
+  - The next update replaces the copy, also when it wasn't put back. Where no copy is made, an older one stays, and a notice may name that one.
+  - A start with administrator rights and a normal one refuse each other's `updates/` folder, so updates stop until someone deletes it.
   - A headless install that runs with administrator rights is only as safe as its folder: unpack it where only administrators can write.
 - **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json` and the version's folder. Until then an archive holds only the version's files: nodes can update from it, but an install made from it has no launcher and is updated by hand (D11).
 - **Portable mode: still to do in the node.** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. Today the node looks for them beside its own executable, as [folders](../architecture/control-plane.md#folders) says, and so an install behind the launcher would come up empty. The node must ask `launcher_folder` first, and that document changes with it. **No archive with a launcher may be published before that.**
