@@ -99,14 +99,14 @@ impl std::error::Error for CreateError {}
 
 /// The kinds a node has. A node registers the kinds it implements; the others are absent, and
 /// their instances exist as configuration only.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Registry {
     kinds: BTreeMap<ProviderInstanceKind, Arc<dyn ProviderKind>>,
     guard: Option<Guard>,
 }
 
 /// Decides whether an instance may be used at all; an error says why not.
-type Guard = Box<dyn Fn(&ProviderInstance) -> Result<(), String> + Send + Sync>;
+type Guard = Arc<dyn Fn(&ProviderInstance) -> Result<(), String> + Send + Sync>;
 
 impl Registry {
     #[must_use]
@@ -125,7 +125,7 @@ impl Registry {
         &mut self,
         guard: impl Fn(&ProviderInstance) -> Result<(), String> + Send + Sync + 'static,
     ) {
-        self.guard = Some(Box::new(guard));
+        self.guard = Some(Arc::new(guard));
     }
 
     #[must_use]

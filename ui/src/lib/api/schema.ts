@@ -480,6 +480,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sources/handover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hand this controller's sources over to another controller, with its invite; loopback only
+         * @description Answers loopback requests only, which need no key. The answer comes once every linked source has moved or refused, after at most 20 s (ADR-0056 D8).
+         */
+        post: operations["handOverSources"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sources/join-requests": {
         parameters: {
             query?: never;
@@ -824,9 +844,29 @@ export interface paths {
         put?: never;
         /**
          * Give this source a controller's invite, as `folo join` does; loopback only
-         * @description Answers loopback requests only, which need no key (ADR-0040 D6).
+         * @description Answers loopback requests only, which need no key (ADR-0040 D6). With `become_source`, a controller joins and becomes a source (ADR-0056 D1): it starts over after answering `connected`.
          */
         post: operations["joinController"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make this source forget its controller and become one itself; loopback only
+         * @description Answers loopback requests only, which need no key. The node starts over after it (ADR-0056 D6).
+         */
+        post: operations["leaveController"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3166,6 +3206,25 @@ export interface components {
             /** @description Unix seconds. */
             expires: number;
         };
+        /** @description Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8). */
+        HandOverSources: {
+            /** @description folo://join?..., with a use for each source. */
+            code: string;
+        };
+        HandedOverSource: {
+            id: string;
+            name: string;
+            /**
+             * @description offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.
+             * @enum {unknown}
+             */
+            state: "handed_over" | "offline" | "refused" | "failed";
+            message?: string;
+        };
+        HandedOverSources: {
+            /** @description Every paired source, in the order of sources.json. */
+            sources: components["schemas"]["HandedOverSource"][];
+        };
         NodeSummary: {
             id: string;
             name: string;
@@ -3572,6 +3631,11 @@ export interface components {
         JoinController: {
             /** @description folo://join?... (docs/specs/pairing-and-connect.md#source-invite). */
             code: string;
+            /**
+             * @description Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2).
+             * @default false
+             */
+            become_source: boolean;
         };
         JoinResult: {
             controller: {
@@ -4696,6 +4760,31 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    handOverSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandOverSources"];
+            };
+        };
+        responses: {
+            /** @description What became of each source. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandedOverSources"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getJoinRequests: {
         parameters: {
             query?: never;
@@ -5276,6 +5365,29 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JoinResult"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    leaveController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description The node starts over as a controller. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

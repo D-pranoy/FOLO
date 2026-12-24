@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.9.0
+  version: 1.10.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -451,6 +451,27 @@ paths:
       responses:
         '204': {description: Cancelled.}
         default: {$ref: '#/components/responses/Error'}
+  /sources/handover:
+    post:
+      tags: [sources]
+      operationId: handOverSources
+      summary: Hand this controller's sources over to another controller, with its invite; loopback only
+      description: >-
+        Answers loopback requests only, which need no key. The answer comes once
+        every linked source has moved or refused, after at most 20 s (ADR-0056 D8).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/HandOverSources'}
+      responses:
+        '200':
+          description: What became of each source.
+          content:
+            application/json:
+              schema: {$ref: 'schema/api.json#/$defs/HandedOverSources'}
+        default: {$ref: '#/components/responses/Error'}
   /sources/join-requests:
     get:
       tags: [sources]
@@ -765,7 +786,10 @@ paths:
       tags: [system]
       operationId: joinController
       summary: Give this source a controller's invite, as `folo join` does; loopback only
-      description: Answers loopback requests only, which need no key (ADR-0040 D6).
+      description: >-
+        Answers loopback requests only, which need no key (ADR-0040 D6). With
+        `become_source`, a controller joins and becomes a source (ADR-0056 D1):
+        it starts over after answering `connected`.
       security: []
       requestBody:
         required: true
@@ -778,6 +802,21 @@ paths:
           content:
             application/json:
               schema: {$ref: 'schema/api.json#/$defs/JoinResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /system/leave:
+    post:
+      tags: [system]
+      operationId: leaveController
+      summary: Make this source forget its controller and become one itself; loopback only
+      description: Answers loopback requests only, which need no key. The node starts over after it (ADR-0056 D6).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '204': {description: The node starts over as a controller.}
         default: {$ref: '#/components/responses/Error'}
   /system/join-request:
     get:

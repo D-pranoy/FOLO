@@ -666,6 +666,50 @@ class FlashLimiter(BaseModel):
     enabled: bool = False
 
 
+class HandOverSources(BaseModel):
+    """
+    Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    code: Annotated[
+        str,
+        Field(
+            description='folo://join?..., with a use for each source.', max_length=2048
+        ),
+    ]
+
+
+class HandedOverSource(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    name: Annotated[str, Field(max_length=64)]
+    state: Annotated[
+        Literal['handed_over', 'offline', 'refused', 'failed'],
+        Field(
+            description="offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved."
+        ),
+    ]
+    message: Annotated[str | None, Field(max_length=500)] = None
+
+
+class HandedOverSources(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sources: Annotated[
+        list[HandedOverSource],
+        Field(
+            description='Every paired source, in the order of sources.json.',
+            max_length=64,
+        ),
+    ]
+
+
 class Health(BaseModel):
     """
     Liveness only: no configuration.
@@ -886,6 +930,12 @@ class JoinController(BaseModel):
             max_length=2048,
         ),
     ]
+    become_source: Annotated[
+        bool,
+        Field(
+            description="Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2)."
+        ),
+    ] = False
 
 
 class JoinResult(BaseModel):
@@ -1419,6 +1469,12 @@ class PairingSecrets(BaseModel):
         ),
     ] = None
     owner: PairedController | None = None
+    was_controller: Annotated[
+        bool | None,
+        Field(
+            description="This node was a controller before it joined its owner, and is one again when that releases it (docs/decisions/ADR-0056-role-switching.md D5). Absent when it wasn't."
+        ),
+    ] = None
 
 
 class PairingStatus(BaseModel):

@@ -41,7 +41,8 @@ One method per operation of `specs/openapi.yaml`, named after its `operationId` 
 |---|---|---|
 | `requestClientKey` | 200 s | Returns when an admin decides, or after 3 minutes |
 | `discoverProviders`, `getProviderAdmin`, `postProviderAdmin`, `pairHueBridge` | 60 s | Wait for devices |
-| `joinController` | 20 s | Waits up to 10 s for the outcome |
+| `joinController` | 20 s | Waits up to 10 s for the outcome, or 12 s to become a source |
+| `handOverSources` | 25 s | Waits up to 20 s for the sources to move |
 | `installPack`, `exportPack`, `getBackup`, `restoreBackup` | 300 s | Large bodies |
 
 ### Types

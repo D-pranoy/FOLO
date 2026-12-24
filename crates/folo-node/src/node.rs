@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use folo_identity::{Identity, fingerprint};
 use folo_library::Library;
@@ -24,12 +24,17 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
-    providers, restore, server, source_links, zones,
+    access, auth_api, discovery, hue_sync, import, join, kept_config, live, lock, logs, output,
+    pairing, providers, restore, server, source_links, switching, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
 const SERVER_STOP: Duration = Duration::from_secs(3);
+/// How often and how far apart a node that starts over tries again.
+const START_OVER_TRIES: u32 = 5;
+const START_OVER_PAUSE: Duration = Duration::from_secs(1);
+/// How long what the node was doing has to end before it starts over.
+const START_OVER_WAIT: Duration = Duration::from_secs(30);
 
 /// The node's settings while it runs.
 struct Settings {
@@ -95,6 +100,13 @@ pub struct Node {
     pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
+    /// In the source role: the configuration kept for its next start (ADR-0051).
+    pub kept: Arc<kept_config::KeptConfig>,
+    /// Held while the engine's and the sources' configurations and the wanted
+    /// capture are worked out and set, so an older wish can't win.
+    configuring: Mutex<()>,
+    /// Changes of the role and of who owns a source (ADR-0056).
+    pub switching: switching::Switching,
 }
 
 impl Node {
@@ -143,6 +155,7 @@ impl Node {
     /// So does every paired source. In the source role the controller's
     /// configuration stays.
     pub fn refresh_engine(&self) {
+        let _order = locked(&self.configuring);
         if self.role == "controller" {
             self.supervisor.set_config(self.engine_config());
             self.sources.configure(self);
@@ -150,10 +163,42 @@ impl Node {
         self.capture.set_wanted(self.capture_wanted());
     }
 
-    /// Takes the configuration this source's controller sent (ADR-0043 D3).
+    /// Takes the configuration this source's controller sent (ADR-0043 D3), or
+    /// the one kept from it, while it is linked.
     pub fn take_config(&self, config: Value) {
+        let _order = locked(&self.configuring);
         self.supervisor.set_config(Some(config));
         self.capture.set_wanted(self.capture_wanted());
+    }
+
+    /// Ends what this source does for its controller: without a link to it, it
+    /// captures neither the screen nor sound (ADR-0051 D1).
+    pub fn rest(&self) {
+        let _order = locked(&self.configuring);
+        self.supervisor.rest();
+        self.capture.set_wanted(None);
+    }
+
+    /// Forgets, in memory, the consent to capture the screen that somebody here
+    /// gave for the controller there was (ADR-0056 D14). Whoever changes the
+    /// controller removes it from `secrets.json` in the same write
+    /// ([`switching::forget_consent`]).
+    pub fn forget_consent(&self) {
+        if self.role == "source" {
+            self.rest();
+        } else {
+            let _order = locked(&self.configuring);
+            self.capture.set_wanted(None);
+        }
+        self.capture.forget_consent();
+    }
+
+    /// Forgets the configuration this source's controller sent, on disk too,
+    /// and ends what is done with it (ADR-0051 D6). It writes the disk: call it
+    /// off the async threads.
+    pub fn forget_config(&self) {
+        self.rest();
+        self.kept.forget();
     }
 
     /// The node's end of a source's link: its own engine's, while it runs one,
@@ -177,8 +222,9 @@ impl Node {
     /// while the node's own engine runs, which draws the Screen effect from
     /// the agent's frames. A source captures what its controller's
     /// configuration asks for.
+    /// Nothing while the role changes (ADR-0056 D14).
     fn capture_wanted(&self) -> Option<Value> {
-        if !self.engine_runs() {
+        if !self.engine_runs() || self.switching.closed() {
             return None;
         }
         if self.role != "controller" {
@@ -250,6 +296,28 @@ impl Node {
                 path.display()
             )),
         }
+    }
+
+    /// Writes the role to `node.toml`, for the node's next start (ADR-0056).
+    ///
+    /// # Errors
+    ///
+    /// When `node.toml` can't be read or written; it is then as it was.
+    pub fn set_role(&self, role: &str) -> Result<(), String> {
+        let _turn = locked(&self.settings.file);
+        let path = self.place.folders.settings_file();
+        let failed = |why: String| format!("{}: {why}", path.display());
+        let before = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(failed(error.to_string())),
+        };
+        let text = folo_settings::with_role(&before, role).map_err(|e| failed(e.to_string()))?;
+        if text == before {
+            return Ok(());
+        }
+        folo_store::files::write_atomic(&path, text.as_bytes(), false)
+            .map_err(|e| failed(e.to_string()))
     }
 
     /// `folo reload` (ADR-0034 D7): reads `node.toml` and the documents
@@ -363,6 +431,9 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         live: live::Hub::default(),
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
+        kept: kept_config::KeptConfig::in_dir(dir),
+        configuring: Mutex::default(),
+        switching: switching::Switching::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
@@ -453,6 +524,11 @@ impl CaptureSink for CaptureLog {
         } else {
             write();
         }
+    }
+
+    fn forget_token(&self) {
+        // After a write that has begun, which the caller then takes back
+        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -560,28 +636,53 @@ pub(crate) async fn run_inner(
         eprintln!("--managed takes no other flags (ADR-0034 D2)");
         return EXIT_USAGE;
     }
-    match start(
-        location,
-        flags,
-        launch,
-        engine,
-        registry,
-        capture,
-        args.listener.as_deref(),
-    )
-    .await
-    {
-        Ok((node, listeners, _lock)) => serve_until(node, listeners, stop).await,
-        Err(failure) => {
-            if log::max_level() == log::LevelFilter::Off {
-                eprintln!("{}", failure.message);
-            } else {
-                log::error!("{}", failure.message);
+    tokio::pin!(stop);
+    // How often a node that starts over may still fail to start
+    let mut tries = 0;
+    loop {
+        let started = start(
+            location,
+            flags.clone(),
+            launch,
+            engine.clone(),
+            registry.clone(),
+            capture.clone(),
+            args.listener.as_deref(),
+        );
+        match started.await {
+            // The home's lock is held until the node has stopped
+            Ok((node, listeners, _lock)) => match serve_until(node, listeners, stop.as_mut()).await
+            {
+                Ended::Stopped(status) => return status,
+                Ended::StartOver => tries = START_OVER_TRIES,
+            },
+            Err(failure) => {
+                if log::max_level() == log::LevelFilter::Off {
+                    eprintln!("{}", failure.message);
+                } else {
+                    log::error!("{}", failure.message);
+                }
+                logs::close_file();
+                if tries == 0 {
+                    return failure.status;
+                }
+                tries -= 1;
+                // The operating system may hold the port for a moment (ADR-0056 D3)
+                tokio::select! {
+                    () = tokio::time::sleep(START_OVER_PAUSE) => {}
+                    () = stop.as_mut() => return failure.status,
+                }
             }
-            logs::close_file();
-            failure.status
         }
     }
+}
+
+/// How serving the node ended.
+enum Ended {
+    /// With this exit status.
+    Stopped(u8),
+    /// The node has another role now, and starts again from its files (ADR-0056 D3).
+    StartOver,
 }
 
 /// Everything up to serving: the lock, the settings, the log, the first
@@ -668,6 +769,9 @@ async fn start(
         requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
+        kept: kept_config::KeptConfig::in_dir(&place.folders.data),
+        configuring: Mutex::default(),
+        switching: switching::Switching::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         name: host_name(),
@@ -690,6 +794,10 @@ async fn start(
         pairings: pairing::Pairings::default(),
     });
     node.check_zones();
+    if node.role == "source" {
+        // Ready for its controller, and not used before that one is linked
+        node.kept.load(&ensure_secrets(&node.store)?);
+    }
     node.refresh_engine();
     use_folo_join(&node, launch);
     log::info!(
@@ -849,8 +957,8 @@ async fn bind(
 async fn serve_until(
     node: Arc<Node>,
     listeners: Vec<TcpListener>,
-    stop: impl Future<Output = ()> + Send,
-) -> u8 {
+    stop: std::pin::Pin<&mut (impl Future<Output = ()> + Send)>,
+) -> Ended {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
     let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
@@ -865,9 +973,13 @@ async fn serve_until(
             let _ = halted.wait_for(|h| *h).await;
         }));
     }
-    let mut status = EXIT_OK;
+    let (mut status, mut over) = (EXIT_OK, false);
     tokio::select! {
         () = stop => log::info!("stopping"),
+        () = node.switching.wanted() => {
+            log::info!("stopping, to start over in another role");
+            over = true;
+        }
         ended = servers.join_next() => {
             log::error!("the server stopped: {ended:?}");
             status = EXIT_FAILED;
@@ -882,6 +994,9 @@ async fn serve_until(
     node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;
+    node.joiner.asking.stop().await;
+    let kept = Arc::clone(&node.kept);
+    let _ = tokio::task::spawn_blocking(move || kept.flush()).await;
     // The output stops stepping, then its senders release their targets while the engine stops
     let _ = output_halt.send(true);
     let _ = output_task.await;
@@ -899,13 +1014,42 @@ async fn serve_until(
         log::warn!("closing connections the server couldn't finish");
         servers.shutdown().await;
     }
+    // What goes on in this process could write after the next start has read
+    if over && !alone(&node, START_OVER_WAIT).await {
+        log::error!("something of the node still runs; exiting instead of starting over");
+        (status, over) = (EXIT_FAILED, false);
+    }
+    if over {
+        // The agent is gone, so no other token comes: whatever came late goes
+        node.capture.forget_consent();
+        if let Err(error) = node.secrets.update(switching::forget_consent) {
+            log::error!("the consent to capture can't be removed: {error}");
+        }
+    }
     if let Err(error) = node.store.flush() {
         log::error!("{error}");
         status = EXIT_FAILED;
     }
     log::info!("stopped");
     logs::close_file();
-    status
+    if over {
+        Ended::StartOver
+    } else {
+        Ended::Stopped(status)
+    }
+}
+
+/// Waits until nothing else holds the node: no request, task or blocking write
+/// of it runs any more. False after `limit`.
+async fn alone(node: &Arc<Node>, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Arc::strong_count(node) > 1 {
+        if Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
 }
 
 /// Completes on SIGINT or SIGTERM, or on the Windows console's Ctrl+C,
@@ -960,6 +1104,62 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A source captures while its controller is linked, and only then.
+    #[tokio::test]
+    async fn without_its_controller_a_source_wants_no_capture() {
+        let dir = std::env::temp_dir().join(format!("folo-rest-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, "role = \"source\"\n");
+        let layer = json!({"id": "l", "effect": {"id": "screen"}, "enabled": true});
+        let config = json!({
+            "inputs": {"screens": [{"id": "one", "enabled": true}]},
+            "surfaces": [{"index": 0, "scene": "s", "role": "canvas.screen"}],
+            "scenes": [{"id": "s", "layers_by_role": {"canvas.screen": [layer]}}],
+            "publish": {"surfaces": [{"index": 0, "width": 16, "height": 9}]},
+        });
+        node.take_config(config);
+        assert!(node.capture_wanted().is_some());
+        // Nor while the role changes, whoever refreshes the wishes then
+        node.switching.close(true);
+        node.refresh_engine();
+        assert_eq!(node.capture.screen_live()["state"], "off");
+        node.switching.close(false);
+        assert!(node.capture_wanted().is_some());
+        node.rest();
+        assert_eq!(node.capture_wanted(), None);
+        assert!(node.supervisor.with_config(|config| config.is_none()));
+        node.refresh_engine();
+        assert_eq!(node.capture.screen_live()["state"], "off");
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node starts over only once nothing of it runs that could still write.
+    #[tokio::test]
+    async fn starting_over_waits_for_what_holds_the_node() {
+        let dir = std::env::temp_dir().join(format!("folo-alone-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, "");
+        let limit = Duration::from_millis(100);
+        let work = Arc::clone(&node);
+        assert!(
+            !alone(&node, limit).await,
+            "it gives up on work that goes on"
+        );
+        let done = tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            drop(work);
+        });
+        assert!(alone(&node, limit * 100).await);
+        assert!(done.is_finished() || done.await.is_ok());
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn capture_token_waits_for_a_provider_transaction_and_both_survive() {

@@ -25,6 +25,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `led-counts.json` | The last LED count of each Hyperion instance, and the targets that are deliberately partial (ADR-0039 D4); in a backup when the node has one | `zones.json` |
 | `hue-areas.json` | The id of the entertainment configuration FOLO created on each Hue bridge, by lowercase bridge id ([Hue](../integrations/hue.md#implementation-notes)). Node state, not a configuration document: no schema, and not in backups. | none |
 | `hue-sync.json` | What each linked zone last synced with its Hue area: the two-way merge's `base`, and the note of an area being made ([Hue](../integrations/hue.md#implementation-notes)). Node state, like `hue-areas.json`: no schema, not in backups, and removed by a restore. | none |
+| `source-config.json` | On a source, the last configuration its owner controller sent, with that controller's public key ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)). Node state: owner-only permissions, no schema, not in backups. | none |
 | `secrets.json` | Provider credentials, identity keys. Owner-only permissions; never exported or returned. | `secrets.json` |
 
 ## Entities (summary)
@@ -174,7 +175,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 **Client** (in `clients.json`): `id`, `name`, `scope` (`control` (default) or `admin`), `key_hash` (the client key's hash; the key itself is never stored), `created` and `last_used` (Unix seconds; 0 for never).
 
-**Secrets** (`secrets.json`): `identity {public_key, private_key}` (X25519, base64url), `master_key_hash`, `providers {instance id: {app_key?, client_key?, pin?, token?}}` for Hue, WLED and Hyperion credentials, `pinned_certificates {Hue bridge id (lowercase): SHA-256 fingerprint in lowercase hex}` for confirmed bridge certificates, and `capture {restore_token?}`: the Linux portal's single-use restore token for the capture agent ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D14), absent until the portal gives one. On a source, `pairing {invite?, owner? {id, name, public_key, addresses[]}}`: the invite it is still trying and the controller it is paired with ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D5), absent until it joins.
+**Secrets** (`secrets.json`): `identity {public_key, private_key}` (X25519, base64url), `master_key_hash`, `providers {instance id: {app_key?, client_key?, pin?, token?}}` for Hue, WLED and Hyperion credentials, `pinned_certificates {Hue bridge id (lowercase): SHA-256 fingerprint in lowercase hex}` for confirmed bridge certificates, and `capture {restore_token?}`: the Linux portal's single-use restore token for the capture agent ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D14), absent until the portal gives one. On a source, `pairing {invite?, owner? {id, name, public_key, addresses[]}, was_controller?}`: the invite it is still trying, the controller it is paired with ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D5), and whether it was a controller before ([ADR-0056](../decisions/ADR-0056-role-switching.md) D5), absent until it joins.
 
 **Node settings** (`node.toml`, described by `node.json`):
 

@@ -51,9 +51,11 @@ checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403",
 checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", "405", "406", "409", "412", "415", "422", "428", "429", "503", "504"]
 
 # The controller to ask: 400 for a port above 65535 or an IPv6 address that
-# isn't one, which the schema's pattern can't tell
+# isn't one, which the schema's pattern can't tell. The same goes for a code
+# that isn't an invite, when a controller is to become a source or to hand its
+# sources over (docs/specs/client-api.md#switching-roles)
 [[operations]]
-include-operation-id = ["askController"]
+include-operation-id = ["askController", "joinController", "handOverSources"]
 checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429"]
 
 # Documents are clamped, never rejected (docs/specs/config-model.md#clamping-rules)

@@ -284,8 +284,45 @@
     },
     "JoinController": {
       "type": "object",
-      "properties": {"code": {"description": "folo://join?... (docs/specs/pairing-and-connect.md#source-invite).", "type": "string", "maxLength": 2048}},
+      "properties": {
+        "code": {"description": "folo://join?... (docs/specs/pairing-and-connect.md#source-invite).", "type": "string", "maxLength": 2048},
+        "become_source": {"description": "Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2).", "type": "boolean", "default": false}
+      },
       "required": ["code"],
+      "additionalProperties": false
+    },
+    "HandOverSources": {
+      "description": "Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8).",
+      "type": "object",
+      "properties": {"code": {"description": "folo://join?..., with a use for each source.", "type": "string", "maxLength": 2048}},
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "HandedOverSources": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "description": "Every paired source, in the order of sources.json.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/HandedOverSource"},
+          "maxItems": 64
+        }
+      },
+      "required": ["sources"],
+      "additionalProperties": false
+    },
+    "HandedOverSource": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "maxLength": 64},
+        "name": {"type": "string", "maxLength": 64},
+        "state": {
+          "description": "offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.",
+          "enum": ["handed_over", "offline", "refused", "failed"]
+        },
+        "message": {"type": "string", "maxLength": 500}
+      },
+      "required": ["id", "name", "state"],
       "additionalProperties": false
     },
     "JoinResult": {
