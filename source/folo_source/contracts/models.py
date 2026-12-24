@@ -103,7 +103,7 @@ class Address1(RootModel[str]):
         str,
         Field(
             max_length=264,
-            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$',
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
         ),
     ]
 
@@ -121,7 +121,7 @@ class AskController(BaseModel):
         Field(
             description='host:port, or [IPv6]:port.',
             max_length=264,
-            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$',
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
         ),
     ]
     addresses: Annotated[
@@ -135,6 +135,7 @@ class AskController(BaseModel):
         str,
         Field(
             description='Its static X25519 key: 32 bytes, base64url.',
+            max_length=43,
             pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$',
         ),
     ]
@@ -608,6 +609,7 @@ class DiscoverControllers(BaseModel):
         str | None,
         Field(
             description='Search only for the controller with this node id.',
+            max_length=16,
             pattern='^[a-z2-7]{16}$',
         ),
     ] = None
@@ -734,7 +736,7 @@ class Address3(RootModel[str]):
         str,
         Field(
             max_length=264,
-            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$',
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
         ),
     ]
 
@@ -749,7 +751,11 @@ class FoundController(BaseModel):
     )
     id: Annotated[
         str,
-        Field(description='Its node id, made from the key.', pattern='^[a-z2-7]{16}$'),
+        Field(
+            description='Its node id, made from the key.',
+            max_length=16,
+            pattern='^[a-z2-7]{16}$',
+        ),
     ]
     fingerprint: Annotated[
         str,
@@ -758,7 +764,9 @@ class FoundController(BaseModel):
             pattern='^[a-z2-7]{4}(-[a-z2-7]{4}){3}$',
         ),
     ]
-    public_key: Annotated[str, Field(pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$')]
+    public_key: Annotated[
+        str, Field(max_length=43, pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$')
+    ]
     name: Annotated[
         str,
         Field(
