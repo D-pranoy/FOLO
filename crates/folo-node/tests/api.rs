@@ -1646,6 +1646,22 @@ async fn a_first_import_after_the_answer_is_limited() {
     assert_eq!(node.stop().await, 0);
 }
 
+/// An import that ends after it wrote the zones leaves the output held, though the warning was
+/// answered (ADR-0049 D15).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_that_was_killed_leaves_the_output_held() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::lit();
+    std::fs::write(home.0.join("studio.json"), "killed").unwrap();
+    for _ in 0..2 {
+        let node = Running::start(&home, false).await;
+        let zone = node.get("/api/v1/zones/imported").await.json();
+        assert_eq!(zone["flash_limiter"]["enabled"], false, "{zone}");
+        assert_eq!(node.get(FLASH_WARNING).await.json()["held"], true);
+        assert_eq!(node.stop().await, 0);
+    }
+}
+
 /// Nothing an earlier version left says that it drove lights, so its setup is held once too
 /// (ADR-0049 D7), and an answer brings the lights back.
 #[tokio::test(flavor = "multi_thread")]

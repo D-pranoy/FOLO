@@ -293,30 +293,71 @@ pub(crate) fn keep_limiters(now: &Value, all: bool, next: &mut Value) -> bool {
     })
 }
 
-/// After an import replaced the zones `before` in `data`: the same rule (D15). When the zones can't be saved the output is held again.
+/// Runs `migrate`, which replaces the documents in `data`, with the light output held (D15): it
+/// is held on disk before anything is written, and the answer is put back once the imported zones
+/// are limited and saved. Whatever ends the import before that leaves the output held.
 ///
 /// # Errors
 ///
-/// When the zones couldn't be saved.
-pub(crate) fn after_import(before: Option<&Value>, data: &Path) -> Result<(), String> {
-    let all = matches!(read(data), Ok(Some(answer)) if answer.limiter);
-    let limited = || -> Result<(), String> {
-        let mut zones = folo_store::read(data, Doc::Zones).map_err(|e| e.to_string())?;
-        if keep_limiters(before.unwrap_or(&Value::Null), all, &mut zones) {
-            let path = data.join(Doc::Zones.file());
-            files::write_atomic(&path, &folo_store::encode(&zones), false)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        Ok(())
+/// What `migrate` returns, or when a file can't be written.
+pub(crate) fn around_import(
+    data: &Path,
+    migrate: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    // Without one that can be read, the output is held already
+    let answer = read(data).ok().flatten();
+    let release = |answer: Option<Answer>| match answer {
+        Some(answer) if answer.stage != Stage::Held => answer
+            .write(data)
+            .map_err(|e| format!("{FILE} can't be written: {e}")),
+        _ => Ok(()),
     };
-    limited().map_err(|why| {
-        let held = Answer::none(Stage::Held).write(data);
-        let then = match held {
-            Ok(()) => "light output is off until the warning is answered again".to_owned(),
-            Err(error) => format!("and {FILE} can't be written: {error}"),
+    let before = folo_store::read(data, Doc::Zones).ok();
+    let written = zones_file(data);
+    if let Some(answer) = answer.filter(|answer| answer.stage != Stage::Held) {
+        let held = Answer {
+            stage: Stage::Held,
+            ..answer
         };
-        format!("the flash limiter couldn't be turned on in the imported zones ({why}); {then}")
-    })
+        held.write(data)
+            .map_err(|e| format!("nothing is imported: {FILE} can't be written: {e}"))?;
+    }
+    let imported = migrate();
+    if let Err(why) = imported {
+        // It never came to the zones, so the answer is still about them
+        if written.is_some() && zones_file(data) == written {
+            release(answer)?;
+            return Err(why);
+        }
+        return Err(still_held(&why));
+    }
+    let all = answer.is_some_and(|answer| answer.limiter);
+    limit_imported(before.as_ref(), all, data)
+        .and_then(|()| release(answer))
+        .map_err(|why| still_held(&why))
+}
+
+fn still_held(why: &str) -> String {
+    format!("{why}; light output is off until the photosensitivity warning is answered")
+}
+
+/// The zones' file: its bytes, empty without one; `None` when it can't be read.
+fn zones_file(data: &Path) -> Option<Vec<u8>> {
+    match std::fs::read(data.join(Doc::Zones.file())) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+        read => read.ok(),
+    }
+}
+
+/// [`keep_limiters`] for the zones an import wrote over `before`.
+fn limit_imported(before: Option<&Value>, all: bool, data: &Path) -> Result<(), String> {
+    let mut zones = folo_store::read(data, Doc::Zones).map_err(|e| e.to_string())?;
+    if keep_limiters(before.unwrap_or(&Value::Null), all, &mut zones) {
+        let path = data.join(Doc::Zones.file());
+        files::write_atomic(&path, &folo_store::encode(&zones), false)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// The `FlashWarning` of a node that doesn't run. It reads only.
@@ -543,39 +584,108 @@ mod tests {
         assert_eq!(limited(&next), [true]);
     }
 
-    #[test]
-    fn an_import_keeps_the_choice() {
+    /// A home whose person chose the limiter for all zones, or didn't.
+    fn answered(limiter: bool) -> Folder {
         let folder = Folder::new();
-        let imported = zones(&[zone("strip", false)]);
-        let path = folder.0.join("zones.json");
-        let import = |before: Option<&Value>| {
-            std::fs::write(&path, imported.to_string()).unwrap();
-            after_import(before, &folder.0).unwrap();
-            limited(&folo_store::read(&folder.0, Doc::Zones).unwrap())
-        };
-        assert_eq!(import(None), [false]);
-        assert_eq!(import(Some(&zones(&[zone("strip", true)]))), [true]);
-        let chosen = Answer {
+        let given = Answer {
             stage: Stage::Answered,
-            limiter: true,
+            limiter,
             answered_at: 1,
         };
-        chosen.write(&folder.0).unwrap();
-        assert_eq!(import(None), [true]);
+        given.write(&folder.0).unwrap();
+        folder
+    }
+
+    /// Writes one zone without a limiter, as the migration does.
+    fn write_zone(data: &Path) {
+        let imported = zones(&[zone("strip", false)]);
+        std::fs::write(data.join("zones.json"), imported.to_string()).unwrap();
+    }
+
+    fn held(data: &Path) -> bool {
+        FlashWarning::open(data, "controller").held()
     }
 
     #[test]
-    fn an_import_that_cant_be_limited_holds_the_output_again() {
-        let folder = Folder::new();
-        let chosen = Answer {
-            stage: Stage::Answered,
-            limiter: true,
-            answered_at: 1,
-        };
-        chosen.write(&folder.0).unwrap();
-        std::fs::write(folder.0.join("zones.json"), "not JSON").unwrap();
-        assert!(after_import(None, &folder.0).is_err());
-        assert!(FlashWarning::open(&folder.0, "controller").held());
+    fn an_import_keeps_the_choice() {
+        for (chosen, before, limit) in [
+            (false, None, false),
+            (false, Some(true), true),
+            (true, None, true),
+            (true, Some(false), false),
+        ] {
+            let folder = answered(chosen);
+            if let Some(on) = before {
+                let own = zones(&[zone("strip", on)]);
+                std::fs::write(folder.0.join("zones.json"), own.to_string()).unwrap();
+            }
+            around_import(&folder.0, || {
+                write_zone(&folder.0);
+                Ok(())
+            })
+            .unwrap();
+            let now = folo_store::read(&folder.0, Doc::Zones).unwrap();
+            assert_eq!(limited(&now), [limit], "{chosen} {before:?}");
+            assert!(!held(&folder.0));
+        }
+    }
+
+    /// Killed, or without power: nothing after the zones runs.
+    #[test]
+    fn an_import_killed_after_the_zones_leaves_the_output_held() {
+        for chosen in [false, true] {
+            let folder = answered(chosen);
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                around_import(&folder.0, || {
+                    // Before anything is written, as a kill can come at any time after
+                    assert!(held(&folder.0));
+                    write_zone(&folder.0);
+                    panic!("killed");
+                })
+            }));
+            assert!(killed.is_err());
+            assert!(held(&folder.0));
+            // What was chosen isn't forgotten: the next import follows it
+            let open = FlashWarning::open(&folder.0, "controller");
+            assert_eq!(open.limits_new_zones(), chosen);
+        }
+    }
+
+    #[test]
+    fn an_import_that_fails_gives_the_answer_back_only_without_new_zones() {
+        let folder = answered(true);
+        assert!(around_import(&folder.0, || Err("no such file".into())).is_err());
+        assert!(!held(&folder.0));
+        let half = around_import(&folder.0, || {
+            write_zone(&folder.0);
+            Err("the disk is full".into())
+        });
+        assert!(half.unwrap_err().contains("light output is off"));
+        assert!(held(&folder.0));
+
+        // Zones that can't be read can't be limited
+        let folder = answered(true);
+        let unreadable = around_import(&folder.0, || {
+            std::fs::write(folder.0.join("zones.json"), "not JSON").unwrap();
+            Ok(())
+        });
+        assert!(unreadable.is_err() && held(&folder.0));
+    }
+
+    /// Open elsewhere without sharing its replacement: it can be read, but not written.
+    #[cfg(windows)]
+    #[test]
+    fn an_import_that_cant_hold_the_output_imports_nothing() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        let folder = answered(true);
+        let mut sharing = std::fs::OpenOptions::new();
+        sharing.read(true).share_mode(FILE_SHARE_READ);
+        let open = sharing.open(folder.0.join(FILE)).unwrap();
+        let refused = around_import(&folder.0, || panic!("it imported"));
+        assert!(refused.unwrap_err().starts_with("nothing is imported"));
+        drop(open);
+        assert!(!held(&folder.0));
     }
 
     #[tokio::test]

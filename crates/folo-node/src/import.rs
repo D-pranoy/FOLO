@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use folo_settings::Launch;
-use folo_store::Doc;
 use folo_supervisor::EngineCommand;
 
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs, locate};
@@ -64,8 +63,7 @@ pub fn first_run(engine: &EngineCommand, home: &Path, cwd: &Path, data: &Path) {
     };
     log::info!("first run: importing {}", studio.display());
     // The warning may have been answered before there were zones (ADR-0049 D15)
-    let imported =
-        migrate(engine, &studio, data).and_then(|()| flash_warning::after_import(None, data));
+    let imported = flash_warning::around_import(data, || migrate(engine, &studio, data));
     match imported {
         Ok(()) => log::info!("imported {}", studio.display()),
         Err(why) => log::error!("importing {} failed: {why}", studio.display()),
@@ -109,9 +107,8 @@ pub fn command(location: &LocationArgs, path: Option<PathBuf>) -> u8 {
     };
     logs::init(log::LevelFilter::Info);
     let engine = EngineCommand::find(&place.exe_dir);
-    let before = folo_store::read(&folders.data, Doc::Zones).ok();
-    let imported = migrate(&engine, &studio, &folders.data)
-        .and_then(|()| flash_warning::after_import(before.as_ref(), &folders.data));
+    let imported =
+        flash_warning::around_import(&folders.data, || migrate(&engine, &studio, &folders.data));
     match imported {
         Ok(()) => {
             println!(

@@ -27,7 +27,7 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 - **D2.** **A controller holds its light output until the warning is answered.** Held, it sends no frame to any provider, so it starts no target. Everything else works, so a setup can be finished first: providers connect, describe, are paired and administered, the engine renders, and the live channel shows the targets' colours.
 - **D3.** **Requests that light something are refused while it is held,** with `409 output_held`: a zone's `identify` and `test`, and the Hue administration action `light_identify`. Nothing is queued: a pattern doesn't start by itself after the answer.
 - **D4.** **When in doubt, it is held.** A `flash-warning.json` that can't be read, or that holds anything unexpected, counts as unanswered, and the log says so. No file is unanswered too.
-- **D5.** **The hold ends once and doesn't come back.** No request withdraws an answer, and only a failed import does (D15). Answering again changes the choice only.
+- **D5.** **The hold ends once and doesn't come back.** No request withdraws an answer, and only an import that stops halfway does (D15). Answering again changes the choice only.
 
 ### Which nodes start out held
 
@@ -57,7 +57,7 @@ This adds to ADR-0033 D4 and D6, and changes neither.
   - Nothing else about zone writes changes: turning a limiter on, and every other field, still work without `If-Match`.
   - The interface sends a zone's limiter only when the person switched it. When it is refused it keeps the person's other edits, shows the limiter as on, and says so.
 - **D14.** **A restore never turns one off.** A zone that is limited now stays limited when the backup has it, by its id, without. A restored zone that isn't there now is limited when the choice is "all zones".
-- **D15.** **Every import follows the same rule** as a restore: `folo config import`, and the one a start makes by itself when the node has no zones yet. That start can come after the answer, which a person may give before there is any zone. When the imported zones can't be limited, the answer is forgotten and the output is held again.
+- **D15.** **Every import follows the same rule** as a restore: `folo config import`, and the one a start makes by itself when the node has no zones yet. That start can come after the answer, which a person may give before there is any zone. The output is held again before an import writes anything, and released once the imported zones are limited and saved. So an import that fails halfway, is killed or loses power leaves the lights off, and the warning is asked again. An import that fails without changing the zones puts the answer back.
 - **D16.** Turning a zone's limiter off stays possible, by an admin, in that zone. The node doesn't turn it on again. A document edited by hand and reloaded is taken as it is written.
 
 ### The other cases
@@ -87,4 +87,4 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 - A client that turns a limiter off has to send `If-Match`. One that writes whole zones without it is refused where it would have turned a limiter off, and works as before otherwise.
 - An unattended update to this version leaves a home dark until someone answers. The release notes have to say so, before the update.
 - Documents that change: [client API](../specs/client-api.md), [configuration model](../specs/config-model.md), [control plane](../architecture/control-plane.md), [providers](../architecture/providers.md), [user interface](../architecture/ui.md), [capabilities](../architecture/capabilities.md), [security](../architecture/security.md), [testing policy](../process/testing-policy.md) and [run from source](../guides/run-from-source.md).
-- To verify: no provider gets a frame while held; the first frame after an answer with the limiter is limited; each start of D6 and D7: a new node, an import on a first start, a setup from before; that a damaged file holds; that no restore, import, answer, scene apply or Reset all turns a limiter off, nor a zone write without the field or with an old revision.
+- To verify: no provider gets a frame while held; the first frame after an answer with the limiter is limited; each start of D6 and D7: a new node, an import on a first start, a setup from before; that a damaged file holds; that an import killed after it wrote the zones leaves the output held; that no restore, import, answer, scene apply or Reset all turns a limiter off, nor a zone write without the field or with an old revision.
