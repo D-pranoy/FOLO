@@ -278,10 +278,18 @@ test("with nobody asking the page rests, and the live channel names who asks", a
   });
   await page.goto("/#/sources");
   await expect.poll(() => reads).toBeGreaterThan(0);
-  await page.clock.runFor(10_000);
-  const before = reads;
-  for (let i = 0; i < 6; i++) await page.clock.runFor(5000);
-  expect(reads).toBe(before);
+  /** Half a minute of the page's time, with real time for its requests to get here. */
+  const quiet = async (): Promise<void> => {
+    const before = reads;
+    for (let i = 0; i < 6; i++) {
+      await page.clock.runFor(5000);
+      await page.waitForTimeout(100);
+    }
+    expect(reads).toBe(before);
+  };
+  // It rests once the node's first status is here, which a slow machine brings later
+  await expect(quiet).toPass({ timeout: 15_000 });
+  await quiet();
 
   requests = [asks("k3xq", "Desk PC", "012345")];
   tell({ k3xq2mfaq7tc4pzr: { state: "pending" } });
