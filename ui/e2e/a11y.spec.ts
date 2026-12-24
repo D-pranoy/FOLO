@@ -471,7 +471,7 @@ test("a failed save is said, and so is its recovery", async ({ page }) => {
 
 test("the zone bar says what changes, not what it opens with", async ({ page }) => {
   const { zone } = await node(page);
-  let send = (_label: string): void => undefined;
+  let send: (label: string) => void = () => undefined;
   await page.routeWebSocket("**/api/v1/live", (ws) => {
     send = (label) => {
       const input = {
