@@ -4495,6 +4495,11 @@
      "type": "string",
      "maxLength": 128
     },
+    "bridge_id": {
+     "description": "The Hue bridge that gave the keys, lowercase. They go to no other.",
+     "type": "string",
+     "maxLength": 32
+    },
     "certificate_sha256": {
      "description": "The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.",
      "type": "string",

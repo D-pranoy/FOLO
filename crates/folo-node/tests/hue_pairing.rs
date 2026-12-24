@@ -385,6 +385,21 @@ async fn a_paired_instance_moves_to_an_address_only_once_it_is_paired_there() {
     assert_eq!(node.paired_result(Some(&at)).await["state"], "paired");
     let after = node.call("GET", path, None).await.1;
     assert_eq!(after["settings"]["address"], address_of(&other));
+    // What is at an address without its bridge isn't told, here or by a probe
+    let stranger = FakeBridge::start().await;
+    stranger.state().claims = Some(json!({"name": "NAS", "bridgeid": "s3cret"}));
+    let mut told = Vec::new();
+    for address in ["127.0.0.1:1".to_owned(), address_of(&stranger)] {
+        let failed = node.paired_result(Some(&json!({"address": address}))).await;
+        assert_eq!(failed["state"], "failed");
+        told.push(failed["message"].as_str().unwrap().to_owned());
+        let probed = node
+            .call("POST", PROBE, Some(&json!({"address": address})))
+            .await;
+        told.push(probed.1["error"]["message"].as_str().unwrap().to_owned());
+    }
+    assert!(told.iter().all(|message| *message == told[0]), "{told:?}");
+
     for bad in [
         json!({"address": "host/path"}),
         json!({"address": ""}),
@@ -392,6 +407,30 @@ async fn a_paired_instance_moves_to_an_address_only_once_it_is_paired_there() {
     ] {
         assert_eq!(node.pair(Some(&bad)).await.0, 400, "{bad}");
     }
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_given_another_bridge_loses_its_keys() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge, Duration::from_secs(30)).await;
+    assert_eq!(node.paired_result(None).await["state"], "paired");
+    let keys = node.secrets()["providers"]["hue1"].clone();
+    assert_eq!(keys["bridge_id"], BRIDGE_ID);
+
+    let path = "/api/v1/providers/hue1";
+    let mut instance = node.call("GET", path, None).await.1;
+    // The same bridge, and a write that is refused, change nothing
+    instance["name"] = json!("Renamed");
+    instance["settings"]["bridge_id"] = json!(BRIDGE_ID.to_uppercase());
+    assert_eq!(node.call("PUT", path, Some(&instance)).await.0, 200);
+    assert_eq!(node.call("PUT", path, Some(&json!([]))).await.0, 400);
+    assert_eq!(node.secrets()["providers"]["hue1"], keys);
+
+    instance["settings"]["bridge_id"] = json!("001788fffe000009");
+    assert_eq!(node.call("PUT", path, Some(&instance)).await.0, 200);
+    assert_eq!(node.secrets()["providers"]["hue1"], Value::Null);
     node.stop().await;
 }
 

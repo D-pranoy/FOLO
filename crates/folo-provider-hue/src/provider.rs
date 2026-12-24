@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::areas::{AreaStore, MemoryAreas};
-use crate::bridge::{BridgeInfo, ProbeTrust, client_for, probe};
+use crate::bridge::{BridgeInfo, Probe, ProbeTrust, client_for, probe};
 use crate::discovery::{DiscoveryConfig, discover};
 use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
@@ -175,15 +175,22 @@ const NO_BRIDGE: &str = "no Hue bridge that FOLO can use answered at this addres
 /// it reads and writes no pin, and [`pair_bridge`] judges the bridge again. Every failure has the
 /// one message, so this isn't a way to look around a network; the log has the reason.
 async fn probe_address(options: &HueOptions, address: &str) -> Result<HueBridge, ProviderError> {
-    let asked = claim_at(options, address);
+    quietly(options, claim_at(options, address)).await
+}
+
+/// What `asked` finds at an address, in the time of one request; every failure as [`NO_BRIDGE`].
+async fn quietly<T>(
+    options: &HueOptions,
+    asked: impl Future<Output = Result<T, ProviderError>>,
+) -> Result<T, ProviderError> {
     let why = match tokio::time::timeout(options.rest.timeout, asked).await {
-        Ok(Ok(bridge)) => return Ok(bridge),
+        Ok(Ok(found)) => return Ok(found),
         Ok(Err(why)) => why.to_string(),
         Err(_) => "no answer in time".to_owned(),
     };
     // Some of it may be the device's own words
     let why: String = why.chars().take(300).collect();
-    log::debug!("a probe found no Hue bridge to use: {why:?}");
+    log::debug!("no Hue bridge to use at the address asked about: {why:?}");
     Err(ProviderError::Failed(NO_BRIDGE.into()))
 }
 
@@ -220,6 +227,28 @@ async fn claim_at(options: &HueOptions, address: &str) -> Result<HueBridge, Prov
     .map_err(|e| ProviderError::Failed(format!("the bridge's answer: {e}")))
 }
 
+/// Asks who is at the instance's address: its own bridge, one FOLO can use, and with a
+/// certificate that is named for it.
+async fn recognise(
+    options: &HueOptions,
+    settings: &HueSettings,
+) -> Result<(Endpoint, Probe), ProviderError> {
+    let endpoint = Endpoint::parse(&settings.address)?;
+    let found = probe(&endpoint, &options.anchors, options.rest).await?;
+    let bridge_id = settings.bridge_id.as_str();
+    if !found.info.bridge_id.eq_ignore_ascii_case(bridge_id) {
+        return Err(ProviderError::Failed(format!(
+            "the device at {} is bridge {}, not {bridge_id}",
+            endpoint.host, found.info.bridge_id
+        )));
+    }
+    found.info.check_supported()?;
+    if let ProbeTrust::Rejected(why) = &found.trust {
+        return Err(ProviderError::Refused(why.to_string()));
+    }
+    Ok((endpoint, found))
+}
+
 /// Finds out who is at the instance's address, decides whether to believe it and pairs with its
 /// link button. It stores nothing: the certificate it accepted goes back with the keys.
 async fn pair_bridge(
@@ -235,17 +264,13 @@ async fn pair_bridge(
             "the instance has no bridge id: choose a bridge from discovery".into(),
         ));
     }
-    let endpoint = Endpoint::parse(&settings.address).map_err(|e| failed(&e))?;
-    let found = probe(&endpoint, &options.anchors, options.rest)
-        .await
-        .map_err(|e| failed(&e))?;
-    if !found.info.bridge_id.eq_ignore_ascii_case(&bridge_id) {
-        return Err(PairFailure::Failed(format!(
-            "the device at {} is bridge {}, not {bridge_id}",
-            endpoint.host, found.info.bridge_id
-        )));
+    let recognised = recognise(options, settings);
+    let (endpoint, found) = if request.elsewhere {
+        quietly(options, recognised).await
+    } else {
+        recognised.await
     }
-    found.info.check_supported().map_err(|e| failed(&e))?;
+    .map_err(|e| failed(&e))?;
     let pinned = options.pins.pinned(&bridge_id);
     // The unsigned certificate this pairing may talk to
     let mut accepted = None;
@@ -304,6 +329,13 @@ async fn pair_bridge(
             other => failed(&other),
         })?;
     let mut secrets = credentials.secrets().map_err(|e| failed(&e))?;
+    secrets.bridge_id = Some(
+        settings
+            .bridge_id
+            .to_ascii_lowercase()
+            .parse()
+            .map_err(|e| failed(&e))?,
+    );
     secrets.certificate_sha256 = accepted
         .map(|certificate| fingerprint_hex(&certificate).parse())
         .transpose()
@@ -356,6 +388,12 @@ impl HueProvider {
                 "the instance has no bridge id: choose a bridge from discovery".into(),
             ));
         }
+        // Keys that another bridge gave are none
+        let secrets = secrets.filter(|held| {
+            held.bridge_id
+                .as_ref()
+                .is_none_or(|of| of.eq_ignore_ascii_case(&settings.bridge_id))
+        });
         let mut endpoint = Endpoint::parse(&settings.address)?;
         endpoint.dtls_port = options.dtls_port;
         Ok(Self {

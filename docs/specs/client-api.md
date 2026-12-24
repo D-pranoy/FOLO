@@ -44,6 +44,8 @@ The zones, show, providers and sources documents are read and written through th
 - `POST /zones` and `POST /providers` add an item. An id that is missing, empty or already taken gets a new one. The answer is 201 with the item as stored.
 - A list that already holds as many items as its schema allows refuses another with 409 `list_full`.
 - `PUT /zones/{id}`, `PUT /providers/{id}` and `PUT /sources/{id}` replace the item with that id, which keeps the id in the path. There is none: 404 `not_found`.
+- `PUT` of a Hue instance with another `bridge_id` removes its keys: it has to be paired again. When they can't be removed, nothing is changed: 500 `internal`.
+- A `POST` or `PUT` that links a zone (`hue_sync`) is an instruction to sync: the node does so by itself, without a preview. To sync only what a person was shown, use `link` of [`zone_sync`](../integrations/hue.md#implementation-notes).
 - `POST` and `PUT` of a zone that newly links it (`hue_sync`) to a Hue area which another linked zone has: 409 `area_taken` ([Hue](../integrations/hue.md#implementation-notes)).
 - `DELETE /zones/{id}` and `DELETE /providers/{id}` remove it (204), or answer 404 `not_found`.
 - **`If-Match`** names the revision of the document the item is in, as `12` or `"12"`, at most 32 characters (a longer one matches no revision). When the document has moved on, the write is refused with 412 `revision_mismatch` and the current revision in `details.revision`.
@@ -162,7 +164,7 @@ A client never reads them out of the `message`, whose wording may change.
 
 - The first request starts the pairing and the next ones follow it, so a client repeats the request (once a second is enough) while the state is `waiting`. The link button is waited for 30 s. An instance has one pairing at a time. It needs the `admin` [scope](#scopes).
 - A result is kept for 10 s, so that every client following the pairing gets it. In that time a request without `certificate_sha256` is answered with it; after it, a request starts a new pairing.
-- `{"address": "..."}` pairs with the bridge at that address (as in the instance's settings) in place of the stored one, which is replaced only once pairing has succeeded. A request with another address than the pairing under way, or the last result, starts a new one. An address that isn't one is `400 bad_body`.
+- `{"address": "..."}` pairs with the bridge at that address (as in the instance's settings) in place of the stored one, which is replaced only once pairing has succeeded. A request with another address than the pairing under way, or the last result, starts a new one. An address that isn't one is `400 bad_body`. Until the bridge there is recognised, every failure has the message of a [probe](#hue-pairing), after at most 5 s, and the reason is only in the log at `debug`.
 - Deleting the instance, or changing its settings, ends its pairing. A pairing is also given up after 90 s.
 - A bridge whose certificate Signify didn't sign (older firmware, diyHue) is `failed` at first, with the certificate's SHA-256 fingerprint in `certificate_sha256` (and in the message). After the person confirms it, the request is sent with `{"certificate_sha256": "..."}` and pairing starts. The fingerprint is stored only together with the keys, once pairing has succeeded; until then the earlier pin and keys stay in use, and none of them is sent to this device. A new try after a timeout therefore sends the confirmed fingerprint again.
 - The keys go to `secrets.json` and the instance connects with them. No answer and no log holds them.

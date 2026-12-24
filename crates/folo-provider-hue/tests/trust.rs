@@ -169,8 +169,23 @@ async fn keys_go_only_to_the_unsigned_bridge_that_gave_them() {
 
     let mut secrets = support::secrets();
     secrets.certificate_sha256 = Some(fingerprint_hex(&certificate).parse().unwrap());
+    secrets.bridge_id = Some(BRIDGE_ID.parse().unwrap());
     let own = kind.create(&instance, Some(&secrets)).unwrap();
     own.connect().await.unwrap();
+}
+
+#[tokio::test]
+async fn keys_that_another_bridge_gave_are_not_used() {
+    let bridge = FakeBridge::start().await;
+    let kind = HueKind::new(support::options(&bridge));
+    let mut secrets = support::secrets();
+    secrets.bridge_id = Some("001788fffe000009".parse().unwrap());
+    let provider = kind
+        .create(&support::instance(&bridge, "hue1"), Some(&secrets))
+        .unwrap();
+    let error = provider.connect().await.unwrap_err();
+    assert!(error.message().starts_with("not paired"), "{error}");
+    assert_eq!(bridge.requests(), Vec::<String>::new());
 }
 
 #[tokio::test]

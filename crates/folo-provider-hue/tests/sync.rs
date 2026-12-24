@@ -324,6 +324,17 @@ async fn a_write_happens_only_as_it_was_previewed() {
     assert_eq!((refused.status(), refused.code()), (409, "changed"));
     assert_eq!(writes(&bridge), 0);
 
+    // Nor does the sign of a zero, which a browser drops
+    let place = |x: f64| {
+        let mut zone = zone.clone();
+        zone["targets"][0]["geometry"] =
+            json!({"kind": "point", "position": {"x": x, "y": 1.0, "z": 1.0}});
+        ask(&zone, json!({"dry_run": true}))
+    };
+    let minus = sync(&provider, place(-0.0)).await.unwrap();
+    let zero = sync(&provider, place(0.0)).await.unwrap();
+    assert_eq!(minus["seen"], zero["seen"]);
+
     // `hue_sync` isn't part of it: the write may be of the zone linked by then
     let shown = sync(&provider, ask(&zone, json!({"dry_run": true})))
         .await

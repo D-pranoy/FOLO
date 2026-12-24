@@ -514,6 +514,16 @@ fn area_request(
     })
 }
 
+/// `value` with every `-0.0` as `0.0`: a client that is JavaScript sends it back like that.
+fn plain(value: Value) -> Value {
+    match value {
+        Value::Number(n) if n.as_f64() == Some(0.0) => json!(0),
+        Value::Array(all) => all.into_iter().map(plain).collect(),
+        Value::Object(fields) => fields.into_iter().map(|(k, v)| (k, plain(v))).collect(),
+        other => other,
+    }
+}
+
 fn same_area(a: &AreaModel, b: &AreaModel) -> bool {
     a.name == b.name
         && a.configuration_type == b.configuration_type
@@ -626,7 +636,7 @@ impl HueProvider {
             conflicts,
             channels,
         ]);
-        let seen = hex::encode(openssl::sha::sha256(seen.to_string().as_bytes()));
+        let seen = hex::encode(openssl::sha::sha256(plain(seen).to_string().as_bytes()));
         if request.if_seen.is_some_and(|expected| expected != seen) {
             return Err(AdminError::Changed(
                 "the zone, its Hue area or the choices aren't as they were in the preview".into(),

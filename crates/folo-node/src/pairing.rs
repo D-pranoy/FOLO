@@ -200,12 +200,14 @@ async fn pair(
     instance: ProviderInstance,
     target: ProviderInstance,
     certificate: Option<String>,
+    elsewhere: bool,
     progress: watch::Sender<Progress>,
 ) {
     let id = instance.id.as_str().to_owned();
     let request = PairRequest {
         device_name: node.name.clone(),
         certificate_sha256: certificate,
+        elsewhere,
         paired_before: hue_settings(&target).is_some_and(|settings| {
             let all = instances_of(&node, &settings.bridge_id);
             all.iter().any(|id| has_keys(&node, id))
@@ -379,7 +381,15 @@ pub async fn hue_pair(
                 certificate: None,
                 ended: None,
             });
-            let paired = pair(Arc::clone(&node), instance, target, certificate, tell);
+            let given = address.is_some();
+            let paired = pair(
+                Arc::clone(&node),
+                instance,
+                target,
+                certificate,
+                given,
+                tell,
+            );
             let new = Running {
                 address: at,
                 progress,

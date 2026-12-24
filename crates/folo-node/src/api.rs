@@ -846,7 +846,44 @@ pub async fn put_provider(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    put_item(&node, PROVIDERS, &id, &headers, body, false, true)
+    let _saving = node.pairings.saving();
+    let held = node.secrets.credentials(&id);
+    let other_bridge = held.is_some() && names_another_bridge(&node, &id, &body);
+    if other_bridge {
+        // Before the write, which makes the provider again: the keys are the old bridge's
+        node.secrets.forget_provider(&id);
+        if node.secrets.credentials(&id).is_some() {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the old bridge's keys can't be removed, so nothing was changed",
+            );
+        }
+    }
+    let answer = put_item(&node, PROVIDERS, &id, &headers, body, false, true);
+    if let Some(held) = held.filter(|_| other_bridge && !answer.status().is_success()) {
+        node.secrets.keep_provider(&id, &held);
+    }
+    answer
+}
+
+/// Whether a write of the Hue instance `id` gives it another bridge than it has.
+fn names_another_bridge(node: &Node, id: &str, body: &Body) -> bool {
+    let Some(new) = body
+        .as_ref()
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+    else {
+        return false;
+    };
+    let document = node.store.get(Doc::Providers);
+    let bridge = |instance: &Value| {
+        let id = instance["settings"]["bridge_id"].as_str();
+        id.unwrap_or_default().to_ascii_lowercase()
+    };
+    find(&document, PROVIDERS, id).is_some_and(|old| {
+        old["kind"] == "hue" && !bridge(old).is_empty() && bridge(old) != bridge(&new)
+    })
 }
 
 pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Response {

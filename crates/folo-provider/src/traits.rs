@@ -66,6 +66,9 @@ pub struct PairRequest {
     pub certificate_sha256: Option<String>,
     /// Whether the instance holds credentials of an earlier pairing: its device was trusted then.
     pub paired_before: bool,
+    /// The address is the client's and not the stored one: until the device there is recognised,
+    /// a failure says no more than a [`probe`](ProviderKind::probe) does.
+    pub elsewhere: bool,
 }
 
 /// What a pairing waits for.
