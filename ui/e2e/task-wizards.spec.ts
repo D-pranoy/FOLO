@@ -39,6 +39,7 @@ async function controller(page: Page) {
   const sent: [string, unknown][] = [];
   let invites: { id: string; uses: number; expires: number }[] = [];
   let count = 0;
+  let frozen = false;
   const problems: string[] = [];
   let tell: (document: string, revision: number) => void = () => undefined;
   page.on("pageerror", (error) => problems.push(error.message));
@@ -48,6 +49,7 @@ async function controller(page: Page) {
     const path = decodeURIComponent(new URL(request.url()).pathname.replace("/api/v1", ""));
     const body: unknown = request.postDataJSON();
     if (method !== "GET") sent.push([`${method} ${path}`, body]);
+    if (path === "/state" && frozen) return route.abort();
     if (path === "/state") return route.fulfill({ json: state });
     if (path === "/zones" && method === "POST") {
       const zone = { ...structuredClone(made), ...(body as object), id: "shelf" };
@@ -125,12 +127,16 @@ async function controller(page: Page) {
     sent,
     problems,
     /** The node lists another source; `invite` is the one it used, if it is ours. */
-    join(source: { id: string; name: string } = desk, invite = "") {
+    join(source: { id: string; name: string } = desk, invite = "", quiet = false) {
       invites = invites.filter((each) => each.id !== invite);
       const list = [...state.sources.sources, { ...desk, ...source }];
       state.sources = { ...state.sources, revision: state.sources.revision + 1, sources: list };
-      tell("sources", state.sources.revision);
+      if (!quiet) tell("sources", state.sources.revision);
     },
+    /** Whether the page can't read the documents anew. */
+    freeze: (is: boolean) => (frozen = is),
+    /** The node takes an invite back in. */
+    giveBack: (id: string) => invites.push({ id, uses: 1, expires: Math.floor(Date.now() / 1000) + 600 }),
     /** An invite's time is over. */
     expire: () => (invites = []),
   };
@@ -209,6 +215,7 @@ test("a source is added with an invite", async ({ page }) => {
   server.join(desk, "invite-1");
   await expect(page.getByText("Desk PC joined.")).toBeVisible();
   await expect(page.getByText("k3xq-2mfa-q7tc-4pzr")).toBeVisible();
+  await expect(page.getByText(/Check that the other computer shows this fingerprint/)).toBeVisible();
   await expect(code).toHaveCount(0);
   await button(page, "Continue").click();
   await expect(page.getByLabel("Source name")).toHaveValue("Desk PC");
@@ -276,4 +283,42 @@ test("an invite that is over goes, and one left open is told and replaced", asyn
   await page.route("**/api/v1/sources/invites", (route) => route.abort());
   await page.clock.fastForward("11:00");
   await expect(page.getByText("The invite's time is over.")).toBeVisible();
+});
+
+test("a source the page's documents don't have yet is waited for", async ({ page }) => {
+  const server = await controller(page);
+  await page.goto("/#/setup/add-source");
+  await button(page, "Continue").click();
+  await button(page, "Create an invite").click();
+  const code = page.getByRole("textbox", { name: "Invite for a source, as a link" });
+  await expect(code).toBeVisible();
+  // The live channel says nothing, and the documents can't be read
+  server.freeze(true);
+  server.join(desk, "invite-1", true);
+  await expect(page.getByText(/invite was used or cancelled/)).toBeVisible();
+  await page.waitForTimeout(3000);
+  expect(server.problems).toEqual([]);
+  server.freeze(false);
+  await page.reload();
+  await expect(page.getByText("Desk PC joined.")).toBeVisible();
+
+  // With the documents there to read, it needs no live channel at all
+  await button(page, "It is another computer").click();
+  await button(page, "Create an invite").click();
+  await expect(code).toHaveValue("made-up-invite-2");
+  server.join({ id: "b2yz2mfaq7tc4pzr", name: "Other PC" }, "invite-2", true);
+  await expect(page.getByText("Other PC joined.")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("an invite the node takes back in is open again", async ({ page }) => {
+  const server = await controller(page);
+  await page.goto("/#/setup/add-source");
+  await button(page, "Continue").click();
+  await button(page, "Create an invite").click();
+  await expect(page.getByRole("textbox", { name: "Invite for a source, as a link" })).toBeVisible();
+  server.expire();
+  await expect(page.getByText(/invite was used or cancelled/)).toBeVisible();
+  server.giveBack("invite-1");
+  await expect(page.getByText(/The invite you made works until/)).toBeVisible();
 });

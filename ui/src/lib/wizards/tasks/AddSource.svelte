@@ -84,12 +84,15 @@
       draft.how === "invite"
         ? usedBy(!!gone?.early, draft, { ...now, ids: gone?.ids ?? [] })
         : newcomers(draft, now).find((id) => id === draft.approved);
-    if (joined) take(joined);
+    // The document may not have it yet: once taken, it only has to be waited for
+    if (joined && joined !== draft.source) take(joined);
   });
 
   function take(id: string): void {
     code = "";
     keep({ source: id });
+    // Reads the documents anew, also while the live channel, which tells of changes, is down
+    if (!source) void session.run(() => Promise.resolve()).catch(() => undefined);
   }
 
   /** It was another one: go on looking, for a new invite or request. */
@@ -105,9 +108,11 @@
     const id = waiting;
     if (!id) return;
     let missed = 0;
-    async function look(): Promise<void> {
+    async function check(): Promise<void> {
       const open = await session.client.get("/sources/invites");
       missed = open.some((each) => each.id === id) ? 0 : missed + 1;
+      // The node gives an invite back when its source couldn't be saved
+      if (!missed && id === waiting) gone = null;
       if (missed < 2) return;
       const { sources: listed } = await session.client.get("/sources");
       // One whose time was over anyway may not have been used at all
@@ -116,7 +121,7 @@
     }
     // Without an answer it goes on waiting
     return repeat(
-      () => look().catch(() => undefined),
+      () => check().catch(() => undefined),
       () => 2000,
     ).stop;
   });
@@ -220,7 +225,9 @@
     {:else if step === "join"}
       {#if source}
         <p role="status">{words(source.name)} joined. <Pill label={linked.label} status={linked.status} /></p>
+        <p>Check that the other computer shows this fingerprint, under Sources or in its setup:</p>
         <Fingerprint id={source.id} />
+        <p class="note">If it shows another one, a different computer joined. Unpair that one in Sources.</p>
       {:else if draft.how === "invite"}
         {#if code}
           <CodeCard label="Invite for a source" {code} />
@@ -245,7 +252,7 @@
         <Requests
           {session}
           onapproving={(id) => keep({ approved: id })}
-          onpaired={(id) => (id === draft.approved ? take(id) : (others = [...others, id]))}
+          onpaired={(id) => (id === draft.approved ? take(id) : (others = [...new Set([...others, id])]))}
         />
       {/if}
       {#if !source && candidates.length}
@@ -262,6 +269,7 @@
     {:else if !source}
       <p>That source isn't there any more.</p>
     {:else if step === "name"}
+      <Fingerprint id={source.id} />
       <input
         aria-label="Source name"
         maxlength="64"
@@ -269,6 +277,7 @@
         onchange={(event) => rename(event.currentTarget.value)}
       />
     {:else}
+      <Fingerprint id={source.id} />
       <Reach {session} source={source.id} />
     {/if}
   {/snippet}

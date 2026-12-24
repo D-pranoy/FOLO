@@ -63,7 +63,7 @@
   </Card>
 {:else if $app.info?.role === "source"}
   <Card title="Join a controller" key="source-join">
-    <!-- What the controller shows of this one -->
+    <p>This computer's fingerprint, as the controller shows it:</p>
     <Fingerprint id={$app.info.id} />
     <Join {session} />
   </Card>
