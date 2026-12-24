@@ -240,3 +240,40 @@ test("a source that joined some other way is never taken for the invited one", a
   await page.reload();
   await expect(page.getByText("Desk PC joined.")).toBeVisible();
 });
+
+test("an invite that is over goes, and one left open is told and replaced", async ({ page }) => {
+  const server = await controller(page);
+  await page.goto("/#/setup/add-source");
+  await button(page, "Continue").click();
+  await button(page, "Create an invite").click();
+  const code = page.getByRole("textbox", { name: "Invite for a source, as a link" });
+  await expect(code).toHaveValue("made-up-invite-1");
+  // The node has it no more
+  server.expire();
+  await expect(code).toHaveCount(0);
+  await expect(page.getByText(/invite was used or cancelled/)).toBeVisible();
+  await button(page, "Create a new invite").click();
+  await expect(code).toHaveValue("made-up-invite-2");
+
+  // Left open: the page says that it still works, and a new one ends it
+  await button(page, "Finish later").click();
+  await page.getByRole("link", { name: "Continue: Add a source" }).click();
+  await expect(page.getByText(/The invite you made works until/)).toBeVisible();
+  await expect(code).toHaveCount(0);
+  await button(page, "Create a new invite").click();
+  await expect(code).toHaveValue("made-up-invite-3");
+  expect(server.sent.map(([what]) => what)).toEqual([
+    "POST /sources/invites",
+    "POST /sources/invites",
+    "DELETE /sources/invites/invite-2",
+    "POST /sources/invites",
+  ]);
+
+  // Its time is over, also when the node doesn't answer
+  await page.clock.install();
+  await page.reload();
+  await expect(page.getByText(/The invite you made works until/)).toBeVisible();
+  await page.route("**/api/v1/sources/invites", (route) => route.abort());
+  await page.clock.fastForward("11:00");
+  await expect(page.getByText("The invite's time is over.")).toBeVisible();
+});

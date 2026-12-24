@@ -1,5 +1,6 @@
 <!-- Add a source: by invite or by its own request, then its name and the zones it drives. -->
 <script lang="ts">
+  import { ApiError } from "../../api/client";
   import CodeCard from "../../codes/CodeCard.svelte";
   import { fingerprint } from "../../codes/link";
   import Pill from "../../components/Pill.svelte";
@@ -120,6 +121,19 @@
     ).stop;
   });
 
+  // The code goes with the invite, whether the node says so or its time is over
+  let timeUp = $state(false);
+  $effect(() => {
+    const left = draft.expires * 1000 - Date.now();
+    timeUp = left <= 0;
+    if (left <= 0) return;
+    const timer = setTimeout(() => (timeUp = true), left);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    if (gone || timeUp) code = "";
+  });
+
   function look(): void {
     code = "";
     gone = null;
@@ -127,15 +141,25 @@
   }
 
   function start(forward: () => void): void {
-    // Coming back to this step takes nothing back
-    if (!source) look();
+    // Coming back to this step takes nothing back, nor forgets an open invite
+    if (!source && !draft.invite) look();
     forward();
+  }
+
+  async function cancel(id: string): Promise<void> {
+    try {
+      await session.client.delete("/sources/invites/{id}", { path: { id } });
+    } catch (cause) {
+      if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
+    }
   }
 
   async function create(): Promise<void> {
     busy = true;
     problem = "";
     try {
+      // One that still works would be a way in that nobody waits for
+      if (draft.invite && !gone) await cancel(draft.invite);
       const made = await session.client.post("/sources/invites", { body: {} });
       // Only what comes after this invite can have used it
       look();
@@ -167,7 +191,13 @@
     if (step === "how") return { primary: { label: "Continue", onclick: () => start(forward) } };
     if (step === "join" && !source) {
       return draft.how === "invite" && !code
-        ? { primary: { label: "Create an invite", onclick: () => void create(), disabled: busy } }
+        ? {
+            primary: {
+              label: draft.invite ? "Create a new invite" : "Create an invite",
+              onclick: () => void create(),
+              disabled: busy,
+            },
+          }
         : {};
     }
     if (step === "join") {
@@ -196,6 +226,17 @@
           <CodeCard label="Invite for a source" {code} />
           <p role="status">
             On the other computer, open FOLO, then Sources, and paste it under Join a controller. Waiting for it…
+          </p>
+        {:else if draft.invite && !busy && (gone || timeUp)}
+          <p role="status">
+            {gone?.early
+              ? "The invite was used or cancelled. Its source shows up here once it is paired."
+              : "The invite's time is over."}
+          </p>
+        {:else if draft.invite && !busy}
+          <p role="status">
+            The invite you made works until {new Date(draft.expires * 1000).toLocaleTimeString()}, and this page waits
+            for it. Its code isn't shown again. A new invite ends this one.
           </p>
         {:else}
           <p>The invite is as good as a password for 10 minutes. Send it only to the computer that should join.</p>
