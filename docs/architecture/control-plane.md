@@ -1,6 +1,6 @@
 # Control plane
 
-Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API, and pairing by invite; no join requests or discovery yet)
+Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API, pairing by invite, and controllers advertising themselves; no join requests or browsing yet)
 
 Covers roles, ports, pairing, links, settings, supervision and status. Decided in [ADR-0003](../decisions/ADR-0003-system-roles.md), [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md), [ADR-0009](../decisions/ADR-0009-client-access.md) and [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md).
 
@@ -46,10 +46,10 @@ Going back: the owner controller releases the source, or someone at the machine 
 - **The records** (`crates/folo-discovery`):
   - The instance name is the controller id, so it is unique and stays when the controller is renamed.
   - `pk` is in base64url, as in an invite. `api` is the client API's full version. `name` is cut to 64 characters and 250 bytes.
-  - The host is the computer's own name with `.local`, which the Host check accepts. It is shared with the operating system's mDNS and other nodes on the computer, so FOLO doesn't probe for it: a conflict would rename it.
+  - The host is the first label of the computer's own name with `.local` (`pc.local` for `pc.example.com`), which the Host check accepts. It is shared with the operating system's mDNS and other nodes on the computer, so FOLO doesn't probe for it: a conflict would rename it.
   - A node that stops withdraws its records, the computer's address among them. A search that is under way may then miss another node on that computer; the next search finds it.
-  - The addresses are the computer's, and follow its changes. Loopback isn't advertised.
-- **A controller advertises only while remote access is on.** Before that, no other machine could connect.
+  - The addresses are the computer's, and follow its changes. Loopback isn't advertised. A controller that listens on one address (`listen.address`) advertises that one, on its network only.
+- **A controller advertises only while remote access is on** and it listens for other machines (`crates/folo-node/src/discovery.rs`). Before that, none could connect. When mDNS fails, the node logs it and runs on: invites hold addresses.
 - **Sources may browse** for controllers to offer join requests. It can be turned off; invites carry addresses.
 - **An answer proves nothing,** because anyone on the LAN can send one:
   - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
@@ -140,9 +140,9 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |
 | `folo token show\|rotate` | Prints the master admin key, or replaces it and prints the new one ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D2), whether or not the node runs. | 0 when printed; 1 on a failure, or when there is no key yet |
 | `folo join [<code>]` | Gives the running source an invite, from standard input without a code or with `-`, and says how it went (ADR-0040 D6, ADR-0041 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
-| `folo pair reset` | Pairing recovery ([RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) step 9) | |
+| `folo pair reset` | Makes a source forget its controller and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
 
-A usage error exits with status 2. Until its run book lands, `pair` says so and exits with status 1.
+A usage error exits with status 2.
 
 **First run:** a node whose data folder has no `zones.json` imports the first `studio.json` it finds, in its home and then in its working directory, with `folo-source migrate-v1` (ADR-0034 D10, [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md) D5).
 

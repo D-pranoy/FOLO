@@ -53,7 +53,7 @@ pub async fn login(
         return bad_body("a LoginRequest");
     };
     let key = Zeroizing::new(request.key.to_string());
-    let (name, response) = match node.access.check(&node, peer.ip(), &key) {
+    let (name, response) = match node.access.check(&node, peer.ip(), &key).await {
         Ok(caller) => {
             let name = caller.name().to_owned();
             let response = match node.access.open_session(&caller) {
