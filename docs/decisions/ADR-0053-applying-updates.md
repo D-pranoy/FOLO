@@ -65,7 +65,6 @@ Date: 2026-12-24
 ## Provisional, for the maintainers
 
 - After a rollback a person may have to put the documents back by hand (D12). The safe choice: no released version changes a schema yet, and the first that does can make this easier.
-
 - Stopping the node on purpose during the two minutes gives up the update (D5). The safe choice: a version is trusted only once it has reported healthy.
 - The node doesn't raise a Windows administrator prompt (D7). In user mode the desktop app can start the installer instead (RB-19).
 
@@ -76,7 +75,6 @@ Date: 2026-12-24
   - An update deletes every version but the running one. A second node of the same install that still runs an older one loses its files.
   - Only the last failed version is remembered. After a newer one was tried, the older one counts as new again.
   - A headless install that runs with administrator rights is only as safe as its folder: unpack it where only administrators can write.
-
 - **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json` and the version's folder. Until then an archive holds only the version's files: nodes can update from it, but an install made from it has no launcher and is updated by hand (D11).
 - **Portable mode: still to do in the node.** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. Today the node looks for them beside its own executable, as [folders](../architecture/control-plane.md#folders) says, and so an install behind the launcher would come up empty. The node must ask `launcher_folder` first, and that document changes with it. **No archive with a launcher may be published before that.**
 - **The data folder** may not be in `versions/`, and may not contain the program: an install like that is refused.
