@@ -101,7 +101,10 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
   - `postinst` runs `systemctl daemon-reload` only (Debian policy: no interactive prompts).
   - The app's first run asks about the background service and start at sign-in.
   - Runtime dependencies: `libpipewire-0.3`, `libpulse0` (audio capture, [ADR-0031](../decisions/ADR-0031-linux-audio-capture.md); `pulseaudio-libs` in the rpm), `xdg-desktop-portal` (plus the KDE or GNOME backend), `libwebkit2gtk-4.1`, `libayatana-appindicator3`.
-- **Arch / AUR:** `packaging/arch/PKGBUILD` for `folo-bin`. It repackages the signed release tarball, ships the same units and depends on `pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1` and `libayatana-appindicator`. CI validates it with `makepkg` in an Arch container.
+- **Arch / AUR:** `packaging/arch/PKGBUILD` for `folo-bin`. It repackages the signed release tarball, ships the same units and depends on `pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1` and `libayatana-appindicator`. `packaging/arch/check.sh` validates it with `makepkg` and `namcap` in an Arch container, in CI and by hand.
+  - It puts the [archive](#archives)'s node and workers in `/usr/lib/folo`, links `/usr/bin/folo` to the node, and writes the install type `aur`.
+  - The checksums in the repository are zeros, so it refuses to build until a release's are filled in.
+  - A beta's version loses its hyphen, which pacman doesn't allow: `1.2.0-beta.1` becomes `1.2.0beta.1`.
 - **AppImage:** start at sign-in uses an XDG entry with the `$APPIMAGE` path, with a warning if the file moves. It links the system's libpipewire.
 - Desktop builds are compiled on Ubuntu 22.04 runners for a low glibc baseline.
 

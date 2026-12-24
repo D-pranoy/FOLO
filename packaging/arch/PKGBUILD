@@ -1,0 +1,64 @@
+# Maintainer: FOLO contributors <https://github.com/D-pranoy/FOLO>
+#
+# folo-bin: the released headless archive as an Arch package (RB-21 step 5,
+# ADR-0018 D4). packaging/arch/check.sh checks it, in CI and by hand.
+#
+# For a release, set _version, reset pkgrel and fill the checksums from the
+# release's SHA256SUMS. The zeros below match no file, so makepkg refuses to
+# build until that is done. Never use SKIP here.
+
+pkgname=folo-bin
+_version=0.0.0
+# A pkgver can't hold a hyphen: 1.2.0-beta.1 becomes 1.2.0beta.1, which pacman
+# sorts before 1.2.0
+pkgver=${_version//-/}
+pkgrel=1
+pkgdesc='Audio- and screen-reactive lighting for Hue, WLED and Hyperion lights'
+arch=('x86_64' 'aarch64')
+url='https://github.com/D-pranoy/FOLO'
+license=('MIT')
+# webkit2gtk-4.1 and libayatana-appindicator are the desktop app's (RB-19)
+depends=(
+  'glibc'
+  'gcc-libs'
+  'pipewire'
+  'libpulse'
+  'xdg-desktop-portal'
+  'webkit2gtk-4.1'
+  'libayatana-appindicator'
+)
+optdepends=(
+  'xdg-desktop-portal-kde: screen capture on KDE Plasma'
+  'xdg-desktop-portal-gnome: screen capture on GNOME'
+)
+provides=("folo=${pkgver}")
+conflicts=('folo')
+# The effect engine is a frozen Python program: its executable carries data that
+# stripping would remove
+options=('!strip' '!debug')
+source_x86_64=("${url}/releases/download/v${_version}/folo_${_version}_linux_x64.tar.gz")
+source_aarch64=("${url}/releases/download/v${_version}/folo_${_version}_linux_arm64.tar.gz")
+sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+  local folder
+  case "${CARCH}" in
+    x86_64) folder="folo_${_version}_linux_x64" ;;
+    aarch64) folder="folo_${_version}_linux_arm64" ;;
+  esac
+  cd "${srcdir}/${folder}"
+
+  # The node finds its engine and its capture agent beside its own executable
+  install -dm755 "${pkgdir}/usr/lib/folo" "${pkgdir}/usr/bin"
+  cp -a --no-preserve=ownership folo folo-source folo-capture _internal "${pkgdir}/usr/lib/folo/"
+  ln -s ../lib/folo/folo "${pkgdir}/usr/bin/folo"
+  # pacman updates this install, so the node must not (ADR-0020 D1)
+  printf 'aur\n' | install -Dm644 /dev/stdin "${pkgdir}/usr/lib/folo/install-type"
+
+  # Installed disabled: pacman enables no unit
+  install -Dm644 systemd/user/folo.service -t "${pkgdir}/usr/lib/systemd/user/"
+  install -Dm644 systemd/system/folo-controller.service -t "${pkgdir}/usr/lib/systemd/system/"
+  install -Dm644 sysusers.d/folo.conf -t "${pkgdir}/usr/lib/sysusers.d/"
+  install -Dm644 LICENSE THIRD_PARTY_NOTICES -t "${pkgdir}/usr/share/licenses/${pkgname}/"
+}
