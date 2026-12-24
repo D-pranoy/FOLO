@@ -172,7 +172,8 @@ impl Updates {
             Activity::None => {
                 let version = update.version.clone();
                 log::info!("downloading FOLO {version}");
-                let by_person = updates.kept.now().approved.contains_key(&node.id);
+                let kept = updates.kept.now();
+                let by_person = kept.approved.get(&node.id) == Some(&version.to_string());
                 if state.ordered.is_none() && !by_person {
                     let line = format!("policy approved FOLO {version} for {}", node.id);
                     node.access.audit(&line);
