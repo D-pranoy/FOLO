@@ -70,6 +70,8 @@ pub struct Pairings {
     /// Held while keys are saved and while an instance is deleted, so that a pairing can't
     /// save the keys of an instance just deleted.
     saving: Mutex<()>,
+    /// One probe at a time: it isn't made for looking around a network.
+    probing: tokio::sync::Mutex<()>,
 }
 
 impl Pairings {
@@ -452,6 +454,7 @@ pub async fn hue_probe(State(node): State<Arc<Node>>, body: Body) -> Response {
             "this node can't ask Hue bridges",
         );
     };
+    let _turn = node.pairings.probing.lock().await;
     match asked.await {
         Ok(bridge) => Json(json!(bridge)).into_response(),
         Err(why) => error(StatusCode::BAD_GATEWAY, "provider_error", why.message()),

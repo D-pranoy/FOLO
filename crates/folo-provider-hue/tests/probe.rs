@@ -74,14 +74,13 @@ async fn a_bridge_says_who_it_is_and_whether_signify_signed_it() {
 async fn a_certificate_for_another_name_is_refused() {
     let bridge = FakeBridge::with_certificate(Certificate::WrongName).await;
     let error = probe(&bridge).await.unwrap_err();
-    assert!(error.to_string().contains("certificate"), "{error}");
+    assert!(error.to_string().starts_with(NO_BRIDGE), "{error}");
 
     // A genuine certificate doesn't back a claim to another bridge's id
     let bridge = FakeBridge::start().await;
     bridge.state().claims = Some(claims(&json!({"bridgeid": "001788fffe999999"})));
     let error = probe(&bridge).await.unwrap_err();
-    assert!(error.to_string().contains("certificate"), "{error}");
-    assert!(!error.to_string().contains("999999"), "{error}");
+    assert!(error.to_string().starts_with(NO_BRIDGE), "{error}");
 }
 
 #[tokio::test]
@@ -101,7 +100,7 @@ async fn only_a_bridge_folo_can_use_is_answered() {
     }
 }
 
-const NO_BRIDGE: &str = "no Hue bridge answered at this address";
+const NO_BRIDGE: &str = "no Hue bridge that FOLO can use answered at this address";
 
 #[tokio::test]
 async fn an_address_without_a_bridge_gets_one_answer_whatever_is_there() {
@@ -130,7 +129,19 @@ async fn an_address_without_a_bridge_gets_one_answer_whatever_is_there() {
         let error = kind.probe(&candidate).unwrap().await.unwrap_err();
         told.push(error.to_string());
     }
-    assert_eq!(told, vec![NO_BRIDGE; 6]);
+    // A bridge of another name or too old a one is no exception
+    for change in [
+        json!({"bridgeid": "001788fffe999999"}),
+        json!({"modelid": "BSB001"}),
+        json!({"apiversion": "1.21.0"}),
+    ] {
+        let bridge = FakeBridge::start().await;
+        bridge.state().claims = Some(claims(&change));
+        told.push(probe(&bridge).await.unwrap_err().to_string());
+    }
+    assert_eq!(told.len(), 9);
+    assert!(told[0].starts_with(NO_BRIDGE), "{}", told[0]);
+    assert!(told.iter().all(|t| *t == told[0]), "{told:?}");
 }
 
 #[tokio::test]
@@ -146,7 +157,7 @@ async fn a_probe_waits_no_longer_than_one_request() {
     let started = std::time::Instant::now();
     let kind = HueKind::new(options);
     let error = kind.probe(&at(&bridge, "")).unwrap().await.unwrap_err();
-    assert_eq!(error.to_string(), NO_BRIDGE);
+    assert!(error.to_string().starts_with(NO_BRIDGE), "{error}");
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 

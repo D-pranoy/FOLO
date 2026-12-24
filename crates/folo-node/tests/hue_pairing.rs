@@ -467,8 +467,11 @@ async fn a_probe_takes_an_address_and_nothing_else() {
         (status, &answer["error"]["code"]),
         (502, &json!("provider_error"))
     );
-    let message = &answer["error"]["message"];
-    assert_eq!(*message, "no Hue bridge answered at this address");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("no Hue bridge that FOLO can use answered"),
+        "{message}"
+    );
     node.stop().await;
 }
 

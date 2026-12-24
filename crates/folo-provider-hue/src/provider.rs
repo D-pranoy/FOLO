@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::areas::{AreaStore, MemoryAreas};
-use crate::bridge::{BridgeInfo, ProbeTrust, SUPPORTED_MODELS, client_for, probe};
+use crate::bridge::{BridgeInfo, ProbeTrust, client_for, probe};
 use crate::discovery::{DiscoveryConfig, discover};
 use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
@@ -161,37 +161,39 @@ impl ProviderKind for HueKind {
 /// The longest name the client API takes.
 const MAX_NAME: usize = 64;
 
+/// What a client is told of every probe that found no usable bridge.
+const NO_BRIDGE: &str = "no Hue bridge that FOLO can use answered at this address. It takes the \
+                         square bridge (v2) or the Bridge Pro, with current software";
+
 /// Which bridge says it is at `address`, when FOLO can use it. A claim for a person to confirm:
-/// it reads and writes no pin, and [`pair_bridge`] judges the bridge again. An address without a
-/// bridge gets one answer whatever is there, and no error repeats what the address said: this
-/// isn't a way to look around a network.
+/// it reads and writes no pin, and [`pair_bridge`] judges the bridge again. Every failure has the
+/// one message, so this isn't a way to look around a network; the log has the reason.
 async fn probe_address(options: &HueOptions, address: &str) -> Result<HueBridge, ProviderError> {
-    let failed = |why: &str| Err(ProviderError::Failed(why.into()));
-    let no_bridge = || failed("no Hue bridge answered at this address");
-    let endpoint = Endpoint::parse(address)?;
-    let asked = probe(&endpoint, &options.anchors, options.rest);
-    let Ok(Ok(found)) = tokio::time::timeout(options.rest.timeout, asked).await else {
-        return no_bridge();
+    let asked = claim_at(options, address);
+    let why = match tokio::time::timeout(options.rest.timeout, asked).await {
+        Ok(Ok(bridge)) => return Ok(bridge),
+        Ok(Err(why)) => why.to_string(),
+        Err(_) => "no answer in time".to_owned(),
     };
+    // Some of it may be the device's own words
+    let why: String = why.chars().take(300).collect();
+    log::debug!("a probe found no Hue bridge to use: {why:?}");
+    Err(ProviderError::Failed(NO_BRIDGE.into()))
+}
+
+/// [`probe_address`] with the reason of a failure.
+async fn claim_at(options: &HueOptions, address: &str) -> Result<HueBridge, ProviderError> {
+    let endpoint = Endpoint::parse(address)?;
+    let found = probe(&endpoint, &options.anchors, options.rest).await?;
     let bridge_id = found.info.bridge_id.to_ascii_lowercase();
     if bridge_id.len() != 16 || !bridge_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return no_bridge();
+        return Err(ProviderError::Failed("its bridge id isn't one".into()));
     }
-    let known_model = SUPPORTED_MODELS
-        .iter()
-        .any(|m| m.eq_ignore_ascii_case(&found.info.model_id));
-    if !known_model {
-        return failed("FOLO can't use this model of Hue bridge");
-    }
-    if found.info.check_supported().is_err() {
-        return failed("the bridge's software is too old: update it in the Hue app");
-    }
+    found.info.check_supported()?;
     let signed = match found.trust {
         ProbeTrust::Trusted => true,
         ProbeTrust::NeedsConfirmation(_) => false,
-        ProbeTrust::Rejected(_) => {
-            return failed("the device's certificate isn't for the bridge it says it is");
-        }
+        ProbeTrust::Rejected(why) => return Err(ProviderError::Refused(why.to_string())),
     };
     // Whatever answered chose the name, and a person reads it
     let name: String = found
