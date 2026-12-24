@@ -37,6 +37,8 @@ pub struct Failure {
     pub version: String,
     /// Why, for a person.
     pub message: String,
+    /// When it failed, in Unix milliseconds: tells one failure from another.
+    pub at: u64,
 }
 
 pub struct KeptFile {
@@ -76,6 +78,12 @@ impl KeptFile {
             now: Mutex::new(kept),
             writing: Mutex::default(),
         }
+    }
+
+    /// Holds up every change, as a slow disk does.
+    #[cfg(test)]
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
+        locked(&self.writing)
     }
 
     #[must_use]

@@ -255,6 +255,7 @@ mod tests {
         let failure = Failure {
             version: "1.2.0".into(),
             message: "it broke".into(),
+            at: 1,
         };
         kept.failed.insert("n".into(), failure);
         assert!(!row().approved(&kept));
@@ -326,6 +327,7 @@ mod tests {
         let failure = Failure {
             version: "1.2.0".into(),
             message: "it went back".into(),
+            at: 1,
         };
         let kept = Kept {
             failed: [("n".to_owned(), failure)].into(),

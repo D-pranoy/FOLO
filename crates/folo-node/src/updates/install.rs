@@ -3,7 +3,7 @@
 //! is the [`Applier`]'s.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use folo_update::ReleaseVersion;
 use serde_json::json;
@@ -33,6 +33,13 @@ pub(super) struct Trial {
     until: Instant,
 }
 
+fn unix_millis() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
 impl Updates {
     /// Completes when the node has to stop for an update, with how it goes on.
     pub async fn leaving(&self) -> Next {
@@ -56,6 +63,7 @@ impl Updates {
         let failure = Failure {
             version: version.to_string(),
             message: limited(message),
+            at: unix_millis(),
         };
         let noted = move || {
             work.updates.kept.change_anyway(|kept| {

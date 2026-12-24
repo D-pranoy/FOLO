@@ -249,6 +249,12 @@ fn receive(
         let _ = configs.send((id, params));
         return;
     }
+    if method.starts_with("update.") {
+        // At once, so that they count in the order they came
+        let result = updates::link::answer(node, &method, &params);
+        let _ = answers.send(answer(&id, result));
+        return;
+    }
     let (node, answers) = (Arc::clone(node), answers.clone());
     tokio::spawn(async move {
         let result = call(&node, &method, params).await;
@@ -275,11 +281,8 @@ fn config_of(params: &Value) -> Result<Value, RpcError> {
     Ok(config)
 }
 
-/// A request's result, from the engine or the update service.
+/// A request's result, from the engine.
 async fn call(node: &Arc<Node>, method: &str, params: Value) -> Result<Value, RpcError> {
-    if method.starts_with("update.") {
-        return updates::link::answer(node, method, &params).await;
-    }
     match method {
         "inputs.list" | "media.control" | "media.art" => {}
         "restart" if params["component"] == "engine" => {}

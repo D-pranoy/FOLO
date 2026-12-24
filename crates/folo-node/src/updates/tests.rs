@@ -694,7 +694,7 @@ async fn a_source_installs_only_what_it_found_itself_and_was_approved() {
         ("update.check", json!({"channel": "nightly"}), -32602),
         ("update.other", Value::Null, -32601),
     ] {
-        let refused = link::answer(node, method, &params).await.unwrap_err();
+        let refused = link::answer(node, method, &params).unwrap_err();
         assert_eq!(refused.code, code, "{method} {params}");
     }
     step(node).await;
@@ -711,16 +711,14 @@ async fn a_source_installs_only_what_it_found_itself_and_was_approved() {
         "nothing new"
     );
     let approve = json!({"version": "1.2.0"});
-    link::answer(node, "update.approve", &approve)
-        .await
-        .unwrap();
+    link::answer(node, "update.approve", &approve).unwrap();
     until(&setup, "installing").await;
     let progress = json!({"version": "1.2.0", "progress": 1.0});
     assert_eq!(
         node.updates.reports(node, &mut reported),
         [("update.progress", progress)]
     );
-    let late = link::answer(node, "update.cancel", &Value::Null).await;
+    let late = link::answer(node, "update.cancel", &Value::Null);
     assert_eq!(late.unwrap_err().code, -32000);
     let next = tokio::time::timeout(Duration::from_secs(5), node.updates.leaving());
     assert_eq!(next.await.unwrap(), Next::Exit(75));
@@ -736,9 +734,7 @@ async fn a_source_tells_its_failure_on_every_link_and_before_anything_else() {
     let (setup, _releases) = source(applier).await;
     let node = &setup.node;
     let approve = json!({"version": "1.2.0"});
-    link::answer(node, "update.approve", &approve)
-        .await
-        .unwrap();
+    link::answer(node, "update.approve", &approve).unwrap();
     until(&setup, "failed").await;
     let result = json!({"version": "1.2.0", "result": "failed",
         "message": "its checksum is wrong"});
@@ -751,9 +747,13 @@ async fn a_source_tells_its_failure_on_every_link_and_before_anything_else() {
         assert_eq!(node.updates.reports(node, &mut reported), [], "nothing new");
     }
     // Ordered again, it is history
-    link::answer(node, "update.approve", &approve)
-        .await
-        .unwrap();
+    link::answer(node, "update.approve", &approve).unwrap();
+    for _ in 0..200 {
+        if node.updates.kept.now().failed.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let sent = node.updates.reports(node, &mut link::Reported::default());
     assert!(sent.iter().all(|(method, _)| *method != "update.result"));
     setup.stop().await;
@@ -765,7 +765,7 @@ async fn a_source_keeps_the_channel_its_owner_tells_it() {
     releases.publish("1.3.0-beta.1", "1.7");
     let node = &setup.node;
     let beta = json!({"channel": "beta"});
-    link::answer(node, "update.check", &beta).await.unwrap();
+    link::answer(node, "update.check", &beta).unwrap();
     for _ in 0..200 {
         step(node).await;
         if own(&setup).await["available"] == "1.3.0-beta.1" {
@@ -817,7 +817,7 @@ async fn an_install_the_node_cant_write_to_says_how_a_person_updates_it() {
         (&json!(false), &json!(HOW))
     );
     let approve = json!({"version": "1.2.0"});
-    let refused = link::answer(&setup.node, "update.approve", &approve).await;
+    let refused = link::answer(&setup.node, "update.approve", &approve);
     assert_eq!(refused.unwrap_err().message, HOW);
     setup.stop().await;
 }
@@ -864,9 +864,7 @@ async fn a_source_whose_link_ends_waits_for_its_owners_word_again() {
     let node = &setup.node;
     let link = link::Owned(&node.updates);
     let approve = json!({"version": "1.2.0"});
-    link::answer(node, "update.approve", &approve)
-        .await
-        .unwrap();
+    link::answer(node, "update.approve", &approve).unwrap();
     until(&setup, "downloading").await;
     // The admin may skip it while the link is down
     drop(link);
@@ -919,9 +917,7 @@ async fn an_old_window_doesnt_hold_back_what_the_owner_approved() {
         .change(|kept| kept.policy = policy)
         .unwrap();
     let approve = json!({"version": "1.2.0"});
-    link::answer(node, "update.approve", &approve)
-        .await
-        .unwrap();
+    link::answer(node, "update.approve", &approve).unwrap();
     until(&setup, "installing").await;
     setup.stop().await;
 }
@@ -1002,5 +998,91 @@ async fn after_a_rollback_the_table_and_a_refused_start_say_what_to_do() {
     );
     updates.hold("the demo");
     assert_eq!(updates.last_failure(), None);
+    setup.stop().await;
+}
+
+/// A source's session with an owner that sends `requests`, reads an answer to
+/// each, and goes away.
+async fn owned_by(node: &Arc<Node>, requests: &[(&str, Value)]) -> Vec<Value> {
+    use folo_identity::Identity;
+    use folo_pairing::noise::{Initiator, respond};
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::{Message, protocol::Role};
+
+    let owner = Identity::generate().unwrap();
+    let start = Initiator::start(node.identity.secret_key(), owner.public_key_bytes());
+    let (initiator, first) = start.unwrap();
+    let (mut theirs, answer) = respond(owner.secret_key(), &first).unwrap();
+    let mut ours = initiator.finish(&answer).unwrap();
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let mut near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+    let mut far = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+    let peer = async {
+        for (id, (method, params)) in requests.iter().enumerate() {
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let mut plain = vec![0x01];
+            plain.extend_from_slice(request.to_string().as_bytes());
+            let sealed = theirs.seal(&plain).unwrap();
+            far.send(Message::binary(sealed)).await.unwrap();
+        }
+        let mut answers = Vec::new();
+        while answers.len() < requests.len() {
+            let Some(Ok(Message::Binary(bytes))) = far.next().await else {
+                panic!("the link ended");
+            };
+            let plain = theirs.open(&bytes).unwrap();
+            let message = plain.get(1..).unwrap_or_default();
+            let message: Value = serde_json::from_slice(message).unwrap_or_default();
+            if message.get("id").is_some() {
+                answers.push(message);
+            }
+        }
+        far.close(None).await.unwrap();
+        answers
+    };
+    let session = crate::source_session::session(node, &mut near, &mut ours);
+    let both = async { tokio::join!(session, peer).1 };
+    let answers = tokio::time::timeout(Duration::from_secs(20), both);
+    answers.await.unwrap()
+}
+
+/// An approval that has a failure to forget writes to the disk. What comes
+/// after it, a cancel or the end of the link, must still have the last word.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // it plays a slow disk
+async fn an_approval_never_outlives_the_cancel_or_the_link_after_it() {
+    let (setup, _releases) = source(Arc::default()).await;
+    let node = &setup.node;
+    let approve = ("update.approve", json!({"version": "1.2.0"}));
+    for requests in [
+        vec![approve.clone(), ("update.cancel", Value::Null)],
+        vec![approve.clone()],
+    ] {
+        let failure = kept::Failure {
+            version: "1.2.0".into(),
+            message: "before".into(),
+            at: 1,
+        };
+        let note = |kept: &mut Kept| kept.failed.insert(OWN.into(), failure);
+        node.updates.kept.change(note).unwrap();
+        // The disk takes its time
+        let slow = node.updates.kept.hold();
+        let answers = owned_by(node, &requests).await;
+        assert!(
+            answers.iter().all(|a| a["result"] == json!({})),
+            "{answers:?}"
+        );
+        assert_eq!(node.updates.state().ordered, None);
+        drop(slow);
+        for _ in 0..200 {
+            if node.updates.kept.now().failed.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(node.updates.kept.now().failed.is_empty());
+        assert_eq!(node.updates.state().ordered, None, "{requests:?}");
+    }
     setup.stop().await;
 }

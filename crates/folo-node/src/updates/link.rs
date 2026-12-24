@@ -334,42 +334,50 @@ impl Drop for Owned<'_> {
     }
 }
 
-/// Answers its owner's `update.*` requests.
+/// Answers its owner's `update.*` requests. It never waits: the session calls
+/// it for one request after the other, so a cancel can't be overtaken by the
+/// approval before it, and nothing is approved once the session has ended.
 ///
 /// # Errors
 ///
 /// The JSON-RPC error to answer.
-pub async fn answer(node: &Arc<Node>, method: &str, params: &Value) -> Result<Value, RpcError> {
+pub fn answer(node: &Arc<Node>, method: &str, params: &Value) -> Result<Value, RpcError> {
     let updates = &node.updates;
     match method {
         "update.check" => {
-            if let Some(channel) = params.get("channel") {
-                let channel: Channel = serde_json::from_value(channel.clone())
-                    .map_err(|_| refusal(INVALID_PARAMS, "no such channel"))?;
-                let work = Arc::clone(node);
-                let keep = move || {
-                    work.updates
-                        .kept
-                        .change_anyway(|kept| kept.channel = channel);
-                };
-                let _ = tokio::task::spawn_blocking(keep).await;
-            }
-            updates.check_now();
+            let Some(channel) = params.get("channel") else {
+                updates.check_now();
+                return Ok(json!({}));
+            };
+            let channel: Channel = serde_json::from_value(channel.clone())
+                .map_err(|_| refusal(INVALID_PARAMS, "no such channel"))?;
+            let work = Arc::clone(node);
+            tokio::task::spawn_blocking(move || {
+                let kept = &work.updates.kept;
+                kept.change_anyway(|kept| kept.channel = channel);
+                work.updates.check_now();
+            });
         }
         "update.approve" => {
             let version = params["version"].as_str().unwrap_or_default();
             let version = ReleaseVersion::parse(version)
                 .map_err(|_| refusal(INVALID_PARAMS, "version must be a version"))?;
             updates.may_order(&version)?;
-            let (work, id) = (Arc::clone(node), node.id.clone());
-            let forget = move || {
-                work.updates.kept.change_anyway(|kept| {
-                    kept.failed.remove(&id);
-                });
-            };
-            let _ = tokio::task::spawn_blocking(forget).await;
             updates.state().ordered = Some(version);
             updates.wake.notify_one();
+            // The failure it had is history; one that comes meanwhile isn't
+            let id = node.id.clone();
+            if let Some(old) = updates.kept.now().failed.get(&id).map(|f| f.at) {
+                let work = Arc::clone(node);
+                tokio::task::spawn_blocking(move || {
+                    work.updates.kept.change_anyway(|kept| {
+                        if kept.failed.get(&id).is_some_and(|f| f.at == old) {
+                            kept.failed.remove(&id);
+                        }
+                    });
+                    work.updates.wake.notify_one();
+                });
+            }
         }
         "update.cancel" => {
             let mut state = updates.state();
