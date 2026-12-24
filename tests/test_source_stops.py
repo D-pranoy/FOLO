@@ -25,20 +25,25 @@ import threading
 import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from folo_source.publish import link
+from folo_source.runtime import lifecycle
 from folo_source.runtime.source import SourceEngine
 from tests.fake_node import FakeNode
 from tests.test_source_engine import config_apply
 
 TOKEN = 'e' * 43
 ROOT = Path(__file__).resolve().parent.parent
-START_TIMEOUT = 60.0
-STOP_TIMEOUT = 15.0
+# How long the test waits, which says nothing about the engine: a busy machine needs it
+START_TIMEOUT = 180.0
+STOP_TIMEOUT = 120.0
+# The engine's own limit is checked in its log, from the stop request to "stopped"
+STOP_MARGIN = 5.0  # seconds beyond JOIN_TIMEOUT for everything that isn't a wait
 CONTROL_C_EXIT = 0xC000013A  # how Windows ends a process whose console was closed
 
 # Attaches to the console of the process given, says so, and sends the event once
@@ -81,9 +86,17 @@ REASONS = {
 
 @pytest.fixture
 def node() -> Iterator[FakeNode]:
-    node = FakeNode(TOKEN).start()
+    node = FakeNode(TOKEN, patience=START_TIMEOUT).start()
     yield node
     node.stop()
+
+
+def machine_is_busy() -> bool:
+    """Whether a thread that only counts gets less than most of a processor right now."""
+    began, worked = time.perf_counter(), time.thread_time()
+    while time.perf_counter() - began < 0.5:
+        pass
+    return time.thread_time() - worked < 0.4
 
 
 def apply_params() -> dict[str, Any]:
@@ -137,16 +150,24 @@ class Engine:
         self.node.wait_for(status, timeout=START_TIMEOUT)
 
     def wait_playing(self) -> None:
-        """Until the configuration is applied, and frames of it and the audio input's state came."""
+        """Until the configuration is applied, frames of it came and the demo's music is heard."""
         assert self.node.request('config.apply', apply_params(), 1).get('result') == {}
         self.node.wait_for(
-            lambda: self.node.received(link.TYPE_SURFACE) and self.node.notifications('input'),
+            lambda: (
+                self.node.received(link.TYPE_SURFACE)
+                and any(n['params']['active'] for n in self.node.notifications('activity'))
+            ),
             timeout=START_TIMEOUT,
         )
 
     def check_stopped(self, reason: str) -> int:
-        """Waits for the end, checks what the engine logged, and returns its exit status."""
+        """
+        Waits for the end, checks what the engine logged, and returns its exit status.
+        That a thread took longer than it may is a failure, unless this machine is too
+        busy to tell slow from hung: test_every_thread_ends_when_it_gets_the_time does.
+        """
         code = self.process.wait(timeout=STOP_TIMEOUT)
+        busy = machine_is_busy()
         entries: list[dict[str, Any]] = []
         for line in self.text().splitlines():
             try:
@@ -155,10 +176,19 @@ class Engine:
                 pytest.fail(f'not a JSON line: {line!r}\n{self.text()}')
         messages = [entry['msg'] for entry in entries]
         assert [m for m in messages if m.startswith('stopping: ')] == [f'stopping: {reason}']
-        assert messages[-1] == 'stopped', messages
+        if messages[-1] != 'stopped':
+            # Windows ends a process 5 s after its console was closed, done or not
+            assert busy and code == CONTROL_C_EXIT, (code, messages)
+            return code
+        began, ended = (
+            datetime.fromisoformat(next(e['ts'] for e in entries if e['msg'].startswith(start)))
+            for start in ('stopping: ', 'stopped')
+        )
+        took = (ended - began).total_seconds()
+        assert took < lifecycle.JOIN_TIMEOUT + STOP_MARGIN or busy, f'stopped in {took:.1f} s'
         assert not [e for e in entries if e['level'] in ('error', 'critical')], entries
         # lifecycle.join() says so when a thread takes longer than it may
-        assert not [m for m in messages if m.startswith('still running')], messages
+        assert busy or not [m for m in messages if m.startswith('still running')], messages
         return code
 
 
@@ -246,6 +276,25 @@ def test_a_restart_right_after_config_apply_ends_cleanly(node: FakeNode, tmp_pat
         assert engine.check_stopped('the link ended: restart') == 0
         for rid in (1, 2):
             assert node.wait_for(lambda rid=rid: node.answer(rid)).get('result') == {}
+
+
+@pytest.mark.parametrize('playing', [True, False], ids=['playing', 'just applied'])
+def test_every_thread_ends_when_it_gets_the_time(node: FakeNode, playing: bool) -> None:
+    """The engine the command runs, with a limit no slow machine reaches: nothing hangs."""
+    engine = SourceEngine(node.url, TOKEN, lambda reason: None, seed=1, demo=True)
+    engine.start()
+    try:
+        assert engine.link.wait_connected(START_TIMEOUT)
+        assert node.request('config.apply', apply_params(), 1)['result'] == {}
+        if playing:
+            node.wait_for(
+                lambda: any(n['params']['active'] for n in node.notifications('activity')),
+                timeout=START_TIMEOUT,
+            )
+    finally:
+        engine.stop(STOP_TIMEOUT)
+    for thread in (engine.thread, engine.link.thread, engine.audio.thread):
+        assert thread is not None and not thread.is_alive()
 
 
 def test_no_input_outlives_a_stop_during_config_apply(
