@@ -12,6 +12,9 @@ accept = [
   "bzip2-1.0.6",
   "X11-distribute-modifications-variant",
   "LicenseRef-public-domain",
+  "X11",
+  "MIT-open-group",
+  "libpng-2.0",
 ]
 
 # ---- Every program the repository can build: the workspace's binaries, the PyInstaller
@@ -53,6 +56,24 @@ part = "libuuid (in Python)"
 licence = "BSD-3-Clause AND LGPL-2.0-or-later"
 settled = false
 why = "one of its files (randutils.c) says LGPL without a version. It is linked into uv's libpython, a separate library in the engine's folder; its source has to be offered"
+
+[[decision]]
+part = "FreeType (in Pillow)"
+licence = "FTL"
+settled = false
+why = "asks the product's documentation to say that FreeType is used"
+
+[[decision]]
+part = "libjpeg-turbo (in Pillow)"
+licence = "IJG AND BSD-3-Clause"
+settled = false
+why = "asks the product's documentation to say that it is based in part on the IJG's work"
+
+[[decision]]
+part = "libtiff (in Pillow)"
+licence = "libtiff"
+settled = false
+why = "forbids using two names in advertising"
 
 [[decision]]
 part = "base-files (image)"
@@ -361,6 +382,7 @@ texts = ["project:pyinstaller/licenses/COPYING.txt"]
 # VCRUNTIME140.dll and VCRUNTIME140_1.dll from Python, msvcp140.dll from numpy and
 # winrt-runtime. Python's licence file passes on Microsoft's conditions.
 name = "Microsoft Visual C++ runtime"
+files = ["msvcp140*.dll"]
 version = "14"
 licence = "Microsoft Distributable Code"
 ships = ["windows-x64"]
@@ -368,6 +390,7 @@ texts = ["file:python-3.13.16/LICENSE-windows.txt"]
 
 [[native]]
 name = "OpenBLAS (in numpy)"
+files = ["libscipy_openblas*"]
 inside = "numpy 2.5.4"
 licence = "BSD-3-Clause"
 ships = ["windows-x64", "linux-x64", "linux-arm64"]
@@ -382,6 +405,7 @@ texts = ["package:numpy/licenses/LICENSE.txt"]
 
 [[native]]
 name = "GCC runtime library (in numpy)"
+files = ["libgfortran-*"]
 inside = "numpy 2.5.4"
 licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
 ships = ["windows-x64", "linux-x64", "linux-arm64"]
@@ -389,10 +413,222 @@ texts = ["package:numpy/licenses/LICENSE.txt"]
 
 [[native]]
 name = "libquadmath (in numpy)"
+files = ["libquadmath-*"]
 inside = "numpy 2.5.4"
 licence = "LGPL-2.1-or-later"
 ships = ["linux-x64"]
 texts = ["package:numpy/licenses/LICENSE.txt", "file:LGPL-2.1.txt"]
+
+# Pillow brings 18 shared libraries, and more is linked into them. The versions are those of
+# its list of components (sboms/) and of the file names; "not stated" where neither says.
+
+[[native]]
+# In libavif, with its patent licence
+name = "AOM (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+name = "Brotli (in Pillow)"
+version = "1.2.0"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libbrotlicommon-*", "libbrotlidec-*"]
+
+[[native]]
+# In FreeType
+name = "bzip2 (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "bzip2-1.0.6"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+# In libavif
+name = "dav1d (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+# Offered under the FreeType License or GPL-2.0; FOLO takes the first
+name = "FreeType (in Pillow)"
+version = "2.14.3"
+inside = "pillow 13.0.0"
+licence = "FTL"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libfreetype-*"]
+components = ["FreeType"]
+
+[[native]]
+name = "HarfBuzz (in Pillow)"
+version = "14.5.0"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libharfbuzz-*"]
+components = ["HarfBuzz"]
+
+[[native]]
+name = "libavif (in Pillow)"
+version = "1.4.2"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libavif-*"]
+components = ["libavif"]
+
+[[native]]
+# Pillow's text has only the IJG half
+name = "libjpeg-turbo (in Pillow)"
+version = "3.2.0"
+inside = "pillow 13.0.0"
+licence = "IJG AND BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE", "file:libjpeg-turbo-3.2.0/LICENSE.md"]
+files = ["libjpeg-*"]
+components = ["libjpeg / libjpeg-turbo"]
+
+[[native]]
+name = "liblzma (in Pillow)"
+version = "5.8.4"
+inside = "pillow 13.0.0"
+licence = "0BSD"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["liblzma-*"]
+
+[[native]]
+name = "libpng (in Pillow)"
+version = "1.6.58"
+inside = "pillow 13.0.0"
+licence = "libpng-2.0"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libpng16-*"]
+
+[[native]]
+name = "libtiff (in Pillow)"
+version = "4.7.2"
+inside = "pillow 13.0.0"
+licence = "libtiff"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libtiff-*"]
+components = ["libtiff"]
+
+[[native]]
+name = "libwebp (in Pillow)"
+version = "1.6.0"
+inside = "pillow 13.0.0"
+licence = "BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libwebp-*", "libwebpdemux-*", "libwebpmux-*", "libsharpyuv-*"]
+components = ["libwebp"]
+
+[[native]]
+name = "libXau (in Pillow)"
+version = "1.0.9"
+inside = "pillow 13.0.0"
+licence = "MIT-open-group"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libXau-*"]
+components = ["libXau"]
+
+[[native]]
+name = "libxcb (in Pillow)"
+version = "1.17.0"
+inside = "pillow 13.0.0"
+licence = "X11"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libxcb-*"]
+components = ["libxcb"]
+
+[[native]]
+# In libavif
+name = "libyuv (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+name = "Little CMS (in Pillow)"
+version = "2.19.1"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["liblcms2-*"]
+components = ["Little CMS 2"]
+
+[[native]]
+name = "OpenJPEG (in Pillow)"
+version = "2.5.4"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libopenjp2-*"]
+components = ["OpenJPEG"]
+
+[[native]]
+name = "Raqm (in Pillow)"
+version = "0.11.0"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+components = ["raqm"]
+
+[[native]]
+name = "zlib-ng (in Pillow)"
+version = "2.3.3"
+inside = "pillow 13.0.0"
+licence = "Zlib"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+components = ["zlib"]
+
+[[native]]
+# Offered under BSD-3-Clause or GPL-2.0; FOLO takes the first
+name = "Zstandard (in Pillow)"
+version = "1.5.7"
+inside = "pillow 13.0.0"
+licence = "BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libzstd-*"]
+
+[[no_row]]
+inside = "pillow 13.0.0"
+components = ["FriBiDi"]
+why = "LGPL-2.1-or-later, but not in the wheels: Pillow loads the system's when there is one. Looked for in both"
+
+[[no_row]]
+inside = "pillow 13.0.0"
+components = ["libimagequant"]
+why = "GPL-3.0-or-later, but not in the wheels: only the name of the feature is. Looked for in both"
+
+[[no_row]]
+inside = "pillow 13.0.0"
+components = ["fribidi-shim", "pythoncapi_compat"]
+why = "Pillow's own file, and a header under 0BSD, which asks for no notice"
 
 [[native]]
 # The version is in the wheels' compiled files; with xxHash
@@ -776,6 +1012,12 @@ sha256 = "e85e1bcad3a915dc7e6f41412bc5bdeba275cadd817896ea0451f2140a93967c"
 from = "https://gcr.io/v2/distroless/static/blobs/sha256:ec1b04bf2eb2122e86781f791b03ea0cf6588694e0f4a88245250224c186cdf0"
 download_sha256 = "ec1b04bf2eb2122e86781f791b03ea0cf6588694e0f4a88245250224c186cdf0"
 inside = "usr/share/doc/ca-certificates/copyright"
+
+[[source]]
+file = "libjpeg-turbo-3.2.0/LICENSE.md"
+sha256 = "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
+from = "https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/3.2.0/LICENSE.md"
+download_sha256 = "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
 
 [[source]]
 wheel = "numpy 2.5.4"

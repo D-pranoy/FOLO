@@ -353,6 +353,8 @@ class Native:
     built_by: str  # the crate that builds it in, which gives the version and the systems
     locked: str  # the package of uv.lock it is, which gives the version
     inside: str  # the package of uv.lock it was found in, with the version looked at
+    files: tuple[str, ...] = ()  # its libraries in a wheel, with * for any
+    components: tuple[str, ...] = ()  # its names in the wheel's lists of components
 
 
 @dataclass(frozen=True)
@@ -383,6 +385,7 @@ class Config:
     left_out: tuple[tuple[str, str], ...]  # files that look like a licence, by component
     shipped: Mapping[str, tuple[str, ...]]  # the programs, with their systems
     not_shipped: tuple[str, ...]  # programs of the repository that stay in it
+    no_row: tuple[tuple[str, str], ...]  # components a wheel names that need no row
     sources: tuple[Source, ...]
 
 
@@ -414,6 +417,8 @@ def load_config(path: Path = CONFIG, deny: Path = ROOT / 'deny.toml') -> Config:
                 entry.get('built_by', ''),
                 entry.get('locked', ''),
                 entry.get('inside', ''),
+                tuple(entry.get('files', ())),
+                tuple(entry.get('components', ())),
             )
             for entry in raw.get('native', ())
         ),
@@ -440,6 +445,11 @@ def load_config(path: Path = CONFIG, deny: Path = ROOT / 'deny.toml') -> Config:
         ),
         shipped={name: tuple(ships) for name, ships in raw['programs']['shipped'].items()},
         not_shipped=tuple(raw['programs']['not_shipped']),
+        no_row=tuple(
+            (entry['inside'], component)
+            for entry in raw.get('no_row', ())
+            for component in entry['components']
+        ),
         sources=tuple(
             Source(
                 entry.get('file', ''),
@@ -667,7 +677,31 @@ class Wheel:
 
     licence: str
     files: Mapping[str, str]  # its licence texts, by their path in the wheel's metadata
-    crates: bool  # it has Rust crates inside, which its licence files don't cover
+    crates: bool = False  # it has Rust crates inside, which its licence files don't cover
+    libraries: tuple[str, ...] = ()  # the shared libraries it brings
+    components: tuple[str, ...] = ()  # what its lists of components (SBOMs) name
+
+
+def wheel_libraries(info: Path) -> tuple[str, ...]:
+    """The libraries of others that a wheel's tools put into it, by its RECORD."""
+    record = info / 'RECORD'
+    lines = record.read_text(encoding='utf-8').splitlines() if record.is_file() else []
+    names = [row[0] for row in csv.reader(lines) if row]
+    return tuple(
+        sorted(
+            name.rpartition('/')[2]
+            for name in names
+            if re.search(r'\.libs/.*(\.so|\.dll)|\.dll$', name.lower())
+        )
+    )
+
+
+def wheel_components(bom: Mapping[str, Any]) -> Iterator[str]:
+    """The foreign components of a CycloneDX list: not Python packages, nor build tools."""
+    for component in bom.get('components', ()):
+        tool = component.get('scope') == 'excluded'
+        if not tool and not str(component.get('purl', '')).startswith('pkg:pypi/'):
+            yield component['name']
 
 
 def installed(
@@ -691,6 +725,8 @@ def installed(
                 expression,
                 finder.wheel(name, info, data.get_all('License-File') or ()),
                 any('pkg:cargo/' in bom for bom in boms),
+                wheel_libraries(info),
+                tuple(sorted({name for bom in boms for name in wheel_components(json.loads(bom))})),
             )
             for system in wheel_systems((info / 'WHEEL').read_text(encoding='utf-8')):
                 key = (name, str(data['Version']), system)
@@ -998,6 +1034,26 @@ def source_problems(config: Config, lock: Mapping[str, Any], root: Path) -> list
     return sorted(found)
 
 
+def inside_problems(wheels: Mapping[tuple[str, str, str], Wheel], config: Config) -> list[str]:
+    """Libraries and components in the wheels that no part of the notices is about."""
+    found: set[str] = set()
+    for (name, version, system), wheel in wheels.items():
+        package = f'{name} {version}'
+        here = [
+            native
+            for native in config.natives
+            if system in native.ships and native.inside in ('', package)
+        ]
+        for library in wheel.libraries:
+            if not any(fnmatch.fnmatch(library, file) for each in here for file in each.files):
+                found.add(f'{package} ({system}): brings {library}, which has no row')
+        named = {component for native in here for component in native.components}
+        for component in wheel.components:
+            if component not in named and (package, component) not in config.no_row:
+                found.add(f'{package} ({system}): names {component}, which has no row')
+    return sorted(found)
+
+
 def image_problems(config: Config, dockerfile: Path) -> list[str]:
     """Whether the image is built on the base whose texts were read."""
     if not dockerfile.is_file():
@@ -1172,6 +1228,7 @@ def write_or_check(args: argparse.Namespace, config: Config) -> int:
     failures += source_problems(config, sources.lock, ROOT)
     failures += sorted(set(sources.finder.unknown))
     failures += program_problems([*sources.rust.programs, *other_programs(ROOT)], config)
+    failures += inside_problems(sources.wheels, config)
     failures += image_problems(config, ROOT / 'docker' / 'Dockerfile')
     report(
         'Kept as they are in the file, because their text is not on this computer',

@@ -340,6 +340,7 @@ def make_config(**changes: Any) -> Config:
         'left_out': (),
         'shipped': {'folo': EVERYWHERE},
         'not_shipped': ('xtask',),
+        'no_row': (),
         'sources': (),
     }
     return Config(**(settings | changes))
@@ -504,6 +505,36 @@ def test_the_stored_texts_and_the_wheels_have_their_source(tmp_path: Path) -> No
     ]
 
 
+def test_what_a_wheel_brings_needs_a_row(tmp_path: Path) -> None:
+    info = write_wheel(tmp_path, 'pillow', '1.0', 'cp313-cp313-manylinux_2_28_x86_64', {})
+    (info / 'RECORD').write_text(
+        'pillow.libs/libfreetype-1.so.6,,\npillow.libs/libnew-2.so.1,,\nPIL/_imaging.so,,\n'
+    )
+    (info / 'sboms').mkdir()
+    components = [
+        {'name': 'pillow', 'purl': 'pkg:pypi/pillow@1.0'},
+        {'name': 'pybind11', 'scope': 'excluded'},
+        {'name': 'FreeType'},
+        {'name': 'FriBiDi', 'scope': 'optional'},
+    ]
+    (info / 'sboms' / 'a.json').write_text(json.dumps({'components': components}))
+    wheels = notices.installed([tmp_path], ['pillow'], Finder())
+    assert notices.inside_problems(wheels, make_config()) == [
+        'pillow 1.0 (linux-x64): brings libfreetype-1.so.6, which has no row',
+        'pillow 1.0 (linux-x64): brings libnew-2.so.1, which has no row',
+        'pillow 1.0 (linux-x64): names FreeType, which has no row',
+        'pillow 1.0 (linux-x64): names FriBiDi, which has no row',
+    ]
+    freetype = Native(
+        'FreeType', '2', 'FTL', ('linux-x64',), (), '', '', 'pillow 1.0',
+        ('libfreetype-*', 'libnew-*'), ('FreeType',),
+    )  # fmt: skip
+    config = make_config(natives=(freetype,), no_row=(('pillow 1.0', 'FriBiDi'),))
+    assert notices.inside_problems(wheels, config) == []
+    config = make_config(natives=(freetype,), no_row=(('pillow 0.9', 'FriBiDi'),))
+    assert len(notices.inside_problems(wheels, config)) == 1
+
+
 def test_the_image_has_the_base_whose_texts_were_read(tmp_path: Path) -> None:
     dockerfile = tmp_path / 'Dockerfile'
     assert notices.image_problems(make_config(), dockerfile) == []
@@ -632,6 +663,9 @@ def test_the_committed_notices_have_no_problems() -> None:
     assert any('Juckett' in body for body in found.texts.values())  # numpy's dragon4
     head = notices.NOTICES.read_text(encoding='utf-8').partition(notices.MARKER)[0]
     assert '## Hyperion.NG' in head
+    if any(part.name.startswith('FreeType') for part in found.parts):
+        assert 'The FreeType Project (https://freetype.org)' in head
+        assert 'based in part on the work of the Independent JPEG Group' in head
     assert '## Signify root certificates' in head
 
 
