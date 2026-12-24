@@ -301,6 +301,31 @@ async fn a_two_way_zone_follows_both_sides_and_asks_about_conflicts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_zone_linked_again_at_once_starts_without_its_old_base() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge).await;
+    let id = node.make_zone(linked("TV", "two_way")).await;
+    until("the base", || node.base(&id)["name"] == "TV").await;
+    let mut zone = node.zone(&id).await;
+
+    // Off and on again before the node's next look, with a change on the bridge it wasn't told of
+    rename_on_bridge(&bridge, "Theirs", false);
+    let path = format!("/api/v1/zones/{id}");
+    for mode in ["off", "two_way"] {
+        zone["hue_sync"]["mode"] = json!(mode);
+        assert_eq!(node.call("PUT", &path, Some(&zone)).await.0, 200);
+    }
+    // With the old base only the bridge would have changed the name, and it would win unasked
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(node.zone(&id).await["name"], "TV");
+    let (status, preview) = node.sync(json!({"zone_id": id, "dry_run": true})).await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["conflicts"][0]["key"], "name");
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_exported_zone_gets_one_area_and_its_id_is_kept() {
     let _one = ONE_AT_A_TIME.lock().await;
     let bridge = FakeBridge::start().await;

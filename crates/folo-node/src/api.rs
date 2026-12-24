@@ -584,6 +584,7 @@ pub async fn zones(State(node): Shared) -> Json<Value> {
 }
 
 pub async fn create_zone(State(node): Shared, body: Body) -> Response {
+    let _turn = hue_sync::relinking(&node, None, &body).await;
     create_item(&node, ZONES, body, |_| {})
 }
 
@@ -598,6 +599,7 @@ pub async fn put_zone(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let _turn = hue_sync::relinking(&node, Some(&id), &body).await;
     put_item(&node, ZONES, &id, &headers, body, false, caller.admin)
 }
 

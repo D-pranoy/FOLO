@@ -251,6 +251,29 @@ fn keep(
     Ok(())
 }
 
+/// Before a write that links a zone the store has as not linked: waits for the sync under way,
+/// and forgets what the zone's last sync left, which the task may not have seen it switched off
+/// for. The person was shown a merge without it. The write is done while the guard is held, so
+/// that no sync comes between. `id` is the body's own for a new zone.
+pub(crate) async fn relinking<'a>(
+    node: &'a Node,
+    id: Option<&str>,
+    body: &crate::api::Body,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    let linked = |zone: &Value| mode_of(zone) != "off";
+    let body: Value = serde_json::from_slice(body.as_ref().ok()?).ok()?;
+    let id = id.or_else(|| body["id"].as_str())?;
+    if !linked(&body) || zone_of(&node.store.get(Doc::Zones), id).is_some_and(linked) {
+        return None;
+    }
+    let turn = node.hue_sync.one_at_a_time.lock().await;
+    let mut links = read_links(node.store.dir());
+    if links.remove(id).is_some() {
+        write_links(node.store.dir(), &links);
+    }
+    Some(turn)
+}
+
 /// The enabled Hue instances, in document order.
 fn hue_instances(providers: &Value) -> Vec<String> {
     let kind = json!(ProviderInstanceKind::Hue);
@@ -582,7 +605,11 @@ pub(crate) async fn run(node: Arc<Node>, mut stop: watch::Receiver<bool>) {
                         seen.due = true;
                     }
                 }
-                state.follow(&node, &changes);
+                {
+                    // It writes what is kept of the zones, as `relinking` does
+                    let _turn = node.hue_sync.one_at_a_time.lock().await;
+                    state.follow(&node, &changes);
+                }
                 state.sync_due(&node, &stopping).await;
             }
         }
