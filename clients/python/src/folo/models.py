@@ -335,6 +335,9 @@ class HuePairRequest(TypedDict):
     # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
     # named it (SHA-256, hexadecimal).
     certificate_sha256: NotRequired[str]
+    # Where the bridge is now, in place of the instance's address, which it replaces once pairing
+    # has succeeded.
+    address: NotRequired[str]
 
 
 # Progress of the link-button pairing.

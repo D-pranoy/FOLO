@@ -708,6 +708,14 @@ class HuePairRequest(BaseModel):
             max_length=95,
         ),
     ] = None
+    address: Annotated[
+        str | None,
+        Field(
+            description="Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded.",
+            max_length=255,
+            min_length=1,
+        ),
+    ] = None
 
 
 class HuePairing(BaseModel):
@@ -1544,6 +1552,13 @@ class ProviderSecrets(BaseModel):
     client_key: Annotated[
         str | None,
         Field(description='Hue entertainment client key (PSK).', max_length=128),
+    ] = None
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.",
+            pattern='^[0-9a-f]{64}$',
+        ),
     ] = None
     pin: Annotated[str | None, Field(description='WLED settings PIN.', max_length=16)] = (
         None
