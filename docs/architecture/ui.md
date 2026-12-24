@@ -119,14 +119,44 @@ The UI's **performance rules** are normative ([visual design](../specs/visual-de
 
 **Budget:** no measurable CPU use at rest. While streaming, the page must stay at or below the current studio's figure (about 0.6 browser cores at 1920×1080, 144 Hz).
 
+## Signing in
+
+A browser on another computer or phone needs a client key ([client access](../specs/client-api.md#client-access)); one on the controller's own computer doesn't.
+
+- **The sign-in form** takes the page's place whenever the API answers 401: at the first load, or later, when the key was revoked or the controller restarted. It takes a client key or a whole connect code. When the session ran out, edits that weren't saved yet are kept in the page and saved after signing in again.
+- **Signing out** saves what it can first, and the rest goes with the person: whatever the controller answers, no edit of theirs is saved under the next key. The browser's other pages share the session, so they are told, forget their edits too, and load again when somebody signs in. A sign-out ends only the session it was pressed in: when that has ended while the last edits were being saved, nothing more is sent. After a sign-out that failed, the next edit that is saved shows that the person stayed.
+- **The key** goes to `POST /auth/login` and nowhere else: the page doesn't keep it, and the session is in a cookie that scripts can't read. A connect code that names other addresses than the page's own isn't sent without asking, because it probably belongs to another controller.
+- **Wrong keys:** the form says when a key isn't known, and while the controller makes the address wait (`Retry-After`) it counts the seconds down and sends nothing.
+- **Scopes:** a page that uses a `control` key says so on the sections that hold configuration, and shows what is missing in place of the admin-only cards. The page learns its scope by reading `GET /auth/requests`, which needs `admin`. Another tab can change the session, so the page reads it again whenever its live channel comes back, and takes any `insufficient_scope` answer as `control`.
+- **An edit that is refused for the scope** is taken back at once and never sent again: by the time it could be, the key may be another person's, who would save it unseen. A notice names what was refused (the item and its parts) until it is dismissed, also over the sign-in form. Edits that failed for another reason wait as before.
+
+### Client devices and remote access
+
+**System** has these cards on a controller. Without the `admin` scope, each says that it needs admin access.
+
+- **Devices with access:** the clients with their scope and last use. **Add a device** takes a name and a scope, `control` unless the user picks `admin`, and shows the connect code once, as a QR code and a link, with the addresses to open in the device's browser. The code has a panel of its own, so folding a card or a changed scope doesn't take it away; it is gone when it is hidden or the page is left. Addresses that differ only in spelling (case, a trailing dot, forms of IPv6) are listed once. Removing a device asks first.
+- **Devices asking for access** ([approval requests](../specs/client-api.md#approval-requests)): name, address, request id and when it runs out. The user compares the id with the one the device shows, picks the scope and approves with a second click, which a double-click doesn't count as, or rejects. The pick belongs to that one request (id, name, address and expiry), and is forgotten with it; the page reads the list again before it sends a decision, so that a later request with the same id isn't approved in its place. No live event announces a request, so the page reads the list every 5 s, only while the card is open and the page is visible.
+- **Remote access:** the switch and the extra host names, applied together by a button. The host names count at once; the switch waits for a restart of FOLO, which the card says for as long as it does. A change that could shut out the browser that makes it (switching off, or taking away the name it uses, in any spelling) asks first; only a browser that needs no key isn't asked about switching off. That takes one of the names the Host check always accepts (`localhost`, `127.0.0.1`, `::1`) and the controller's word that the browser is on its computer, because a container's port or a tunnel has a loopback name too. Any other browser has a session, so **System** also shows it what its key may do, with **Sign out**. Another admin may change the setting while the card is open, and nothing tells the page: it reads the setting again just before it saves, and when that has moved it saves nothing, says what changed, and puts the person's own change on top of the new setting for them to apply.
+
 ## Clients and hosts
 
 - Clients keep a **host list**. Each controller can have several addresses (LAN IP, mDNS name), tried in order. One host is **active** at a time, with switching from the host menu.
 - The desktop app and the future Android app show each controller's own served UI, plus a small built-in **Hosts** screen for adding, listing and switching.
 - Adding a host: scan or paste a connect code ([pairing and connect](../specs/pairing-and-connect.md#client-connect-code)).
+- **In a browser,** the host menu in the header navigates to the other controller's own page ([below](#hosts-in-a-browser)).
 - **Android (later):** a Tauri v2 Android build of the desktop app's shell. Groundwork in v1:
   - responsive, touch-first UI
   - per-client keys
   - the connect-code format
   - CORS rules admitting app origins
   - cleartext LAN traffic allowed in the app
+
+### Hosts in a browser
+
+A page can't ask another controller anything: the Content Security Policy keeps it to its own, and the other one's Origin check refuses it. So the host menu keeps a list and follows links.
+
+- **Adding:** paste a connect code. The page shows its name, fingerprint and addresses first. It keeps those in this browser and drops the key, which is asked for on the other controller's page. Reading a QR code needs a camera, which browsers give to secure pages only, so the browser shows and pastes codes and never scans them.
+- **A code for a controller that is in the list already** can't prove that it comes from it: the id and the name are only text. When its addresses, or their order, differ from the stored ones, the page shows both and asks before it replaces them. A code is cleared from its field as soon as it is read, taken or not.
+- **Codes are untrusted.** A link only ever goes to `http://host:port/` of an address in the code. A public IP address is refused, because clients are on the LAN only ([ADR-0009](../decisions/ADR-0009-client-access.md) D1). A loopback address is left out unless the page itself is on this computer. A name can't be judged, so the menu shows every address in full. The stored list is checked the same way each time it is read.
+- **Several addresses:** the page can't see whether another page opened. It opens the first address; when the user comes back, it offers the next one, in the code's order. The address that was opened last is the first one next time.
+- **Each controller's page has a list of its own,** because browsers keep the storage of different addresses apart. Up to 32 hosts are kept.

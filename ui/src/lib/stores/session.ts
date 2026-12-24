@@ -3,7 +3,7 @@
 
 import { derived, writable, type Readable } from "svelte/store";
 
-import { ApiError, createClient, type Client } from "../api/client";
+import { ApiError, createClient, NEEDS_ADMIN, type Client } from "../api/client";
 import {
   createLiveClient,
   liveUrl,
@@ -38,8 +38,10 @@ export interface Notice {
 
 export interface AppSnapshot {
   loaded: boolean;
-  /** Why the newest load failed; it is tried again every 2 s. */
+  /** Why the newest load failed; it is tried again every 2 s, unless signed out. */
   error: ApiError | null;
+  /** The node wants a key: nothing is asked until `signedIn()`. */
+  signedOut: boolean;
   info: State["info"] | null;
   effects: State["effects"];
   system: State["system"] | null;
@@ -53,12 +55,48 @@ export interface LiveSnapshot {
   levels: Record<string, Levels>;
 }
 
+/** An edit that was refused for the key's scope and taken back, for the UI to say so. */
+export interface Refusal {
+  document: DocumentName;
+  id: string;
+  name: string;
+  /** The parts of the item that differed from the node's, when that could be read. */
+  fields: string[];
+}
+
+/** What the pages of one browser tell each other: they share the session's cookie. */
+export type TabMessage =
+  /** Somebody is signing out: whatever a 401 finds unsaved from now on is theirs. */
+  | "leaving"
+  /** The sign-out got no answer, or an error: the session may go on. */
+  | "stuck"
+  /** The session has ended. */
+  | "left"
+  /** Somebody signed in. */
+  | "entered";
+
+/** A `BroadcastChannel`, as far as it is used here. */
+export interface Tabs {
+  postMessage(message: TabMessage): void;
+  onmessage: ((event: MessageEvent) => void) | null;
+}
+
 export interface SessionOptions {
   client?: Client;
   live?: (handlers: LiveHandlers) => LiveClient;
+  tabs?: Tabs;
   onNotice?: (notice: Notice) => void;
   onEvent?: (event: LiveEvent) => void;
   onConfigChanged?: (change: ConfigChanged) => void;
+}
+
+/** The parts of an item that aren't as the node has them. */
+function differing(item: object, stored: object | undefined): string[] {
+  if (!stored) return [];
+  const now = stored as Record<string, unknown>;
+  return Object.entries(item)
+    .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(now[key]))
+    .map(([key]) => key);
 }
 
 export function createSession(options: SessionOptions = {}) {
@@ -72,8 +110,16 @@ export function createSession(options: SessionOptions = {}) {
   let checkTimer: ReturnType<typeof setTimeout> | null = null;
   let checking = false;
   let checkAgain = false;
+  /**
+   * Somebody asked to sign out, in this page or another, so nothing unsaved
+   * outlives the session. `unsure`: that failed, and the next save shows that
+   * they stayed.
+   */
+  let leaving: "here" | "elsewhere" | "unsure" | null = null;
+  /** Each person, so a save under way stops at the next one. */
+  let person = 0;
 
-  let appNow: AppSnapshot = { loaded: false, error: null, info: null, effects: [], system: null };
+  let appNow: AppSnapshot = { loaded: false, error: null, signedOut: false, info: null, effects: [], system: null };
   const app = writable(appNow);
   const setApp = (change: Partial<AppSnapshot>): void => app.set((appNow = { ...appNow, ...change }));
 
@@ -85,18 +131,87 @@ export function createSession(options: SessionOptions = {}) {
     new DocumentStore<D>({
       ...hooks,
       dragging: () => drags > 0,
+      saved() {
+        if (leaving === "unsure") leaving = null;
+      },
       idle: () => checkStale(),
     });
+
+  const refusals = writable<readonly Refusal[]>([]);
+
+  function tell(news: readonly Refusal[]): void {
+    if (!news.length) return;
+    refusals.update((told) => {
+      const about = (a: Refusal, b: Refusal): boolean => a.document === b.document && a.id === b.id;
+      const joined = news.map((n) => ({
+        ...n,
+        fields: [...new Set([...(told.find((t) => about(t, n))?.fields ?? []), ...n.fields])],
+      }));
+      return [...told.filter((t) => !news.some((n) => about(t, n))), ...joined];
+    });
+  }
+
+  /**
+   * Sends one item after another, but none under the next person's key, and
+   * reads the document back. An item refused for the key's scope is told of
+   * and never sent again; the others go on.
+   */
+  async function save<T extends { id: string; name?: string }, D>(
+    document: DocumentName,
+    items: readonly T[],
+    barred: ReadonlySet<string>,
+    refuse: (key: string) => void,
+    send: (item: T) => Promise<unknown>,
+    read: () => Promise<D>,
+    listed: (doc: D) => readonly T[],
+  ): Promise<D> {
+    const whose = person;
+    const lost: T[] = [];
+    let answer: D | undefined;
+    try {
+      for (const item of items) {
+        if (whose !== person) throw new ApiError(0, "signed_out", "signed out before everything was saved");
+        try {
+          if (barred.has(item.id)) throw new ApiError(403, "insufficient_scope", NEEDS_ADMIN);
+          await send(item);
+        } catch (cause) {
+          if (!(cause instanceof ApiError && cause.code === "insufficient_scope")) throw cause;
+          lost.push(item);
+          refuse(item.id);
+        }
+      }
+      return (answer = await read());
+    } finally {
+      const now = answer ? listed(answer) : [];
+      if (whose === person) {
+        tell(
+          lost.map((item) => ({
+            document,
+            id: item.id,
+            name: item.name || item.id,
+            fields: differing(
+              item,
+              now.find(({ id }) => id === item.id),
+            ),
+          })),
+        );
+      }
+    }
+  }
 
   // The list documents save item by item, then read the whole document back
   // for its new revision
   const zones = documentStore<ZonesDocument>({
-    async write(doc, changed) {
-      for (const item of doc.zones.filter((z) => changed.has(z.id))) {
-        await client.put("/zones/{id}", { path: { id: item.id }, body: item });
-      }
-      return client.get("/zones");
-    },
+    write: (doc, changed, barred, refuse) =>
+      save(
+        "zones",
+        doc.zones.filter((z) => changed.has(z.id)),
+        barred,
+        refuse,
+        (item) => client.put("/zones/{id}", { path: { id: item.id }, body: item }),
+        () => client.get("/zones"),
+        (answer) => answer.zones,
+      ),
     read: () => client.get("/zones"),
   });
   const show = documentStore<ShowDocument>({
@@ -105,21 +220,29 @@ export function createSession(options: SessionOptions = {}) {
     read: () => client.get("/show"),
   });
   const providers = documentStore<ProvidersDocument>({
-    async write(doc, changed) {
-      for (const item of doc.providers.filter((p) => changed.has(p.id))) {
-        await client.put("/providers/{id}", { path: { id: item.id }, body: item });
-      }
-      return client.get("/providers");
-    },
+    write: (doc, changed, barred, refuse) =>
+      save(
+        "providers",
+        doc.providers.filter((p) => changed.has(p.id)),
+        barred,
+        refuse,
+        (item) => client.put("/providers/{id}", { path: { id: item.id }, body: item }),
+        () => client.get("/providers"),
+        (answer) => answer.providers,
+      ),
     read: () => client.get("/providers"),
   });
   const sources = documentStore<SourcesDocument>({
-    async write(doc, changed) {
-      for (const item of doc.sources.filter((s) => changed.has(s.id))) {
-        await client.put("/sources/{id}", { path: { id: item.id }, body: item });
-      }
-      return client.get("/sources");
-    },
+    write: (doc, changed, barred, refuse) =>
+      save(
+        "sources",
+        doc.sources.filter((s) => changed.has(s.id)),
+        barred,
+        refuse,
+        (item) => client.put("/sources/{id}", { path: { id: item.id }, body: item }),
+        () => client.get("/sources"),
+        (answer) => answer.sources,
+      ),
     read: () => client.get("/sources"),
   });
   const documents = { zones, show, providers, sources };
@@ -151,13 +274,68 @@ export function createSession(options: SessionOptions = {}) {
   // nothing that wasn't asked for, and the client asks again on a reconnect
   live.subscribe("status");
 
+  /** The session ended, or there is none: stops asking, and keeps unsaved edits unless somebody signed out. */
+  function signedOut(): void {
+    if (leaving) {
+      if (leaving === "here") tabs?.postMessage("left");
+      return forget();
+    }
+    if (stopped || appNow.signedOut) return;
+    if (loadTimer !== null) clearTimeout(loadTimer);
+    if (checkTimer !== null) clearTimeout(checkTimer);
+    loadTimer = checkTimer = null;
+    live.stop();
+    setApp({ signedOut: true });
+  }
+  client.onunauthorized = signedOut;
+
+  /** After a sign-out: the next person starts from an empty page, with nothing of this one's. */
+  function forget(): void {
+    if (stopped) return;
+    leaving = null;
+    person++;
+    refusals.set([]);
+    // An answer still on its way is this person's
+    generation++;
+    if (loadTimer !== null) clearTimeout(loadTimer);
+    if (checkTimer !== null) clearTimeout(checkTimer);
+    loadTimer = checkTimer = null;
+    checkAgain = false;
+    live.stop();
+    for (const document of all) document.reset();
+    setApp({ loaded: false, signedOut: true, error: null, info: null, effects: [], system: null });
+  }
+
+  const tabs = options.tabs;
+  if (tabs) {
+    tabs.onmessage = ({ data }: MessageEvent) => {
+      if (data === "leaving") leaving = "elsewhere";
+      else if (data === "stuck" && leaving) leaving = "unsure";
+      else if (data === "left") forget();
+      // Edits of a session that ran out wait for the person at this page
+      else if (data === "entered" && appNow.signedOut && !all.some((d) => d.pending)) void enter();
+    };
+  }
+
+  /** Goes on where the 401 came, or loads. `false` when the node still wants a key. */
+  async function enter(): Promise<boolean> {
+    leaving = null;
+    setApp({ signedOut: false, error: null });
+    if (appNow.loaded) {
+      live.start();
+      await check();
+      if (!appNow.signedOut) await retry();
+    } else await load(generation);
+    return !appNow.signedOut;
+  }
+
   function checkStale(): void {
     if (all.some((d) => d.stale && d.free)) void check();
   }
 
   /** Fetches the state, and takes what moved where nothing local is in the way. */
   async function check(): Promise<void> {
-    if (stopped || !appNow.loaded) return;
+    if (stopped || !appNow.loaded || appNow.signedOut) return;
     if (checking) {
       checkAgain = true;
       return;
@@ -182,6 +360,7 @@ export function createSession(options: SessionOptions = {}) {
     } catch (cause) {
       if (run !== generation) return;
       setApp({ error: cause as ApiError });
+      if (appNow.signedOut) return;
       checkTimer = setTimeout(() => void check(), RETRY_MS);
     } finally {
       checking = false;
@@ -202,6 +381,7 @@ export function createSession(options: SessionOptions = {}) {
     } catch (cause) {
       if (run !== generation) return;
       setApp({ error: cause as ApiError });
+      if (appNow.signedOut) return;
       loadTimer = setTimeout(() => void load(run), RETRY_MS);
     }
   }
@@ -211,6 +391,10 @@ export function createSession(options: SessionOptions = {}) {
     if (states.includes("failed")) return "failed";
     return states.includes("unsaved") ? "unsaved" : "saved";
   });
+
+  const retry = async (): Promise<void> => {
+    await Promise.all(all.filter((d) => d.saveState === "failed").map((d) => d.retry()));
+  };
 
   return {
     client,
@@ -222,6 +406,9 @@ export function createSession(options: SessionOptions = {}) {
     live: { subscribe: liveStore.subscribe } as Readable<LiveSnapshot>,
     /** The worst of the four documents, for the "unsaved / save failed" sign. */
     saveState,
+    /** The edits that were refused for the key's scope, until they are dismissed. */
+    refusals: { subscribe: refusals.subscribe } as Readable<readonly Refusal[]>,
+    dismissRefusals: (): void => refusals.set([]),
 
     start(): void {
       if (!stopped) return;
@@ -254,8 +441,45 @@ export function createSession(options: SessionOptions = {}) {
       };
     },
 
-    async retry(): Promise<void> {
-      await Promise.all(all.filter((d) => d.saveState === "failed").map((d) => d.retry()));
+    retry,
+
+    /** Reads the state again, for a change the live channel doesn't tell of. */
+    refresh: check,
+
+    /** After a login. `false` when the node still wants a key. */
+    async signedIn(): Promise<boolean> {
+      const inside = await enter();
+      if (inside) tabs?.postMessage("entered");
+      return inside;
+    },
+
+    /**
+     * Ends the browser's session. Edits that can't be saved first go with it,
+     * also when the session had ended already (401) or no answer comes: from
+     * the moment it is asked for, a 401 forgets this person. Once that has
+     * happened the browser's session may be the next person's, so nothing more
+     * is sent for this one.
+     */
+    async signOut(): Promise<void> {
+      const mine = person;
+      leaving = "here";
+      tabs?.postMessage("leaving");
+      await Promise.all(all.map((d) => d.flush()));
+      if (mine !== person) return;
+      try {
+        await client.post("/auth/logout");
+      } catch (cause) {
+        if (!(cause instanceof ApiError && cause.status === 401)) {
+          if (mine === person) {
+            leaving = "unsure";
+            tabs?.postMessage("stuck");
+          }
+          throw cause;
+        }
+      }
+      if (mine !== person) return;
+      tabs?.postMessage("left");
+      forget();
     },
 
     /**
