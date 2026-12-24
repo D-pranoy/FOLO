@@ -111,30 +111,6 @@ class ApproveUpdateRequest(BaseModel):
     ] = None
 
 
-class Node(RootModel[str]):
-    root: Annotated[str, Field(max_length=64)]
-
-
-class ApproveUpdatesRequest(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    nodes: Annotated[
-        list[Node] | None,
-        Field(
-            description='Left out: every node with an update that can be approved.',
-            max_length=256,
-        ),
-    ] = None
-    version: Annotated[
-        str | None,
-        Field(
-            description='The version the client showed; another one is refused.',
-            max_length=32,
-        ),
-    ] = None
-
-
 class ApprovedItem(RootModel[str]):
     root: Annotated[str, Field(max_length=64)]
 
@@ -1730,7 +1706,7 @@ class RefusedUpdate(BaseModel):
         extra='forbid',
     )
     node: Annotated[str, Field(max_length=64)]
-    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable']
+    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable', 'cuts_off_sources']
 
 
 class RelativeRegion(BaseModel):
@@ -2085,6 +2061,14 @@ class ShowResetRequest(BaseModel):
         extra='forbid',
     )
     zones: Annotated[list[Zone], Field(max_length=256, validate_default=True)] = []
+
+
+class ShownUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    node: Annotated[str, Field(max_length=64)]
+    version: Annotated[str, Field(description='Another one is refused.', max_length=32)]
 
 
 class SignalFrameHeader(BaseModel):
@@ -2577,6 +2561,19 @@ class Ambient(BaseModel):
     level: Annotated[float, Field(ge=0.0, le=1.0)] = 0.35
     idle_after: Annotated[float, Field(ge=1.0, le=600.0)] = 5
     on_pause: bool = True
+
+
+class ApproveUpdatesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    updates: Annotated[
+        list[ShownUpdate] | None,
+        Field(
+            description='The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.',
+            max_length=256,
+        ),
+    ] = None
 
 
 class ApprovedUpdates(BaseModel):

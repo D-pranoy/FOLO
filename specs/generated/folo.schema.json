@@ -169,19 +169,13 @@
   "ApproveUpdatesRequest": {
    "type": "object",
    "properties": {
-    "nodes": {
-     "description": "Left out: every node with an update that can be approved.",
+    "updates": {
+     "description": "The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.",
      "type": "array",
      "items": {
-      "type": "string",
-      "maxLength": 64
+      "$ref": "#/$defs/ShownUpdate"
      },
      "maxItems": 256
-    },
-    "version": {
-     "description": "The version the client showed; another one is refused.",
-     "type": "string",
-     "maxLength": 32
     }
    },
    "additionalProperties": false
@@ -4978,7 +4972,8 @@
       "not_found",
       "up_to_date",
       "other_version",
-      "not_installable"
+      "not_installable",
+      "cuts_off_sources"
      ]
     }
    },
@@ -5870,6 +5865,25 @@
      "default": []
     }
    },
+   "additionalProperties": false
+  },
+  "ShownUpdate": {
+   "type": "object",
+   "properties": {
+    "node": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "version": {
+     "description": "Another one is refused.",
+     "type": "string",
+     "maxLength": 32
+    }
+   },
+   "required": [
+    "node",
+    "version"
+   ],
    "additionalProperties": false
   },
   "SignalFrameHeader": {

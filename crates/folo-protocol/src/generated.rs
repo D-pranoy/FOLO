@@ -495,120 +495,9 @@ impl<'de> ::serde::Deserialize<'de> for ApproveUpdateRequestVersion {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveUpdatesRequest {
-    ///Left out: every node with an update that can be approved.
+    ///The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    pub nodes: ::std::vec::Vec<ApproveUpdatesRequestNodesItem>,
-    ///The version the client showed; another one is refused.
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub version: ::std::option::Option<ApproveUpdatesRequestVersion>,
-}
-///`ApproveUpdatesRequestNodesItem`
-#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct ApproveUpdatesRequestNodesItem(::std::string::String);
-impl ::std::ops::Deref for ApproveUpdatesRequestNodesItem {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<ApproveUpdatesRequestNodesItem> for ::std::string::String {
-    fn from(value: ApproveUpdatesRequestNodesItem) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for ApproveUpdatesRequestNodesItem {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        if value.chars().count() > 64usize {
-            return Err("longer than 64 characters".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str> for ApproveUpdatesRequestNodesItem {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ApproveUpdatesRequestNodesItem {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for ApproveUpdatesRequestNodesItem {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
-}
-///The version the client showed; another one is refused.
-#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct ApproveUpdatesRequestVersion(::std::string::String);
-impl ::std::ops::Deref for ApproveUpdatesRequestVersion {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<ApproveUpdatesRequestVersion> for ::std::string::String {
-    fn from(value: ApproveUpdatesRequestVersion) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for ApproveUpdatesRequestVersion {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        if value.chars().count() > 32usize {
-            return Err("longer than 32 characters".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str> for ApproveUpdatesRequestVersion {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ApproveUpdatesRequestVersion {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for ApproveUpdatesRequestVersion {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
+    pub updates: ::std::vec::Vec<ShownUpdate>,
 }
 ///`ApprovedUpdates`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -17389,6 +17278,8 @@ pub enum RefusedUpdateCode {
     OtherVersion,
     #[serde(rename = "not_installable")]
     NotInstallable,
+    #[serde(rename = "cuts_off_sources")]
+    CutsOffSources,
 }
 impl ::std::fmt::Display for RefusedUpdateCode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -17397,6 +17288,7 @@ impl ::std::fmt::Display for RefusedUpdateCode {
             Self::UpToDate => f.write_str("up_to_date"),
             Self::OtherVersion => f.write_str("other_version"),
             Self::NotInstallable => f.write_str("not_installable"),
+            Self::CutsOffSources => f.write_str("cuts_off_sources"),
         }
     }
 }
@@ -17410,6 +17302,7 @@ impl ::std::str::FromStr for RefusedUpdateCode {
             "up_to_date" => Ok(Self::UpToDate),
             "other_version" => Ok(Self::OtherVersion),
             "not_installable" => Ok(Self::NotInstallable),
+            "cuts_off_sources" => Ok(Self::CutsOffSources),
             _ => Err("invalid value".into()),
         }
     }
@@ -19670,6 +19563,122 @@ impl ::std::convert::TryFrom<::std::string::String> for ShowResetRequestZonesIte
     }
 }
 impl<'de> ::serde::Deserialize<'de> for ShowResetRequestZonesItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`ShownUpdate`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ShownUpdate {
+    pub node: ShownUpdateNode,
+    ///Another one is refused.
+    pub version: ShownUpdateVersion,
+}
+///`ShownUpdateNode`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ShownUpdateNode(::std::string::String);
+impl ::std::ops::Deref for ShownUpdateNode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ShownUpdateNode> for ::std::string::String {
+    fn from(value: ShownUpdateNode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ShownUpdateNode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ShownUpdateNode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ShownUpdateNode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ShownUpdateNode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Another one is refused.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ShownUpdateVersion(::std::string::String);
+impl ::std::ops::Deref for ShownUpdateVersion {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ShownUpdateVersion> for ::std::string::String {
+    fn from(value: ShownUpdateVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ShownUpdateVersion {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 32usize {
+            return Err("longer than 32 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ShownUpdateVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ShownUpdateVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ShownUpdateVersion {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,

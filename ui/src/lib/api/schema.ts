@@ -3530,16 +3530,19 @@ export interface components {
         UpdateStatus: {
             nodes: components["schemas"]["NodeUpdate"][];
         };
+        ShownUpdate: {
+            node: string;
+            /** @description Another one is refused. */
+            version: string;
+        };
         ApproveUpdatesRequest: {
-            /** @description Left out: every node with an update that can be approved. */
-            nodes?: string[];
-            /** @description The version the client showed; another one is refused. */
-            version?: string;
+            /** @description The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed. */
+            updates?: components["schemas"]["ShownUpdate"][];
         };
         RefusedUpdate: {
             node: string;
             /** @enum {unknown} */
-            code: "not_found" | "up_to_date" | "other_version" | "not_installable";
+            code: "not_found" | "up_to_date" | "other_version" | "not_installable" | "cuts_off_sources";
         };
         ApprovedUpdates: {
             approved: string[];

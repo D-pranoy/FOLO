@@ -49,10 +49,9 @@ class ApproveUpdateRequest(TypedDict):
 
 
 class ApproveUpdatesRequest(TypedDict):
-    # Left out: every node with an update that can be approved.
-    nodes: NotRequired[list[str]]
-    # The version the client showed; another one is refused.
-    version: NotRequired[str]
+    # The nodes, each with the version the client showed. Left out: every node with an update that
+    # can be approved and was neither skipped nor has failed.
+    updates: NotRequired[list[ShownUpdate]]
 
 
 class ApprovedUpdates(TypedDict):
@@ -981,7 +980,7 @@ class ReferenceSize(TypedDict):
 
 class RefusedUpdate(TypedDict):
     node: str
-    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable']
+    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable', 'cuts_off_sources']
 
 
 # Where a layer sits on its surface.
@@ -1135,6 +1134,12 @@ class ShowDocument(TypedDict):
 # Reset all: the zones to reset; empty for every zone (ADR-0038 D21).
 class ShowResetRequest(TypedDict):
     zones: NotRequired[list[str]]
+
+
+class ShownUpdate(TypedDict):
+    node: str
+    # Another one is refused.
+    version: str
 
 
 class Source(TypedDict):
