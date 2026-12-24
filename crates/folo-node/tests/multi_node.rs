@@ -391,3 +391,45 @@ async fn two_sources_drive_a_controllers_zone() {
     two_hundred.stop().await;
     controller.stop().await;
 }
+
+/// ADR-0057: a paired source renders the surfaces that name it, though its own list in
+/// `sources.json` is empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_source_renders_a_surface_that_only_names_it() {
+    let homes = [Home::new(), Home::new()];
+    let kind = Arc::new(RecordingKind::new(
+        ProviderInstanceKind::Hyperion,
+        Vec::new(),
+    ));
+    let mut registry = Registry::new();
+    registry.register(kind.clone());
+    let controller = Node::start(&homes[0], None, registry).await;
+    let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
+    let id = source.join(&controller).await;
+    let provider = json!({"id": "rec", "name": "Recorder", "kind": "hyperion", "settings": {"kind": "hyperion"}});
+    let (status, _) = controller.call("POST", "/providers", Some(provider)).await;
+    assert_eq!(status, 201);
+    let zone = json!({
+        "name": "Desk", "reactive": "on",
+        "surfaces": [{"id": "main", "kind": "strip", "resolution": {"width": 10, "height": 1},
+            "role": "strip.main", "sources": [id]}],
+        "targets": [{"id": "lamp", "kind": "line", "geometry": {"kind": "line", "count": 10},
+            "provider": {"instance": "rec", "address": {"start": 0, "count": 10}}}],
+        "mappings": [{"id": "m", "surface": "main", "target": "lamp", "method": "manual",
+            "ranges": [{"cells": {"start": 0, "count": 10}, "elements": {"start": 0, "count": 10}}]}],
+    });
+    assert_eq!(controller.call("POST", "/zones", Some(zone)).await.0, 201);
+    let path = format!("/sources/{id}");
+    let (_, stored) = controller.call("GET", &path, None).await;
+    assert_eq!(stored["surfaces"], json!([]));
+
+    let deadline = Instant::now() + WAIT;
+    while kind.created().is_empty() {
+        assert!(Instant::now() < deadline, "no provider");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let lamp = Arc::clone(kind.created().last().unwrap());
+    lamp_shows(&lamp, 10).await;
+    source.stop().await;
+    controller.stop().await;
+}
