@@ -169,7 +169,7 @@ pub enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
-    /// Pairing recovery (arrives with RB-16).
+    /// Pairing recovery.
     Pair {
         #[command(subcommand)]
         command: PairCommand,
@@ -201,6 +201,7 @@ pub enum TokenCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum PairCommand {
+    /// Forget this source's controller. The node must be stopped.
     Reset,
 }
 
@@ -309,16 +310,12 @@ pub fn main() -> ExitCode {
             command: ConfigCommand::Import { path },
         }) => crate::import::command(&cli.location, path),
         Some(Command::Token { command }) => crate::access::command(&cli.location, &command),
-        Some(Command::Pair { .. }) => not_yet("folo pair reset", "RB-16"),
+        Some(Command::Pair {
+            command: PairCommand::Reset,
+        }) => crate::join::reset_command(&cli.location),
         Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
     ExitCode::from(status)
-}
-
-/// A command whose run book hasn't landed yet.
-fn not_yet(command: &str, run_book: &str) -> u8 {
-    eprintln!("{command} isn't available yet: it arrives with {run_book}.");
-    EXIT_FAILED
 }
 
 #[cfg(test)]
@@ -424,6 +421,7 @@ mod tests {
             "folo reload",
             "folo config import",
             "folo join",
+            "folo pair reset",
             "folo token show\\|rotate",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");

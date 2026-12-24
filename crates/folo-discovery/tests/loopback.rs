@@ -5,6 +5,7 @@
 //! the name's address, which can hide others with that name from a search that is
 //! under way (docs/architecture/control-plane.md#discovery).
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use folo_discovery::{Advert, Advertiser, Controller, Network, browse, find};
@@ -63,6 +64,25 @@ async fn an_advertised_controller_is_found() {
             "127.0.0.1:8777".into()
         ]
     );
+    advertiser.stop().await;
+}
+
+/// A controller that listens on one address is found there, with that address
+/// alone, and isn't advertised on a network where it has another.
+#[tokio::test]
+async fn one_address_is_advertised_on_its_own_network_only() {
+    let own = key();
+    let here = Network::only(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let advertiser = Advertiser::start(here, advert(own, "One address")).unwrap();
+    let controller = found(own, "One address").await;
+    assert_eq!(controller.addresses()[1..], ["127.0.0.1:8777"]);
+    advertiser.stop().await;
+
+    // This computer has no such address (RFC 5737), so there is no network
+    let other = key();
+    let nowhere = Network::only(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
+    let advertiser = Advertiser::start(nowhere, advert(other, "Nowhere")).unwrap();
+    assert_eq!(find(NETWORK, other, WINDOW).await.unwrap(), []);
     advertiser.stop().await;
 }
 

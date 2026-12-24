@@ -344,11 +344,19 @@ async fn two_sources_drive_a_controllers_zone() {
 
     // Requests reach each source, and long messages go both ways
     for (id, value) in ids.iter().zip([10, 200]) {
-        let (_, inputs) = controller
-            .call("GET", &format!("/sources/{id}/inputs"), None)
-            .await;
-        let length: usize = inputs["default_output"].as_str().unwrap().parse().unwrap();
-        assert!(length > 65_535, "{length}");
+        // The lamp shows the first source: the other may not have its configuration yet
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let (_, inputs) = controller
+                .call("GET", &format!("/sources/{id}/inputs"), None)
+                .await;
+            let length: usize = inputs["default_output"].as_str().unwrap().parse().unwrap();
+            if length > 65_535 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{length}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let (_, media) = controller
             .call("GET", &format!("/sources/{id}/media"), None)
             .await;

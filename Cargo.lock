@@ -959,6 +959,7 @@ dependencies = [
  "clap",
  "folo-capture-core",
  "folo-controller",
+ "folo-discovery",
  "folo-identity",
  "folo-library",
  "folo-pairing",

@@ -350,11 +350,11 @@ async fn checked(
     } else if open {
         return next.run(request).await;
     } else if let Some(key) = access::bearer(request.headers()) {
-        match node.access.check(node, ip, key) {
+        match node.access.check(node, ip, key).await {
             Ok(caller) => caller,
             Err(denied) => return denied.response(),
         }
-    } else if let Some(caller) = node.access.session(node, request.headers()) {
+    } else if let Some(caller) = node.access.session(node, request.headers()).await {
         if !own_origin(request.headers()) {
             return other_site();
         }
@@ -515,13 +515,11 @@ fn name_allowed(node: &Node, name: &str) -> bool {
             || same(&local_name(&node.name)))
 }
 
-/// The computer's name as mDNS gives it.
+/// The computer's name as mDNS gives it: its first label with `.local`, so
+/// `pc.example.com` is `pc.local`.
 pub(crate) fn local_name(name: &str) -> String {
-    if name.to_ascii_lowercase().ends_with(".local") {
-        name.to_owned()
-    } else {
-        format!("{name}.local")
-    }
+    let label = name.split('.').next().unwrap_or_default();
+    format!("{label}.local")
 }
 
 /// The name in a Host header, without its port or IPv6 brackets.
@@ -757,6 +755,17 @@ impl LinkWriter for SocketWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computers_mdns_name_is_its_first_label() {
+        for (name, local) in [
+            ("tv", "tv.local"),
+            ("tv.local", "tv.local"),
+            ("TV.example.com", "TV.local"),
+        ] {
+            assert_eq!(local_name(name), local);
+        }
+    }
 
     #[test]
     fn host_names_lose_their_port_and_brackets() {
