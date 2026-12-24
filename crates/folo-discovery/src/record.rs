@@ -251,7 +251,8 @@ fn poses_as_fingerprint(text: &str) -> bool {
     // Whether something else than a space follows each group
     let mut joined: Vec<bool> = Vec::new();
     let mut inside = false;
-    for c in text.chars() {
+    // An accent leaves a letter the letter it was, and its group whole
+    for c in text.chars().filter(|c| c.width() != Some(0)) {
         if c.is_alphanumeric() {
             if !inside {
                 groups.push((0, false));
@@ -447,6 +448,9 @@ mod tests {
             "TVk3xq-2mfa-q7tc-4pzrTV",
             "k3xq2mfaq7tc4pzr",
             "abcd-efgh-ijkl-mnop",
+            // An accent inside a group, and on the hyphen
+            "k3x\u{323}q-2mfa-q7tc-4pzr",
+            "k\u{301}3xq-\u{335}2mfa-q7tc-4pzr\u{323}",
             // Cyrillic letters that look like Latin ones
             "аааа-2mfa-q7tc-4pzr",
         ] {
@@ -454,6 +458,7 @@ mod tests {
         }
         for name in [
             "Living room",
+            "Cafe\u{301} Nr. 4",
             "DESKTOP-4F7K2QX",
             "Kids room next door",
             "living-room-tv",
