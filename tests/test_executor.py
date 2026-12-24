@@ -15,8 +15,8 @@ import pytest
 
 from folo_source.contracts import clamp
 from folo_source.inputs.audio.analyzer import QUIET_DB, Analyzer, Spectrum
-from folo_source.legacy.renderer import layers_from_v1, surface_from_v1
-from folo_source.legacy.v1 import default_config, sanitize_config
+from folo_source.migration.layers import layers_from_v1, surface_from_v1
+from folo_source.migration.v1 import default_config, sanitize_config
 from folo_source.publish import frames
 from folo_source.runtime.executor import Executor, Step
 from tests import golden_cases as g

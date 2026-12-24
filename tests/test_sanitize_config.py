@@ -13,7 +13,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from folo_source.legacy import v1 as sc
+from folo_source.migration import v1 as sc
 from tests import sanitize_corpus, strategies
 
 HEX = re.compile(r'^#[0-9A-F]{6}$')

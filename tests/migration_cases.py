@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from folo_source.legacy import migrate, v1
+from folo_source.migration import migrate, v1
 from tests import golden_cases
 
 MIGRATION_DIR = golden_cases.GOLDEN_DIR / 'migration'

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from folo_source.legacy import v1
+from folo_source.migration import v1
 from folo_source.runtime.engine import StudioEngine
 from tests.golden_cases import FakeStore
 

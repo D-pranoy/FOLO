@@ -24,8 +24,8 @@ import numpy as np
 import pytest
 
 from folo_source.contracts import clamp
-from folo_source.legacy import v1
-from folo_source.legacy.renderer import PARAMS, layers_from_v1
+from folo_source.migration import v1
+from folo_source.migration.layers import PARAMS, layers_from_v1
 from folo_source.surfaces.renderer import strip_cells
 from scripts.rewritten_scenes import SCENES as REWRITTEN
 from tests import golden_cases as g

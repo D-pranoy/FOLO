@@ -36,9 +36,10 @@ from folo_source.inputs.audio.analyzer import (
     Spectrum,
     channel_peaks,
 )
-from folo_source.legacy import v1 as studio_config
+from folo_source.inputs.audio.input import IDLE_AFTER, IDLE_FPS, MAX_DT
 from folo_source.legacy.renderer import Renderer
-from folo_source.runtime.engine import IDLE_AFTER, IDLE_FPS, MAX_DT, StudioEngine
+from folo_source.migration import v1 as studio_config
+from folo_source.runtime.engine import StudioEngine
 from folo_source.signals.beat import ONSET_DELAY, BeatTracker
 from folo_source.surfaces.renderer import strip_cells
 from scripts.rewritten_scenes import SCENES as REWRITTEN

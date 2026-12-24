@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import Any, cast
 
 from folo_source.contracts import clamp
-from folo_source.legacy import v1
-from folo_source.legacy.renderer import layers_from_v1, surface_from_v1
+from folo_source.migration import v1
+from folo_source.migration.layers import layers_from_v1, surface_from_v1
 
 log = logging.getLogger(__name__)
 

@@ -12,8 +12,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from folo_source.legacy import json_client, v1
+from folo_source.legacy import json_client
 from folo_source.legacy.hyperion import HYPERION_DURATION
+from folo_source.legacy.store import scale_segments
 from tests import golden_cases
 
 WIRE = golden_cases.GOLDEN_DIR / 'hyperion' / 'legacy.json'
@@ -92,7 +93,7 @@ SCALING: list[tuple[int, int, int, int]] = (
 def scaled(start: int, end: int, old: int, new: int) -> tuple[int, int]:
     """The segment as the studio's scale_segments leaves it."""
     config = {'led_count': old, 'segments': [{'start': start, 'end': end}]}
-    segment = v1.scale_segments(config, new)['segments'][0]
+    segment = scale_segments(config, new)['segments'][0]
     return segment['start'], segment['end']
 
 
