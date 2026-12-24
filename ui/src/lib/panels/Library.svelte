@@ -406,10 +406,16 @@
     container-type: inline-size;
   }
 
-  /* The name comes first: its group and its label say the source too */
-  @container (max-width: 360px) {
+  /* The name comes first. A phone leaves the source to its label for screen readers */
+  @media (max-width: 599.98px) {
     .apply .badge {
       display: none;
+    }
+  }
+
+  @container (max-width: 360px) {
+    .row:has(> .flash) .preview {
+      width: 28px;
     }
   }
 
