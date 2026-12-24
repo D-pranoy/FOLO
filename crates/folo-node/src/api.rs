@@ -381,6 +381,10 @@ pub(crate) fn check_revision(headers: &HeaderMap, current: &Value) -> Result<(),
 /// The sources a surface may name (its schema's `maxItems`).
 const MAX_SURFACE_SOURCES: usize = 32;
 
+/// Fills in a new item's defaults, given the body as sent, the item and the
+/// sources a new surface names.
+type Fill = fn(&Value, &mut Value, &[String], defaults::NewId);
+
 /// The items of a list document.
 #[derive(Clone, Copy)]
 pub(crate) struct Items {
@@ -391,7 +395,7 @@ pub(crate) struct Items {
     pub(crate) definition: &'static str,
     /// Fills in what a new item gets by default, given the body as sent and
     /// the sources a new surface names.
-    defaults: Option<fn(&Value, &mut Value, &[String], defaults::NewId)>,
+    defaults: Option<Fill>,
 }
 
 pub(crate) const ZONES: Items = Items {
