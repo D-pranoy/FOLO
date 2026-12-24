@@ -1,10 +1,10 @@
 """
 What the legacy Hyperion output does, for the Rust provider to match (RB-10): the bytes the
 sender writes (the `color` command of frames of several sizes, priorities and origins, and the
-`clear` command it writes when it lets go, captured from
-`folo_source.legacy.json_client.JsonClient` itself), and how the studio stretches segments when
-Hyperion's LED count changes (`scale_segments`). The Rust provider's tests compare against
-tests/golden/hyperion/legacy.json (scripts/make_golden.py --only hyperion).
+`clear` command it writes when it lets go), and how the studio stretches segments when Hyperion's
+LED count changes. The Rust provider's tests compare against tests/golden/hyperion/legacy.json
+(scripts/make_golden.py --only hyperion). Nothing here needs the legacy code; while it exists,
+test_hyperion_wire.py checks that it does the same.
 """
 
 from __future__ import annotations
@@ -12,13 +12,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from folo_source.legacy import json_client
-from folo_source.legacy.hyperion import HYPERION_DURATION
-from folo_source.legacy.store import scale_segments
 from tests import golden_cases
 
 WIRE = golden_cases.GOLDEN_DIR / 'hyperion' / 'legacy.json'
 PARITY = golden_cases.GOLDEN_DIR / 'hyperion' / 'parity.json'
+DURATION = 2000  # ms Hyperion keeps the colors if no new frame arrives
 
 # RB-10 step 5: renderer goldens (a migrated configuration's LED count each) whose sampled frames
 # the node must send to Hyperion as the legacy sender does, with the legacy origin
@@ -45,36 +43,17 @@ CASES: list[tuple[str, int, str, list[int]]] = [
 ]
 
 
-class RecordingSocket:
-    """What JsonClient writes to, keeping the bytes."""
-
-    def __init__(self) -> None:
-        self.sent: list[bytes] = []
-
-    def sendall(self, data: bytes) -> None:
-        self.sent.append(data)
-
-    def close(self) -> None:
-        pass
-
-
 def legacy_bytes(priority: int, origin: str, levels: list[int]) -> tuple[str, str]:
     """The `color` line for one frame and the `clear` line, as the legacy client writes them."""
-    client = json_client.JsonClient(
-        '127.0.0.1', 19444, priority=priority, duration=HYPERION_DURATION
-    )
-    sock = RecordingSocket()
-    client.socket = sock  # type: ignore[assignment]
-    client.connected = True
-    saved = json_client.ORIGIN
-    json_client.ORIGIN = origin
-    try:
-        client.send_led_data(bytearray(levels))  # pyright: ignore[reportUnknownMemberType]
-    finally:
-        json_client.ORIGIN = saved
-    client.disconnect()
-    color, clear = sock.sent
-    return color.decode('ascii'), clear.decode('ascii')
+    color = {
+        'command': 'color',
+        'color': levels,
+        'priority': priority,
+        'origin': origin,
+        'duration': DURATION,
+    }
+    clear = {'command': 'clear', 'priority': priority}
+    return json.dumps(color) + '\n', json.dumps(clear) + '\n'
 
 
 # (start, end, old LED count, new LED count): whole strips, thirds, single LEDs, ends, and the
@@ -91,10 +70,10 @@ SCALING: list[tuple[int, int, int, int]] = (
 
 
 def scaled(start: int, end: int, old: int, new: int) -> tuple[int, int]:
-    """The segment as the studio's scale_segments leaves it."""
-    config = {'led_count': old, 'segments': [{'start': start, 'end': end}]}
-    segment = scale_segments(config, new)['segments'][0]
-    return segment['start'], segment['end']
+    """The segment as the studio's scale_segments leaves it: it keeps its share of the strip."""
+    ratio = new / float(old)
+    first = round(start * ratio)
+    return first, max(first, round((end + 1) * ratio) - 1)
 
 
 def generate() -> list[dict[str, Any]]:
