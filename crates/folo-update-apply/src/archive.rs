@@ -620,7 +620,7 @@ mod tests {
         }
     }
 
-    /// As PyInstaller makes them on Linux.
+    /// As `PyInstaller` makes them on Linux.
     #[cfg(unix)]
     #[test]
     fn links_inside_the_version_are_kept() {

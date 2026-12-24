@@ -39,7 +39,7 @@ impl Default for Patience {
             failures: 5,
             pause: Duration::from_secs(2),
             stall: Duration::from_secs(60),
-            whole: Duration::from_secs(6 * 60 * 60),
+            whole: Duration::from_hours(6),
         }
     }
 }
@@ -51,6 +51,7 @@ impl Default for Patience {
 pub struct Verified {
     version: ReleaseVersion,
     artifact: Artifact,
+    #[cfg(any(test, not(windows)))]
     path: PathBuf,
     /// The very file that was checked, held open. On Windows nobody can
     /// write to it, replace it or delete it until this is dropped.
@@ -81,6 +82,7 @@ impl Verified {
         Ok(Self {
             version: update.version.clone(),
             artifact,
+            #[cfg(any(test, not(windows)))]
             path,
             file,
         })

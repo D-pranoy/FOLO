@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn a_junction_changed_after_the_check_changes_nothing() {
         let (folder, noted) = (Folder::new(), Noted::default());
-        let (real, link) = (folder.join("real"), folder.join("data/updates"));
+        let (real, link) = (folder.join("real"), folder.join("data").join("updates"));
         std::fs::create_dir(folder.join("data")).unwrap();
         let package = verified(&update(KIND, "1.2.0", b"setup"), &real, b"setup");
         let junction = |to: &std::path::Path| {

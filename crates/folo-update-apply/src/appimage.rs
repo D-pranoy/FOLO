@@ -59,7 +59,7 @@ impl AppImage {
         Ok(read_only(&[folder])?.map(|folder| Reason::ReadOnly(folder.to_owned())))
     }
 
-    /// A hidden file beside the AppImage.
+    /// A hidden file beside the `AppImage`.
     fn beside(&self, what: &str) -> PathBuf {
         let name = self.file.file_name().unwrap_or_default().to_string_lossy();
         self.file.with_file_name(format!(".{name}.{what}"))
@@ -263,7 +263,7 @@ mod tests {
             let mode = fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o100, 0o100);
         }
-        let previous = folder.join("data").join(PREVIOUS);
+        let previous = installed(&folder, "1.2.0").updates().join(PREVIOUS);
         assert_eq!(fs::read(&previous).unwrap(), b"the old app");
 
         let new = installed(&folder, "1.2.0");

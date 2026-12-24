@@ -126,7 +126,7 @@ impl Launcher {
             }
             let ended = match self.start(&state, &version, args, true) {
                 Ok(child) => {
-                    let limit = on_trial.then(|| (self, &version, self.health));
+                    let limit = on_trial.then_some((self, &version, self.health));
                     watch(child, limit, &mut stop).await?
                 }
                 Err(why) if on_trial => {
@@ -306,6 +306,7 @@ async fn watch(
     mut limit: Option<(&Launcher, &ReleaseVersion, Duration)>,
     stop: &mut Stop,
 ) -> Result<Ended, ApplyError> {
+    #[cfg(unix)]
     let id = child.id();
     let mut on_purpose = false;
     loop {
@@ -315,7 +316,11 @@ async fn watch(
             }
             asked = stop.asked() => {
                 on_purpose = true;
-                asked.pass_on(id);
+                match asked {
+                    Asked::Interrupt => {}
+                    #[cfg(unix)]
+                    Asked::Terminate => pass_on(id),
+                }
             }
             () = tokio::time::sleep(LOOK), if limit.is_some() => {
                 let Some((launcher, version, left)) = &mut limit else { continue };
@@ -349,17 +354,11 @@ enum Asked {
     Terminate,
 }
 
-impl Asked {
-    fn pass_on(self, id: Option<u32>) {
-        #[cfg(unix)]
-        if self == Self::Terminate {
-            let pid = id.and_then(|id| i32::try_from(id).ok());
-            if let Some(pid) = pid.and_then(rustix::process::Pid::from_raw) {
-                let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = id;
+#[cfg(unix)]
+fn pass_on(id: Option<u32>) {
+    let pid = id.and_then(|id| i32::try_from(id).ok());
+    if let Some(pid) = pid.and_then(rustix::process::Pid::from_raw) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
     }
 }
 

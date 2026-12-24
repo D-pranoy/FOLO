@@ -130,8 +130,8 @@ mod system {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, READ_CONTROL,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, READ_CONTROL,
     };
     use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -310,10 +310,12 @@ mod system {
     }
 
     /// Opens the folder itself, not what a junction leads to. Without delete
-    /// sharing nobody can rename or remove it meanwhile.
+    /// sharing nobody can rename or remove it meanwhile. That holds only for
+    /// a handle that may read the folder: Windows doesn't look at the sharing
+    /// of one that is only open for its attributes and rights.
     pub(super) fn open(folder: &Path) -> io::Result<File> {
         File::options()
-            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(folder)
@@ -472,9 +474,13 @@ mod tests {
     #[test]
     fn a_held_folder_stays_where_it_is() {
         let base = Folder::new();
-        let path = base.join("private");
+        let above = base.join("above");
+        let path = above.join("private");
         let held = folder(&path, true).unwrap();
         assert!(fs::rename(&path, base.join("moved")).is_err());
+        assert!(fs::remove_dir(&path).is_err());
+        // Nor can a folder above it, whoever that belongs to
+        assert!(fs::rename(&above, base.join("moved")).is_err());
         assert_eq!(
             fs::canonicalize(real_path(&held).unwrap()).unwrap(),
             fs::canonicalize(&path).unwrap()
