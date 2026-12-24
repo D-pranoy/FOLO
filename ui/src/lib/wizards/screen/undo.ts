@@ -1,5 +1,5 @@
 // Taking back what the screen-sync wizard did. A leftover isn't harmless: an
-// assigned surface or a screen left on can keep a computer's screen captured
+// surface left to a source or a screen left on can keep a computer's screen captured
 // (ADR-0037 D3). So each part is put back by itself, only where it still is as
 // the wizard left it, and whatever moved on elsewhere is named and left alone.
 
@@ -33,8 +33,6 @@ export interface Change {
   screens?: { was: string[]; now: string; lost?: boolean };
   /** The zone was turned on. */
   on?: Activation;
-  /** The surface was added to the source's own list. */
-  assigned?: boolean;
   order?: { was: string[]; now: string[] };
   /** `copy`: the scene the wizard added, as the node stored it; empty until that is known. */
   scene?: { was: string | undefined; now: string; copy?: string };
@@ -57,8 +55,7 @@ export const arrangement = (doc: ZonesDocument): Arrangement =>
 const nameIn = (doc: ZonesDocument, id: string): string => doc.zones.find((z) => z.id === id)?.name ?? id;
 
 /** Whether there is anything to take back. */
-export const changed = (change: Change): boolean =>
-  !!(change.screens || change.on || change.assigned || change.order || change.scene);
+export const changed = (change: Change): boolean => !!(change.screens || change.on || change.order || change.scene);
 
 /**
  * Notes that `now` is switched on in place of `on`. After a failed save the
@@ -111,9 +108,7 @@ export function undoShow(doc: ShowDocument, change: Change): string[] {
  */
 export function undoSources(doc: SourcesDocument, change: Change): string[] {
   const source = doc.sources.find((s) => s.id === change.source);
-  if (!source) return [];
-  if (change.assigned) source.surfaces = source.surfaces.filter((id) => id !== change.surface);
-  if (!change.screens) return [];
+  if (!source || !change.screens) return [];
   const { was, now, lost } = change.screens;
   const { screens } = source.inputs;
   const whose = change.source === "local" ? "this computer" : source.name;
@@ -253,14 +248,13 @@ async function undoNow(session: Session, change: Change): Promise<Undone> {
   const who = change.source === "local" ? "this computer" : (source?.name ?? "the source");
 
   if (change.screens) {
-    const only = { ...change, assigned: false };
     await part(
       () =>
         undoIn(
           sources,
           () => client.get("/sources"),
           change.source,
-          (doc) => undoSources(doc, only),
+          (doc) => undoSources(doc, change),
         ),
       `the screen of ${who} may still be on`,
     );
@@ -276,20 +270,6 @@ async function undoNow(session: Session, change: Change): Promise<Undone> {
     await part(
       () => undoIn(show, () => client.get("/show"), zone.id, undo),
       `${zone.name} may still play the added scene`,
-    );
-  }
-  if (change.assigned) {
-    const only: Change = { ...change };
-    delete only.screens;
-    await part(
-      () =>
-        undoIn(
-          sources,
-          () => client.get("/sources"),
-          change.source,
-          (doc) => undoSources(doc, only),
-        ),
-      `the surface of ${zone.name} may still be assigned to ${who}`,
     );
   }
   if (change.order) {
