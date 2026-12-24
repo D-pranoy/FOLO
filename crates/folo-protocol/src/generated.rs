@@ -5470,6 +5470,21 @@ impl<'de> ::serde::Deserialize<'de> for DiscoveredDeviceName {
             })
     }
 }
+///`Discovery`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Discovery {
+    ///Find each other on the LAN over mDNS: a source looks for controllers, and a controller with remote access on advertises itself.
+    #[serde(default = "defaults::default_bool::<true>")]
+    pub enabled: bool,
+}
+impl ::std::default::Default for Discovery {
+    fn default() -> Self {
+        Self {
+            enabled: defaults::default_bool::<true>(),
+        }
+    }
+}
 ///Reserved for projection mapping: validated but never executed in v1 (docs/architecture/projection-mapping-groundwork.md).
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -11346,6 +11361,8 @@ pub struct NodeSettings {
     ///Empty for the platform default (ADR-0010).
     #[serde(default = "defaults::node_settings_data_dir")]
     pub data_dir: NodeSettingsDataDir,
+    #[serde(default = "defaults::node_settings_discovery")]
+    pub discovery: Discovery,
     #[serde(default = "defaults::node_settings_listen")]
     pub listen: Listen,
     #[serde(default = "defaults::node_settings_local_source")]
@@ -11361,6 +11378,7 @@ impl ::std::default::Default for NodeSettings {
     fn default() -> Self {
         Self {
             data_dir: defaults::node_settings_data_dir(),
+            discovery: defaults::node_settings_discovery(),
             listen: defaults::node_settings_listen(),
             local_source: defaults::node_settings_local_source(),
             log_level: defaults::node_settings_log_level(),
@@ -23361,6 +23379,9 @@ pub mod defaults {
     }
     pub(super) fn node_settings_data_dir() -> super::NodeSettingsDataDir {
         super::NodeSettingsDataDir("".to_string())
+    }
+    pub(super) fn node_settings_discovery() -> super::Discovery {
+        super::Discovery { enabled: true }
     }
     pub(super) fn node_settings_listen() -> super::Listen {
         super::Listen {

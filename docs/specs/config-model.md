@@ -188,6 +188,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `remote_access.allowed_hosts` | more host names and addresses for the Host check, besides the computer's own ([security](../architecture/security.md#rules)), up to 32 | none |
 | `log_level` | `error`, `warn`, `info`, `debug`, `trace` | `info` |
 | `local_source.enabled` | boolean | true |
+| `discovery.enabled` | boolean: a source looks for controllers over mDNS, and a controller advertises itself there ([discovery](../architecture/control-plane.md#discovery)) | true |
 
 ## Clamping rules
 

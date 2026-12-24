@@ -1603,6 +1603,17 @@
    ],
    "additionalProperties": false
   },
+  "Discovery": {
+   "type": "object",
+   "properties": {
+    "enabled": {
+     "description": "Find each other on the LAN over mDNS: a source looks for controllers, and a controller with remote access on advertises itself.",
+     "type": "boolean",
+     "default": true
+    }
+   },
+   "additionalProperties": false
+  },
   "DisplayGeometry": {
    "description": "Reserved for projection mapping: validated but never executed in v1 (docs/architecture/projection-mapping-groundwork.md).",
    "type": "object",
@@ -3509,6 +3520,12 @@
     },
     "local_source": {
      "$ref": "#/$defs/LocalSource",
+     "default": {
+      "enabled": true
+     }
+    },
+    "discovery": {
+     "$ref": "#/$defs/Discovery",
      "default": {
       "enabled": true
      }
