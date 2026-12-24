@@ -20,6 +20,9 @@ Status: Accepted · Implementation: Not started
    - add hosts by connect code (scan through the camera where available, or paste)
    - several addresses per host; switching the active host
    - keys in the OS credential store (`keyring`)
+   - the app's own pages call controllers with a key, also the node on the same machine ([CORS](../architecture/security.md#cors))
+   - keep Tauri's default scheme: with `useHttpsScheme` the pages' origin isn't admitted
+   - try the calls and the live channel on every platform: browser engines have rules of their own for pages that reach the local network
 7. **Capture agent:** when the node runs as a service, the app starts `folo-capture` at sign-in if screen inputs are enabled.
 8. **Portable mode:** `portable.ini` beside the executable sets the data folder to `.\data` and hides service options.
 9. **Tests:** Rust unit tests and a manual QA checklist for tray, window and start-at-sign-in behaviour on Windows 11, KDE and GNOME.
