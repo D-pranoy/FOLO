@@ -2,9 +2,11 @@
 import { tick } from "svelte";
 import type { Attachment } from "svelte/attachments";
 
-/** The id of the start of the open page (`PageStart`). */
-export const PAGE_START = "page-start";
-export const pageStart = (): HTMLElement | null => document.getElementById(PAGE_START);
+/**
+ * The start of what the page shows, marked `data-page-start`: the open section
+ * (`PageStart`), or the title of the wizard that has the page to itself.
+ */
+export const pageStart = (): HTMLElement | null => document.querySelector<HTMLElement>("[data-page-start]");
 
 /** Whether nothing has focus: the element that had it left the page. */
 export const focusLost = (): boolean => !document.activeElement || document.activeElement === document.body;
