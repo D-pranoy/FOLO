@@ -1553,6 +1553,13 @@ class ProviderSecrets(BaseModel):
         str | None,
         Field(description='Hue entertainment client key (PSK).', max_length=128),
     ] = None
+    bridge_id: Annotated[
+        str | None,
+        Field(
+            description='The Hue bridge that gave the keys, lowercase. They go to no other.',
+            max_length=32,
+        ),
+    ] = None
     certificate_sha256: Annotated[
         str | None,
         Field(
