@@ -48,6 +48,8 @@ Date: 2026-12-24
 
 - **D12. A new zone names the paired sources.** Its surfaces list them in the order of `sources.json`, not `local`, which this build can't have. Without a paired source the list is empty, and the zone shows its background until somebody chooses a source for it. Zones that a backup or a client brings keep the sources they name, `local` included.
 
+- **D13. A `.env` file chooses the network.** `docker/bridge.env`, copied to `docker/.env`, names the bridge file in `COMPOSE_FILE` and holds the addresses. Each `docker compose` command in that folder then uses the same file. Otherwise an update with the default file would silently move a bridge installation to host networking.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |

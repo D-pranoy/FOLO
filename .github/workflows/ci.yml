@@ -388,8 +388,11 @@ jobs:
         run: docker build --file docker/Dockerfile --tag folo:ci .
       - name: Check the compose files
         run: |
-          docker compose -f docker/compose.yaml config --quiet
-          FOLO_HOST=192.0.2.1 docker compose -f docker/compose.bridge.yaml config --quiet
+          cd docker
+          docker compose config | grep 'network_mode: host'
+          cp bridge.env .env
+          docker compose config | grep 'host_ip: 192.168.1.10'
+          rm .env
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2

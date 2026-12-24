@@ -3,7 +3,9 @@
 # and rootless Docker aren't supported: there FOLO can't tell the LAN from the
 # internet.
 #
-#   FOLO_HOST=192.168.1.10 docker compose -f docker/compose.bridge.yaml up -d --build
+# Don't name this file on the command line. Copy bridge.env to .env and fill it
+# in: it makes every `docker compose` command in this folder use this file, so an
+# update can't move the installation to host networking.
 #
 # FOLO_HOST is this machine's address or name on the LAN: the container can't
 # know it, and invites and connect codes have to hold it. Nothing is discovered:
@@ -13,11 +15,10 @@ name: folo
 services:
   folo:
     # No image is published yet: --build makes it from this checkout.
-    image: ghcr.io/d-pranoy/folo:latest
+    image: '${FOLO_IMAGE:-ghcr.io/d-pranoy/folo:latest}'
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    container_name: folo
     hostname: folo
     restart: unless-stopped
     ports:
@@ -30,7 +31,7 @@ services:
       FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'
       # Without it nothing outside the container reaches FOLO. Each client needs a key.
       FOLO_REMOTE_ACCESS_ENABLED: 'on'
-      FOLO_REMOTE_ACCESS_ALLOWED_HOSTS: '${FOLO_HOST:?set FOLO_HOST to the address or name of this machine on the LAN}'
+      FOLO_REMOTE_ACCESS_ALLOWED_HOSTS: '${FOLO_HOST:?copy bridge.env to .env and set FOLO_HOST in it}'
     volumes:
       - data:/data
     # The node needs nothing but its data folder and its sockets

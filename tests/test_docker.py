@@ -68,9 +68,20 @@ def test_both_compose_files_run_the_same_locked_down_container():
         for line in shared:
             assert line in text, f'{name}: {line}'
         assert "FOLO_REMOTE_ACCESS_ENABLED: 'on'" in text, name
+        assert "FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'" in text, name
     assert 'network_mode: host' in COMPOSE['compose.yaml']
-    # An invite holds the port the node listens on (ADR-0055 D7)
+    # An invite holds the port the node listens on, so it is one number (ADR-0055 D7)
     ports = re.findall(r"^      - '(.+)'$", COMPOSE['compose.bridge.yaml'], re.MULTILINE)
     # With an IPv4 address in front: on IPv6 Docker hides the clients (D9)
     assert ports == ['${FOLO_BIND:-0.0.0.0}:${FOLO_PORT:-8777}:${FOLO_PORT:-8777}']
-    assert "FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'" in COMPOSE['compose.bridge.yaml']
+
+
+def test_the_bridge_settings_keep_every_command_on_the_bridge():
+    text = (ROOT / 'docker' / 'bridge.env').read_text(encoding='utf-8')
+    settings = dict(re.findall(r'^([A-Z_]+)=(.*)$', text, re.MULTILINE))
+    assert settings['COMPOSE_FILE'] == 'compose.bridge.yaml'
+    # What the bridge file asks for, and nothing it doesn't read
+    read = set(re.findall(r'\$\{([A-Z_]+)', COMPOSE['compose.bridge.yaml']))
+    assert {'FOLO_HOST', 'FOLO_BIND'} <= settings.keys() <= read | {'COMPOSE_FILE'}
+    # The copy holds a person's own addresses
+    assert '/docker/.env' in (ROOT / '.gitignore').read_text(encoding='utf-8').splitlines()

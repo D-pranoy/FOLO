@@ -24,23 +24,24 @@ The container is a **controller**: it owns zones, scenes and lights, and serves 
 
 ## Start it
 
-You need Docker Engine 25 or newer with Compose. In the root of the checkout:
+You need Docker Engine 25 or newer on Linux, with Compose. All commands below are run in the checkout's `docker` folder:
 
 ```
-docker compose -f docker/compose.yaml up -d --build
-docker compose -f docker/compose.yaml ps
+cd docker
+docker compose up -d --build
+docker compose ps
 ```
 
-The status becomes `healthy` after a few seconds. FOLO listens on port `8777` of this machine.
+The status becomes `healthy` after a few seconds. FOLO listens on port `8777` of this machine. For another port, write `FOLO_PORT=8778` in a file named `.env` in this folder.
 
-`docker/compose.yaml` uses **host networking**, which is the right choice on a Linux machine: finding Hue bridges and WLED devices, and being found by sources, need multicast, and that doesn't pass a bridge network. If you can't use host networking, see [on a bridge network](#on-a-bridge-network).
+This uses `compose.yaml` and **host networking**: finding Hue bridges and WLED devices, and being found by sources, need multicast, and that doesn't pass a bridge network. If you can't use host networking, set up [a bridge network](#on-a-bridge-network) **before** the first start.
 
 ## The admin key
 
 Every request needs a key, from this machine too. The first start makes the **admin key**, which may do everything. The log says that it exists and never shows it, because logs get copied and collected. Read it with:
 
 ```
-docker compose -f docker/compose.yaml exec folo folo token show
+docker compose exec folo folo token show
 ```
 
 - Open `http://<address of this machine>:8777/` and use the key there.
@@ -74,12 +75,16 @@ The computer needs no open port: it connects to the controller. The link is encr
 
 For Linux machines where host networking isn't possible. It isn't a way to run FOLO on Docker Desktop, which [isn't supported](#before-you-start-keep-it-inside-your-lan).
 
+Copy `bridge.env` to `.env` in the `docker` folder, and put this machine's address on your LAN in it, twice:
+
 ```
-FOLO_HOST=192.168.1.10 docker compose -f docker/compose.bridge.yaml up -d --build
+cp bridge.env .env
 ```
 
-- **`FOLO_HOST`** is the address or name of the Docker machine on your LAN. The container only knows its own address, so invites would otherwise lead nowhere. Give the machine a fixed address in your router.
-- **Another port:** set `FOLO_PORT`. The container and the host must use the same number, because invites hold it. Don't change only one side of `ports`.
+The `.env` file makes **every** command in this guide use the bridge network, `docker compose up` and updates included. Without it the same commands would move FOLO to host networking.
+
+- **`FOLO_HOST`** is the address or name that others use for this machine. The container only knows its own address, so invites would otherwise lead nowhere. Give the machine a fixed address in your router.
+- **Another port:** set `FOLO_PORT` in `.env`. The container and the host must use the same number, because invites hold it. Don't change only one side of `ports`.
 - **Nothing is found by itself:** add Hue bridges and WLED devices by their address, and pair sources by invite.
 - **IPv4 only:** the file publishes on `0.0.0.0`, or on the address in `FOLO_BIND`; the machine's LAN address is the best choice. Don't publish the port on IPv6 or take the address away: Docker hides IPv6 clients from FOLO, and the LAN rule would let the whole internet in.
 - **Docker goes around `ufw`** for published ports, so a rule there doesn't close this one.
@@ -91,8 +96,8 @@ Set them as variables in the compose file ([all of them](../architecture/control
 | Variable | In the image | In the compose files |
 |---|---|---|
 | `FOLO_REMOTE_ACCESS_ENABLED` | not set, so `off` | `on` |
-| `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` | not set | `FOLO_HOST`, on the bridge network |
-| `FOLO_LISTEN_PORT` | not set, so `8777` | `FOLO_PORT`, on the bridge network |
+| `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` | not set | `FOLO_HOST` from `.env` |
+| `FOLO_LISTEN_PORT` | not set, so `8777` | `FOLO_PORT` from `.env` |
 | `FOLO_HOME` | `/data` | |
 | `FOLO_ROLE` | `controller`, the only role the image can take | |
 | `FOLO_LOCAL_SOURCE_ENABLED` | `off`; the image can't turn it on | |
@@ -121,14 +126,14 @@ The image is updated by Docker, not by FOLO. From a checkout:
 
 ```
 git pull
-docker compose -f docker/compose.yaml up -d --build
+docker compose up -d --build
 ```
 
-The volume stays. Make a backup first: an older FOLO refuses documents that a newer one has written.
+Run it in the `docker` folder, as at the start. With a `.env` file from `bridge.env` it stays on the bridge network. The volume stays. Make a backup first: an older FOLO refuses documents that a newer one has written.
 
 ## If something is wrong
 
-`docker compose -f docker/compose.yaml logs folo` shows the log, and `docker compose -f docker/compose.yaml exec folo folo status` the state. The image has no shell; `folo` is the only program in it.
+`docker compose logs folo` shows the log, and `docker compose exec folo folo status` the state. The image has no shell; `folo` is the only program in it.
 
 | What you see | Check |
 |---|---|
