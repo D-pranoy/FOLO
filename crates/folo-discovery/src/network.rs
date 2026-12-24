@@ -1,5 +1,6 @@
 //! Where mDNS runs: the LAN, or loopback alone for tests.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use mdns_sd::{IfKind, ServiceDaemon};
@@ -15,18 +16,39 @@ const STOP_WAIT: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Network {
     pub(crate) loopback: bool,
+    /// Only the interface with this address.
+    only: Option<IpAddr>,
 }
 
 impl Network {
     /// Every interface but loopback.
-    pub const LAN: Self = Self { loopback: false };
+    pub const LAN: Self = Self {
+        loopback: false,
+        only: None,
+    };
 
     /// IPv4 loopback alone, so that tests neither reach the LAN nor hear it.
-    pub const LOOPBACK: Self = Self { loopback: true };
+    pub const LOOPBACK: Self = Self {
+        loopback: true,
+        only: None,
+    };
+
+    /// The one network on which this computer has the address `ip`, and that
+    /// address alone: for a controller that listens nowhere else.
+    #[must_use]
+    pub const fn only(ip: IpAddr) -> Self {
+        Self {
+            loopback: ip.is_loopback(),
+            only: Some(ip),
+        }
+    }
 
     pub(crate) fn daemon(self) -> Result<Daemon, DiscoveryError> {
         let daemon = Daemon(ServiceDaemon::new()?);
-        if self.loopback {
+        if let Some(ip) = self.only {
+            daemon.0.disable_interface(IfKind::All)?;
+            daemon.0.enable_interface(IfKind::Addr(ip))?;
+        } else if self.loopback {
             daemon.0.disable_interface(IfKind::All)?;
             daemon.0.enable_interface(IfKind::LoopbackV4)?;
         } else {
