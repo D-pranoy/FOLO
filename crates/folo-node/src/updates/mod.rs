@@ -66,6 +66,8 @@ struct State {
     found: Option<Update>,
     /// Why the last check failed.
     message: String,
+    /// What is wrong with the version that runs, since its trial.
+    unwell: Option<String>,
     /// How a person installs what was found, when this node can't.
     by_hand: Option<String>,
     /// When the last check ended, in Unix seconds.
@@ -405,6 +407,9 @@ impl Updates {
     fn message(&self, state: &State) -> String {
         if let Some(why) = self.why_not() {
             return why;
+        }
+        if let Some(why) = &state.unwell {
+            return why.clone();
         }
         let by_hand = state.by_hand.as_ref().filter(|_| state.found.is_some());
         match by_hand {

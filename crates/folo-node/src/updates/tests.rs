@@ -750,9 +750,9 @@ async fn an_install_the_node_cant_write_to_says_how_a_person_updates_it() {
 async fn a_new_version_proves_itself_or_the_admin_hears_of_it() {
     let releases = Releases::new().await;
     // Without an engine of its own it is well as soon as it serves
-    for (toml, state, result) in [
-        ("[local_source]\nenabled = false\n", "idle", "installed"),
-        ("", "idle", "failed"),
+    for (toml, message, result) in [
+        ("[local_source]\nenabled = false\n", "", "installed"),
+        ("", "it can't go back", "failed"),
     ] {
         let applier: Arc<dyn Applier> = Arc::new(FakeApplier {
             trial: Some(std::time::Instant::now()),
@@ -761,7 +761,7 @@ async fn a_new_version_proves_itself_or_the_admin_hears_of_it() {
         let setup = Setup::updating(toml, |dir| releases.service(dir, "1.1.0").applying(applier));
         Updates::after_start(&setup.node).await;
         step(&setup.node).await;
-        assert_eq!(own(&setup).await["state"], state);
+        assert_eq!(own(&setup).await["message"], message);
         let ended = setup.node.updates.state().result.clone().unwrap();
         assert_eq!(ended["result"], result, "{toml}");
         assert_eq!(ended["version"], "1.1.0");

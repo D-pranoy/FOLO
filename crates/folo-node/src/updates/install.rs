@@ -138,7 +138,11 @@ impl Updates {
                     log::error!("FOLO {} doesn't run properly: going back", trial.version);
                     node.updates.leave.send_replace(Some(next));
                 }
-                Ok(Err(why)) => Self::own_failed(node, &trial.version, &why, false).await,
+                Ok(Err(why)) => {
+                    // It keeps running, so the table has to say it from now on
+                    node.updates.state().unwell = Some(limited(&why));
+                    Self::own_failed(node, &trial.version, &why, false).await;
+                }
                 Err(_) => {
                     let why = "It doesn't run properly.";
                     Self::own_failed(node, &trial.version, why, false).await;
