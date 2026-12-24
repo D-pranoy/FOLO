@@ -15,7 +15,7 @@ Decided in [ADR-0017](../decisions/ADR-0017-desktop-app-tray-autostart-and-servi
 
 ## Desktop app (Tauri v2)
 
-- **Tray icon** whenever the app runs. Its icon shows status (ok, warning, off, updating). The menu offers Open, Output on/off, Start at sign-in, Join a controller (source role), Updates and Quit.
+- **Tray icon** whenever the app runs. Its icon shows status (ok, warning, off, updating). The menu offers Open, Lights on/off, Start at sign-in, Join a controller (source role), Updates and Quit.
   - On Linux, tray click events aren't available; only the menu works. GNOME needs the AppIndicator extension.
 - **Taskbar button** while the window is open. Closing the window hides to the tray (a setting, on by default). `--minimized` starts in the tray. Only one instance runs at a time.
 - **Start at sign-in** is opt-in. It is per-user (HKCU Run on Windows, XDG autostart on Linux), set explicitly rather than through the plugin's machine-wide default. It can be changed from the installer and from the UI through the app's local bridge.
