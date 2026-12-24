@@ -102,6 +102,13 @@ describe("how a request ended", () => {
     expect(says([[request("a")], a, a], [[], a, a], [[], a, a], [[], a, a]).at(-1)).toBe(before);
   });
 
+  it("takes a pairing back that the node couldn't save", () => {
+    expect(says([[request("a")]], [[], ["node-a"]], [[]], [[]])).toEqual(["open", "Paired.", LOOKING, NOT_PAIRED]);
+    // But a source that only lost its link stays paired
+    const a = ["node-a"];
+    expect(says([[request("a")], a], [[], a, a], [[], a]).slice(1)).toEqual(["Paired.", "Paired."]);
+  });
+
   it("takes no link for new because the live channel was down", () => {
     const down: Sources = { ids: new Set(["node-a"]), linked: () => undefined };
     const shown = follow(follow([], [request("a")], down), [], sources(["node-a"], ["node-a"]));
@@ -158,6 +165,12 @@ describe("the source's request", () => {
     }
     // Cleared away by a person
     expect(followAsked(null, asked("pending", "222222"))?.verification_code).toBe("222222");
+  });
+
+  it("claims to know how a request ended only when the node said it", () => {
+    expect(followAsked(asked("pending", "111111"), asked("connecting"))?.unknown).toBe(true);
+    expect(followAsked(asked("pending", "111111"), null)?.unknown).toBe(true);
+    expect(followAsked(asked("pending", "111111"), asked("failed"))?.unknown).toBeUndefined();
   });
 
   it("says so when the request is gone", () => {

@@ -58,7 +58,9 @@ export function follow(shown: readonly Shown[], listed: readonly JoinRequest[], 
     // Nor does a code on screen ever change
     const same = request?.verification_code === each.request.verification_code;
     if (request && same && !each.missed) return { ...each, request, away, approved: each.approved || request.approved };
-    const paired = each.paired || (!each.rejected && isPaired({ ...each, away }, id, sources));
+    // Taken back when the list loses it: the node lists a source before it is on disk
+    const still = each.paired && sources.ids.has(id);
+    const paired = still || (!each.rejected && isPaired({ ...each, away }, id, sources));
     return { ...each, away, paired, missed: each.missed + 1 };
   });
   const added = listed.filter((r) => !shown.some((each) => each.request.id === r.id));
@@ -102,6 +104,9 @@ export function outcome(shown: Shown): string {
 
 // ---------------------------------------------------------------- the source
 
+/** `unknown`: this page ended it, so it can't say whether the node was paired after all. */
+export type AskedHere = Asked & { unknown?: true };
+
 export const isOpen = (asked: Asked | null): boolean =>
   !!asked && ["connecting", "pending", "confirmed"].includes(asked.state);
 
@@ -111,10 +116,15 @@ export const isOpen = (asked: Asked | null): boolean =>
  * about another request ends it here, and it stays ended on the screen until a
  * person clears it away (`shown` is then `null`).
  */
-export function followAsked(shown: Asked | null, read: Asked | null): Asked | null {
+export function followAsked(shown: AskedHere | null, read: Asked | null): AskedHere | null {
   if (!shown) return read;
   if (!isOpen(shown)) return shown;
-  const ended = (message: string): Asked => ({ controller: shown.controller, state: "failed", message });
+  const ended = (message: string): AskedHere => ({
+    controller: shown.controller,
+    state: "failed",
+    message,
+    unknown: true,
+  });
   if (!read) return ended("it was cancelled on this computer");
   const code = shown.verification_code;
   const another =

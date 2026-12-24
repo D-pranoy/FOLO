@@ -8,7 +8,7 @@
   import { isAddress } from "../codes/link";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
-  import { followAsked, isKey, isOpen, repeat, timeLeft, type Asked, type Controller } from "./requests";
+  import { followAsked, isKey, isOpen, repeat, timeLeft, type AskedHere, type Controller } from "./requests";
   import Fingerprint from "./Fingerprint.svelte";
   import Stranger from "./Stranger.svelte";
   import { words } from "./words";
@@ -18,7 +18,7 @@
     /** The controllers found on the network, once the node browses for them (RB-16 step 4). */
     controllers?: readonly Controller[];
     /** What it shows now, for a page around it. */
-    asked?: Asked | null;
+    asked?: AskedHere | null;
   }
 
   let { session, controllers = [], asked = $bindable(null) }: Props = $props();
@@ -49,7 +49,7 @@
 
   async function read(): Promise<void> {
     const mine = ++turn;
-    let answer: Asked | null;
+    let answer: AskedHere | null;
     try {
       answer = await session.client.get("/system/join-request");
     } catch (cause) {
@@ -97,7 +97,7 @@
   async function again(): Promise<void> {
     asked = null;
     await read();
-    const current = asked as Asked | null;
+    const current = asked as AskedHere | null;
     if (current && !isOpen(current)) await cancel();
   }
 
@@ -161,7 +161,10 @@
         works at any time.
       </p>
     {:else if asked.state === "failed"}
-      <p role="status">The request ended: {asked.message ?? "no reason given"}. This computer isn't paired.</p>
+      <p role="status">
+        The request ended: {asked.message ?? "no reason given"}.
+        {asked.unknown ? "Press Ask again to see what became of it." : "This computer isn't paired."}
+      </p>
     {/if}
     <Stranger name={asked.controller.name} />
     {#if open}
