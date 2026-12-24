@@ -301,7 +301,11 @@ describe("the reference object", () => {
     expect(withReference(before, moved).surfaces[0]?.placement).toEqual({ kind: "plane", plane: screenPlane(moved) });
     const elsewhere = { ...before, reference: { ...tv, position: { x: 0, y: 0, z: 0 } } };
     expect(withReference(elsewhere, moved).surfaces[0]).toEqual(canvas);
-    expect(withReference(before, { ...moved, kind: "desk" }).surfaces[0]).toEqual(canvas);
+    // Neither does it move for a TV that is chosen again
+    const desk = withReference(elsewhere, referenceAs(elsewhere.reference, "desk"));
+    expect(withReference(desk, referenceAs(desk.reference, "tv")).surfaces[0]).toEqual(canvas);
+    const none = withReference(elsewhere, referenceAs(elsewhere.reference, "none"));
+    expect(withReference(none, referenceAs(none.reference, "tv")).surfaces[0]).toEqual(canvas);
   });
 
   it("keeps its size and turn as another kind, and the canvas on it when it is a TV again", () => {
@@ -319,6 +323,10 @@ describe("the reference object", () => {
     const shifted = withReference(again, { ...again.reference, position: { x: 1, y: 1, z: 1 } });
     expect(lies(shifted)).toEqual({ kind: "plane", plane: screenPlane(shifted.reference) });
     expect(referenceBack(shifted, before)).toEqual(before);
+    // By way of nothing too
+    const nothing = withReference(before, referenceAs(big, "none"));
+    const back = withReference(nothing, referenceAs(nothing.reference, "tv"));
+    expect(lies(back)).toEqual({ kind: "plane", plane: screenPlane(back.reference) });
     // From nothing it stands where such a thing usually does, as big as it was
     const none = referenceAs(big, "none");
     expect(referenceAs(none, "tv")).toMatchObject({ kind: "tv", position: { x: 0, y: 1.5, z: 1 }, size: big.size });

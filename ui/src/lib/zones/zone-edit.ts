@@ -61,25 +61,19 @@ const near = (a: Plane, b: Plane): boolean =>
     (["x", "y", "z"] as const).every((axis) => Math.abs(a[k][axis] - b[k][axis]) < 1e-3),
   );
 
-const onTv = (zone: Zone, surface: Surface): boolean =>
-  surface.role === "canvas.screen" &&
-  surface.placement.kind === "plane" &&
-  near(surface.placement.plane, screenPlane(zone.reference));
-
 /**
- * The zone with its reference changed. The screen canvas goes with the TV it lies
- * on, and lies on a TV that is chosen anew; one placed elsewhere stays there.
+ * The zone with its reference changed. A screen canvas that lies on it goes with
+ * it, also while it is a desk or nothing, so that it lies on the TV when that is
+ * chosen again. One placed elsewhere stays there.
  */
 export function withReference(zone: Zone, reference: Reference): Zone {
-  const next = { ...zone, reference };
-  if (!hasTv(next)) return next;
-  const chosen = !hasTv(zone);
+  const was = screenPlane(zone.reference);
   const surfaces = zone.surfaces.map((s): Surface =>
-    s.role === "canvas.screen" && (chosen || onTv(zone, s))
+    s.role === "canvas.screen" && s.placement.kind === "plane" && near(s.placement.plane, was)
       ? { ...s, placement: { kind: "plane", plane: screenPlane(reference) } }
       : s,
   );
-  return { ...next, surfaces };
+  return { ...zone, reference, surfaces };
 }
 
 /** The zone with the reference it had, and its screen canvas where that was. */

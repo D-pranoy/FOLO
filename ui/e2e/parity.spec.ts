@@ -324,12 +324,12 @@ test("a light the zone has already is refused, after an Undo and from another pa
 test("the reference object is chosen, dragged and turned, and the room swept", async ({ page }, info) => {
   const problems = problemsOf(page);
   const node = await parityNode(page, {
-    // A screen zone, whose canvas was left where no TV is
+    // A screen zone, whose canvas lies on its reference
     tweak: (state) => {
       const zone = state.zones.zones[0];
       zone.type = "screen";
       const axis = { x: 0, y: 0, z: 0 };
-      const plane = { origin: axis, u: { ...axis, x: 1.2 }, v: { ...axis, z: -0.68 } };
+      const plane = { origin: { x: -0.6, y: 0, z: 0.34 }, u: { ...axis, x: 1.2 }, v: { ...axis, z: -0.68 } };
       const canvas = { id: "c", kind: "canvas", role: "canvas.screen", placement: { kind: "plane", plane } };
       zone.surfaces.push({ ...zone.surfaces[0], ...canvas, resolution: { width: 64, height: 36 } });
     },
