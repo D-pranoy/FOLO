@@ -30,6 +30,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::asking::Asking;
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
+use crate::found::Search;
 use crate::node::Node;
 use crate::providers::SecretsFile;
 use crate::server::error;
@@ -136,14 +137,14 @@ impl Target {
 /// The most addresses kept of the controller (secrets.json).
 const MAX_ADDRESSES: usize = 32;
 
-/// How long the addresses of one search are tried in all, before the known ones
-/// get their turn again.
-const FOUND_TIME: Duration = Duration::from_secs(10);
+/// How long the addresses of one search are tried in all: before the known ones
+/// get their turn again, or before a request to join ends (ADR-0058 D6).
+pub(crate) const FOUND_TIME: Duration = Duration::from_secs(10);
 /// Found addresses are dialled side by side, each this long after the one before.
 const FOUND_APART: Duration = Duration::from_millis(100);
 
 /// A connection on which the controller has proved its key.
-type Proven = (Socket, Channel);
+pub(crate) type Proven = (Socket, Channel);
 
 /// How one dial ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -175,6 +176,8 @@ pub struct Joiner {
     state: watch::Sender<(u64, LinkState)>,
     /// The request to join without an invite (ADR-0045).
     pub(crate) asking: Asking,
+    /// Looking for controllers to ask (ADR-0058).
+    pub(crate) search: Search,
 }
 
 impl Joiner {
@@ -187,6 +190,7 @@ impl Joiner {
             joins: watch::Sender::new(0),
             state: watch::Sender::new((0, LinkState::Idle)),
             asking: Asking::default(),
+            search: Search::default(),
         }
     }
 
@@ -545,7 +549,7 @@ impl Joiner {
 
 /// Dials these addresses side by side: the first where the handshake proves the
 /// controller's key, with its connection. `None` when there is none by `until`.
-async fn first_proven(
+pub(crate) async fn first_proven(
     node: &Arc<Node>,
     key: [u8; 32],
     addresses: &[String],
@@ -567,7 +571,7 @@ async fn first_proven(
             match node.joiner.connect(&target, &address).await {
                 Ok(proven) => Some((address, proven)),
                 Err(why) => {
-                    log::info!("the controller isn't at {address}, which a search found: {why}");
+                    log::info!("the controller isn't at {address}: {why}");
                     None
                 }
             }

@@ -21,7 +21,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api;
-use crate::join::{Socket, Target, exchange, send};
+use crate::join::{FOUND_TIME, Proven, Socket, Target, exchange, first_proven, send};
 use crate::join_requests::{compared, other_code};
 use crate::node::Node;
 use crate::server::error;
@@ -31,6 +31,9 @@ const TOO_LATE: &str = "nobody approved it in time";
 
 /// How long `POST /system/join-request` waits for the code.
 const CODE_WAIT: Duration = Duration::from_secs(10);
+
+/// The most addresses a request gives besides the first.
+const MAX_OTHERS: usize = 31;
 
 /// How a request is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +190,18 @@ fn nonce_of(payload: &Value) -> Option<Nonce> {
     Nonce::parse(fields.get("nonce")?.as_str()?).filter(|_| right)
 }
 
+/// A connection on which the controller has proved its key, and the address it
+/// was made to. Nothing has been asked yet.
+async fn reach(node: &Arc<Node>, target: &Target) -> Result<(String, Proven), String> {
+    if let [only] = target.addresses.as_slice() {
+        let proven = node.joiner.connect(target, only).await?;
+        return Ok((only.clone(), proven));
+    }
+    let until = Instant::now() + FOUND_TIME;
+    let first = first_proven(node, target.key, &target.addresses, until).await;
+    first.ok_or_else(|| "the controller with this key answers at none of its addresses".into())
+}
+
 /// The exchange of ADR-0045 D1 to D8; an error is why it ended without an
 /// answer of the controller's admin.
 async fn exchange_codes(
@@ -195,8 +210,8 @@ async fn exchange_codes(
     request: &Request,
     mut acts: mpsc::UnboundedReceiver<Act>,
 ) -> Result<Asked, String> {
-    let (mut socket, mut channel) = tokio::select! {
-        connected = node.joiner.connect(target, &target.addresses[0]) => connected?,
+    let (address, (mut socket, mut channel)) = tokio::select! {
+        reached = reach(node, target) => reached?,
         // Only a cancel can come before there is a code
         _ = acts.recv() => return Err(CANCELLED.into()),
     };
@@ -254,7 +269,7 @@ async fn exchange_codes(
                 if !request.pinning() {
                     return Err(CANCELLED.into());
                 }
-                own(node, target).await?;
+                own(node, target, address).await?;
                 return Ok(Asked::Connected);
             }
             act = acts.recv() => match act {
@@ -281,9 +296,12 @@ fn taken(secrets: &Value) -> bool {
     !owner.is_empty() || pairing["invite"].is_string()
 }
 
-/// Pins the controller as this source's owner, on disk, and links to it.
-async fn own(node: &Arc<Node>, target: &Target) -> Result<(), String> {
-    let (secrets, owner) = (Arc::clone(&node.secrets), target.as_owner());
+/// Pins the controller as this source's owner, on disk, and links to it. Only
+/// the address where it proved its key is kept.
+async fn own(node: &Arc<Node>, target: &Target, address: String) -> Result<(), String> {
+    let mut owner = target.as_owner();
+    owner["addresses"] = json!([address]);
+    let secrets = Arc::clone(&node.secrets);
     let stored = tokio::task::spawn_blocking(move || {
         let mut late = false;
         let stored = secrets.update(|secrets| {
@@ -330,21 +348,31 @@ fn shown(request: &Request) -> Value {
     out
 }
 
-/// The controller a request names: `{address, public_key, name?}`.
+/// The controller a request names: `{address, addresses?, public_key, name?}`.
 fn target_of(body: &Value) -> Option<Target> {
     let fields = body.as_object()?;
-    let known = ["address", "public_key", "name"];
+    let known = ["address", "addresses", "public_key", "name"];
     let text = |key: &str| fields.get(key).map(|value| value.as_str());
     let name = text("name").unwrap_or(Some(""))?;
     let address = text("address")??;
-    let fits = is_address(address) && name.chars().count() <= MAX_NAME;
+    let mut addresses = vec![address.to_owned()];
+    if let Some(others) = fields.get("addresses") {
+        let others = others.as_array().filter(|o| o.len() <= MAX_OTHERS)?;
+        for other in others {
+            let other = other.as_str()?;
+            if !addresses.iter().any(|known| known == other) {
+                addresses.push(other.to_owned());
+            }
+        }
+    }
+    let fits = addresses.iter().all(|a| is_address(a)) && name.chars().count() <= MAX_NAME;
     if !fits || !fields.keys().all(|key| known.contains(&key.as_str())) {
         return None;
     }
     Some(Target {
         key: decode(text("public_key")??)?,
         name: name.to_owned(),
-        addresses: vec![address.to_owned()],
+        addresses,
         invite: None,
         moved: false,
     })
@@ -381,8 +409,7 @@ pub async fn start(
         Err(refused) => return *refused,
     };
     let Some(target) = target_of(&body) else {
-        let why =
-            "the body must be {address, public_key, name?}, as the controller advertises them";
+        let why = "the body must be {address, addresses?, public_key, name?}, as the controller advertises them";
         return error(StatusCode::BAD_REQUEST, "bad_body", why);
     };
     if node.role != "source" {
@@ -549,6 +576,26 @@ mod tests {
         let key = URL_SAFE_NO_PAD.encode([7; 32]);
         let good = json!({"address": "tv.local:8777", "public_key": key, "name": "TV"});
         assert_eq!(target_of(&good).unwrap().key, [7; 32]);
+        let with = |addresses: Value| {
+            let mut body = good.clone();
+            body["addresses"] = addresses;
+            target_of(&body).map(|target| target.addresses)
+        };
+        assert_eq!(
+            with(json!(["10.0.0.5:8777", "tv.local:8777"])).unwrap(),
+            ["tv.local:8777", "10.0.0.5:8777"]
+        );
+        let many = |count: usize| json!(vec!["10.0.0.5:8777"; count]);
+        assert!(with(many(MAX_OTHERS)).is_some());
+        for bad in [
+            many(MAX_OTHERS + 1),
+            json!(["10.0.0.5"]),
+            json!(["http://10.0.0.5:8777"]),
+            json!([5]),
+            json!("10.0.0.5:8777"),
+        ] {
+            assert_eq!(with(bad.clone()), None, "{bad}");
+        }
         for bad in [
             json!({"address": "tv.local:8777"}),
             json!({"address": "tv.local/x:8777", "public_key": key}),

@@ -17,7 +17,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use folo_identity::{fingerprint, node_id};
 use folo_pairing::fragment::{Assembler, split};
-use folo_pairing::invite::{Invite, Invites, IssueError, address};
+use folo_pairing::invite::{Invite, Invites, IssueError, MAX_NAME, address};
 use folo_pairing::noise::{Channel, respond};
 use folo_protocol::clamp::clamp;
 use folo_store::{Doc, StoreError};
@@ -304,6 +304,22 @@ pub(crate) fn addresses(node: &Node) -> Vec<String> {
         }
     }
     addresses
+}
+
+/// `GET /system/identity`: what a person at a source types to ask this
+/// controller, or compares (ADR-0058 D8). None of it is secret.
+pub async fn identity(State(node): State<Arc<Node>>) -> Response {
+    if node.role != "controller" {
+        return not_a_controller(StatusCode::CONFLICT);
+    }
+    Json(json!({
+        "id": node.id,
+        "fingerprint": fingerprint(&node.id),
+        "public_key": node.identity.public_key(),
+        "name": node.name.chars().take(MAX_NAME).collect::<String>(),
+        "addresses": addresses(&node),
+    }))
+    .into_response()
 }
 
 /// This machine's private address: the one it listens on or, listening on

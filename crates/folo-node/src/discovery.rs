@@ -4,13 +4,15 @@
 
 use std::net::IpAddr;
 
-use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, Network, find};
+use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, DiscoveryError, Network, browse, find};
 
 use crate::api::CLIENT_API_VERSION;
+use crate::found::Answer;
 use crate::node::Node;
 use crate::server::local_name;
 
-/// The most addresses tried after one search. Anyone on the LAN can answer it.
+/// The most addresses of one controller tried after a search. Anyone on the LAN
+/// can answer it.
 const MAX_FOUND: usize = 32;
 
 /// Where mDNS runs: this crate's own tests stay off the LAN.
@@ -19,6 +21,21 @@ const NETWORK: Network = if cfg!(test) {
 } else {
     Network::LAN
 };
+
+/// Every controller that answers a search now (ADR-0058). None of it is proved.
+///
+/// # Errors
+///
+/// When mDNS doesn't start.
+pub async fn controllers() -> Result<Vec<Answer>, DiscoveryError> {
+    let found = browse(NETWORK, BROWSE_WINDOW).await?;
+    let answers = found.into_iter().map(|controller| Answer {
+        key: controller.public_key,
+        addresses: controller.addresses(),
+        name: controller.name,
+    });
+    Ok(answers.collect())
+}
 
 /// Where the controller with this key may be, besides the `known` addresses.
 /// Only a handshake proves which of them is right.
@@ -42,7 +59,7 @@ pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String>
 
 /// One address of each answer in turn, so an answer with many keeps no other
 /// out.
-fn in_turn(answers: &[Vec<String>], known: &[String]) -> Vec<String> {
+pub(crate) fn in_turn(answers: &[Vec<String>], known: &[String]) -> Vec<String> {
     let mut addresses: Vec<String> = Vec::new();
     for turn in 0..answers.iter().map(Vec::len).max().unwrap_or(0) {
         for address in answers.iter().filter_map(|answer| answer.get(turn)) {

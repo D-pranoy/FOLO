@@ -35,7 +35,7 @@ Every request goes through these checks in order. The first that fails answers:
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
 | The body fits the limit | 413 `body_too_large` |
 
-Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`) answer others with 403 `loopback_only`.
+Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`, `/system/controllers/discover`) answer others with 403 `loopback_only`.
 
 ### Documents
 
@@ -69,7 +69,7 @@ Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built i
 ### Scopes
 
 Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
-- every `GET`, except `/clients...`, `/auth/requests`, `/sources/join-requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
+- every `GET`, except `/clients...`, `/auth/requests`, `/sources/join-requests`, `/system/identity`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
 - `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
@@ -138,6 +138,8 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/system/status` | GET | The node's status, `NodeStatus`, as `folo status --json` prints it ([control plane](../architecture/control-plane.md#status-and-health)); loopback only |
 | `/system/join` | POST | Join a controller with an invite, as `folo join` does ([joining](#source-invites-and-joining)); loopback only |
 | `/system/join-request`, `/system/join-request/confirm` | GET, POST, DELETE | Ask a controller without an invite ([joining](#source-invites-and-joining)); loopback only |
+| `/system/controllers/discover` | POST | Look for controllers to ask ([joining](#source-invites-and-joining)); loopback only |
+| `/system/identity` | GET | What a source needs to ask this controller ([joining](#source-invites-and-joining)) |
 | `/system/reload` | POST | Re-reads `node.toml` and the documents, as `folo reload` does, and lists what needs a restart; loopback only |
 | `/system/logs` | GET | Log viewer |
 | `/system/backup`, `/restore` | GET, POST | Backup and restore |
@@ -246,8 +248,13 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 - **`POST /system/join`** with `{code}` gives a source an invite to use, as `folo join` does; loopback only. It waits up to 10 s for the outcome and answers 200 with `{controller: {id, name}, state}`: `connected`, `rejected` (the invite was used, has expired or isn't known), or `connecting` while the source keeps trying. Errors: 400 `bad_body`; 400 `bad_invite`; 409 `not_a_source` on a controller; 409 `already_paired` when the source has another owner.
 - **`GET /sources/join-requests`** answers `{requests, limited_until?}`. Each request has its `id`, the source's `node`, the `verification_code`, `expires`, and whether it is `confirmed` at the source and `approved` here. `limited_until` is there while no more requests are taken; offer an invite then.
 - **`POST /sources/join-requests/{id}/approve`** with `{verification_code}`, the code a person has compared (204). The source is paired once it has been confirmed there too. 409 `code_mismatch` when the request has another code. `.../reject` ends the request (204). Both answer 404 `not_found` when it has ended.
+- **`GET /system/identity`** on a controller answers `{id, fingerprint, public_key, name, addresses}`: what a person at a source needs to ask it, or to compare ([ADR-0058](../decisions/ADR-0058-picking-a-controller-to-ask.md) D8). The addresses are those of an invite, and may be none. Admin scope; 409 `not_a_controller` on a source.
+- **`POST /system/controllers/discover`** on a source looks for controllers over mDNS for 3 s and answers `{controllers, more}`; loopback only (ADR-0058). It takes no body.
+  - Each controller has its `id`, the `fingerprint` made from it, its `public_key`, `name`, `addresses` (1 to 32, in the order to try them) and `last_seen`, when it answered this search. There is one entry per key, at most 64. `more` is true when the search was full, so that one may be missing.
+  - **All of it is what the answers claim.** Names can be copied: show the fingerprint beside each, and prove nothing by the list.
+  - Errors: 409 `not_a_source` on a controller; 409 `discovery_off` while `discovery.enabled` is off; 503 `discovery_failed` when mDNS doesn't start. An empty list isn't an error.
 - **`/system/join-request`** is the source's side, loopback only ([ADR-0045](../decisions/ADR-0045-join-request-verification.md)):
-  - `POST` with `{address, public_key, name?}` asks a controller and answers with `{controller, state, verification_code?, expires?, message?}`, after at most 10 s. `state` is `connecting`, `pending`, `confirmed`, `connected`, `rejected` or `failed`. 409 `already_paired` with a controller or a waiting invite, `request_open` while another request is open, `not_a_source` on a controller.
+  - `POST` with `{address, addresses?, public_key, name?}` asks a controller. `addresses` are up to 31 others where it may be: the source goes on with the first one that proves the key, and keeps only that one. It answers with `{controller, state, verification_code?, expires?, message?}`, after at most 10 s. `state` is `connecting`, `pending`, `confirmed`, `connected`, `rejected` or `failed`. 409 `already_paired` with a controller or a waiting invite, `request_open` while another request is open, `not_a_source` on a controller.
   - `GET` answers the same for the last request, and `DELETE` cancels it or clears a finished one; 404 `not_found` without one. 204 always means that the controller isn't kept. When it already is this source's owner, or is being stored, the answer is 409 `already_paired`: say so, and offer to release it.
   - `POST /system/join-request/confirm` with `{verification_code}` says that both screens show this code (204). 409 `code_mismatch`, or `not_pending` when it isn't waiting for that.
 - **`public_key`** of a source is its pinned key: `PUT /sources/{id}` keeps the stored one.

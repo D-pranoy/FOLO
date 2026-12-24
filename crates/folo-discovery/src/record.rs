@@ -166,21 +166,56 @@ fn is_api(api: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
-/// The name without control characters, cut to what an invite and a TXT string
-/// hold; the fingerprint when nothing is left.
+/// Text of an unknown machine as it may be shown (ADR-0058 D4): one line with
+/// single spaces, without control characters, invisible ones, and marks that
+/// change the direction of writing.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    let shown: String = text.chars().filter(|c| !is_hidden(*c)).collect();
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    words.join(" ")
+}
+
+/// Whether a character shows nothing itself, but can change how the text around
+/// it looks.
+fn is_hidden(c: char) -> bool {
+    // Line breaks and tabs are white space, which becomes one space
+    (c.is_control() && !c.is_whitespace())
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// The name as [`plain`] text, cut to what an invite and a TXT string hold; the
+/// fingerprint when nothing is left.
 fn clean_name(name: &str, id: &str) -> String {
     let mut clean = String::new();
-    for c in name
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_NAME)
-    {
+    for c in plain(name).chars().take(MAX_NAME) {
         if clean.len() + c.len_utf8() > MAX_NAME_BYTES {
             break;
         }
         clean.push(c);
     }
+    // A cut can leave a space at the end
+    clean.truncate(clean.trim_end().len());
     if clean.is_empty() {
         clean = fingerprint(id);
     }
@@ -315,6 +350,23 @@ mod tests {
         let mut advert = advert();
         advert.name = "🎵".repeat(100);
         assert!(advert.service().is_ok());
+    }
+
+    #[test]
+    fn names_cant_change_how_a_list_looks() {
+        let id = node_id(&KEY);
+        for (name, shown) in [
+            ("TV\u{1b}[2J\u{1b}]0;x\u{7}", "TV[2J]0;x"),
+            ("TV\r\n  k3xq-2mfa\tproven", "TV k3xq-2mfa proven"),
+            ("TV\u{85}\u{2028}\u{2029}x", "TV x"),
+            ("T\u{200b}V\u{202e}nevorp\u{2066}", "TVnevorp"),
+            ("\u{feff}\u{3164}\u{e0041}", fingerprint(&id).as_str()),
+            ("TV \u{a0}\u{3000}   room", "TV room"),
+            ("Гостиная 客厅 غرفة 🎵", "Гостиная 客厅 غرفة 🎵"),
+        ] {
+            assert_eq!(clean_name(name, &id), shown, "{name:?}");
+        }
+        assert_eq!(clean_name(&format!("{} x", "a".repeat(63)), &id).len(), 63);
     }
 
     #[test]

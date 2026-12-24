@@ -13,7 +13,7 @@ use folo_identity::Identity;
 use folo_node::client;
 use folo_pairing::noise::{Channel, Initiator, respond};
 use folo_pairing::request::{Nonce, code};
-use folo_protocol::generated::{AskedController, Hello, JoinRequests, Welcome};
+use folo_protocol::generated::{AskedController, ControllerIdentity, Hello, JoinRequests, Welcome};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -324,6 +324,64 @@ fn a_request_ends_when_someone_says_no() {
     // Another machine's key at this address is never trusted
     let wrong = URL_SAFE_NO_PAD.encode(Identity::generate().unwrap().public_key_bytes());
     assert_eq!(source.ask(&address, &wrong).1["state"], "failed");
+}
+
+/// What a person types from the controller's screen, and what a list of found
+/// controllers may hold: addresses where nobody, a silent machine or another
+/// controller answers (ADR-0058 D6, D8).
+#[test]
+fn a_source_asks_where_the_key_is_proved_and_keeps_only_that_address() {
+    let homes = [Home::new(), Home::new(), Home::new()];
+    let (controller, address, key) = controller(&homes[0]);
+    let (other, elsewhere, _) = self::controller(&homes[1]);
+    let source = Node::start(&homes[2], "source");
+    let (status, identity) = controller.call("GET", "/system/identity", &Value::Null);
+    assert_eq!(status, 200);
+    serde_json::from_value::<ControllerIdentity>(identity.clone()).expect("a ControllerIdentity");
+    let id = identity["id"].as_str().unwrap();
+    assert_eq!(identity["public_key"], key.as_str());
+    assert_eq!(identity["fingerprint"], folo_identity::fingerprint(id));
+    assert_eq!(identity["addresses"], json!([address]));
+    let refused = |(status, body): (u16, Value)| (status, body["error"]["code"].clone());
+    assert_eq!(
+        refused(source.call("GET", "/system/identity", &Value::Null)),
+        (409, json!("not_a_controller"))
+    );
+    // These sources run with `--discovery off`: nothing reaches the LAN
+    assert_eq!(
+        refused(source.call("POST", "/system/controllers/discover", &json!({}))),
+        (409, json!("discovery_off"))
+    );
+
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = gone.local_addr().unwrap().to_string();
+    drop(gone);
+    let body = json!({
+        "address": nobody,
+        "addresses": [silent.local_addr().unwrap().to_string(), elsewhere, address],
+        "public_key": key,
+    });
+    let (status, asked) = source.call("POST", "/system/join-request", &body);
+    assert_eq!(
+        (status, &asked["state"]),
+        (200, &json!("pending")),
+        "{asked}"
+    );
+    assert_eq!(asked["controller"]["id"], id);
+    until("the request is listed", || controller.requests().len() == 1);
+    assert_eq!(other.requests().len(), 0);
+    let shown = json!({"verification_code": asked["verification_code"]});
+    let approval = format!(
+        "/sources/join-requests/{}/approve",
+        controller.requests()[0]["id"].as_str().unwrap()
+    );
+    assert_eq!(controller.call("POST", &approval, &shown).0, 204);
+    let confirmation = "/system/join-request/confirm";
+    assert_eq!(source.call("POST", confirmation, &shown).0, 204);
+    until("the source is paired", || source.owner() == id);
+    let owner = &homes[2].secrets()["pairing"]["owner"];
+    assert_eq!(owner["addresses"], json!([address]));
 }
 
 // ---------------------------------------------------------------- a source of our own
