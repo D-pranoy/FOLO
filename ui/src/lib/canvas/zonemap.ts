@@ -109,11 +109,15 @@ export function moveTarget(target: Target, dx: number, dy: number): Target {
   return { ...target, geometry: { ...g, rect: { ...g.rect, origin: shift(g.rect.origin) } } };
 }
 
-/** How much of `by` keeps `values` within `half` of the middle; what is outside may only come back. */
+/**
+ * How much of `by` keeps `values` within `half` of the middle; what is outside
+ * may only come back. A light longer than the room can't be in it whole, so it
+ * moves freely as long as some of it stays in.
+ */
 function inside(values: readonly number[], by: number, half: number): number {
-  return by > 0
-    ? Math.min(by, Math.max(0, half - Math.max(...values)))
-    : Math.max(by, Math.min(0, -half - Math.min(...values)));
+  const [low, high] = [Math.min(...values), Math.max(...values)];
+  const [least, most] = high - low > 2 * half ? [-half - high, half - low] : [-half - low, half - high];
+  return by > 0 ? Math.min(by, Math.max(0, most)) : Math.max(by, Math.min(0, least));
 }
 
 /** `moveTarget`, as far as the room goes. */

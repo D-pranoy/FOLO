@@ -418,4 +418,22 @@ describe("a light moved by key or number", () => {
       [2, 1],
     ]);
   });
+
+  it("longer than the room moves on, by drag and by key, while some of it stays in", () => {
+    const long = moveTarget(
+      { ...line, geometry: { ...line.geometry, path: [-2.5, 2.5].map((x) => ({ x, y: 1, z: 1 })) } } as Target,
+      0,
+      0,
+    );
+    expect(path(moveInside(long, 0.3, 0, bounds))).toEqual([
+      [-2.2, 1],
+      [2.8, 1],
+    ]);
+    expect(path(moveInside(long, -1, 0, bounds))[0]).toEqual([-3.5, 1]);
+    expect(path(nudgeTarget(long, -1, right, bounds))[0]).toEqual([-2.45, 1]);
+    expect(path(moveInside(long, 99, 0, bounds))[0]).toEqual([2, 1]);
+    expect(path(moveInside(long, -99, 0, bounds))[1]).toEqual([-2, 1]);
+    // Across it, where it fits, the walls hold as for any other
+    expect(path(moveInside(long, 0, 9, bounds))[0]).toEqual([-2.5, 2]);
+  });
 });

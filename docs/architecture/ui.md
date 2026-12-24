@@ -100,6 +100,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 | Escape | Takes back a drag in progress; else back to the whole box; else clears the selection | The same | The same |
 
 - One edge or line moves with either pair of arrows: → and ↑ raise it.
+- On the zone map a light is moved, by drag, key or number, only as far as the walls. One that is partly outside stays there until it is moved, and then may only come back. One longer than the room moves freely while some of it stays inside.
 - A press on a part with the pointer also picks that part for the keys.
 - **Buttons instead of keys:** the track shows left, right, row up and row down for the selected segment, and the zone map's lights have number fields for each point.
 - **The strip** only selects, which the segment list does by keyboard, so it is an image, not a tab stop.
