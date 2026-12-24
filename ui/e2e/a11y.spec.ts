@@ -190,6 +190,11 @@ test("buttons move a segment too, and keep focus where they can't", async ({ pag
   await page.keyboard.press("Enter");
   await expect(left).toHaveAttribute("aria-disabled", "true");
   await expect(left).toBeFocused();
+
+  // A row by button is said, and leaves nothing on the canvas that would go stale
+  await moves.getByRole("button", { name: "Row down" }).click();
+  await expect(said(page, "Bass: LED 0 to 19, row 2")).toHaveCount(1);
+  await expect(page.getByText("Bass: LED 0 to 19, row 2")).toHaveCount(1);
 });
 
 test("a light is placed by key and by number, inside the room", async ({ page }) => {

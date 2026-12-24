@@ -171,6 +171,7 @@
     if (!current) return item(1);
     if (grip === "move" && step.y) {
       row(step.y === 1 ? -1 : 1);
+      tell(said);
       return true;
     }
     // A held key is one drag
@@ -221,7 +222,8 @@
     const next = shiftRow(segments, current.id, by);
     if (next) oncommit(next);
     const at = rowOf(computeLanes(next ?? segments), current.id);
-    tell(next ? describeTrack(current, "move", at) : `${current.name}: no row to go to, row ${at + 1}`);
+    // Not on the canvas: a button's press has no way to clear it there
+    said = next ? describeTrack(current, "move", at) : `${current.name}: no row to go to, row ${at + 1}`;
   }
 
   function part(): boolean {
