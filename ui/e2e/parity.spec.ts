@@ -272,6 +272,46 @@ test("a zone that exists takes a light, has it drawn, and gives it up", async ({
   expect(problems).toEqual([]);
 });
 
+test("a strip that is too long says so, and one without a line that a room sweep leaves it dark", async ({ page }) => {
+  const problems = problemsOf(page);
+  const line = (id: string, count: number, path: object[]): object => ({
+    id,
+    name: id,
+    kind: "line",
+    provider: { instance: "w1", address: { start: 0, count, channels: [] } },
+    geometry: { kind: "line", count, path, positions: [] },
+    capabilities: {},
+    calibration: {},
+  });
+  const node = await parityNode(page, {
+    tweak: (state) => {
+      state.providers.providers = [wled];
+      const ends = [
+        { x: -1, y: 0, z: 1 },
+        { x: 1, y: 0, z: 1 },
+      ];
+      state.zones.zones[0].targets = [line("strip", 2000, []), line("placed", 10, ends)];
+    },
+    answer: ({ path }) =>
+      path === "/providers/w1/admin/info"
+        ? { json: { name: "Shelf strip", leds: { count: 2500, lc: 1 }, targets: ["strip"] } }
+        : undefined,
+  });
+  await page.goto(`/#/zones/${(node.zone() as { id: string }).id}`);
+  await page.getByRole("button", { name: /^strip · 2000 LEDs/ }).click();
+  await page.getByRole("button", { name: "Read the LED count again" }).click();
+  await expect(page.getByText("strip has 2500 LEDs. FOLO drives the first 2000")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  expect(node.sent).toEqual([]);
+
+  await page.getByRole("button", { name: "Test on the lights…" }).click();
+  await page.getByRole("button", { name: "Light them" }).click();
+  const note = page.getByText("Without a line on the map");
+  await expect(note).toContainText("strip. Draw it first.");
+  await expect(note).not.toContainText("placed");
+  expect(problems).toEqual([]);
+});
+
 test("a light the zone has already is refused, after an Undo and from another page", async ({ page }) => {
   const problems = problemsOf(page);
   const node = await parityNode(page, {
