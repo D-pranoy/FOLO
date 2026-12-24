@@ -6,11 +6,11 @@
   import type { Zone } from "../../api/types";
   import Choice from "../../components/Choice.svelte";
   import Panel from "../../components/Panel.svelte";
+  import { addressOf } from "../../devices/providers";
   import type { Session } from "../../stores/session";
   import Wizard from "../Wizard.svelte";
   import {
     bridgesFor,
-    changesOf,
     conflictTitle,
     createSync,
     heldBy,
@@ -42,11 +42,14 @@
       client: session.client,
       zone: () => zone,
       providers: () => providers,
-      store: (hue_sync) =>
+      zones: () => all,
+      async store(hue_sync) {
         zones.edit(zone.id, (doc) => {
           const target = doc.zones.find((z) => z.id === zone.id);
           if (target) target.hue_sync = hue_sync;
-        }),
+        });
+        if (!(await zones.flush())) throw new Error("the change couldn't be saved");
+      },
       run: (action) => session.run(action),
     },
     (next) => (sync = next),
@@ -59,17 +62,19 @@
   function pick(next: Mode): void {
     hint = "";
     if (next === mode) return;
-    if (next === "off") steps.off();
+    if (next === "off") void steps.off();
+    else if (sync.busy) hint = "One moment: the last change isn't done yet.";
     // The node forgets what was last synced when it is off, so the preview is right
-    else if (mode !== "off") hint = "Switch it to Off first, then choose the new way.";
-    else void steps.begin(next);
+    else if (mode !== "off") {
+      hint =
+        "Switch it to Off first, then choose the new way. It stays off if you stop halfway, and FOLO then asks about what differs.";
+    } else void steps.begin(next);
   }
 
-  const area = $derived(sync.areas.find((a) => a.id === sync.area));
   const open = $derived(sync.answer?.conflicts.filter((c) => !sync.sides[c.key]).length ?? 0);
-  const changes = $derived(sync.answer ? changesOf(zone, sync.answer, area?.name ?? "") : null);
+  const changes = $derived(sync.changes);
   const nothing = $derived(!!changes && !changes.zone.length && !changes.bridge.length);
-  const chosen = $derived(sync.mode === "export" || !!sync.area);
+  const chosen = $derived(sync.area ? !usedBy(all, zone, sync.area) : sync.mode === "export");
 
   const title = $derived(
     sync.stage === "area" ? "Which Hue area?" : sync.stage === "conflicts" ? "Both sides changed" : "What will change",
@@ -91,17 +96,19 @@
     step={sync.stage === "area" ? 1 : 2}
     steps={2}
     {primary}
-    {...sync.stage !== "area" && !(sync.stage === "conflicts" && mode !== "off") ? { onback: steps.back } : {}}
-    onskip={steps.cancel}
+    {...!sync.applying && sync.stage !== "area" && !(sync.stage === "conflicts" && mode !== "off")
+      ? { onback: steps.back }
+      : {}}
+    {...sync.applying ? {} : { onskip: steps.cancel }}
     skip="Cancel"
   >
-    <p class="note" role="status">{sync.busy ? "Asking the bridge…" : ""}</p>
+    <p class="note" role="status">{sync.applying ? "Syncing…" : sync.busy ? "Asking the bridge…" : ""}</p>
     {#if sync.stage === "area"}
       <p>{MODES.find(([id]) => id === sync.mode)?.[2]}</p>
       {#if bridges.length > 1}
         <Choice
           label="Bridge"
-          options={bridges.map((b) => [b.id, b.name] as const)}
+          options={bridges.map((b) => [b.id, `${b.name} · ${addressOf(b)}`] as const)}
           value={sync.instance}
           onchange={(id) => void steps.bridge(id)}
         />
@@ -111,7 +118,7 @@
       {:else if !sync.busy && !sync.areas.length && !sync.error && sync.mode !== "export"}
         <p>This bridge has no entertainment area. Make one in the Hue app, or export this zone to make one.</p>
       {/if}
-      <fieldset disabled={sync.busy}>
+      <fieldset>
         <legend>Hue area</legend>
         {#if sync.mode === "export"}
           <label>
@@ -169,7 +176,7 @@
         </ul>
       {/if}
       {#if changes.bridge.length}
-        <h3>On the bridge</h3>
+        <h3>{changes.area ? `In the Hue area “${changes.area}”` : "On the bridge"}</h3>
         <ul>
           {#each changes.bridge as change, i (i)}<li>{change}</li>{/each}
         </ul>
@@ -191,11 +198,20 @@
     <p class="note">{MODES.find(([id]) => id === mode)?.[2]}</p>
     {#if hint}<p class="warn" role="alert">{hint}</p>{/if}
     {#if holder}
-      <p class="warn">The zone {holder.name} already syncs this Hue area, so this one isn't synced.</p>
+      <p class="warn">
+        The zone {holder.name} already syncs this Hue area, so this one isn't synced. Switch it to Off here, or there.
+      </p>
     {/if}
     {#if sync.error}<p class="error" role="alert">{sync.error}</p>{/if}
     <p class="note" role="status">{sync.busy ? "Asking the bridge…" : sync.note}</p>
-    {#if mode !== "off"}
+    {#if sync.unsettled}
+      <p class="warn">The zone and its Hue area changed in different ways. Nothing is synced until you choose.</p>
+      <button type="button" class="btn check" onclick={steps.settle}>Choose what to keep</button>
+    {/if}
+    {#if sync.failed}
+      <button type="button" class="btn check" disabled={sync.busy} onclick={() => void steps.again()}>Try again</button>
+    {/if}
+    {#if mode !== "off" && !holder}
       <button type="button" class="btn check" disabled={sync.busy} onclick={() => void steps.check()}>Check now</button>
     {/if}
   </Panel>
