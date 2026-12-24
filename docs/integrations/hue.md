@@ -92,6 +92,25 @@ Each FOLO zone with Hue lights has a sync mode:
 
 Scenes, automations and accessories stay in the Hue app.
 
+## Screens
+
+The pairing wizard opens from **Devices**, and a zone's Hue sync is set in the zone editor. Both use the endpoints below and nothing else ([client API](../specs/client-api.md#hue-pairing)).
+
+- **Pairing**, one decision per screen ([wizards](../architecture/ui.md#wizards)):
+  1. **Find the bridge:** search (`/providers/discover`), or type its address **and** its bridge id. The node pairs only with a bridge whose id it was given, and no endpoint asks an address for it, so the wizard says where to read it: `bridgeid` in `http://<address>/api/config`. Choosing a bridge adds its instance; one that is already added is used again, at the address just found.
+  2. **Press the link button:** the request is repeated once a second, with the seconds the node says are left.
+     - **An unsigned certificate** gets its own screen with the fingerprint. The confirmed fingerprint is sent **once**: a repeated request that carries it would start a new pairing.
+     - **Trying again** after a timeout or a failure waits until the node has let go of the last result (10 s).
+  3. **Ready**, or **in use by another app** with the areas it streams to. Taking over is a separate button that states what stops and asks for a confirmation (`entertainment_take_over`, [ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md) D5).
+
+  Leaving the wizard keeps the instance: its **Pair** button on the Devices page opens the wizard at step 2.
+- **Zone sync** in the zone editor:
+  - A mode other than Off leads through the area (an area another linked zone syncs can't be chosen; an export can make a new one) and a **preview** (`zone_sync` with `dry_run`), which lists what changes in the zone and on the bridge. Only its button stores `hue_sync` and runs the sync.
+  - **Conflicts** come before the preview: each shows both sides, and nothing is chosen in advance. Once each has a side, the preview is asked for again with the `resolutions`.
+  - A linked zone is checked with a dry run by `zone_id` when its editor opens, so conflicts found by the node's own sync are shown there.
+  - Changing the mode or the area of a linked zone means switching it off first. The node then forgets the zone's `base`, so what the preview shows is what the sync does.
+  - Off keeps the area on the bridge and its id in the zone.
+
 ## Implementation notes
 
 What `crates/folo-provider-hue` does, where this page leaves a choice.
@@ -163,7 +182,7 @@ What `crates/folo-provider-hue` does, where this page leaves a choice.
   - **What it keeps.** The answer's `zone` and `configuration_id` go into `zones.json`, and `base` into `hue-sync.json` in the data folder (by zone id, with the instance and area it belongs to; a base of another isn't used). A zone edited while its sync ran keeps the edit, gets no new base and is synced again.
   - **Forgetting.** A zone set to `off` or deleted loses its base, and a restore removes the file: the next two-way sync asks about differences instead of taking the restored values for new edits.
   - **One area, one zone.** When two linked zones name the same area, only the first in the document is synced.
-  - **Conflicts** write nothing and are logged. A person settles them with `zone_sync` and the zone's `zone_id` (below). There is no UI for it yet.
+  - **Conflicts** write nothing and are logged. A person settles them in the zone editor ([screens](#screens)), which uses `zone_sync` with the zone's `zone_id` (below).
 - **By zone id.** A `POST` of `zone_sync` with `{"zone_id", "resolutions"?, "dry_run"?}` syncs the stored zone as the node would: the node fills in `mode`, `zone`, `configuration_id` and `base`, and keeps the answer unless it is a `dry_run`. Any other field with `zone_id`, or a `dry_run` that isn't a boolean, is `400 bad_body`; an unknown zone is `404`.
 
   A configuration FOLO streams to isn't edited or deleted. A request that is wrong answers `provider_error` with "invalid request", because the admin errors have no bad-request kind.
