@@ -281,7 +281,14 @@ test("different codes end the request, and a code on screen is never swapped", a
   expect(server.sent.at(-1)).toEqual(["DELETE", "", null]);
 
   await server.ask();
-  server.set({ verification_code: "999999" });
+  // Another window cancels it and asks again: first without a code, then with another
+  server.set({ state: "connecting", verification_code: undefined, expires: undefined });
   await expect(page.getByText(/The request ended: another one was made/)).toBeVisible();
+  server.set({ state: "pending", verification_code: "999999", expires: soon() });
+  await page.waitForTimeout(1500);
   await expect(button(page, "The codes match")).toHaveCount(0);
+  await expect(page.getByRole("img", { name: /^Code/ })).toHaveCount(0);
+  // Only a press brings the other one up
+  await button(page, "Ask again").click();
+  await expect(page.getByRole("img", { name: "Code 9 9 9 9 9 9" })).toBeVisible();
 });

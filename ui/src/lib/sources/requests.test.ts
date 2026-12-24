@@ -44,6 +44,12 @@ describe("the controller's list", () => {
     ]);
   });
 
+  it("ends a request whose code changed, and never shows the new one in its place", () => {
+    const first = follow([], [request("a")], none);
+    const next = follow(first, [request("a", { verification_code: "999999" })], none);
+    expect(next.map((s) => [s.request.verification_code, isOver(s)])).toEqual([["012345", true]]);
+  });
+
   it("never opens an ended request again", () => {
     const ended = follow(follow([], [request("a")], none), [], none);
     expect(follow(ended, [request("a")], none).map(isOver)).toEqual([true]);
@@ -123,7 +129,6 @@ describe("the source's request", () => {
     expect(followAsked(asked("connecting"), asked("pending", "012345"))?.verification_code).toBe("012345");
     expect(followAsked(asked("pending", "012345"), asked("confirmed", "012345"))?.state).toBe("confirmed");
     expect(followAsked(asked("confirmed", "012345"), asked("connected"))?.state).toBe("connected");
-    expect(followAsked(asked("failed"), null)).toBeNull();
   });
 
   it("never swaps the code on screen for another", () => {
@@ -131,6 +136,28 @@ describe("the source's request", () => {
     expect(next).toMatchObject({ state: "failed", controller: { name: "TV" } });
     expect(next?.verification_code).toBeUndefined();
     expect(isOpen(next)).toBe(false);
+  });
+
+  it("ends on any answer about another request, and stays ended", () => {
+    const other = { ...asked("connecting"), controller: { id: "d", name: "TV" } };
+    // Cancelled and asked again in another window: first there is no code yet
+    for (const [shown, read] of [
+      [asked("pending", "111111"), asked("connecting")],
+      [asked("confirmed", "111111"), asked("connecting")],
+      [asked("confirmed", "111111"), asked("pending", "111111")],
+      [asked("pending", "111111"), { ...asked("connected"), controller: other.controller }],
+      [asked("connecting"), other],
+    ] as const) {
+      const ended = followAsked(shown, read);
+      expect(ended).toMatchObject({ state: "failed", controller: shown.controller });
+      expect(ended?.verification_code).toBeUndefined();
+      // The other one doesn't slip in with the next answers
+      for (const next of [read, asked("pending", "222222"), asked("connected"), null]) {
+        expect(followAsked(ended, next)).toBe(ended);
+      }
+    }
+    // Cleared away by a person
+    expect(followAsked(null, asked("pending", "222222"))?.verification_code).toBe("222222");
   });
 
   it("says so when the request is gone", () => {

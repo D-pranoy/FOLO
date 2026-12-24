@@ -55,7 +55,9 @@ export function follow(shown: readonly Shown[], listed: readonly JoinRequest[], 
     const away = each.away || sources.linked(id) === false;
     const request = listed.find((r) => r.id === each.request.id);
     // An ended request never opens again: its id is made for one link
-    if (request && !each.missed) return { ...each, request, away, approved: each.approved || request.approved };
+    // Nor does a code on screen ever change
+    const same = request?.verification_code === each.request.verification_code;
+    if (request && same && !each.missed) return { ...each, request, away, approved: each.approved || request.approved };
     const paired = each.paired || (!each.rejected && isPaired({ ...each, away }, id, sources));
     return { ...each, away, paired, missed: each.missed + 1 };
   });
@@ -104,18 +106,23 @@ export const isOpen = (asked: Asked | null): boolean =>
   !!asked && ["connecting", "pending", "confirmed"].includes(asked.state);
 
 /**
- * The source's request after another answer (`null`: the node has none). A code
- * on screen is never swapped for another: people may be reading it out.
+ * The source's request after another answer (`null`: the node has none). People
+ * may be reading its code out, so it only goes on, or ends: any answer that is
+ * about another request ends it here, and it stays ended on the screen until a
+ * person clears it away (`shown` is then `null`).
  */
 export function followAsked(shown: Asked | null, read: Asked | null): Asked | null {
-  if (!shown || !isOpen(shown)) return read;
+  if (!shown) return read;
+  if (!isOpen(shown)) return shown;
   const ended = (message: string): Asked => ({ controller: shown.controller, state: "failed", message });
   if (!read) return ended("it was cancelled on this computer");
-  const { verification_code: before } = shown;
-  if (before && read.verification_code && read.verification_code !== before) {
-    return ended("another one was made on this computer");
-  }
-  return read;
+  const code = shown.verification_code;
+  const another =
+    read.controller.id !== shown.controller.id ||
+    // Once there is a code, the same request has it for as long as it is open
+    (!!code && isOpen(read) && read.verification_code !== code) ||
+    (shown.state === "confirmed" && read.state === "pending");
+  return another ? ended("another one was made on this computer") : read;
 }
 
 const KEY = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
