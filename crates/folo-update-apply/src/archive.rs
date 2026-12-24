@@ -98,6 +98,10 @@ impl Unpacker<'_> {
         let bad = |why: zip::result::ZipError| ApplyError::BadArchive(why.to_string());
         let mut archive =
             zip::ZipArchive::new(std::io::BufReader::new(from.try_clone()?)).map_err(bad)?;
+        // The library keeps the last of two entries with one name
+        if archive.has_duplicate_names() {
+            return Err(refused("a name", "appears twice"));
+        }
         for index in 0..archive.len() {
             let mut file = archive.by_index(index).map_err(bad)?;
             let name = std::str::from_utf8(file.name_raw())
@@ -286,6 +290,9 @@ impl Unpacker<'_> {
             // be somewhere else than their names say
             if self.files.contains(path) || self.folders.contains(path) {
                 return Err(refused(path, "is a link and something else too"));
+            }
+            if path == version || is_below(version, path) {
+                return Err(refused(path, "is a link in place of the version"));
             }
             let base = if is_below(path, version) { version } else { "" };
             if !self.stays_inside(path, target, base) {
@@ -590,6 +597,16 @@ mod tests {
                 &["a/x"],
                 &[("d", "a"), ("d/y", "x")],
             ),
+            (
+                "the version's own place",
+                &["versions/1.1.0/x"],
+                &[("versions/1.2.0", "1.1.0")],
+            ),
+            (
+                "above the version",
+                &["other/1.2.0/x"],
+                &[("versions", "other")],
+            ),
             ("a file's place", &["x", "y"], &[("y", "x")]),
             ("twice", &["x"], &[("y", "x"), ("y", "x")]),
             (
@@ -631,6 +648,14 @@ mod tests {
     fn a_name_that_appears_twice_is_refused() {
         let entries: &[Entry<'_>] = &[("folo/X", b"one", 0o644), ("folo/x", b"two", 0o644)];
         assert_refused(Kind::Zip, &zip(entries), "case");
+        // Made as two names and then renamed: the library doesn't write this
+        let mut same = zip(&[("folo/x", b"one", 0o644), ("folo/y", b"two", 0o644)]);
+        for at in 0..same.len() - 6 {
+            if &same[at..at + 6] == b"folo/y" {
+                same[at + 5] = b'x';
+            }
+        }
+        assert_refused(Kind::Zip, &same, "exactly the same");
         let twice = tar_entry("folo/x", EntryType::Regular, b"x", 0o644);
         assert_refused(Kind::TarGz, &gzip(&[twice.clone(), twice]), "twice");
     }

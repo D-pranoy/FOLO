@@ -18,7 +18,8 @@ Date: 2026-12-24
 - **D2. Downloads** go over HTTPS only, redirects included, into a folder of the node's own, in a file only its user can read.
   - **The updates folder is private.** The node makes it so that only the system, administrators and itself can write there; a node with administrator rights leaves its own user out. It refuses one that is already there with another owner, wider rights or as a link, and doesn't repair it: what is inside may be someone else's. In `%ProgramData%` every user may create folders.
   - One that breaks off resumes where it stopped, also after a restart of the node. A server that can't resume sends the whole file again.
-  - It stops as soon as there are more bytes than the manifest says, when nothing arrives for a minute, and after five failures in a row.
+  - It stops as soon as there are more bytes than the manifest says, when nothing arrives for a minute, after five failures in a row, and after six hours. The next try goes on from there.
+  - It uses the proxy that the environment names (`HTTPS_PROXY` and the like). TLS still ends at the real server.
   - The finished file is read back from the disk and must pass all three checks of ADR-0047 D6. A file that doesn't is deleted. If part of it came from an earlier attempt, the download starts over once.
   - Applying takes a type that only these checks can make. There is no other way in and no option to skip one.
 - **D3. Archive installs** have the layout of the [archive install specification](../specs/archive-install.md): a **launcher** and its state file, `launcher.json`, at the top, and each version in `versions/<version>/`.
@@ -66,6 +67,12 @@ Date: 2026-12-24
 - The node doesn't raise a Windows administrator prompt (D7). In user mode the desktop app can start the installer instead (RB-19).
 
 ## Consequences
+
+- **Known limits:**
+  - On Windows the launcher hears Ctrl+C only. When the console is closed or Windows shuts down during a trial, the update is given up. It can't be a Windows service either, because it doesn't talk to the service manager. RB-20 decides what starts a headless service.
+  - An update deletes every version but the running one. A second node of the same install that still runs an older one loses its files.
+  - Only the last failed version is remembered. After a newer one was tried, the older one counts as new again.
+  - A headless install that runs with administrator rights is only as safe as its folder: unpack it where only administrators can write.
 
 - **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json` and the version's folder. Until then an archive holds only the version's files: nodes can update from it, but an install made from it has no launcher and is updated by hand (D11).
 - **Portable mode: still to do in the node.** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. Today the node looks for them beside its own executable, as [folders](../architecture/control-plane.md#folders) says, and so an install behind the launcher would come up empty. The node must ask `launcher_folder` first, and that document changes with it. **No archive with a launcher may be published before that.**

@@ -29,6 +29,8 @@ pub struct Patience {
     pub pause: Duration,
     /// How long nothing may arrive.
     pub stall: Duration,
+    /// How long all of it may take. The next call goes on from there.
+    pub whole: Duration,
 }
 
 impl Default for Patience {
@@ -37,6 +39,7 @@ impl Default for Patience {
             failures: 5,
             pause: Duration::from_secs(2),
             stall: Duration::from_secs(60),
+            whole: Duration::from_secs(6 * 60 * 60),
         }
     }
 }
@@ -152,22 +155,31 @@ impl Downloader {
     /// One that is no longer right is deleted.
     pub async fn ready(&self, update: &Update) -> Option<Verified> {
         let _one = self.one.lock().await;
-        self.already(update).await
+        self.already(update).await.unwrap_or_else(|why| {
+            log::warn!("updates: an earlier download can't be used: {why}");
+            None
+        })
     }
 
-    async fn already(&self, update: &Update) -> Option<Verified> {
-        let path = self.folder.join(&update.artifact.as_ref()?.file);
-        if let Err(why) = self.private() {
-            log::warn!("updates: {why}");
-            return None;
-        }
+    /// An earlier download, checked again. An error means that it couldn't be
+    /// read now; what is wrong is `None`.
+    async fn already(&self, update: &Update) -> Result<Option<Verified>, ApplyError> {
+        let Some(artifact) = &update.artifact else {
+            return Ok(None);
+        };
+        self.private()?;
+        let path = self.folder.join(&artifact.file);
         if !path.exists() {
-            return None;
+            return Ok(None);
         }
-        check(update, path)
-            .await
-            .inspect_err(|why| log::warn!("updates: an earlier download is no use: {why}"))
-            .ok()
+        match check(update, path).await {
+            Ok(verified) => Ok(Some(verified)),
+            Err(ApplyError::Refused(why)) if !matches!(why, UpdateError::Io(_)) => {
+                log::warn!("updates: an earlier download is no use: {why}");
+                Ok(None)
+            }
+            Err(why) => Err(why),
+        }
     }
 
     /// Downloads the update's artifact from `url`, and checks it. An install
@@ -194,15 +206,17 @@ impl Downloader {
             .ok_or(ApplyError::NothingToDownload)?;
         let _one = self.one.lock().await;
         self.applicable(&update.version).await?;
-        self.private()?;
-        if let Some(verified) = self.already(update).await {
+        if let Some(verified) = self.already(update).await? {
             progress(artifact.size);
             return Ok(verified);
         }
         let path = self.folder.join(&artifact.file);
         let mut part = Part::open(&self.folder, artifact)?;
         loop {
-            self.fill(&mut part, artifact, url, &mut progress).await?;
+            let filled = self.fill(&mut part, artifact, url, &mut progress);
+            tokio::time::timeout(self.patience.whole, filled)
+                .await
+                .map_err(|_| FetchError::Network("it took too long".to_owned()))??;
             let from_before = part.resumed;
             part.finish(&path)?;
             match check(update, path.clone()).await {
@@ -332,12 +346,18 @@ fn wrong_size(artifact: &Artifact, got: u64) -> ApplyError {
 }
 
 /// Opens and verifies `path`, off the async runtime: it reads the whole file.
-/// A file that fails is deleted.
+/// A file with the wrong content is deleted; one that can't be read now isn't.
 async fn check(update: &Update, path: PathBuf) -> Result<Verified, ApplyError> {
     let update = update.clone();
     tokio::task::spawn_blocking(move || {
-        Verified::open(&update, path.clone()).inspect_err(|_| {
-            let _ = fs::remove_file(&path);
+        Verified::open(&update, path.clone()).inspect_err(|why| {
+            let unread = matches!(
+                why,
+                ApplyError::Io(_) | ApplyError::Refused(UpdateError::Io(_))
+            );
+            if !unread {
+                let _ = fs::remove_file(&path);
+            }
         })
     })
     .await
@@ -567,6 +587,7 @@ mod tests {
             failures: 3,
             pause: Duration::from_millis(1),
             stall: Duration::from_secs(20),
+            whole: Duration::from_secs(60),
         })
     }
 
@@ -640,6 +661,7 @@ mod tests {
             failures: 4,
             pause: Duration::ZERO,
             stall: Duration::from_secs(20),
+            whole: Duration::from_secs(60),
         });
         downloader.download(&update, &url(), |_| ()).await.unwrap();
         assert_eq!(*server.asked.lock().unwrap(), [0, 4000, 4000, 5000]);
@@ -718,11 +740,30 @@ mod tests {
                 failures: 2,
                 pause: Duration::ZERO,
                 stall: Duration::from_millis(50),
+                whole: Duration::from_secs(60),
             })
             .download(&update, &url(), |_| ())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("too long"), "{error}");
+    }
+
+    /// Slow, but never slow enough to count as standing still.
+    #[tokio::test]
+    async fn a_download_that_takes_for_ever_ends() {
+        let (folder, bytes) = (Folder::new(), noise(100));
+        let update = update(KIND, "1.2.0", &bytes);
+        let error = downloader(&server(&bytes, &[Turn::Stall]), &folder)
+            .with_patience(Patience {
+                failures: 2,
+                pause: Duration::ZERO,
+                stall: Duration::from_secs(60),
+                whole: Duration::from_millis(50),
+            })
+            .download(&update, &url(), |_| ())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ApplyError::Fetch(FetchError::Network(_))));
     }
 
     /// Longer than the manifest says, whether or not the server admits it.
