@@ -61,8 +61,11 @@
   }
 
   function down(event: PointerEvent): void {
-    if (event.button !== 0 || hold.busy) return;
+    if (event.button !== 0) return;
+    // Also ends the drag of an arrow key that is still down, or whose release never came
+    release();
     editing.stop();
+    if (hold.busy) return;
     const { x, y } = localPos(event);
     const v = room();
     const hit = hitZone(v, targets, selected, x, y, tolerance(event.pointerType));

@@ -237,6 +237,25 @@ test("after a click the arrow and Page keys scroll, until Enter starts editing",
   expect(server.saves).toBe(saves);
 });
 
+test("a click ends editing also while an arrow key is down", async ({ page }) => {
+  const { server, layer } = await node(page);
+  await page.goto("/#/scenes/edit");
+  await track(page).focus();
+  await page.keyboard.down("ArrowRight");
+  await expect.poll(() => layer(0)?.region.start).toBe(1);
+  const box = await track(page).boundingBox();
+  if (!box) throw new Error("not shown");
+  // Highs, by its right end
+  await track(page).click({ position: { x: box.width - 60, y: 18 } });
+  await expect(button(page, "Select Highs")).toHaveAttribute("aria-pressed", "true");
+  await page.waitForTimeout(300);
+  const saves = server.saves;
+  await page.keyboard.down("ArrowRight");
+  await page.keyboard.up("ArrowRight");
+  await page.waitForTimeout(300);
+  expect(server.saves).toBe(saves);
+});
+
 test("buttons move a segment too, and keep focus where they can't", async ({ page }) => {
   const { layer } = await node(page);
   await page.goto("/#/scenes/edit");

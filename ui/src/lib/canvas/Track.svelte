@@ -102,8 +102,11 @@
   }
 
   function down(event: PointerEvent): void {
-    if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
+    if (event.button !== 0) return;
+    // Also ends the drag of an arrow key that is still down, or whose release never came
+    release();
     editing.stop();
+    if (!hold.take(event.pointerId, startDrag)) return;
     const { x, y } = localPos(event);
     const g = leds();
     const now = computeLanes(segments);
