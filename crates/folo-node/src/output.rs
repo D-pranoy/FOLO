@@ -88,6 +88,8 @@ struct ProgramIntake {
     update: u64,
     /// The surfaces it is active on, and when its last frame for each was taken (µs).
     active: HashMap<Place, u64>,
+    /// A refused frame was logged: it goes on sending 60 a second.
+    told: bool,
 }
 
 /// The documents the output was configured from, by identity: the store replaces a document on
@@ -531,6 +533,7 @@ impl Output {
                 connection: program.number,
                 update: 0,
                 active: HashMap::new(),
+                told: false,
             });
             let since = intake.update;
             for (place, held) in program.frames {
@@ -548,9 +551,11 @@ impl Output {
                     }
                     // Late, or its zone isn't active: it shows nowhere
                     Ok(FrameOutcome::Superseded) | Err(FrameRefused::UnknownSurface) => {}
+                    Err(_) if intake.told => {}
                     Err(refused) => {
+                        intake.told = true;
                         log::debug!(
-                            "dropped a frame of {token} for surface {}: {refused:?}",
+                            "dropping frames of {token} for surface {}: {refused:?}",
                             place.surface
                         );
                     }

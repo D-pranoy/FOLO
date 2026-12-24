@@ -314,6 +314,38 @@ async fn each_key_opens_its_own_doors_only() {
     setup.stop().await;
 }
 
+/// A page on another site is refused before its token is looked at, and IPv6's
+/// loopback address is one, at both endpoints.
+#[tokio::test]
+async fn other_sites_are_refused_and_ipv6_loopback_counts() {
+    let controller = Setup::new(REMOTE);
+    add_zone(&controller).await;
+    let game = json!({"name": "Game", "surfaces": on(&["main"])});
+    let (_, external) = issue(&controller, &game).await;
+    let source = Setup::new("role = \"source\"\n");
+    let (_, local) = issue(&source, &json!({"name": "Script"})).await;
+    for (setup, path, token) in [
+        (&controller, "/ingest/surfaces", external),
+        (&source, "/ingest/local", local),
+    ] {
+        let bearer = format!("Bearer {token}");
+        let auth = ("authorization", bearer.as_str());
+        let foreign = [auth, ("origin", "https://evil.example")];
+        let answer = setup.ask(LOCAL, "GET", path, &foreign, &NONE).await;
+        answer.is(403, "origin_not_allowed");
+        for (peer, host) in [
+            ("[::1]:50000", "[::1]:8777"),
+            ("[::ffff:127.0.0.1]:50000", "localhost"),
+        ] {
+            let headers = [auth, ("host", host)];
+            let answer = setup.ask(peer, "GET", path, &headers, &NONE).await;
+            answer.is(400, "websocket_required");
+        }
+    }
+    controller.stop().await;
+    source.stop().await;
+}
+
 #[tokio::test]
 async fn wrong_tokens_have_to_wait_and_a_right_one_clears_nothing() {
     let setup = Setup::new(REMOTE);

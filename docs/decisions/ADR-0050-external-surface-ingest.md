@@ -31,7 +31,7 @@ Date: 2026-12-24
 ### The connection
 
 - **D5.** The token goes in the request's `Authorization: Bearer` header and is checked **before** the upgrade. It is never taken from the URL, which ends up in logs, nor from a first message, so nobody holds a WebSocket without a token.
-- **D6.** Wrong tokens count towards the address's backoff ([ADR-0044](ADR-0044-client-access-in-detail.md) D5). A right one doesn't clear it, or a program with a token could go on guessing client keys. The Host, Origin and client-address checks come first, as for every request.
+- **D6.** Wrong tokens count towards the address's backoff ([ADR-0044](ADR-0044-client-access-in-detail.md) D5). A right one doesn't clear it, or a program with a token could go on guessing client keys. The count is by address, so programs behind one address (a proxy, a container's gateway, or one computer for local ingest) share it: enough wrong tokens from one make the others wait up to 60 s before they can connect. Open connections stay. The Host, Origin and client-address checks come first, as for every request.
 - **D7.** A token has **one connection** at a time. A new one replaces the old one, as a paired source's link does, so a program that lost its connection isn't locked out by it.
 - **D8.** **What the program is told** is one JSON message, `surfaces`: for each of its surfaces the frame index, its zone's id and its own, published size and whether its zone is active, with the staleness time and the useful frame rate. It is sent first, again when any of it changes, and at most once a second after a frame of the wrong size. The index of a surface is its place in the token, so it never changes. The program isn't told names, other surfaces, other sources, or whether it is the one shown.
 - **D9.** The node pings every 10 s and closes a connection on which nothing arrived for 30 s.
@@ -46,7 +46,7 @@ Date: 2026-12-24
 - **D15.** The surface's **`master`** is applied to each frame as it is taken, and values are clamped to 0–255 (NaN is 0). The engine has `master` in its frames already, while a program outside doesn't know it. Everything after the compositor applies as to any source.
   - **The flash limiter is off by default** ([ADR-0033](ADR-0033-flash-limiter-off-by-default.md)). Only in a zone where it is on does it hold back what a program sends. In every other zone, whoever has a token can make the lights strobe at full brightness, which is a danger to people with photosensitive epilepsy.
   - So the UI warns where a token is made, and names the chosen zones whose limiter is off. A program can't change the setting, nor can a `control` key.
-- **D16.** **Activity and staleness:** a program counts as **active** on a surface from its first frame until none arrived for 500 ms, however dark its frames are. Then the surface goes to the next source in the list, and the zone's silence begins. When the connection ends, its frames are forgotten at once. A program that has nothing to show stops sending.
+- **D16.** **Activity and staleness:** a program counts as **active** on a surface from its first frame until none arrived for 500 ms, however dark its frames are. Then the surface goes to the next source in the list, and the zone's silence begins. When the connection ends, its frames are forgotten at once. A program that has nothing to show stops sending. While it sends black, a zone on `auto` never goes to its ambient light, even from last place and with the music silent.
 
 ### Revoking
 
@@ -59,7 +59,7 @@ Date: 2026-12-24
 - **D19.** A `local` token isn't bound to surface ids: the controller assigns a source its surfaces and may change them at any time. It reaches the surfaces assigned to this source now, and no others.
 - **D20.** **What it feeds:** while a surface has a fresh local frame, the node sends that to its controller **in place of the engine's** for the surface. With several programs on one surface, the token made first wins. The controller sees one source, as before.
   - The node numbers what it sends so that a change between the engine and a program never goes back in sequence.
-  - It reports the source as active while any local frame is fresh. That counts for all of the source's surfaces.
+  - It reports the source as active while any local frame is fresh. That counts for all of the source's surfaces: its other ones also win over lower-priority sources and stay without their ambient light meanwhile.
 - **D21.** An index keeps its surface for the length of a connection. A surface that is assigned later gets the next free index.
 
 ### Logs
@@ -87,4 +87,4 @@ Date: 2026-12-24
 - The client API gains three requests and two WebSocket endpoints answer, all additions. The machine-readable contract of the ingest channels loses signal frames, which nothing ever took.
 - Tokens cross the LAN over plain HTTP, as client keys do ([ADR-0009](ADR-0009-client-access.md) D7). Someone who captures one can draw on its surfaces until it is revoked, and nothing else.
 - **Open, for the owner to decide:** whether local ingest gets a setting in `node.toml` that turns it off. Until then it is there on every source, and is used once a program has a token.
-- **Provisional, for the owner to confirm:** a new token goes last in the priority (D4); a program counts as active however dark its frames are (D16); a local program replaces the engine's frames rather than feeding a layer (D20).
+- **Provisional, for the owner to confirm:** a new token goes last in the priority (D4); a program counts as active however dark its frames are (D16); a program that sends black keeps the ambient light away (D16); a local program replaces the engine's frames rather than feeding a layer (D20).

@@ -13,7 +13,7 @@ use folo_store::Doc;
 use serde_json::{Value, json};
 
 use crate::access::{self, IngestKind};
-use crate::api::{self, INGEST_TOKENS, Refused};
+use crate::api::{self, INGEST_TOKENS, Refused, SOURCES};
 use crate::ingest::{Place, REVOKED};
 use crate::node::Node;
 use crate::server::error;
@@ -73,7 +73,7 @@ pub async fn issue(State(node): State<Arc<Node>>, body: api::Body) -> Response {
         }
         IngestKind::Local
     };
-    let id = format!("ingest-{}", folo_store::new_id());
+    let id = free_id(&node);
     // The surfaces first: they have to be there, and an id in their lists that
     // no token has changes nothing
     if kind == IngestKind::Surfaces
@@ -101,6 +101,19 @@ pub async fn revoke(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Re
         remove_source(node, id);
     })
     .await
+}
+
+/// An id that neither a token nor a source has: it is both.
+fn free_id(node: &Node) -> String {
+    let (tokens, sources) = (node.store.get(Doc::Clients), node.store.get(Doc::Sources));
+    loop {
+        let id = format!("ingest-{}", folo_store::new_id());
+        let taken = api::find(&tokens, INGEST_TOKENS, &id).is_some()
+            || api::find(&sources, SOURCES, &id).is_some();
+        if !taken {
+            return id;
+        }
+    }
 }
 
 fn bad_body(why: &str) -> Response {

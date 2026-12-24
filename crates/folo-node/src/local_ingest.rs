@@ -197,7 +197,12 @@ impl LocalFrames {
                 offset: 0,
                 last: own,
             });
-        if numbering.producer != producer {
+        // The engine started over at 0. With an offset the controller wouldn't see
+        // that, and would drop its frames as late until the last one is stale
+        let sent = own.wrapping_add(numbering.offset);
+        let behind = sent.wrapping_sub(numbering.last) >= 1 << 31;
+        let restarted = producer == ENGINE && numbering.offset != 0 && behind;
+        if numbering.producer != producer || restarted {
             numbering.producer = producer;
             numbering.offset = numbering.last.wrapping_add(1).wrapping_sub(own);
         }
@@ -316,6 +321,22 @@ mod tests {
         assert_eq!(activities(&out), Vec::<bool>::new());
         let out = local.merge(engine(504), &[], true);
         assert_eq!(frames(&out), [(0, 504, 9), (1, 543, 9)]);
+    }
+
+    #[test]
+    fn an_engine_that_starts_over_after_a_program_isnt_taken_for_late() {
+        let mut local = LocalFrames::default();
+        assert_eq!(local.number("a", ENGINE, 5_000), 5_000);
+        assert_eq!(local.number("a", 1, 0), 5_001);
+        assert_eq!(local.number("a", ENGINE, 5_060), 5_002);
+        assert_eq!(local.number("a", ENGINE, 5_061), 5_003);
+        // It restarts at 0: its count goes on
+        assert_eq!(local.number("a", ENGINE, 0), 5_004);
+        assert_eq!(local.number("a", ENGINE, 1), 5_005);
+        // Without a program before it, its own numbers go through as they are,
+        // which the controller knows as a restart
+        assert_eq!(local.number("b", ENGINE, 5_000), 5_000);
+        assert_eq!(local.number("b", ENGINE, 0), 0);
     }
 
     #[test]

@@ -367,6 +367,8 @@ struct Slot {
 struct View {
     places: Vec<Place>,
     slots: Vec<Option<Slot>>,
+    /// The zones as last looked at: the store replaces them on a change.
+    seen: Option<Arc<Value>>,
 }
 
 fn cells((width, height): (u64, u64)) -> Option<(u16, u16)> {
@@ -423,6 +425,7 @@ impl View {
         Self {
             places: token.surfaces.clone(),
             slots: vec![None; token.surfaces.len()],
+            seen: None,
         }
     }
 
@@ -430,7 +433,16 @@ impl View {
     fn look(&mut self, node: &Node, kind: IngestKind) -> bool {
         let slots = match kind {
             IngestKind::Surfaces => {
-                let zones = zones::with_effective(&node.store.get(Doc::Zones));
+                let document = node.store.get(Doc::Zones);
+                if self
+                    .seen
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(s, &document))
+                {
+                    return false;
+                }
+                let zones = zones::with_effective(&document);
+                self.seen = Some(document);
                 self.places.iter().map(|p| slot_of(&zones, p)).collect()
             }
             IngestKind::Local => {
@@ -717,6 +729,7 @@ pub(crate) mod tests {
         View {
             places: vec![place("a", "main"), place("a", "gone"), place("b", "main")],
             slots: vec![slot(4, 1), None, slot(8, 2)],
+            seen: None,
         }
     }
 
