@@ -55,7 +55,7 @@ versions/
 
 ## The launcher
 
-1. If the command isn't one that runs the node (`folo status`, `folo --version`), it starts the current version with the same arguments and does nothing else. Otherwise it takes `launcher.lock`. If another launcher keeps that for two seconds, or the install is another user's, it also starts the current version and does nothing else, with a warning: that node isn't watched and doesn't update itself.
+1. If the command isn't one that runs the node (`folo status`, `folo --version`), it starts the current version with the same arguments and does nothing else. Otherwise it takes `launcher.lock`. If another launcher keeps that for two seconds, or the launcher may not write to its folder (another user's install, or a read-only system), it also starts the current version and does nothing else, with a warning: that node isn't watched and doesn't update itself.
 2. If a trial has already started, it ended without a healthy report: the launcher puts the documents back, goes back to `previous` and records `failed`.
 3. If a trial hasn't started, it copies the documents, notes that the trial has started, and starts the new version.
 4. It starts `versions/<current>/<program>` with its own arguments and `FOLO_LAUNCHER=1`, and waits for it.

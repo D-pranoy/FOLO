@@ -90,6 +90,15 @@ impl Strategy for NotifyOnly {
     }
 }
 
+/// Whether this process has no right to write there, or nobody has, as in the
+/// sandbox of a service with `ProtectSystem=strict`.
+pub(crate) fn may_not_write(why: &std::io::Error) -> bool {
+    matches!(
+        why.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    )
+}
+
 /// The first of `folders` that this process can't write to. It tries: rights
 /// alone don't tell about a read-only file system or a service's sandbox.
 pub(crate) fn read_only<'a>(folders: &[&'a Path]) -> Result<Option<&'a Path>, ApplyError> {
@@ -101,16 +110,25 @@ pub(crate) fn read_only<'a>(folders: &[&'a Path]) -> Result<Option<&'a Path>, Ap
                 retry(|| fs::remove_file(&probe))?;
             }
             Err(why) if why.kind() == ErrorKind::AlreadyExists => {}
-            Err(why)
-                if matches!(
-                    why.kind(),
-                    ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-                ) =>
-            {
-                return Ok(Some(folder));
-            }
+            Err(why) if may_not_write(&why) => return Ok(Some(folder)),
             Err(why) => return Err(why.into()),
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both ways a system says no. A full disk isn't one.
+    #[test]
+    fn a_read_only_system_is_like_missing_rights() {
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem] {
+            assert!(may_not_write(&kind.into()), "{kind}");
+        }
+        assert!(!may_not_write(&ErrorKind::StorageFull.into()));
+        #[cfg(target_os = "linux")]
+        assert!(may_not_write(&std::io::Error::from_raw_os_error(30))); // EROFS
+    }
 }

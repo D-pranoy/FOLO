@@ -395,6 +395,31 @@ fn a_second_launcher_leaves_the_trial_alone() {
     assert_eq!(read_state(&root)["trial"]["started"], true);
 }
 
+/// Installed by hand under `/usr/lib/folo`, for a service that may only read
+/// it: the node runs, without a lock and without calling anything an error.
+#[cfg(unix)]
+#[test]
+fn a_read_only_install_runs_without_a_lock() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = install(&json!({"current": "1.1.0"}), &[("1.1.0", "crash")]);
+    let program = root.join(PROGRAM);
+    place(Path::new(env!("CARGO_BIN_EXE_folo-launcher")), &program);
+    fs::write(root.join("starts"), "").unwrap();
+    fs::set_permissions(&*root, fs::Permissions::from_mode(0o555)).unwrap();
+    let superuser = fs::write(root.join("probe"), "").is_ok();
+    let output = Command::new(&program).args(args()).output().unwrap();
+    fs::set_permissions(&*root, fs::Permissions::from_mode(0o755)).unwrap();
+    if superuser {
+        return; // may write everywhere
+    }
+    assert_eq!(output.status.code(), Some(9));
+    assert!(!root.join("launcher.lock").exists());
+    let text = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<_> = text.lines().filter(|l| l.contains("launcher:")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("may not write"), "{text}");
+}
+
 /// `folo status` while a trial is open and no node runs: it takes no lock,
 /// so a node started meanwhile is watched, and it ends no trial.
 #[test]

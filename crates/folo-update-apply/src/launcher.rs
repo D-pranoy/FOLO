@@ -4,7 +4,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,6 +11,7 @@ use folo_update::ReleaseVersion;
 use tokio::process::{Child, Command};
 
 use crate::folders::{is_program, lock, version_folder};
+use crate::notify::may_not_write;
 use crate::state::{LAUNCHER_FILE, State};
 use crate::{ApplyError, HEALTH_LIMIT};
 
@@ -101,8 +101,12 @@ impl Launcher {
                 log::warn!("launcher: another launcher runs, so this node isn't watched");
                 return self.run_unwatched(args, &mut stop).await;
             }
-            Err(ApplyError::Io(why)) if why.kind() == ErrorKind::PermissionDenied => {
-                log::warn!("launcher: this is another user's install: {why}");
+            // It never updates itself either, so there is no trial to watch
+            Err(ApplyError::Io(why)) if may_not_write(&why) => {
+                log::warn!(
+                    "launcher: FOLO may not write to {}, so an admin updates it by hand",
+                    self.root.display()
+                );
                 return self.run_unwatched(args, &mut stop).await;
             }
             // On a full disk, say. A bad version still has to be left behind
