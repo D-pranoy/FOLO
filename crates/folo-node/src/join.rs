@@ -156,6 +156,15 @@ enum Ended {
     Lost,
 }
 
+/// Whose configurations the source takes.
+#[derive(Default)]
+struct Trusted {
+    key: Option<[u8; 32]>,
+    /// How often the source let a controller go. A link made for a pairing
+    /// that was read before the last time isn't trusted.
+    departures: u64,
+}
+
 /// The source's link to its controller.
 pub struct Joiner {
     secrets: Arc<SecretsFile>,
@@ -167,7 +176,7 @@ pub struct Joiner {
     state: watch::Sender<(u64, LinkState)>,
     /// The key of the controller this source takes configurations from now
     /// (ADR-0056 D10): the linked one, until it lets the source go.
-    trusted: Mutex<Option<[u8; 32]>>,
+    trusted: Mutex<Trusted>,
     /// The request to join without an invite (ADR-0045).
     pub(crate) asking: Asking,
 }
@@ -226,36 +235,41 @@ impl Joiner {
         self.join(code).map(|_| true)
     }
 
-    fn trusted(&self) -> MutexGuard<'_, Option<[u8; 32]>> {
+    fn trusted(&self) -> MutexGuard<'_, Trusted> {
         self.trusted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes configurations from the controller with `key`, and from no other.
-    pub(crate) fn trust(&self, key: &[u8; 32]) {
-        *self.trusted() = Some(*key);
+    /// How often the source let a controller go, to be read before the pairing
+    /// that [`trust`](Self::trust) is about.
+    pub(crate) fn departures(&self) -> u64 {
+        self.trusted().departures
     }
 
-    /// Takes no configuration from the controller with `key` any more; false
-    /// when it wasn't the one. A configuration being taken now is taken first.
-    pub(crate) fn distrust(&self, key: &[u8; 32]) -> bool {
+    /// Takes configurations from the controller with `key`, and from no other;
+    /// false when the source has let a controller go since `departures` was read.
+    pub(crate) fn trust(&self, key: &[u8; 32], departures: u64) -> bool {
         let mut trusted = self.trusted();
-        let was = trusted.as_ref() == Some(key);
-        if was {
-            *trusted = None;
+        let same = trusted.departures == departures;
+        if same {
+            trusted.key = Some(*key);
         }
-        was
+        same
     }
 
-    /// Takes no configuration from anyone, until the next link.
+    /// Takes no configuration from anyone until the next link, and refuses
+    /// links for a pairing read before now. A configuration being taken now is
+    /// taken first.
     pub(crate) fn trust_nobody(&self) {
-        *self.trusted() = None;
+        let mut trusted = self.trusted();
+        trusted.key = None;
+        trusted.departures += 1;
     }
 
     /// Does `act` only while the controller with `key` is trusted, which can't
     /// change meanwhile; false when it isn't. Keep `act` short.
     pub(crate) fn if_trusted(&self, key: &[u8; 32], act: impl FnOnce()) -> bool {
         let trusted = self.trusted();
-        let is = trusted.as_ref() == Some(key);
+        let is = trusted.key.as_ref() == Some(key);
         if is {
             act();
         }
@@ -326,6 +340,8 @@ impl Joiner {
     async fn keep_link(&self, node: &Arc<Node>, join: u64) {
         let mut attempt = 0;
         loop {
+            // Before the pairing is read: see `trust`
+            let departures = self.departures();
             let target = match self.target().await {
                 Ok(Some(target)) => target,
                 Ok(None) => {
@@ -344,7 +360,7 @@ impl Joiner {
             }
             let controller = fingerprint(&target.id());
             for address in &target.addresses {
-                match self.dial(node, &target, address, join).await {
+                match self.dial(node, &target, address, (join, departures)).await {
                     Ended::Lost => {
                         log::info!("the link to controller {controller} ended");
                         attempt = 0;
@@ -383,15 +399,21 @@ impl Joiner {
     /// One address: with the invite while there is one, and then as a paired
     /// source should the controller refuse it, in case it had paired this node
     /// and its answer was lost (ADR-0040 D5).
-    async fn dial(&self, node: &Arc<Node>, target: &Target, address: &str, join: u64) -> Ended {
+    async fn dial(
+        &self,
+        node: &Arc<Node>,
+        target: &Target,
+        address: &str,
+        turn: (u64, u64),
+    ) -> Ended {
         let Some((code, secret)) = &target.invite else {
-            return self.link(node, target, address, None, join).await;
+            return self.link(node, target, address, None, turn).await;
         };
-        let ended = self.link(node, target, address, Some(secret), join).await;
+        let ended = self.link(node, target, address, Some(secret), turn).await;
         if ended != Ended::Rejected {
             return ended;
         }
-        let ended = self.link(node, target, address, None, join).await;
+        let ended = self.link(node, target, address, None, turn).await;
         if ended == Ended::Rejected {
             let code = code.clone();
             self.store(move |secrets| forget_invite(secrets, &code))
@@ -400,14 +422,16 @@ impl Joiner {
         ended
     }
 
-    /// One connection: the handshake, and the link until it ends.
+    /// One connection: the handshake, and the link until it ends. `turn` is the
+    /// invite count it is about, and the [`departures`](Self::departures) from
+    /// before `target` was read.
     async fn link(
         &self,
         node: &Arc<Node>,
         target: &Target,
         address: &str,
         invite: Option<&Secret>,
-        join: u64,
+        (join, departures): (u64, u64),
     ) -> Ended {
         let (mut socket, mut channel, version) = match self.introduce(target, address, invite).await
         {
@@ -432,7 +456,9 @@ impl Joiner {
                 return Ended::Lost;
             }
         }
-        self.trust(&target.key);
+        if !self.trust(&target.key, departures) {
+            return Ended::Lost;
+        }
         log::info!(
             "linked to controller {} at {address} (source link {version})",
             fingerprint(&target.id())

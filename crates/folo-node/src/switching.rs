@@ -206,12 +206,14 @@ pub async fn leave(
             return busy();
         };
         node.joiner.trust_nobody();
-        node.forget_config();
         let left = node
             .secrets
             .update(forget_pairing)
-            .map_err(|why| why.to_string())
-            .and_then(|()| node.set_role("controller"));
+            .map_err(|why| why.to_string());
+        // Again: a link made meanwhile was for the pairing as it was
+        node.joiner.trust_nobody();
+        node.forget_config();
+        let left = left.and_then(|()| node.set_role("controller"));
         if let Err(why) = left {
             log::error!("the node stays a source: {why}");
             // Links again if the pairing is still there
@@ -255,9 +257,10 @@ async fn let_go<R: Send + 'static>(
     let gone = || refusal(NOT_AVAILABLE, "another controller owns this source");
     let (node, from) = (Arc::clone(node), *from);
     let done = tokio::task::spawn_blocking(move || {
-        if !node.joiner.distrust(&from) {
+        if !node.joiner.if_trusted(&from, || ()) {
             return Err(gone());
         }
+        node.joiner.trust_nobody();
         let key = URL_SAFE_NO_PAD.encode(from);
         let mut changed = None;
         let stored = node.secrets.update(|secrets| {
@@ -265,6 +268,8 @@ async fn let_go<R: Send + 'static>(
                 changed = Some(change(secrets));
             }
         });
+        // Again: a link made meanwhile was for the pairing as it was
+        node.joiner.trust_nobody();
         match (stored, changed) {
             (Ok(()), Some(changed)) => {
                 node.forget_config();
@@ -519,7 +524,8 @@ mod tests {
         }, "was_controller": true});
         let stored = pairing.clone();
         node.secrets.update(|all| all["pairing"] = stored).unwrap();
-        node.joiner.trust(owner.public_key_bytes());
+        let before = node.joiner.departures();
+        assert!(node.joiner.trust(owner.public_key_bytes(), before));
         let release = |of: &Identity| json!({"controller_id": of.node_id()});
 
         let from = stranger.public_key_bytes();
@@ -560,6 +566,7 @@ mod tests {
         assert_eq!(settings, "role = \"controller\"\n");
         // It isn't the owner any more
         assert!(!node.joiner.if_trusted(from, || panic!("it was obeyed")));
+        assert!(!node.joiner.trust(from, before), "nor by an older link");
         assert!(pair_remove(&node, from, &release(&owner)).await.is_err());
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
