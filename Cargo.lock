@@ -979,6 +979,7 @@ dependencies = [
  "hyper-util",
  "log",
  "openssl",
+ "rustix",
  "rustls",
  "semver",
  "serde",
