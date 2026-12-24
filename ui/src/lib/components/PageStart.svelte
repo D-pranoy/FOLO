@@ -1,11 +1,12 @@
 <!--
   The start of the open page: where focus goes when another section opens, and
-  where the skip link leads. It also names the document after the section.
+  where the skip link leads. It also names the document after the section. While
+  something else has the page there is none, and the wizard's title is the start.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
 
-  import { PAGE_START } from "../a11y/focus";
+  import { pageStart } from "../a11y/focus";
 
   interface Props {
     name: string;
@@ -15,19 +16,18 @@
 
   let { name, away = false }: Props = $props();
 
-  let element: HTMLElement;
   // Loading the page isn't opening another section
   let was = untrack(() => ({ name, away }));
   $effect(() => {
     const now = { name, away };
-    if (!now.away && (now.name !== was.name || was.away)) element.focus();
+    if (!now.away && (now.name !== was.name || was.away)) pageStart()?.focus();
     was = now;
   });
 </script>
 
 <svelte:head><title>{away ? "FOLO" : `${name} · FOLO`}</title></svelte:head>
 
-<p id={PAGE_START} bind:this={element} tabindex="-1">{name} page</p>
+{#if !away}<p data-page-start tabindex="-1">{name} page</p>{/if}
 
 <style>
   p {

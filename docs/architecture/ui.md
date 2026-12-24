@@ -108,7 +108,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 **Shortcuts.** Delete, Escape, Ctrl/⌘+D, Ctrl/⌘+Z, `[` and `]` do nothing while typing in a field. Ctrl/⌘+Z takes the Undo a message offers. `[` and `]` are single characters, so Settings can turn them off (WCAG 2.1.4).
 
 **Focus** is never lost when the page changes under it:
-- **Another section:** focus goes to the start of the page, and the document's title names the section. "Go to the page", which skips the header and the sections, is the first tab stop.
+- **Another section:** focus goes to the start of the page, and the document's title names the section. "Go to the page", which skips the header and the sections, is the first tab stop. During the first run it leads to the title of the step, never past the photosensitivity warning.
 - **A step of a wizard or of zone setup:** its title. When the first run closes: the start of the page.
 - **A confirmation or a form that opens in place:** its Cancel button or its first field. Escape cancels it. Closing returns focus to what opened it.
 - **One Escape does one thing, the innermost:** in a form with an armed confirm button, the first one disarms the button and the next one closes the form.

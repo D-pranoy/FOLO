@@ -384,3 +384,29 @@ test("everything that can be pressed has a name, and what folds says what it fol
     expect(loose, `#/${section}`).toEqual({ folds: [], canvases: 0, twice: [] });
   }
 });
+
+test.describe("in a browser that has not been set up", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("going to the page never leads past the first run and its warning", async ({ page }) => {
+    await node(page);
+    await page.goto("/");
+    const skip = button(page, "Go to the page");
+    const warning = page.getByRole("heading", { name: "Flashing lights" });
+    await expect(button(page, "Skip setup")).toBeVisible();
+    const welcome = page.getByRole("heading", { level: 2 }).first();
+    await expect(welcome).toBeFocused();
+    await skip.focus();
+    await page.keyboard.press("Enter");
+    await expect(welcome).toBeFocused();
+    await expect(page.getByText("Home page")).toHaveCount(0);
+
+    await button(page, "Skip setup").click();
+    await expect(warning).toBeFocused();
+    await skip.focus();
+    await page.keyboard.press("Enter");
+    await expect(warning).toBeFocused();
+    await button(page, "Continue without it").click();
+    await expect(page.getByText("Home page")).toBeFocused();
+  });
+});
