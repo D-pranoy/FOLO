@@ -403,6 +403,14 @@
 
   .entries > li {
     min-width: 0;
+    container-type: inline-size;
+  }
+
+  /* The name comes first: its group and its label say the source too */
+  @container (max-width: 360px) {
+    .apply .badge {
+      display: none;
+    }
   }
 
   li.active > .row .apply {

@@ -375,7 +375,7 @@ test("a desktop has three columns, and the inspector stays in view", async ({ pa
   expect(columns[1]?.x).toBeGreaterThan((columns[0]?.x ?? 0) + (columns[0]?.width ?? 0));
   expect(columns[2]?.x).toBeGreaterThan((columns[1]?.x ?? 0) + (columns[1]?.width ?? 0));
   await page.getByRole("button", { name: "Select Highs" }).click();
-  await page.mouse.wheel(0, 400);
+  await page.evaluate(() => scrollTo(0, 400));
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(200);
   await expect(name).toBeInViewport();
   await expect(nav).toBeInViewport();
@@ -597,16 +597,24 @@ test.describe("Home on a phone", () => {
     const zones = page.getByRole("group", { name: "Zone" });
     await expect(zones.getByRole("button", { name: "Desk" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("button", { name: /^Apply / }).first()).toBeInViewport({ ratio: 1 });
+    // Its name in full, with a badge beside it
+    const name = page.getByText("Strobe", { exact: true });
+    expect(await name.evaluate((text) => text.scrollWidth - text.clientWidth)).toBeLessThanOrEqual(0);
   });
 });
 
-test("the inspector's sliders keep their length in a narrow column", async ({ page }) => {
-  await node(page);
-  for (const width of [1280, 1030]) {
-    await page.setViewportSize({ width, height: 800 });
-    await settled(page, "editor");
-    expect((await box(page.getByRole("slider", { name: "Low", exact: true }))).width).toBeGreaterThan(240);
-  }
+test.describe("with a mouse", () => {
+  // Fingers get steppers at both ends instead
+  test.use({ hasTouch: false, isMobile: false });
+
+  test("the inspector's sliders keep their length in a narrow column", async ({ page }) => {
+    await node(page);
+    for (const width of [1280, 1030]) {
+      await page.setViewportSize({ width, height: 800 });
+      await settled(page, "editor");
+      expect((await box(page.getByRole("slider", { name: "Low", exact: true }))).width).toBeGreaterThan(240);
+    }
+  });
 });
 
 test("a zoomed track lets the page scroll, and pans by a sideways turn", async ({ page }) => {
