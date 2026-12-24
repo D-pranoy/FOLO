@@ -101,19 +101,21 @@
 
 <div class="page">
   {#if step === "list"}
-    {#each all as item (item.id)}
-      <Panel title={item.name}>
-        <p class="note">
-          {item.targets.length} light{item.targets.length === 1 ? "" : "s"} · {item.active ? "On" : "Off"}
-        </p>
-        <div class="row">
-          <button type="button" class="btn" onclick={() => open(item.id)}>Edit</button>
-          <ConfirmButton label="Delete" confirm="Delete zone" onconfirm={() => void remove(item)} />
-        </div>
-      </Panel>
-    {:else}
-      <Panel title="Nothing set up yet"><p>A zone is a set of lights and where they are in the room.</p></Panel>
-    {/each}
+    <div class="cards">
+      {#each all as item (item.id)}
+        <Panel title={item.name}>
+          <p class="note">
+            {item.targets.length} light{item.targets.length === 1 ? "" : "s"} · {item.active ? "On" : "Off"}
+          </p>
+          <div class="row">
+            <button type="button" class="btn" onclick={() => open(item.id)}>Edit</button>
+            <ConfirmButton label="Delete" confirm="Delete zone" onconfirm={() => void remove(item)} />
+          </div>
+        </Panel>
+      {:else}
+        <Panel title="Nothing set up yet"><p>A zone is a set of lights and where they are in the room.</p></Panel>
+      {/each}
+    </div>
     <button type="button" class="btn start" onclick={begin}>Set up a new zone</button>
   {:else if step === "type"}
     <Panel title="What is this zone for?">
@@ -146,21 +148,26 @@
       </div>
     </Panel>
   {:else if zone}
-    <Panel title={`Place the lights of ${zone.name}`}>
-      {#key zone.id}
-        <Placement {session} {zone} />
-      {/key}
-    </Panel>
-    <Panel title="Ambient light">
-      {#key zone.id}
-        <ZoneLight {session} {zone} />
-      {/key}
-    </Panel>
-    <Panel title="Test">
-      {#key zone.id}
-        <TestPatterns {session} {zone} />
-      {/key}
-    </Panel>
+    <!-- The map and the picked light; beside them, what is the whole zone's -->
+    <div class="panes">
+      <Panel title={`Place the lights of ${zone.name}`}>
+        {#key zone.id}
+          <Placement {session} {zone} />
+        {/key}
+      </Panel>
+      <div class="pane">
+        <Panel title="Ambient light">
+          {#key zone.id}
+            <ZoneLight {session} {zone} />
+          {/key}
+        </Panel>
+        <Panel title="Test">
+          {#key zone.id}
+            <TestPatterns {session} {zone} />
+          {/key}
+        </Panel>
+      </div>
+    </div>
     <div class="row">
       <button type="button" class="btn" onclick={() => (step = "list")}>Back to the zones</button>
       <button type="button" class="btn" onclick={() => void turnOn(zone.id, false)}>Turn the zone on</button>
@@ -184,7 +191,7 @@
   .page {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--gap);
   }
 
   .row {

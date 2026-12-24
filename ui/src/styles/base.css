@@ -50,6 +50,11 @@ a {
   color: var(--text);
 }
 
+/* A long option name doesn't widen the page */
+select {
+  max-width: 100%;
+}
+
 .mono {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
