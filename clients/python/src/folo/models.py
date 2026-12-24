@@ -321,18 +321,18 @@ class HandOverSources(TypedDict):
     code: str
 
 
-class HandedOverSources(TypedDict):
-    # Every paired source, in the order of sources.json.
-    sources: list[HandedOverSourcesSourcesItem]
-
-
-class HandedOverSourcesSourcesItem(TypedDict):
+class HandedOverSource(TypedDict):
     id: str
     name: str
     # offline: it isn't linked. refused: the source didn't move, and message says why. failed: it
     # didn't answer in time, so it may have moved.
     state: Literal['handed_over', 'offline', 'refused', 'failed']
     message: NotRequired[str]
+
+
+class HandedOverSources(TypedDict):
+    # Every paired source, in the order of sources.json.
+    sources: list[HandedOverSource]
 
 
 # Liveness only: no configuration.

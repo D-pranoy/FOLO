@@ -6414,40 +6414,33 @@ impl<'de> ::serde::Deserialize<'de> for HandOverSourcesCode {
             })
     }
 }
-///`HandedOverSources`
+///`HandedOverSource`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
-pub struct HandedOverSources {
-    ///Every paired source, in the order of sources.json.
-    pub sources: ::std::vec::Vec<HandedOverSourcesSourcesItem>,
-}
-///`HandedOverSourcesSourcesItem`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct HandedOverSourcesSourcesItem {
-    pub id: HandedOverSourcesSourcesItemId,
+pub struct HandedOverSource {
+    pub id: HandedOverSourceId,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub message: ::std::option::Option<HandedOverSourcesSourcesItemMessage>,
-    pub name: HandedOverSourcesSourcesItemName,
+    pub message: ::std::option::Option<HandedOverSourceMessage>,
+    pub name: HandedOverSourceName,
     ///offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.
-    pub state: HandedOverSourcesSourcesItemState,
+    pub state: HandedOverSourceState,
 }
-///`HandedOverSourcesSourcesItemId`
+///`HandedOverSourceId`
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
-pub struct HandedOverSourcesSourcesItemId(::std::string::String);
-impl ::std::ops::Deref for HandedOverSourcesSourcesItemId {
+pub struct HandedOverSourceId(::std::string::String);
+impl ::std::ops::Deref for HandedOverSourceId {
     type Target = ::std::string::String;
     fn deref(&self) -> &::std::string::String {
         &self.0
     }
 }
-impl ::std::convert::From<HandedOverSourcesSourcesItemId> for ::std::string::String {
-    fn from(value: HandedOverSourcesSourcesItemId) -> Self {
+impl ::std::convert::From<HandedOverSourceId> for ::std::string::String {
+    fn from(value: HandedOverSourceId) -> Self {
         value.0
     }
 }
-impl ::std::str::FromStr for HandedOverSourcesSourcesItemId {
+impl ::std::str::FromStr for HandedOverSourceId {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -6458,7 +6451,7 @@ impl ::std::str::FromStr for HandedOverSourcesSourcesItemId {
         Ok(Self(value.to_string()))
     }
 }
-impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemId {
+impl ::std::convert::TryFrom<&str> for HandedOverSourceId {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -6466,7 +6459,7 @@ impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemId {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for HandedOverSourcesSourcesItemId {
+impl ::std::convert::TryFrom<::std::string::String> for HandedOverSourceId {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -6474,7 +6467,7 @@ impl ::std::convert::TryFrom<::std::string::String> for HandedOverSourcesSources
         value.parse()
     }
 }
-impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemId {
+impl<'de> ::serde::Deserialize<'de> for HandedOverSourceId {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -6486,23 +6479,22 @@ impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemId {
             })
     }
 }
-///`HandedOverSourcesSourcesItemMessage`
+///`HandedOverSourceMessage`
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
-pub struct HandedOverSourcesSourcesItemMessage(::std::string::String);
-impl ::std::ops::Deref for HandedOverSourcesSourcesItemMessage {
+pub struct HandedOverSourceMessage(::std::string::String);
+impl ::std::ops::Deref for HandedOverSourceMessage {
     type Target = ::std::string::String;
     fn deref(&self) -> &::std::string::String {
         &self.0
     }
 }
-impl ::std::convert::From<HandedOverSourcesSourcesItemMessage>
-for ::std::string::String {
-    fn from(value: HandedOverSourcesSourcesItemMessage) -> Self {
+impl ::std::convert::From<HandedOverSourceMessage> for ::std::string::String {
+    fn from(value: HandedOverSourceMessage) -> Self {
         value.0
     }
 }
-impl ::std::str::FromStr for HandedOverSourcesSourcesItemMessage {
+impl ::std::str::FromStr for HandedOverSourceMessage {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -6513,7 +6505,7 @@ impl ::std::str::FromStr for HandedOverSourcesSourcesItemMessage {
         Ok(Self(value.to_string()))
     }
 }
-impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemMessage {
+impl ::std::convert::TryFrom<&str> for HandedOverSourceMessage {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -6521,8 +6513,7 @@ impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemMessage {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String>
-for HandedOverSourcesSourcesItemMessage {
+impl ::std::convert::TryFrom<::std::string::String> for HandedOverSourceMessage {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -6530,7 +6521,7 @@ for HandedOverSourcesSourcesItemMessage {
         value.parse()
     }
 }
-impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemMessage {
+impl<'de> ::serde::Deserialize<'de> for HandedOverSourceMessage {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -6542,22 +6533,22 @@ impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemMessage {
             })
     }
 }
-///`HandedOverSourcesSourcesItemName`
+///`HandedOverSourceName`
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
-pub struct HandedOverSourcesSourcesItemName(::std::string::String);
-impl ::std::ops::Deref for HandedOverSourcesSourcesItemName {
+pub struct HandedOverSourceName(::std::string::String);
+impl ::std::ops::Deref for HandedOverSourceName {
     type Target = ::std::string::String;
     fn deref(&self) -> &::std::string::String {
         &self.0
     }
 }
-impl ::std::convert::From<HandedOverSourcesSourcesItemName> for ::std::string::String {
-    fn from(value: HandedOverSourcesSourcesItemName) -> Self {
+impl ::std::convert::From<HandedOverSourceName> for ::std::string::String {
+    fn from(value: HandedOverSourceName) -> Self {
         value.0
     }
 }
-impl ::std::str::FromStr for HandedOverSourcesSourcesItemName {
+impl ::std::str::FromStr for HandedOverSourceName {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -6568,7 +6559,7 @@ impl ::std::str::FromStr for HandedOverSourcesSourcesItemName {
         Ok(Self(value.to_string()))
     }
 }
-impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemName {
+impl ::std::convert::TryFrom<&str> for HandedOverSourceName {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -6576,8 +6567,7 @@ impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemName {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String>
-for HandedOverSourcesSourcesItemName {
+impl ::std::convert::TryFrom<::std::string::String> for HandedOverSourceName {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -6585,7 +6575,7 @@ for HandedOverSourcesSourcesItemName {
         value.parse()
     }
 }
-impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemName {
+impl<'de> ::serde::Deserialize<'de> for HandedOverSourceName {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -6610,7 +6600,7 @@ impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemName {
     PartialEq,
     PartialOrd
 )]
-pub enum HandedOverSourcesSourcesItemState {
+pub enum HandedOverSourceState {
     #[serde(rename = "handed_over")]
     HandedOver,
     #[serde(rename = "offline")]
@@ -6620,7 +6610,7 @@ pub enum HandedOverSourcesSourcesItemState {
     #[serde(rename = "failed")]
     Failed,
 }
-impl ::std::fmt::Display for HandedOverSourcesSourcesItemState {
+impl ::std::fmt::Display for HandedOverSourceState {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::HandedOver => f.write_str("handed_over"),
@@ -6630,7 +6620,7 @@ impl ::std::fmt::Display for HandedOverSourcesSourcesItemState {
         }
     }
 }
-impl ::std::str::FromStr for HandedOverSourcesSourcesItemState {
+impl ::std::str::FromStr for HandedOverSourceState {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -6644,7 +6634,7 @@ impl ::std::str::FromStr for HandedOverSourcesSourcesItemState {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemState {
+impl ::std::convert::TryFrom<&str> for HandedOverSourceState {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -6652,14 +6642,20 @@ impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemState {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String>
-for HandedOverSourcesSourcesItemState {
+impl ::std::convert::TryFrom<::std::string::String> for HandedOverSourceState {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///`HandedOverSources`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HandedOverSources {
+    ///Every paired source, in the order of sources.json.
+    pub sources: ::std::vec::Vec<HandedOverSource>,
 }
 ///Liveness only: no configuration.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]

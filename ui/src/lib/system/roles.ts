@@ -6,7 +6,7 @@ import type { components } from "../api/schema";
 import { LOCAL } from "../sources/sources";
 import type { Source } from "../stores/source";
 
-export type HandedOver = components["schemas"]["HandedOverSources"]["sources"][number];
+export type HandedOver = components["schemas"]["HandedOverSource"];
 
 /** This controller's own sources, which could go with it: paired ones, not its own engine. */
 export function ownSources(sources: readonly Source[]): Source[] {

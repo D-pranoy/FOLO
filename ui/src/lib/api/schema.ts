@@ -3211,18 +3211,19 @@ export interface components {
             /** @description folo://join?..., with a use for each source. */
             code: string;
         };
+        HandedOverSource: {
+            id: string;
+            name: string;
+            /**
+             * @description offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.
+             * @enum {unknown}
+             */
+            state: "handed_over" | "offline" | "refused" | "failed";
+            message?: string;
+        };
         HandedOverSources: {
             /** @description Every paired source, in the order of sources.json. */
-            sources: {
-                id: string;
-                name: string;
-                /**
-                 * @description offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.
-                 * @enum {unknown}
-                 */
-                state: "handed_over" | "offline" | "refused" | "failed";
-                message?: string;
-            }[];
+            sources: components["schemas"]["HandedOverSource"][];
         };
         NodeSummary: {
             id: string;

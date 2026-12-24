@@ -438,7 +438,7 @@ async fn hand_one_over(node: &Arc<Node>, source: &Value, code: &str) -> Value {
     let said = |state: &str, message: Option<&str>| {
         let mut item = json!({"id": id, "name": source["name"], "state": state});
         if let Some(message) = message {
-            item["message"] = message.chars().take(MAX_MESSAGE).collect();
+            item["message"] = json!(message.chars().take(MAX_MESSAGE).collect::<String>());
         }
         item
     };

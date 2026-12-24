@@ -682,7 +682,7 @@ class HandOverSources(BaseModel):
     ]
 
 
-class Source(BaseModel):
+class HandedOverSource(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
@@ -702,7 +702,7 @@ class HandedOverSources(BaseModel):
         extra='forbid',
     )
     sources: Annotated[
-        list[Source],
+        list[HandedOverSource],
         Field(
             description='Every paired source, in the order of sources.json.',
             max_length=64,
@@ -3216,7 +3216,7 @@ class SecretsDocument(BaseModel):
     }
 
 
-class Source1(BaseModel):
+class Source(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
@@ -3274,7 +3274,7 @@ class SourcesDocument(BaseModel):
             max_length=64,
         ),
     ] = ''
-    sources: Annotated[list[Source1], Field(max_length=64, validate_default=True)] = []
+    sources: Annotated[list[Source], Field(max_length=64, validate_default=True)] = []
 
 
 class Subscribe(BaseModel):

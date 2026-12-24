@@ -304,24 +304,25 @@
         "sources": {
           "description": "Every paired source, in the order of sources.json.",
           "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "id": {"type": "string", "maxLength": 64},
-              "name": {"type": "string", "maxLength": 64},
-              "state": {
-                "description": "offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.",
-                "enum": ["handed_over", "offline", "refused", "failed"]
-              },
-              "message": {"type": "string", "maxLength": 500}
-            },
-            "required": ["id", "name", "state"],
-            "additionalProperties": false
-          },
+          "items": {"$ref": "#/$defs/HandedOverSource"},
           "maxItems": 64
         }
       },
       "required": ["sources"],
+      "additionalProperties": false
+    },
+    "HandedOverSource": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "maxLength": 64},
+        "name": {"type": "string", "maxLength": 64},
+        "state": {
+          "description": "offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.",
+          "enum": ["handed_over", "offline", "refused", "failed"]
+        },
+        "message": {"type": "string", "maxLength": 500}
+      },
+      "required": ["id", "name", "state"],
       "additionalProperties": false
     },
     "JoinResult": {
