@@ -59,12 +59,12 @@ pub struct Verified {
 }
 
 impl Verified {
-    fn open(update: &Update, path: PathBuf) -> Result<Self, ApplyError> {
+    fn open(update: &Update, path: &Path) -> Result<Self, ApplyError> {
         let artifact = update
             .artifact
             .clone()
             .ok_or(ApplyError::NothingToDownload)?;
-        if !fs::symlink_metadata(&path)?.is_file() {
+        if !fs::symlink_metadata(path)?.is_file() {
             return Err(ApplyError::Refused(UpdateError::Io(std::io::Error::other(
                 "the download isn't a file",
             ))));
@@ -77,13 +77,13 @@ impl Verified {
             const FILE_SHARE_READ: u32 = 1;
             options.share_mode(FILE_SHARE_READ);
         }
-        let file = retry(|| options.open(&path))?;
+        let file = retry(|| options.open(path))?;
         artifact.verify(&file)?;
         Ok(Self {
             version: update.version.clone(),
             artifact,
             #[cfg(any(test, not(windows)))]
-            path,
+            path: path.to_owned(),
             file,
         })
     }
@@ -352,7 +352,7 @@ fn wrong_size(artifact: &Artifact, got: u64) -> ApplyError {
 async fn check(update: &Update, path: PathBuf) -> Result<Verified, ApplyError> {
     let update = update.clone();
     tokio::task::spawn_blocking(move || {
-        Verified::open(&update, path.clone()).inspect_err(|why| {
+        Verified::open(&update, &path).inspect_err(|why| {
             let unread = matches!(
                 why,
                 ApplyError::Io(_) | ApplyError::Refused(UpdateError::Io(_))
@@ -470,7 +470,7 @@ pub(crate) fn verified(update: &Update, updates: &Path, bytes: &[u8]) -> Verifie
     private::folder(&folder, true).unwrap();
     let path = folder.join(&update.artifact.as_ref().unwrap().file);
     fs::write(&path, bytes).unwrap();
-    Verified::open(update, path).unwrap()
+    Verified::open(update, &path).unwrap()
 }
 
 #[cfg(test)]
