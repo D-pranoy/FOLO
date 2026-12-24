@@ -27,6 +27,7 @@
   import { entrySegments, type Entry } from "../logic/library";
   import Inspector from "../panels/Inspector.svelte";
   import Library from "../panels/Library.svelte";
+  import OtherLayers from "../panels/OtherLayers.svelte";
   import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
@@ -409,6 +410,23 @@
   </Card>
   <Card title="Reactive presets" key="reactive">
     <Reactive segment={current} {reactions} onapply={react} />
+  </Card>
+  <Card title="More layers" key="layers">
+    <OtherLayers
+      {layers}
+      effects={$app.effects}
+      {palettes}
+      {startDrag}
+      {newId}
+      onchange={(next) => writeLayers((old) => old.map((l) => (l.id === next.id ? next : l)))}
+      onstack={(said, next) => {
+        const before = structuredClone($state.snapshot(layers)) as Layer[];
+        const id = sceneId;
+        const role = surface.role;
+        writeLayers(() => next);
+        undoToast(said, () => writeLayers(() => before, id, role));
+      }}
+    />
   </Card>
   <Card title="Selected segment" key="inspector">
     {#if current}

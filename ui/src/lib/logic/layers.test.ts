@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ledRange, segmentsOf, toLayer, withSegments, type Layer } from "./layers";
+import { effectLayer, ledRange, segmentsOf, toLayer, withSegments, type Layer } from "./layers";
 
 const layer = (id: string, change: Partial<Layer> = {}): Layer => ({
   id,
@@ -51,5 +51,24 @@ describe("layers", () => {
     if (!first) throw new Error("no segment");
     const added = { ...first, id: "c" };
     expect(withSegments(layers, [...segments, added], 60).map((l) => l.id)).toEqual(["a", "blur", "b", "c"]);
+  });
+
+  it("puts new segments under a layer that changes all of them", () => {
+    const blur = layer("blur", { effect: { id: "blur", version: "1.0.0" }, params: {} });
+    const [a, c] = segmentsOf([layer("a"), layer("c")], 60);
+    if (!a || !c) throw new Error("no segment");
+    expect(withSegments([layer("a"), blur], [a, c], 60).map((l) => l.id)).toEqual(["a", "c", "blur"]);
+    expect(withSegments([blur], [a], 60).map((l) => l.id)).toEqual(["a", "blur"]);
+  });
+
+  it("makes a layer of any effect from its schema", () => {
+    const params_schema = { properties: { radius: { type: "integer", minimum: 1, maximum: 16, default: 1 } } };
+    expect(effectLayer({ id: "blur", version: "1.0.0", name: "Blur", params_schema }, "x")).toMatchObject({
+      id: "x",
+      name: "Blur",
+      effect: { id: "blur", version: "1.0.0" },
+      params: { radius: 1 },
+      region: { kind: "relative", start: 0, end: 1 },
+    });
   });
 });

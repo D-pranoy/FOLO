@@ -62,8 +62,9 @@ The current studio's editor becomes **Scenes → Edit** for a surface:
 - the LED/cell track with lanes
 - the segment list, the inspector, palette editing, Colours by range, reactive presets
 - the zone's brightness, the second of the two sliders beside Home's
+- the strip's other layers: the post-processing effects (brightness, mirror, blur, trail) and any effect the UI has no editor for
 
-The inspector is **generated from each effect's parameter schema**, so effects that are new to the UI get controls automatically.
+The inspector is **generated from each effect's parameter schema**, so effects that are new to the UI get controls automatically. The UI keeps names, units and help for the parameters it knows; a parameter it doesn't know shows under its schema's name.
 
 ## Wizards
 
