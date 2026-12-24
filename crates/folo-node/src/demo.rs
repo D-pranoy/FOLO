@@ -501,7 +501,7 @@ mod tests {
         let registry = demo.registry();
         let request = folo_provider::PairRequest {
             device_name: "demo".into(),
-            certificate_sha256: None,
+            ..folo_provider::PairRequest::default()
         };
         let (waiting, _told) = tokio::sync::mpsc::channel(1);
         let refused = registry.pair(&other, request, waiting).unwrap().await;

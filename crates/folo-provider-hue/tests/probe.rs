@@ -135,12 +135,32 @@ async fn a_probed_bridge_still_has_to_be_confirmed_to_pair() {
         .unwrap()
         .await;
     let Err(PairFailure::Unconfirmed {
-        certificate_sha256, ..
+        certificate_sha256,
+        changed: false,
+        ..
     }) = refused
     else {
         panic!("the certificate wasn't asked about");
     };
     assert_eq!(certificate_sha256.len(), 64);
     assert_eq!(pins.pinned(BRIDGE_ID), None);
+
+    // Trusted before, by a pin or by Signify when it was paired: this one is a change
+    let paired = PairRequest {
+        paired_before: true,
+        ..PairRequest::default()
+    };
+    for (pin, request) in [(None, paired), (Some([7; 32]), PairRequest::default())] {
+        if let Some(pin) = pin {
+            pins.pin(BRIDGE_ID, pin);
+        }
+        let (waiting, _told) = tokio::sync::mpsc::channel(1);
+        let refused = kind.pair(&typed, request, waiting).unwrap().await;
+        assert!(
+            matches!(refused, Err(PairFailure::Unconfirmed { changed: true, .. })),
+            "{pin:?}"
+        );
+        assert_eq!(pins.pinned(BRIDGE_ID), pin);
+    }
     assert!(!bridge.requests().iter().any(|r| r.starts_with("POST")));
 }

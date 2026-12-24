@@ -137,6 +137,7 @@ impl PairingProgress {
             state,
             seconds_left,
             certificate_sha256: None,
+            certificate_changed: None,
         }
     }
 }

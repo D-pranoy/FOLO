@@ -220,6 +220,7 @@ async fn a_certificate_signify_did_not_sign_is_confirmed_before_pairing() {
     let refused = node.paired_result(None).await;
     assert_eq!(refused["state"], "failed");
     let fingerprint = refused["certificate_sha256"].as_str().unwrap();
+    assert_eq!(refused["certificate_changed"], false);
     assert_eq!(fingerprint.len(), 64, "{refused}");
     // Clients made before the field read the message
     let message = refused["message"].as_str().unwrap();
@@ -266,6 +267,30 @@ async fn only_a_hue_instance_pairs_and_the_body_is_checked() {
         (status, &answer["error"]["code"]),
         (400, &json!("bad_body"))
     );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_bridge_with_another_certificate_is_a_change_and_not_accepted() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let bridge = FakeBridge::start().await;
+    let mut node = Node::start(&bridge, Duration::from_secs(30)).await;
+    assert_eq!(node.paired_result(None).await["state"], "paired");
+    let secrets = node.secrets();
+
+    // Another device answers for it, with its id and a certificate nobody signed
+    let other = FakeBridge::with_certificate(Certificate::SelfSigned).await;
+    let path = "/api/v1/providers/hue1";
+    let mut instance = node.call("GET", path, None).await.1;
+    instance["settings"]["address"] = json!(address_of(&other));
+    assert_eq!(node.call("PUT", path, Some(&instance)).await.0, 200);
+    // The last result is kept for 10 s
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let refused = node.paired_result(None).await;
+    assert_eq!(refused["state"], "failed");
+    assert_eq!(refused["certificate_changed"], true);
+    assert_eq!(node.secrets(), secrets);
+    assert!(!other.requests().iter().any(|r| r.starts_with("POST")));
     node.stop().await;
 }
 

@@ -252,6 +252,8 @@ async fn pair_bridge(
                          bridge, pair again with certificate_sha256 {certificate_sha256}"
                     ),
                     certificate_sha256,
+                    // The pin is another one, or Signify had signed what the keys came from
+                    changed: pinned.is_some() || request.paired_before,
                 });
             }
         }

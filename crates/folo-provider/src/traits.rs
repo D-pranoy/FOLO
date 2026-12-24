@@ -64,6 +64,8 @@ pub struct PairRequest {
     /// The fingerprint of a certificate a person confirmed (SHA-256, hex), for a device whose
     /// certificate no known authority signed.
     pub certificate_sha256: Option<String>,
+    /// Whether the instance holds credentials of an earlier pairing: its device was trusted then.
+    pub paired_before: bool,
 }
 
 /// What a pairing waits for.
@@ -87,6 +89,8 @@ pub enum PairFailure {
         /// The certificate's fingerprint (SHA-256, lowercase hex), to confirm and send back as
         /// [`PairRequest::certificate_sha256`].
         certificate_sha256: String,
+        /// Whether the device was trusted before with another certificate.
+        changed: bool,
     },
     /// What to tell the person. It names no secret.
     Failed(String),

@@ -33,6 +33,14 @@ const PAIR_AT_MOST: Duration = Duration::from_secs(90);
 /// How often a pairing under way looks whether its instance is still the same.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
+/// A certificate to confirm.
+#[derive(Clone)]
+struct Certificate {
+    sha256: String,
+    /// The bridge was trusted before, with another one.
+    changed: bool,
+}
+
 /// Where a pairing is: a `HuePairing` answer.
 #[derive(Clone)]
 struct Progress {
@@ -41,7 +49,7 @@ struct Progress {
     /// While the button is waited for.
     seconds_left: Option<u64>,
     /// The certificate a person has to confirm first.
-    certificate_sha256: Option<String>,
+    certificate: Option<Certificate>,
     /// When it ended.
     ended: Option<Instant>,
 }
@@ -127,6 +135,10 @@ async fn pair(
     let request = PairRequest {
         device_name: node.name.clone(),
         certificate_sha256: certificate,
+        paired_before: node
+            .secrets
+            .credentials(&id)
+            .is_some_and(|held| held.app_key.is_some()),
     };
     let (waiting, mut told) = mpsc::channel(1);
     let changed = || PairFailure::Failed("the instance changed while pairing: pair again".into());
@@ -142,7 +154,7 @@ async fn pair(
                             state: "waiting",
                             message: waiting.message,
                             seconds_left: Some(waiting.seconds_left),
-                            certificate_sha256: None,
+                            certificate: None,
                             ended: None,
                         });
                     }
@@ -168,7 +180,7 @@ async fn pair(
         }
         keep(&node, &id, &held).map_err(PairFailure::Failed)
     });
-    let mut certificate_sha256 = None;
+    let mut certificate = None;
     let (state, message) = match result {
         Ok(()) => ("paired", "Paired".to_owned()),
         Err(PairFailure::TimedOut) => (
@@ -177,9 +189,13 @@ async fn pair(
         ),
         Err(PairFailure::Unconfirmed {
             message,
-            certificate_sha256: presented,
+            certificate_sha256,
+            changed,
         }) => {
-            certificate_sha256 = Some(presented);
+            certificate = Some(Certificate {
+                sha256: certificate_sha256,
+                changed,
+            });
             ("failed", message)
         }
         Err(PairFailure::Failed(why)) => ("failed", why),
@@ -190,7 +206,7 @@ async fn pair(
         // The contract's limit
         message: message.chars().take(500).collect(),
         seconds_left: None,
-        certificate_sha256,
+        certificate,
         ended: Some(Instant::now()),
     });
 }
@@ -258,7 +274,7 @@ pub async fn hue_pair(
                 state: "waiting",
                 message: "Asking the bridge".into(),
                 seconds_left: None,
-                certificate_sha256: None,
+                certificate: None,
                 ended: None,
             });
             let task = tokio::spawn(pair(Arc::clone(&node), instance, certificate, tell));
@@ -275,8 +291,9 @@ pub async fn hue_pair(
     if let Some(seconds) = now.seconds_left {
         answer["seconds_left"] = json!(seconds);
     }
-    if let Some(certificate) = now.certificate_sha256 {
-        answer["certificate_sha256"] = json!(certificate);
+    if let Some(certificate) = now.certificate {
+        answer["certificate_sha256"] = json!(certificate.sha256);
+        answer["certificate_changed"] = json!(certificate.changed);
     }
     Json(answer).into_response()
 }
