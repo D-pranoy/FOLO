@@ -25,7 +25,10 @@
 </script>
 
 {#if identity}
-  <p>On the source, pick the controller with this fingerprint. Names can be copied, the fingerprint can't.</p>
+  <p>
+    On the source, pick the controller with this fingerprint, not one by its name. Then compare the code on both
+    screens: only that is the proof.
+  </p>
   <dl>
     <dt>Fingerprint</dt>
     <dd class="mono">{identity.fingerprint}</dd>
