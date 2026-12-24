@@ -29,6 +29,12 @@ Date: 2026-12-24
 - **D6. The image leaves remote access off; the compose files turn it on.** Someone who runs a controller in a container wants to reach it from other machines, and the compose file is where they say so. Every request from another machine still needs a key.
 - **D7. One port number.** An invite holds the port the node listens on. With a bridge network the published port must therefore be the same number, and `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` must name the host, because the container knows only its own name and address.
 
+- **D8. The controller-only build asks every client for a key, on loopback too.** **Provisional: this narrows [ADR-0009](ADR-0009-client-access.md) D4 ("Loopback clients need no key"), and [ADR-0044](ADR-0044-client-access-in-detail.md) D3 and D9 with it, and the owner hasn't accepted it.** Other builds keep D4.
+  - Behind a reverse proxy, a tunnel or a container network a stranger can arrive as `127.0.0.1`, and a proxy such as nginx also sends a loopback name as `Host` unless told otherwise. By D4 that stranger would be an admin without a key. On a desktop such a setup is rare; around containers it is common.
+  - What stays open without a key is what is open to other machines: `GET /health`, which says only that the node is up, the login, approval requests and the source link, which has its own proof. The capture link is closed, because nothing links to it.
+  - The routes for loopback clients only stay so, and need an `admin` key.
+  - **The commands** (`folo status`, `folo reload`) run beside the node, in its container. They read the admin key from the node's `master-key` file, as `folo token show` does, and send it over loopback. That gives nobody a new right: whoever can run a command in the container can read the file. They send it only while a node holds the home's lock, to the port in the settings. `folo health` sends no key, so the health check holds no secret.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |
@@ -37,6 +43,9 @@ Date: 2026-12-24
 | A second binary for the controller | No unused code | ADR-0003 D1 decides on one binary; the parts left out are small |
 | rustls for the Hue stream | No OpenSSL | It has no DTLS |
 | Logging the admin key once, as RB-22 said | One step less at the first start | A secret in the container's log, in every log collector behind it and in `/system/logs` |
+| Trust loopback, and refuse requests with `Forwarded`, `X-Forwarded-For` or `Via` | The commands need no key | nginx adds none of them by itself; a guard that misses the most common case |
+| Trust loopback, and only warn in the guide | No change of ADR-0009 | One forgotten line in a proxy's configuration makes everybody an admin |
+| A Unix socket for the commands | No key on the wire, even on loopback | A second way into the API with checks of its own, and none on Windows; ADR-0034 decided against it |
 | Remote access on in the image | `docker run -p` works at once | Changes a security default where nobody sees it |
 
 ## Consequences
@@ -44,5 +53,6 @@ Date: 2026-12-24
 - RB-22 step 4 changes: the first start logs how to get the key, not the key.
 - The image can't be a [source](../architecture/control-plane.md#switching-roles). Headless sources use the headless archives.
 - A setting given by a variable is locked in the UI, so remote access can't be switched off there while the compose file sets it.
-- Docker Desktop and Docker's user-land proxy hide the client's address behind the container network's gateway. The LAN-only filter and the backoff after wrong keys then see one address for every client. Host networking doesn't have this problem.
+- **The LAN-only filter ([ADR-0009](ADR-0009-client-access.md) D1) works only where the node sees the client's own address.** With host networking on Linux it does, and with a published IPv4 port on Linux too. Behind a proxy or a tunnel, on Docker Desktop, with rootless Docker and over published IPv6 it sees one private or loopback address for everybody, and lets everybody through to the key check. Host networking doesn't help there. D8 keeps the key check in all of them.
+- A command that a later branch adds has to use `client::command`, or it gets 401 in this image.
 - CI builds the controller-only node, and runs the image on both architectures.

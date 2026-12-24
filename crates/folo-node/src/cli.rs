@@ -23,6 +23,11 @@ pub const EXIT_NOT_HERE: u8 = 3;
 /// machine. A controller-only build can't (ADR-0055 D1).
 pub const HAS_LOCAL_SOURCE: bool = cfg!(feature = "local-source");
 
+/// Whether a client on loopback needs a key like any other: in the
+/// controller-only build, where a proxy or a container network can make a
+/// stranger look like this machine (ADR-0055 D8, provisional).
+pub const LOOPBACK_NEEDS_KEY: bool = !HAS_LOCAL_SOURCE;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "folo",

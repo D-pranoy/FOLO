@@ -652,12 +652,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, code: Option<Strin
         }
     };
     let body = json!({"code": code}).to_string();
-    let answer = client::request(
-        status::port_of(&place),
-        "POST",
-        "/api/v1/system/join",
-        Some(&body),
-    );
+    let answer = client::command(&place, "POST", "/api/v1/system/join", Some(&body));
     let (code, answer) = match answer {
         Ok((code, answer)) => (code, serde_json::from_str(&answer).unwrap_or(Value::Null)),
         Err(error) => {

@@ -676,6 +676,12 @@ fn write_master(path: &Path) -> std::io::Result<Zeroizing<String>> {
     Ok(key)
 }
 
+/// The master admin key of the node in `data`, for a command that asks that
+/// node something: who may read the file may use the key.
+pub(crate) fn master_key(data: &Path) -> Option<Zeroizing<String>> {
+    read_master(&data.join(MASTER_FILE)).ok().flatten()
+}
+
 /// Makes a controller's master admin key when its data folder has none, and says
 /// whether it did. The node runs without one too, so a failure is only logged.
 pub fn ensure_master(role: &str, data: &Path) -> bool {

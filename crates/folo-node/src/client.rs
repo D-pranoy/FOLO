@@ -6,10 +6,38 @@ use std::io::{self, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
+use zeroize::Zeroizing;
+
+use crate::access;
+use crate::cli::{LOOPBACK_NEEDS_KEY, Place};
+use crate::status::port_of;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Sends `method path` to `127.0.0.1:port`; returns the status code and body.
+/// A command's request to the node of `place`. Where loopback needs a key, it
+/// sends the master admin key, which it reads from the node's own files as
+/// `folo token show` does (ADR-0055 D8). Ask only a node that holds the home's
+/// lock: the key goes to whatever listens on the port.
+///
+/// # Errors
+///
+/// As for [`request`].
+pub fn command(
+    place: &Place,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> io::Result<(u16, String)> {
+    let key = LOOPBACK_NEEDS_KEY
+        .then(|| access::master_key(&place.folders.data))
+        .flatten();
+    let key = key.as_ref().map(|key| key.as_str());
+    request_with_key(port_of(place), method, path, key, body)
+}
+
+/// Sends `method path` to `127.0.0.1:port` without a key; returns the status
+/// code and body.
 ///
 /// # Errors
 ///
@@ -20,13 +48,31 @@ pub fn request(
     path: &str,
     body: Option<&str>,
 ) -> io::Result<(u16, String)> {
+    request_with_key(port, method, path, None, body)
+}
+
+/// [`request`] with a client key.
+///
+/// # Errors
+///
+/// As for [`request`].
+pub fn request_with_key(
+    port: u16,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    body: Option<&str>,
+) -> io::Result<(u16, String)> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let mut head = format!(
+    let mut head = Zeroizing::new(format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n"
-    );
+    ));
+    if let Some(key) = key {
+        let _ = write!(head, "Authorization: Bearer {key}\r\n");
+    }
     if let Some(body) = body {
         let _ = write!(
             head,

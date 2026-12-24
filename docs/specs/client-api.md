@@ -68,7 +68,7 @@ Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built i
 
 ### Scopes
 
-Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
+Loopback clients may do everything (in the controller-only build they need a key like any other, and an `admin` one for the [loopback only](#request-checks) routes; provisional, [ADR-0055](../decisions/ADR-0055-controller-image.md) D8). A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
 - every `GET`, except `/clients...`, `/auth/requests`, `/sources/join-requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`

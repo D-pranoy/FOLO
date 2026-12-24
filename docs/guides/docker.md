@@ -8,6 +8,15 @@ How to run a FOLO controller in a container, let your computers and phones reach
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns, which can trigger seizures in some people. The flash limiter is a setting of each zone and is **off by default** ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)).
 
+## Before you start: keep it inside your LAN
+
+FOLO is made for your own network. It speaks plain HTTP, and its rule that only LAN clients may connect works only while it sees each client's own address.
+
+- **Don't forward its port** in your router, and don't open it to the internet in any other way.
+- **Don't put a reverse proxy or a tunnel in front of it on the same machine** (nginx, Traefik, Caddy, cloudflared and the like), nor in a container that shares its network. To FOLO everybody then comes from this machine, so the LAN rule lets everybody in, and only the key is left between them and your lights.
+- **To reach it from outside, use a VPN** into your network.
+- **Every client needs a key**, on this machine too. That is stricter than FOLO on a desktop, for the reason above.
+
 ## What the container does
 
 The container is a **controller**: it owns zones, scenes and lights, and serves the UI. It hears and sees nothing itself, because it has no effect engine and no screen capture. Every computer that plays music or shows something runs FOLO as a **source** and joins the controller with an invite ([roles](../architecture/control-plane.md#roles)).
@@ -27,14 +36,14 @@ The status becomes `healthy` after a few seconds. FOLO listens on port `8777` of
 
 ## The admin key
 
-Requests from other machines need a key. The first start makes the **admin key**, which may do everything. The log says that it exists and never shows it, because logs get copied and collected. Read it with:
+Every request needs a key, from this machine too. The first start makes the **admin key**, which may do everything. The log says that it exists and never shows it, because logs get copied and collected. Read it with:
 
 ```
 docker compose -f docker/compose.yaml exec folo folo token show
 ```
 
 - Open `http://<address of this machine>:8777/` and use the key there.
-- Treat it like a password. FOLO is plain HTTP on your LAN, so don't use the key on a network you don't trust, and don't forward the port to the internet ([security](../architecture/security.md)).
+- Treat it like a password: it crosses your network in plain HTTP ([security](../architecture/security.md)).
 - `folo token rotate` in place of `folo token show` replaces the key at once.
 
 For a program, make a key of its own that can be revoked ([client API](../specs/client-api.md)).
@@ -121,7 +130,7 @@ The volume stays. Make a backup first: an older FOLO refuses documents that a ne
 |---|---|
 | Other machines can't connect | Is `FOLO_REMOTE_ACCESS_ENABLED` `on`? The status shows `listen 127.0.0.1` when it isn't. Is the port open in the machine's firewall? |
 | `403` in the browser | The name in the address bar must be the machine's host name, that name with `.local`, a private IP address or a name in `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` |
-| `401` on the same machine | On a bridge network that is normal: requests come from outside the container, so they need the key |
+| `401` on the same machine | That is normal: every client needs the key. `folo status` and the other commands in the container read it by themselves |
 | `/data` can't be written | A mounted folder doesn't belong to `65532:65532` |
 | "this controller-only build can't be a source" | `FOLO_ROLE` is `source`. Run a full FOLO on that computer |
 | A source keeps trying to connect | On a bridge network: `FOLO_HOST` is wrong, or `ports` has two different numbers. Make a new invite after correcting it |

@@ -724,7 +724,7 @@ fn first_steps(node: &Node) -> Vec<String> {
     let port = node.listen.port();
     let mut steps = vec![
         "first start, step 1: read the admin key with `folo token show`; in a container, `docker exec <container> folo token show`".to_owned(),
-        format!("first start, step 2: open http://<this machine>:{port} and give it that key; other machines need one, and so do requests to a published container port"),
+        format!("first start, step 2: open http://<this machine>:{port} and give it that key; every client needs one, on this machine too"),
         "first start, step 3: create an invite for each computer that plays or shows something, on the Sources page or with POST /api/v1/sources/invites, and give it to `folo join` there".to_owned(),
     ];
     if node.listen.ip().is_loopback() {
