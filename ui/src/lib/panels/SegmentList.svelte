@@ -50,6 +50,12 @@
     return ((level[0] ?? -120) - base - s.threshold) / (s.ceiling - s.threshold);
   }
 
+  let list: HTMLElement;
+  /** Focuses a segment's row, after a change took what had focus away. */
+  export const row = (id: string | null): HTMLElement | null =>
+    list.querySelector<HTMLElement>(`[data-segment="${CSS.escape(id ?? "")}"]`);
+
+  const uid = $props.id();
   const meters = new SvelteMap<string, HTMLElement>();
   function update(): void {
     for (const s of segments) {
@@ -74,7 +80,7 @@
 {#if !segments.length}
   <p class="empty">No segments yet. Use Add segment or Auto split, or drag on the LED track or the spectrum.</p>
 {/if}
-<ul>
+<ul bind:this={list}>
   {#each segments as segment (segment.id)}
     <li
       class={{ selected: segment.id === selected, muted: !segment.enabled }}
@@ -85,12 +91,18 @@
         class="pick"
         aria-pressed={segment.id === selected}
         aria-label={`Select ${segment.name}`}
-        onclick={() => onselect(segment.id)}
+        aria-describedby={`${uid}-${segment.id}`}
+        data-segment={segment.id}
+        onclick={(event) => {
+          // Safari's clicks focus no button, and Delete goes by the focus
+          event.currentTarget.focus();
+          onselect(segment.id);
+        }}
       >
         <span class="swatch" style:background={gradient(segment.palette)}></span>
         <span class="meta">
           <strong>{segment.name}</strong>
-          <small>{meta(segment)}</small>
+          <small id={`${uid}-${segment.id}`}>{meta(segment)}</small>
         </span>
         <span class="meter" aria-hidden="true"><i {@attach meter(segment.id)}></i></span>
       </button>
@@ -169,8 +181,8 @@
     border-radius: var(--radius-control);
   }
 
-  .muted .swatch,
-  .muted small {
+  /* The swatch alone: dimmed text would be too faint to read */
+  .muted .swatch {
     opacity: 0.45;
   }
 

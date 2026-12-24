@@ -1,6 +1,9 @@
 <!-- A labelled slider with a number beside it. -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   import { createHold, noDrag, type StartDrag } from "../canvas/pointer";
+  import { isCurved, nudged, position, STEPS, valueAt, within, type Scale } from "../logic/slider";
 
   interface Props {
     label: string;
@@ -35,20 +38,22 @@
     startDrag = noDrag,
   }: Props = $props();
 
-  const STEPS = 1000;
-  const within = (v: number): number => Math.min(max, Math.max(min, v));
-  const curved = $derived(log || power > 0);
+  const slider = $derived<Scale>({ min, max, step, scale, log, power });
+  const curved = $derived(isCurved(slider));
+  const shown = $derived(Number((value * scale).toFixed(digits)));
 
-  function position(v: number): number {
-    if (log) return (Math.log(v / min) / Math.log(max / min)) * STEPS;
-    if (power) return Math.pow(within(v) / (max - min) - min / (max - min), 1 / power) * STEPS;
-    return v * scale;
-  }
-
-  function at(position: number): number {
-    if (log) return Number((min * Math.pow(max / min, position / STEPS)).toPrecision(3));
-    if (power) return Math.round((min + (max - min) * Math.pow(position / STEPS, power)) / step) * step;
-    return position / scale;
+  /** A position of a curved slider may be too little to change the value, so an arrow key goes by the value. */
+  function arrow(event: KeyboardEvent): void {
+    if (!curved || event.ctrlKey || event.altKey || event.metaKey) return;
+    const by =
+      event.key === "ArrowRight" || event.key === "ArrowUp"
+        ? 1
+        : event.key === "ArrowLeft" || event.key === "ArrowDown"
+          ? -1
+          : 0;
+    if (!by) return;
+    event.preventDefault();
+    onchange(nudged(slider, value, by));
   }
 
   // One pointer's drag, ended by that pointer only
@@ -69,12 +74,12 @@
   }
   $effect(() => stop);
 
-  function typed(event: Event & { currentTarget: HTMLInputElement }): void {
-    const input = event.currentTarget;
+  async function typed(input: HTMLInputElement): Promise<void> {
     const v = input.valueAsNumber;
-    if (Number.isFinite(v)) onchange(within(v / scale));
+    if (Number.isFinite(v)) onchange(within(slider, v / scale));
     // Shows what was taken, which may not be what was typed
-    else input.value = String(Number((value * scale).toFixed(digits)));
+    await tick();
+    input.value = String(shown);
   }
 </script>
 
@@ -86,9 +91,11 @@
     min={curved ? 0 : min * scale}
     max={curved ? STEPS : max * scale}
     step={curved ? 1 : step * scale}
-    value={position(value)}
+    value={position(slider, value)}
+    aria-valuetext={`${shown} ${unit}`.trim()}
+    onkeydown={arrow}
     onpointerdown={begin}
-    oninput={(event) => onchange(within(at(event.currentTarget.valueAsNumber)))}
+    oninput={(event) => onchange(valueAt(slider, event.currentTarget.valueAsNumber))}
   />
   <input
     type="number"
@@ -96,8 +103,8 @@
     min={min * scale}
     max={max * scale}
     step={step * scale}
-    value={Number((value * scale).toFixed(digits))}
-    onchange={typed}
+    value={shown}
+    onchange={(event) => void typed(event.currentTarget)}
   />
   <span class="unit">{unit}</span>
 </div>

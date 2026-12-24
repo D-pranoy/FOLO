@@ -129,7 +129,7 @@ Each fades to transparent at 70%.
 ## Focus and accessibility
 
 - **Focus ring:** `outline: 2px solid var(--accent)` with a 2 px offset, on `:focus-visible`.
-- **Contrast:** body text must meet WCAG 2.2 AA (4.5:1) against the **brightest glow** behind its panel. `--faint` is for non-text marks only, and secondary text uses `--muted`. CI checks the tokens like this:
+- **Contrast:** body text must meet WCAG 2.2 AA (4.5:1) against the **brightest glow** behind its panel. `--faint` is for non-text marks only, and secondary text uses `--muted`. That holds for the canvases' axis labels and hints too, and text is never dimmed by `opacity` to show a state. CI checks the tokens like this:
   - **Backdrop:** the glow with the highest relative luminance, at its centre, over `--bg`.
   - **Panel:** `--glass` over that backdrop, with the brightest stop of its gradient. Blur and saturation are left out.
   - **Surfaces:** the panel alone and with `--panel`, `--panel-2`, `--hover` or `--well` on it must carry `--text`, `--muted` and `--err-text`. Raised controls (`--panel-3`) carry white or `--text` only.

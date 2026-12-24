@@ -1,6 +1,7 @@
 <!-- Providers: what drives the lights, discovery and basic administration (RB-11 step 8). -->
 <script lang="ts">
   import type { ProviderInstance } from "../api/types";
+  import { holdFocus } from "../a11y/focus";
   import Panel from "../components/Panel.svelte";
   import Pill from "../components/Pill.svelte";
   import Switch from "../components/Switch.svelte";
@@ -21,6 +22,7 @@
   import WledAdmin from "./WledAdmin.svelte";
 
   let { session }: { session: Session } = $props();
+  const uid = $props.id();
 
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
@@ -57,6 +59,7 @@
   }
 
   async function remove(provider: ProviderInstance): Promise<void> {
+    const refocus = holdFocus();
     removing = null;
     const copy = structuredClone($state.snapshot(provider)) as ProviderInstance;
     try {
@@ -65,6 +68,7 @@
       failed("Couldn't remove it", cause);
       return;
     }
+    void refocus();
     undoToast(`Removed ${copy.name}`, () => void add(copy));
   }
 
@@ -94,6 +98,7 @@
             type="button"
             class="btn"
             aria-expanded={open === provider.id}
+            aria-controls={open === provider.id ? `${uid}-device` : undefined}
             onclick={() => (open = open === provider.id ? "" : provider.id)}
           >
             Settings on the device
@@ -112,11 +117,13 @@
         />
       {/if}
       {#if open === provider.id && provider.enabled}
-        {#if provider.kind === "wled"}
-          <WledAdmin client={session.client} id={provider.id} />
-        {:else if provider.kind === "hyperion"}
-          <HyperionAdmin client={session.client} id={provider.id} />
-        {/if}
+        <div id={`${uid}-device`}>
+          {#if provider.kind === "wled"}
+            <WledAdmin client={session.client} id={provider.id} />
+          {:else if provider.kind === "hyperion"}
+            <HyperionAdmin client={session.client} id={provider.id} />
+          {/if}
+        </div>
       {/if}
     </Panel>
   {/each}

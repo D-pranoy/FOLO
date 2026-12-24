@@ -3,7 +3,8 @@
 
 import { dbLimits, HZ_MAX, HZ_MIN } from "../logic/limits";
 import { clamp, roundDb, roundHz, type Segment } from "../logic/segment";
-import { accentOf, rgba } from "./paint";
+import { spoken, type Arrow } from "./keys";
+import { accentOf, exactHz, MUTED, rgba } from "./paint";
 
 export const DB_MIN = -100;
 export const DB_MAX = 0;
@@ -142,35 +143,71 @@ export interface Drag {
   y: number;
 }
 
+/** The segment with one edge or line of its box at `hz` or `db`, clamped and rounded. */
+function placePart(o: Segment, part: Exclude<Part, "move">, hz: number, db: number): Segment {
+  const limits = dbLimits(o);
+  switch (part) {
+    case "freq_lo":
+      return { ...o, freq_lo: roundHz(clamp(hz, HZ_MIN, o.freq_hi / 1.02)) };
+    case "freq_hi":
+      return { ...o, freq_hi: roundHz(clamp(hz, o.freq_lo * 1.02, HZ_MAX)) };
+    case "threshold":
+      return { ...o, threshold: roundDb(clamp(db, limits.threshold[0], o.ceiling - CEILING_GAP_DB)) };
+    case "ceiling":
+      return { ...o, ceiling: roundDb(clamp(db, o.threshold + CEILING_GAP_DB, limits.ceiling[1])) };
+  }
+}
+
+/** The segment with its whole box moved: both frequencies by a factor, both levels by `db`. */
+function moveBox(o: Segment, by: number, db: number): Segment {
+  const limits = dbLimits(o);
+  const factor = clamp(by, HZ_MIN / o.freq_lo, HZ_MAX / o.freq_hi);
+  const shift = roundDb(clamp(db, limits.threshold[0] - o.threshold, limits.ceiling[1] - o.ceiling));
+  return {
+    ...o,
+    freq_lo: roundHz(o.freq_lo * factor),
+    freq_hi: roundHz(o.freq_hi * factor),
+    threshold: o.threshold + shift,
+    ceiling: o.ceiling + shift,
+  };
+}
+
 /** The segment as the drag leaves it with the pointer at `x`, `y`. */
 export function dragSegment(g: Geometry, drag: Drag, x: number, y: number): Segment {
-  const o = drag.original;
-  const seg = { ...o };
-  const limits = dbLimits(o);
-  const db = yd(g, y) - drag.base;
-  if (drag.part === "freq_lo") {
-    seg.freq_lo = roundHz(clamp(xf(g, x), HZ_MIN, o.freq_hi / 1.02));
-  } else if (drag.part === "freq_hi") {
-    seg.freq_hi = roundHz(clamp(xf(g, x), o.freq_lo * 1.02, HZ_MAX));
-  } else if (drag.part === "threshold") {
-    seg.threshold = roundDb(clamp(db, limits.threshold[0], o.ceiling - CEILING_GAP_DB));
-  } else if (drag.part === "ceiling") {
-    seg.ceiling = roundDb(clamp(db, o.threshold + CEILING_GAP_DB, limits.ceiling[1]));
-  } else {
-    const factor = clamp(
-      Math.pow(DISPLAY.maxHz / DISPLAY.minHz, (x - drag.x) / g.w),
-      HZ_MIN / o.freq_lo,
-      HZ_MAX / o.freq_hi,
-    );
-    seg.freq_lo = roundHz(o.freq_lo * factor);
-    seg.freq_hi = roundHz(o.freq_hi * factor);
-    const shift = roundDb(
-      clamp(yd(g, y) - yd(g, drag.y), limits.threshold[0] - o.threshold, limits.ceiling[1] - o.ceiling),
-    );
-    seg.threshold = o.threshold + shift;
-    seg.ceiling = o.ceiling + shift;
+  if (drag.part !== "move") return placePart(drag.original, drag.part, xf(g, x), yd(g, y) - drag.base);
+  const factor = Math.pow(DISPLAY.maxHz / DISPLAY.minHz, (x - drag.x) / g.w);
+  return moveBox(drag.original, factor, yd(g, y) - yd(g, drag.y));
+}
+
+/** The parts in the order the keys go through them. */
+export const PARTS: readonly Part[] = ["move", "freq_lo", "freq_hi", "threshold", "ceiling"];
+
+/** One press of an arrow key: an edge or a line rises with right and up alike. */
+export function nudgeSegment(o: Segment, part: Part, arrow: Arrow): Segment {
+  const hz = (by: number): number => Math.pow(2, by * (arrow.coarse ? 1 / 3 : 1 / 24));
+  const db = (by: number): number => by * (arrow.coarse ? 5 : 0.5);
+  if (part === "move") return moveBox(o, hz(arrow.x), db(arrow.y));
+  const by = arrow.x || arrow.y;
+  if (part === "freq_lo" || part === "freq_hi") return placePart(o, part, o[part] * hz(by), 0);
+  return placePart(o, part, 0, o[part] + db(by));
+}
+
+/** What a part is at, for the readout and screen readers. */
+export function describePart(seg: Segment, part: Part): string {
+  const above = seg.trigger === "hits" ? " above average" : "";
+  switch (part) {
+    case "freq_lo":
+    case "freq_hi":
+      return `${seg.name} ${PART_LABELS[part]}: ${exactHz(seg[part])}`;
+    case "threshold":
+    case "ceiling":
+      return `${seg.name} ${PART_LABELS[part]}: ${spoken(seg[part])} dB${above}`;
+    case "move":
+      return (
+        `${seg.name}: ${exactHz(seg.freq_lo)} to ${exactHz(seg.freq_hi)}, ` +
+        `${spoken(seg.threshold)} to ${spoken(seg.ceiling)} dB${above}`
+      );
   }
-  return seg;
 }
 
 export type NewBox = Pick<Segment, "freq_lo" | "freq_hi" | "threshold" | "ceiling">;
@@ -205,7 +242,7 @@ export function drawGrid(ctx: CanvasRenderingContext2D, g: Geometry): void {
     ctx.lineTo(g.x0 + g.w, y);
     ctx.stroke();
     if (d % 20 === 0) {
-      ctx.fillStyle = "#5f5d78";
+      ctx.fillStyle = MUTED;
       ctx.fillText(String(d), g.x0 - 6, y);
     }
   }
@@ -220,7 +257,7 @@ export function drawGrid(ctx: CanvasRenderingContext2D, g: Geometry): void {
     ctx.lineTo(x, g.y0 + g.h);
     ctx.stroke();
     if (x - last > 34) {
-      ctx.fillStyle = "#5f5d78";
+      ctx.fillStyle = MUTED;
       ctx.fillText(f >= 1000 ? `${f / 1000}k` : String(f), clamp(x, g.x0 + 8, g.x0 + g.w - 12), g.y0 + g.h + 6);
       last = x;
     }
@@ -234,6 +271,8 @@ export interface AnalyzerModel {
   spectrum: { smooth: Float32Array; peaks: Float32Array } | null;
   /** The box being drawn over empty space. */
   creating: { sx: number; sy: number; x: number; y: number } | null;
+  /** The part of the selected box that the keys move, while they can. */
+  grip?: Part | null;
 }
 
 /** Everything over the grid. */
@@ -359,14 +398,14 @@ function drawBox(ctx: CanvasRenderingContext2D, g: Geometry, seg: Segment, model
     ctx.fillStyle = "#fff";
     const midX = (x0 + x1) / 2;
     const midY = (yT + yB) / 2;
-    for (const [x, y] of [
-      [x0, midY],
-      [x1, midY],
-      [midX, yB],
-      [midX, yT],
+    for (const [part, x, y] of [
+      ["freq_lo", x0, midY],
+      ["freq_hi", x1, midY],
+      ["threshold", midX, yB],
+      ["ceiling", midX, yT],
     ] as const) {
       ctx.beginPath();
-      ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+      ctx.arc(x, y, model.grip === part ? 7 : 3.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }

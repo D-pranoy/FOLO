@@ -8,16 +8,46 @@ import {
   boxFromDrag,
   boxOf,
   createSmoother,
+  describePart,
   dragSegment,
   fx,
   geometry,
   hitAnalyzer,
+  nudgeSegment,
   xf,
   yd,
 } from "./analyzer";
+import { around, canvasKey, type Arrow } from "./keys";
 import { accentOf, fmtHz } from "./paint";
-import { hitZone, movePoint, moveTarget, outline, toRoom, toScreen, view, type Target } from "./zonemap";
-import { computeLanes, dragTrack, hitTrack, laneY, ledGeometry, nextAt, settle, trackHeight } from "./track";
+import {
+  describePlace,
+  hitZone,
+  moveInside,
+  movePoint,
+  moveTarget,
+  nudgeTarget,
+  outline,
+  partsOf,
+  placeAt,
+  reach,
+  toRoom,
+  toScreen,
+  view,
+  type Target,
+} from "./zonemap";
+import {
+  computeLanes,
+  describeTrack,
+  dragTrack,
+  hitTrack,
+  laneY,
+  ledGeometry,
+  nextAt,
+  nudgeTrack,
+  settle,
+  shiftRow,
+  trackHeight,
+} from "./track";
 
 function segment(id: string, change: Partial<Segment> = {}): Segment {
   return {
@@ -223,5 +253,234 @@ describe("a canvas's drag", () => {
     hold.drop();
     hold.drop();
     expect(open).toBe(0);
+  });
+});
+
+describe("the arrow keys", () => {
+  const right: Arrow = { x: 1, y: 0, coarse: false };
+  const up: Arrow = { x: 0, y: 1, coarse: false };
+  const flip = (arrow: Arrow): Arrow => ({ x: -arrow.x, y: -arrow.y, coarse: arrow.coarse }) as Arrow;
+  const big = (arrow: Arrow): Arrow => ({ ...arrow, coarse: true });
+  const key = (name: string, change: Partial<KeyboardEvent> = {}, on = true, inner = false) => {
+    let prevented = false;
+    const event = {
+      key: name,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      preventDefault: () => void (prevented = true),
+      ...change,
+    } as unknown as KeyboardEvent;
+    const calls: string[] = [];
+    const did = (name: string, done = true) => {
+      calls.push(name);
+      return done;
+    };
+    const editing = {
+      on,
+      waiting: !on,
+      shown: on,
+      start: () => void did("start"),
+      end: () => void did("end"),
+    };
+    canvasKey(event, editing, {
+      begin: () => did("begin"),
+      arrow: (a) => did(`arrow ${a.x} ${a.y} ${a.coarse}`),
+      part: () => did("part"),
+      item: (by) => did(`item ${by}`),
+      cancel: () => did("cancel", inner),
+      ended: () => void did("ended"),
+    });
+    return { calls, prevented };
+  };
+
+  it("are the canvas's, but not with Ctrl, Alt or ⌘, and what does nothing stays the page's", () => {
+    expect(key("ArrowUp")).toEqual({ calls: ["arrow 0 1 false"], prevented: true });
+    expect(key("ArrowLeft", { shiftKey: true }).calls).toEqual(["arrow -1 0 true"]);
+    expect(key("ArrowLeft", { altKey: true })).toEqual({ calls: [], prevented: false });
+    expect(key("PageUp").calls).toEqual(["item -1"]);
+    // A held Enter doesn't run through the parts, nor click anything
+    expect(key("Enter", { repeat: true })).toEqual({ calls: [], prevented: true });
+    for (const other of ["Tab", "Delete", "d", "["]) expect(key(other)).toEqual({ calls: [], prevented: false });
+  });
+
+  it("scroll the page after a click, until Enter starts editing", () => {
+    for (const name of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", " "]) {
+      expect(key(name, {}, false)).toEqual({ calls: [], prevented: false });
+      expect(key(name, { shiftKey: true }, false)).toEqual({ calls: [], prevented: false });
+    }
+    // It says which part the keys move, and doesn't go to the next one
+    expect(key("Enter", {}, false)).toEqual({ calls: ["start", "begin"], prevented: true });
+    // The page's, which clears the selection
+    expect(key("Escape", {}, false)).toEqual({ calls: ["cancel"], prevented: false });
+  });
+
+  it("end editing by an Escape of its own, after a drag and a part", () => {
+    expect(key("Escape", {}, true, true)).toEqual({ calls: ["cancel"], prevented: true });
+    expect(key("Escape")).toEqual({ calls: ["cancel", "end", "ended"], prevented: true });
+  });
+
+  it("go around a list from its ends", () => {
+    expect([around(["a", "b"], "b", 1), around(["a", "b"], "a", -1)]).toEqual(["a", "b"]);
+    expect([around(["a", "b"], null, 1), around(["a", "b"], null, -1), around([], null, 1)]).toEqual([
+      "a",
+      "b",
+      undefined,
+    ]);
+  });
+
+  it("move a box and its edges by steps that survive the rounding, up to a drag's clamps", () => {
+    const seg = segment("a");
+    const moved = nudgeSegment(seg, "move", right);
+    expect(moved.freq_lo).toBe(103);
+    expect(moved).toMatchObject({ threshold: -60, ceiling: -20 });
+    expect(nudgeSegment(seg, "move", up)).toMatchObject({ freq_lo: 100, threshold: -59.5, ceiling: -19.5 });
+    expect(nudgeSegment(seg, "threshold", right).threshold).toBe(-59.5);
+    expect(nudgeSegment(seg, "threshold", big(flip(up))).threshold).toBe(-65);
+    // Below 1 kHz and above, a step is never rounded away
+    for (let hz = 10; hz < 23000;) {
+      const next = nudgeSegment(segment("b", { freq_lo: hz, freq_hi: 24000 }), "freq_lo", right).freq_lo;
+      expect(next).toBeGreaterThan(hz);
+      hz = next;
+    }
+    const many = (part: Parameters<typeof nudgeSegment>[1], arrow: Arrow): Segment =>
+      Array.from({ length: 200 }).reduce<Segment>((s) => nudgeSegment(s, part, big(arrow)), seg);
+    expect(many("freq_lo", right).freq_lo).toBe(980);
+    expect(many("freq_hi", flip(right)).freq_hi).toBe(102);
+    expect(many("threshold", up).threshold).toBe(-21);
+    expect(many("ceiling", up).ceiling).toBe(0);
+    expect(many("move", up)).toMatchObject({ threshold: -40, ceiling: 0 });
+    expect(many("move", right).freq_hi).toBe(24000);
+    expect(many("move", flip(right)).freq_lo).toBe(10);
+  });
+
+  it("say what a part came to", () => {
+    const seg = segment("a", { name: "Lows", freq_hi: 1490 });
+    expect(describePart(seg, "move")).toBe("Lows: 100 Hz to 1.49 kHz, −60 to −20 dB");
+    expect(describePart(seg, "freq_lo")).toBe("Lows low edge: 100 Hz");
+    expect(describePart({ ...seg, trigger: "hits", threshold: 4 }, "threshold")).toBe(
+      "Lows threshold: 4 dB above average",
+    );
+    expect(describeTrack(seg, "move", 1)).toBe("Lows: LED 0 to 9, row 2");
+    expect(describeTrack(seg, "end", 1)).toBe("Lows last LED: 9");
+  });
+
+  it("move a segment along the strip and its ends, up to a drag's clamps", () => {
+    const seg = segment("a", { start: 5, end: 14 });
+    expect(nudgeTrack(60, seg, "move", right)).toMatchObject({ start: 6, end: 15 });
+    expect(nudgeTrack(60, seg, "move", big(flip(right)))).toMatchObject({ start: 0, end: 9 });
+    expect(nudgeTrack(20, seg, "move", big(right))).toMatchObject({ start: 10, end: 19 });
+    expect(nudgeTrack(60, seg, "start", big(up))).toMatchObject({ start: 14, end: 14 });
+    expect(nudgeTrack(60, seg, "end", big(flip(right)))).toMatchObject({ start: 5, end: 5 });
+    expect(nudgeTrack(20, seg, "end", big(right))).toMatchObject({ start: 5, end: 19 });
+  });
+
+  it("take a segment to the next row where it fits, as a drop there does", () => {
+    const rows = (segments: readonly Segment[] | null) =>
+      segments && Object.fromEntries(segments.map((s) => [s.id, s.lane]));
+    const a = segment("a", { start: 0, end: 19 });
+    const b = segment("b", { start: 10, end: 29 });
+    const c = segment("c", { start: 40, end: 49, lane: 1 });
+    // Over b, which is in the way, to below it
+    expect(rows(shiftRow([a, b], "a", 1))).toEqual({ a: 1, b: 0 });
+    // a is in the way of b, and nothing is above it
+    expect(shiftRow([a, b], "b", -1)).toBeNull();
+    expect(shiftRow([a, b], "b", 1)).toBeNull();
+    expect(rows(shiftRow([a, b, c], "c", -1))).toEqual({ a: 0, b: 1, c: 0 });
+    expect(rows(shiftRow([a, b, c], "c", 1))).toEqual({ a: 0, b: 1, c: 2 });
+    // Alone on its row, it joins the one below
+    expect(rows(shiftRow([a, { ...c, start: 30, end: 39 }], "a", 1))).toEqual({ a: 0, c: 0 });
+    expect(a.lane).toBe(-1);
+    expect(shiftRow([a], "gone", 1)).toBeNull();
+  });
+});
+
+describe("a light moved by key or number", () => {
+  const bounds = { x: 4, y: 4, z: 2.5 };
+  const right: Arrow = { x: 1, y: 0, coarse: false };
+  const line = {
+    id: "l",
+    name: "Strip",
+    kind: "line",
+    geometry: {
+      kind: "line",
+      path: [
+        { x: -1, y: 1, z: 1 },
+        { x: 1, y: 1, z: 1 },
+      ],
+      count: 30,
+      positions: [],
+    },
+  } as unknown as Target;
+  const path = (target: Target) => outline(target).points.map((p) => [p.x, p.y]);
+
+  it("goes 5 or 50 cm, whole or by one point", () => {
+    expect(partsOf(line)).toEqual([-1, 0, 1]);
+    expect(path(nudgeTarget(line, -1, right, bounds))).toEqual([
+      [-0.95, 1],
+      [1.05, 1],
+    ]);
+    expect(path(nudgeTarget(line, 1, { x: 0, y: -1, coarse: true }, bounds))).toEqual([
+      [-1, 1],
+      [1, 0.5],
+    ]);
+    expect(describePlace(line, 1)).toBe("Strip end: 1.00 m right, 1.00 m forward");
+  });
+
+  it("stays inside the room, and one outside may only come back", () => {
+    expect(path(moveInside(line, 5, 5, bounds))).toEqual([
+      [0, 2],
+      [2, 2],
+    ]);
+    expect(path(placeAt(line, 0, { x: -9, y: 9 }, bounds))[0]).toEqual([-2, 2]);
+    const out = moveTarget(line, 2, 0);
+    expect(path(moveInside(out, 1, 0, bounds))).toEqual(path(out));
+    expect(path(moveInside(out, -1, 0, bounds))).toEqual([
+      [0, 1],
+      [2, 1],
+    ]);
+  });
+
+  it("has limits on the 5 cm grid, which a number field counts its steps from", () => {
+    expect([reach(4), reach(4.25), reach(4.2), reach(2.3)]).toEqual([2, 2.1, 2.1, 1.15]);
+    const odd = { x: 4.25, y: 4.25, z: 2.5 };
+    expect(path(placeAt(line, 1, { x: 9, y: 9 }, odd))[1]).toEqual([2.1, 2.1]);
+    expect(path(placeAt(line, 0, { x: -9, y: 1 }, odd))[0]).toEqual([-2.1, 1]);
+  });
+
+  it("passes no wall in a room off the 10 cm grid", () => {
+    const odd = { x: 4.25, y: 4.25, z: 2.5 };
+    const at = (x: number, y: number): Target =>
+      ({ ...line, geometry: { kind: "point", position: { x, y, z: 1 } } }) as unknown as Target;
+    expect(path(nudgeTarget(at(2.1, 0), -1, right, odd))).toEqual([[2.1, 0]]);
+    expect(path(moveInside(at(0, 0), 9, -9, odd))).toEqual([[2.1, -2.1]]);
+    // On the wall itself, off the 5 cm steps: moving along it doesn't round it through
+    expect(path(moveInside(at(2.125, 0), 0, 1, odd))).toEqual([[2.125, 1]]);
+    const v = view(448, 448, odd);
+    expect(toRoom(v, 9999, 9999)).toEqual({ x: 2.1, y: -2.1 });
+    // One that only just fits stays put
+    const tight = { ...line, geometry: { ...line.geometry, path: [-2.11, 2.11].map((x) => ({ x, y: 1, z: 1 })) } };
+    expect(path(moveInside(tight as Target, 1, 0, odd))).toEqual(path(tight as Target));
+  });
+
+  it("longer than the room moves on, by drag and by key, while some of it stays in", () => {
+    const long = moveTarget(
+      { ...line, geometry: { ...line.geometry, path: [-2.5, 2.5].map((x) => ({ x, y: 1, z: 1 })) } } as Target,
+      0,
+      0,
+    );
+    expect(path(moveInside(long, 0.3, 0, bounds))).toEqual([
+      [-2.2, 1],
+      [2.8, 1],
+    ]);
+    expect(path(moveInside(long, -1, 0, bounds))[0]).toEqual([-3.5, 1]);
+    expect(path(nudgeTarget(long, -1, right, bounds))[0]).toEqual([-2.45, 1]);
+    expect(path(moveInside(long, 99, 0, bounds))[0]).toEqual([2, 1]);
+    expect(path(moveInside(long, -99, 0, bounds))[1]).toEqual([-2, 1]);
+    // Across it, where it fits, the walls hold as for any other
+    expect(path(moveInside(long, 0, 9, bounds))[0]).toEqual([-2.5, 2]);
   });
 });

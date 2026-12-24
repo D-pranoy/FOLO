@@ -1,5 +1,8 @@
 <!-- Zones and their setup: type, lights, placement, test (docs/architecture/ui.md#zone-setup). -->
 <script lang="ts">
+  import { untrack } from "svelte";
+
+  import { focusHeading, holdFocus } from "../a11y/focus";
   import type { Zone } from "../api/types";
   import Choice from "../components/Choice.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
@@ -39,6 +42,18 @@
   let creating = $state(false);
   let conflicts = $state.raw<string[]>([]);
 
+  // Each step starts at its title; the list, at what led away from it
+  let page: HTMLElement;
+  let was = untrack(() => step);
+  $effect(() => {
+    if (step === was) return;
+    was = step;
+    const from = editing ? `[data-zone="${CSS.escape(editing)}"]` : ".start";
+    const back = step === "list" ? page.querySelector<HTMLElement>(from) : null;
+    if (back) back.focus();
+    else focusHeading(page);
+  });
+
   const all = $derived($zones.doc?.zones ?? []);
   const zone = $derived(all.find((z) => z.id === editing));
   const nameOf = (id: string): string => all.find((z) => z.id === id)?.name ?? id;
@@ -48,6 +63,7 @@
     type = "music";
     name = "";
     chosen = [];
+    editing = "";
     step = "type";
   }
 
@@ -83,6 +99,7 @@
 
   async function remove(target: Zone): Promise<void> {
     const copy = structuredClone($state.snapshot(target)) as Zone;
+    const refocus = holdFocus();
     try {
       await session.run((client) => client.delete("/zones/{id}", { path: { id: copy.id } }));
     } catch (cause) {
@@ -90,6 +107,7 @@
       return;
     }
     step = "list";
+    void refocus(() => page.querySelector<HTMLElement>(".start"));
     undoToast(`Deleted ${copy.name}`, () => {
       // Whole, so the node makes no new defaults; off, so it takes no lights back unasked
       void session
@@ -99,7 +117,7 @@
   }
 </script>
 
-<div class="page">
+<div class="page" bind:this={page}>
   {#if step === "list"}
     {#each all as item (item.id)}
       <Panel title={item.name}>
@@ -107,7 +125,7 @@
           {item.targets.length} light{item.targets.length === 1 ? "" : "s"} · {item.active ? "On" : "Off"}
         </p>
         <div class="row">
-          <button type="button" class="btn" onclick={() => open(item.id)}>Edit</button>
+          <button type="button" class="btn" data-zone={item.id} onclick={() => open(item.id)}>Edit</button>
           <ConfirmButton label="Delete" confirm="Delete zone" onconfirm={() => void remove(item)} />
         </div>
       </Panel>

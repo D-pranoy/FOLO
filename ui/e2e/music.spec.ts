@@ -396,7 +396,7 @@ test("the zone's mode, brightness, output and ambient light are saved", async ({
   const output = page.getByRole("button", { name: "Output", exact: true });
   await output.click();
   await expect(output).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByText("Output off")).toBeVisible();
+  await expect(page.getByText("Output off", { exact: true })).toBeVisible();
 
   await page.waitForTimeout(500);
   await page.screenshot({ path: `screenshots/${info.project.name}-zone.png`, fullPage: true });

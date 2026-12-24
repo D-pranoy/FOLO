@@ -1,6 +1,7 @@
 <!-- Settings of the zone and the whole setup (parity checklist §13). -->
 <script lang="ts">
   import type { Zone } from "../api/types";
+  import { characterKeys, setCharacterKeys } from "../a11y/shortcuts";
   import Switch from "../components/Switch.svelte";
   import type { Session } from "../stores/session";
 
@@ -38,6 +39,7 @@
     turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
   </p>
   <Switch label="Limit flashes in all zones" checked={limited} onchange={limit} />
+  <Switch label="Change the brightness with the [ and ] keys" checked={$characterKeys} onchange={setCharacterKeys} />
 </div>
 
 <style>

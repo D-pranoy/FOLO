@@ -4,6 +4,7 @@ import { writable, type Readable } from "svelte/store";
 
 export const TOAST_MS = 3200;
 export const TOAST_ACTION_MS = 9000;
+const UNDO = "Undo";
 
 export interface Toast {
   message: string;
@@ -17,6 +18,8 @@ let shown: Toast | null = null;
 /** Actions a newer action covers; each comes back once the newer one was used. */
 let covered: Toast[] = [];
 let timer: ReturnType<typeof setTimeout> | null = null;
+/** Someone is on the message, so it stays. */
+let held = false;
 
 export const toasts: Readable<Toast | null> = { subscribe: current.subscribe };
 
@@ -25,7 +28,22 @@ function show(next: Toast | null): void {
   timer = null;
   shown = next;
   current.set(next);
-  if (next) timer = setTimeout(dismiss, next.action ? TOAST_ACTION_MS : TOAST_MS);
+  if (!next) held = false;
+  if (next && !held) timer = setTimeout(dismiss, next.action ? TOAST_ACTION_MS : TOAST_MS);
+}
+
+/** Keeps the message while it is hovered or focused; `letGo` gives it its full time again. */
+export function hold(): void {
+  if (!shown) return;
+  held = true;
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+}
+
+export function letGo(): void {
+  if (!held) return;
+  held = false;
+  show(shown);
 }
 
 export function dismiss(): void {
@@ -42,6 +60,13 @@ export function act(): void {
   action?.run();
 }
 
+/** Takes the shown action if it is an Undo; false when there is none. */
+export function undo(): boolean {
+  if (shown?.action?.label !== UNDO) return false;
+  act();
+  return true;
+}
+
 export function toast(message: string, action?: Toast["action"]): void {
   const pending = shown?.action ? shown : null;
   if (!pending) return show(action ? { message, action } : { message });
@@ -54,4 +79,4 @@ export function toast(message: string, action?: Toast["action"]): void {
   show({ ...pending, own, message: `${own} · ${message}` });
 }
 
-export const undoToast = (message: string, undo: () => void): void => toast(message, { label: "Undo", run: undo });
+export const undoToast = (message: string, undo: () => void): void => toast(message, { label: UNDO, run: undo });
