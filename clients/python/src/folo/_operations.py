@@ -626,7 +626,9 @@ class Operations(Transport):
         *,
         timeout: float = 25,
     ) -> models.HandedOverSources:
-        """Hand this controller's sources over to another controller, with its invite (admin)."""
+        """
+        Hand this controller's sources over to another controller, with its invite; loopback only.
+        """
         return await self._fetch_json(
             'POST',
             (

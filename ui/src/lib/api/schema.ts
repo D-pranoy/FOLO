@@ -490,8 +490,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Hand this controller's sources over to another controller, with its invite (admin)
-         * @description Answers once every linked source has moved or refused, after at most 20 s (ADR-0056 D8).
+         * Hand this controller's sources over to another controller, with its invite; loopback only
+         * @description Answers loopback requests only, which need no key. The answer comes once every linked source has moved or refused, after at most 20 s (ADR-0056 D8).
          */
         post: operations["handOverSources"];
         delete?: never;
