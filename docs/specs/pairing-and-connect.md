@@ -43,7 +43,7 @@ Issued by a controller for one client (`POST /api/v1/clients`, admin scope), wit
 folo://connect?v=1&n=<controller name>&a=<addr>[,<addr>…]&k=<client key>&f=<controller id>
 ```
 
-- The client stores the host entry: name, addresses, key and controller id.
+- The client stores the host entry: name, addresses, key and controller id. **A browser stores no key:** its entry has the name, the addresses and the controller id, and the key is typed or pasted once on that controller's own page, which keeps a session cookie ([user interface](../architecture/ui.md#hosts-in-a-browser)).
 - The client key is sent as a bearer token over LAN HTTP. The controller id is kept so the connection can be upgraded to encrypted transport later.
 - **Addresses:** `a` holds `host:port` entries, as in a [source invite](#source-invite): the allowed hosts, then the computer's names on the LAN ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D10). A code is at most 2,048 characters.
 - **Client keys:** 32 random bytes, base64url encoded, prefixed with `folo_c_`. The controller stores the SHA-256 of the whole key, in hexadecimal. Revocable per client. Scopes: `control` and `admin` ([which requests need which](client-api.md#scopes)).

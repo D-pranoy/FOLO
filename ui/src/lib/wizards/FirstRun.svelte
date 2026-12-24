@@ -84,6 +84,8 @@
   const doc = $derived($zones.doc);
   const waiting = $derived(doc ? owed(doc.zones, choice) : []);
   let limiting = false;
+  /** The node refused it for the key's scope: asking again would go on for ever. */
+  let barred = false;
 
   function keep(next: Choice): void {
     choice = next;
@@ -101,6 +103,7 @@
     limiting = true;
     try {
       if (await limitZones(zones, ids)) keep(noted(choice, ids));
+      else barred = zones.saveState !== "failed";
     } finally {
       limiting = false;
     }
@@ -108,7 +111,8 @@
 
   $effect(() => {
     // A failed save waits for the session's retry, or this would loop
-    if (waiting.length && !limiting && $zones.save !== "failed") void limit(waiting);
+    // A client may lack the scope: the controller's own flow made the choice
+    if (waiting.length && !limiting && !barred && which !== "client" && $zones.save !== "failed") void limit(waiting);
   });
 
   function turnOn(): void {
