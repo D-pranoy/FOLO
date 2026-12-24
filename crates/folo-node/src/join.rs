@@ -456,7 +456,8 @@ impl Joiner {
                 return Ended::Lost;
             }
         }
-        if !self.trust(&target.key, departures) {
+        // Closed is looked at first: whoever leaves closes, and then lets go
+        if node.switching.closed() || !self.trust(&target.key, departures) {
             return Ended::Lost;
         }
         log::info!(
