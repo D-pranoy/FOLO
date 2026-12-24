@@ -16,6 +16,9 @@ pub mod backup_api;
 pub mod cli;
 pub mod client;
 pub mod clients_api;
+mod cors;
+#[cfg(test)]
+mod cors_tests;
 pub mod defaults;
 pub mod demo;
 mod discovery;
