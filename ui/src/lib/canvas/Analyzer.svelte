@@ -1,5 +1,6 @@
 <!-- The spectrum with its segment boxes: drag edges and lines, or draw a new box. -->
 <script lang="ts">
+  import { coarse } from "../layout";
   import { createLayer, createDrawing, fitCanvas } from "../render/canvas";
   import { clamp, type Segment } from "../logic/segment";
   import {
@@ -59,7 +60,14 @@
       width,
       height,
     );
-    drawAnalyzer(ctx, g, { segments, selected, levels: feed.levels(), spectrum: feed.spectrum(), creating });
+    drawAnalyzer(ctx, g, {
+      segments,
+      selected,
+      levels: feed.levels(),
+      spectrum: feed.spectrum(),
+      creating,
+      touch: coarse.current,
+    });
   }
 
   function down(event: PointerEvent): void {
@@ -118,7 +126,7 @@
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
     // What the drawing reads
-    void [segments, selected, creating, feed];
+    void [segments, selected, creating, feed, coarse.current];
     canvas.invalidate();
   });
 </script>
@@ -169,7 +177,7 @@
     left: 50px;
   }
 
-  @media (max-width: 599px) {
+  @media (max-width: 599.98px) {
     .wrap {
       height: 240px;
     }

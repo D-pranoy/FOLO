@@ -6,7 +6,7 @@
     disabled: boolean;
     onstep: () => void;
     /** Around a press, for what must know that an edit is under way. */
-    onpointerdown: (event: PointerEvent) => void;
+    onpointerdown?: (event: PointerEvent) => void;
   }
 
   let { label, direction, disabled, onstep, onpointerdown }: Props = $props();
@@ -28,7 +28,7 @@
 
   function press(event: PointerEvent): void {
     if (event.button !== 0) return;
-    onpointerdown(event);
+    onpointerdown?.(event);
     stop();
     repeated = false;
     timer = setTimeout(again, FIRST_MS);

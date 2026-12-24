@@ -9,6 +9,14 @@ export const PAD = 10;
 export const LANE_H = 28;
 export const LANE_GAP = 6;
 
+/** The part of the strip shown: from this LED on, `zoom` times wider than the whole. */
+export interface Span {
+  zoom: number;
+  from: number;
+}
+
+export const WHOLE: Span = { zoom: 1, from: 0 };
+
 export interface LedGeometry {
   n: number;
   cw: number;
@@ -17,17 +25,21 @@ export interface LedGeometry {
   index(x: number): number;
   /** The nearest LED boundary, 0 to n. */
   edge(x: number): number;
+  /** The place at `x` in LEDs, between two of them too. */
+  at(x: number): number;
 }
 
-export function ledGeometry(width: number, count: number): LedGeometry {
+export function ledGeometry(width: number, count: number, { zoom, from }: Span = WHOLE): LedGeometry {
   const n = Math.max(1, count);
-  const cw = (width - PAD * 2) / n;
+  const cw = ((width - PAD * 2) / n) * zoom;
+  const at = (x: number): number => (x - PAD) / cw + from;
   return {
     n,
     cw,
-    x: (i) => PAD + i * cw,
-    index: (x) => clamp(Math.floor((x - PAD) / cw), 0, n - 1),
-    edge: (x) => clamp(Math.round((x - PAD) / cw), 0, n),
+    x: (i) => PAD + (i - from) * cw,
+    index: (x) => clamp(Math.floor(at(x)), 0, n - 1),
+    edge: (x) => clamp(Math.round(at(x)), 0, n),
+    at,
   };
 }
 
@@ -126,6 +138,8 @@ export interface TrackModel {
   lanes: Lanes;
   dragging: boolean;
   creating: { a: number; b: number; row: number } | null;
+  /** Bigger handles, for fingers. */
+  touch?: boolean;
 }
 
 const dimmed = (seg: Segment, solo: boolean): boolean => !seg.enabled || (solo && !seg.solo);
@@ -135,6 +149,9 @@ const anySolo = (segments: readonly Segment[]): boolean => segments.some((s) => 
 export const trackKey = (g: LedGeometry, model: TrackModel): string =>
   JSON.stringify([
     g.n,
+    g.cw,
+    g.x(0),
+    model.touch,
     model.lanes,
     model.selected,
     model.dragging,
@@ -194,10 +211,12 @@ export function drawTrackLayer(
     roundRect(ctx, x0 + 1, y, w - 2, LANE_H, 7);
     ctx.stroke();
 
-    if (w > 36) {
+    // A name stays in sight when its segment starts outside a zoomed track
+    const left = Math.max(x0, 0);
+    if (x1 - left > 36) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(x0 + 6, y, w - 12, LANE_H);
+      ctx.rect(left + 6, y, x1 - left - 12, LANE_H);
       ctx.clip();
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
@@ -205,18 +224,19 @@ export function drawTrackLayer(
       ctx.shadowBlur = 3;
       ctx.fillStyle = "#fff";
       ctx.font = "600 12px system-ui, sans-serif";
-      ctx.fillText(seg.name, x0 + 8, y + LANE_H / 2 - 1);
+      ctx.fillText(seg.name, left + 8, y + LANE_H / 2 - 1);
       const named = ctx.measureText(seg.name).width;
       ctx.font = "11px ui-monospace, Consolas, monospace";
       ctx.fillStyle = "rgba(255,255,255,0.75)";
-      ctx.fillText(`${seg.start}–${seg.end}`, x0 + 16 + named, y + LANE_H / 2 - 1);
+      ctx.fillText(`${seg.start}–${seg.end}`, left + 16 + named, y + LANE_H / 2 - 1);
       ctx.restore();
     }
 
     if (selected) {
       ctx.fillStyle = "#fff";
-      for (const x of [x0 + 4, x1 - 4]) {
-        roundRect(ctx, x - 1.5, y + 8, 3, LANE_H - 16, 1.5);
+      const [thick, inset] = model.touch ? [6, 6] : [3, 8];
+      for (const x of [x0 + 2.5 + thick / 2, x1 - 2.5 - thick / 2]) {
+        roundRect(ctx, x - thick / 2, y + inset, thick, LANE_H - inset * 2, thick / 2);
         ctx.fill();
       }
     }

@@ -1,5 +1,6 @@
 <!-- The lane track: move and resize segments, or draw a new one on a row. -->
 <script lang="ts">
+  import { coarse } from "../layout";
   import { createLayer, createDrawing, fitCanvas } from "../render/canvas";
   import type { Segment } from "../logic/segment";
   import type { Feed } from "./feed";
@@ -20,7 +21,10 @@
     type Lanes,
     type TrackDrag,
     type TrackModel,
+    WHOLE,
   } from "./track";
+  import { createPinch, fitSpan, maxSpanZoom, spanAt, wheelFactor } from "./zoom";
+  import ZoomBar from "./ZoomBar.svelte";
 
   interface Props {
     segments: readonly Segment[];
@@ -58,21 +62,54 @@
   // Leaving the page mid-drag ends it too
   $effect(() => hold.drop);
   let element: HTMLCanvasElement;
+  const pinch = createPinch();
+  let zoomed = $state.raw(WHOLE);
+  const span = $derived(fitSpan(zoomed, ledCount));
 
   const lanes = $derived(dragLanes ?? creating?.lanes ?? computeLanes(segments));
   const height = $derived(trackHeight(lanes.count));
-  const leds = () => ledGeometry(element.clientWidth, ledCount);
+  const leds = () => ledGeometry(element.clientWidth, ledCount, span);
+
+  /** Zooms, keeping the place `led` at `x`. */
+  function zoomTo(zoom: number, led: number, x: number): void {
+    zoomed = spanAt(element.clientWidth, ledCount, zoom, led, x);
+  }
+
+  function zoomBy(factor: number): void {
+    const middle = element.clientWidth / 2;
+    const s = segments.find((s) => s.id === selected);
+    zoomTo(span.zoom * factor, s ? (s.start + s.end + 1) / 2 : leds().at(middle), middle);
+  }
+
+  function wheel(event: WheelEvent): void {
+    const { x } = localPos(event);
+    if (hold.busy) return;
+    if (event.ctrlKey) zoomTo(span.zoom * wheelFactor(event.deltaY), leds().at(x), x);
+    else if (span.zoom > 1 && event.deltaX) zoomTo(span.zoom, leds().at(x), x - event.deltaX);
+    else return;
+    event.preventDefault();
+  }
+
+  /** Two fingers zoom instead: what the first had begun is taken back. */
+  function abandon(): void {
+    if (drag?.now) onchange(drag.original);
+    drag = null;
+    dragLanes = creating = null;
+    readout = { text: "", flip: false };
+    hold.drop();
+  }
 
   function draw(): void {
     const surface = fitCanvas(element);
     const { ctx, width } = surface;
-    const g = ledGeometry(width, ledCount);
+    const g = ledGeometry(width, ledCount, span);
     const model: TrackModel = {
       segments,
       selected,
       lanes,
       dragging: Boolean(dragLanes || creating),
       creating,
+      touch: coarse.current,
     };
     ctx.clearRect(0, 0, width, surface.height);
     ctx.drawImage(
@@ -86,8 +123,10 @@
   }
 
   function down(event: PointerEvent): void {
-    if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
+    if (event.button !== 0) return;
     const { x, y } = localPos(event);
+    if (event.pointerType === "touch" && pinch.down(event.pointerId, { x, y })) return abandon();
+    if (!hold.take(event.pointerId, startDrag)) return;
     const g = leds();
     const now = computeLanes(segments);
     const hit = hitTrack(g, now, segments, selected, x, y, event.pointerType === "touch");
@@ -103,9 +142,11 @@
   }
 
   function move(event: PointerEvent): void {
-    if (hold.busy && !hold.owns(event.pointerId)) return;
     const { x, y } = localPos(event);
     const g = leds();
+    const two = pinch.move(event.pointerId, { x, y });
+    if (two) return zoomTo(span.zoom * two.factor, g.at(two.from.x), two.to.x);
+    if (pinch.pinching || (hold.busy && !hold.owns(event.pointerId))) return;
     const flip = x > element.clientWidth * 0.55;
     if (drag) {
       const next = dragTrack(g, drag, x, y);
@@ -126,6 +167,7 @@
   }
 
   function end(event: PointerEvent): void {
+    pinch.up(event.pointerId);
     if (!hold.owns(event.pointerId)) return;
     element.style.cursor = "crosshair";
     if (drag) {
@@ -145,7 +187,7 @@
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
     // What the drawing reads
-    void [segments, selected, ledCount, lanes, creating, height, feed];
+    void [segments, selected, span, lanes, creating, height, feed, coarse.current];
     canvas.invalidate();
   });
 </script>
@@ -161,10 +203,18 @@
     onpointerup={end}
     onpointercancel={end}
     onlostpointercapture={end}
+    onwheel={wheel}
     onpointerleave={() => (readout = { text: "", flip: false })}
   ></canvas>
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
 </div>
+<ZoomBar
+  label="the track"
+  zoom={span.zoom}
+  max={maxSpanZoom(ledCount)}
+  onzoom={zoomBy}
+  onfit={() => (zoomed = WHOLE)}
+/>
 
 <style>
   .wrap {

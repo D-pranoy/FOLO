@@ -234,6 +234,8 @@ export interface AnalyzerModel {
   spectrum: { smooth: Float32Array; peaks: Float32Array } | null;
   /** The box being drawn over empty space. */
   creating: { sx: number; sy: number; x: number; y: number } | null;
+  /** Bigger handles, for fingers. */
+  touch?: boolean;
 }
 
 /** Everything over the grid. */
@@ -366,7 +368,7 @@ function drawBox(ctx: CanvasRenderingContext2D, g: Geometry, seg: Segment, model
       [midX, yT],
     ] as const) {
       ctx.beginPath();
-      ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+      ctx.arc(x, y, model.touch ? 7 : 3.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }

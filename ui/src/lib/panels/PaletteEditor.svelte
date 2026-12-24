@@ -128,6 +128,28 @@
     cursor: pointer;
   }
 
+  /* Too small to hit on a corner: the two are side by side */
+  @media (pointer: coarse) {
+    .chip {
+      display: flex;
+      width: auto;
+      height: auto;
+      overflow: hidden;
+    }
+
+    input {
+      width: 48px;
+    }
+
+    .remove {
+      position: static;
+      width: 48px;
+      border-width: 0 0 0 1px;
+      border-radius: 0;
+      font-size: 18px;
+    }
+  }
+
   select {
     min-height: 32px;
     padding: 4px 8px;

@@ -11,7 +11,7 @@ export type Bounds = Schemas["Bounds"];
 export type Reference = Schemas["Reference"];
 type Vec3 = Schemas["Vec3"];
 
-const PAD = 24;
+export const ROOM_PAD = 24;
 /** Positions snap to 5 cm. */
 export const SNAP_M = 0.05;
 const snap = (v: number): number => Math.round(v / SNAP_M) * SNAP_M;
@@ -25,12 +25,21 @@ export interface View {
   bounds: Bounds;
 }
 
-export function view(width: number, height: number, bounds: Bounds): View {
+/** Where the map is looked at: this much closer, its middle moved by this many pixels. */
+export interface Camera {
+  zoom: number;
+  x: number;
+  y: number;
+}
+
+export const HOME: Camera = { zoom: 1, x: 0, y: 0 };
+
+export function view(width: number, height: number, bounds: Bounds, camera: Camera = HOME): View {
   const scale = Math.max(
     1,
-    Math.min((width - PAD * 2) / Math.max(bounds.x, 0.1), (height - PAD * 2) / Math.max(bounds.y, 0.1)),
+    Math.min((width - ROOM_PAD * 2) / Math.max(bounds.x, 0.1), (height - ROOM_PAD * 2) / Math.max(bounds.y, 0.1)),
   );
-  return { scale, cx: width / 2, cy: height / 2, bounds };
+  return { scale: scale * camera.zoom, cx: width / 2 + camera.x, cy: height / 2 + camera.y, bounds };
 }
 
 export const toScreen = (v: View, p: { x: number; y: number }): [number, number] => [
@@ -160,7 +169,10 @@ export function drawTargets(
   v: View,
   targets: readonly Target[],
   selected: string | null,
+  touch = false,
 ): void {
+  // Bigger handles, for fingers
+  const more = touch ? 4 : 0;
   for (const target of targets) {
     const chosen = target.id === selected;
     const { points, closed } = outline(target);
@@ -174,7 +186,7 @@ export function drawTargets(
     ctx.lineJoin = "round";
     if (screen.length === 1) {
       ctx.beginPath();
-      ctx.arc(start[0], start[1], chosen ? 9 : 7, 0, Math.PI * 2);
+      ctx.arc(start[0], start[1], (chosen ? 9 : 7) + more, 0, Math.PI * 2);
       ctx.fill();
     } else {
       ctx.beginPath();
@@ -196,13 +208,13 @@ export function drawTargets(
       ctx.stroke();
       // The power side
       ctx.beginPath();
-      ctx.arc(start[0], start[1], 5, 0, Math.PI * 2);
+      ctx.arc(start[0], start[1], 5 + more, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.fillStyle = chosen ? "#ecebf5" : "#aaa8c2";
     ctx.font = `${chosen ? 600 : 500} 11px system-ui, sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
-    ctx.fillText(target.name, start[0] + 9, start[1] - 7);
+    ctx.fillText(target.name, start[0] + 9 + more, start[1] - 7 - more);
   }
 }
