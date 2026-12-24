@@ -20,6 +20,10 @@ pub struct SecretsFile {
     dir: PathBuf,
     server_id: String,
     one_at_a_time: Mutex<()>,
+    /// The providers' credentials as last read or written. The output makes
+    /// providers from these: it steps 60 times a second and waits for no disk.
+    /// `None` until the file has been read once.
+    credentials: Mutex<Option<Value>>,
     #[cfg(test)]
     update_started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
@@ -38,6 +42,7 @@ impl SecretsFile {
             dir: dir.to_path_buf(),
             server_id: server_id.to_owned(),
             one_at_a_time: Mutex::new(()),
+            credentials: Mutex::new(None),
             #[cfg(test)]
             update_started: Mutex::new(None),
         })
@@ -67,7 +72,39 @@ impl SecretsFile {
         if secrets != before {
             folo_store::write_secrets(&self.dir, &secrets, &self.server_id)?;
         }
+        self.keep(&secrets);
         Ok(())
+    }
+
+    fn keep(&self, secrets: &Value) {
+        *self
+            .credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(secrets["providers"].clone());
+    }
+
+    /// Reads the file for [`credentials`](Self::credentials): at the node's
+    /// start, which fails without it, and on `folo reload`.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the file can't be read; what was known stays.
+    pub fn load(&self) -> Result<(), StoreError> {
+        let _turn = self
+            .one_at_a_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.keep(&folo_store::read_secrets(&self.dir)?);
+        Ok(())
+    }
+
+    /// An instance's credentials, from memory; `None` when it has none.
+    #[must_use]
+    pub fn credentials(&self, instance: &str) -> Option<ProviderSecrets> {
+        let held = self
+            .credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        serde_json::from_value(held.as_ref()?.get(instance)?.clone()).ok()
     }
 
     /// Lets a concurrency test observe an update before it waits for the file lock.
@@ -81,10 +118,23 @@ impl SecretsFile {
         receive
     }
 
-    /// The document as stored.
+    /// The document as stored; null when it can't be read.
     #[must_use]
     pub fn read(&self) -> Value {
-        folo_store::read_secrets(&self.dir).unwrap_or_default()
+        self.try_read().unwrap_or_default()
+    }
+
+    /// The document as stored, for a reader to whom "can't be read" and
+    /// "holds nothing" differ. It waits for a write in progress.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the file can't be read.
+    pub fn try_read(&self) -> Result<Value, StoreError> {
+        let _turn = self
+            .one_at_a_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        folo_store::read_secrets(&self.dir)
     }
 
     /// Removes an instance's credentials, when it is deleted.
@@ -297,6 +347,34 @@ mod tests {
         let stored = folo_store::read_secrets(&dir).unwrap();
         assert_eq!(stored["providers"]["hue"]["app_key"], "new");
         assert_eq!(stored["providers"]["hue"]["client_key"], "psk");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file that can't be read is not a provider without credentials.
+    #[test]
+    fn credentials_survive_a_file_that_cant_be_read() {
+        let (dir, secrets) = secrets_in_new_dir();
+        let key: ProviderSecrets = serde_json::from_value(json!({"app_key": "key"})).unwrap();
+        secrets.keep_provider("hue", &key);
+        let known = |secrets: &SecretsFile| {
+            let own = secrets.credentials("hue");
+            serde_json::to_value(own).unwrap()["app_key"].clone()
+        };
+        assert_eq!(known(&secrets), "key");
+        assert!(secrets.credentials("other").is_none());
+        std::fs::write(dir.join("secrets.json"), "{").unwrap();
+        assert!(secrets.load().is_err());
+        assert_eq!(known(&secrets), "key");
+
+        // Another node over the same folder reads it once it can
+        let again = SecretsFile::in_dir(&dir, "abcd1234");
+        assert!(again.load().is_err());
+        let stored = json!({"providers": {"hue": {"app_key": "new"}}}).to_string();
+        std::fs::write(dir.join("secrets.json"), stored).unwrap();
+        again.load().unwrap();
+        assert_eq!(known(&again), "new");
+        secrets.forget_provider("hue");
+        assert!(secrets.credentials("hue").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

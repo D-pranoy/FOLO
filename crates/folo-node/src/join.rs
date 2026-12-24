@@ -3,6 +3,7 @@
 //! controller's pinned key, and reconnecting with backoff. The invite's code
 //! never goes to the log or into an error.
 
+use std::io::{BufRead as _, IsTerminal as _, Read as _};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,40 +13,35 @@ use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use folo_identity::{Identity, fingerprint, node_id};
-use folo_pairing::invite::{Invite, InviteError, MAX_NAME, Secret, is_address};
+use folo_pairing::invite::{Invite, InviteError, MAX_CODE, MAX_NAME, Secret, is_address};
 use folo_pairing::noise::{Channel, Initiator, MAX_MESSAGE};
 use folo_store::StoreError;
-use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL, VERSIONS};
+use folo_supervisor::link::{HANDSHAKE_TIMEOUT, REMOTE_VERSIONS as VERSIONS, SUBPROTOCOL};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tokio::time::{Instant, timeout};
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::asking::Asking;
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
 use crate::node::Node;
 use crate::providers::SecretsFile;
 use crate::server::error;
-use crate::source_links::LINK_TIMEOUT;
-use crate::{api, client, lock, status};
+use crate::{api, client, lock, source_session, status};
 
-/// How often the source pings its controller (ADR-0040 D7).
-const PING_EVERY: Duration = Duration::from_secs(5);
 /// Reconnecting (docs/specs/source-link.md#transport): the first delay, which
 /// doubles up to the longest; each is cut by up to a quarter at random.
 const BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 const JITTER: f64 = 0.25;
 /// How long `POST /system/join` waits for the outcome.
 const JOIN_WAIT: Duration = Duration::from_secs(10);
-/// The JSON-RPC message type, and the error for a method a source lacks.
-const TYPE_RPC: u8 = 0x01;
-const METHOD_NOT_FOUND: i64 = -32601;
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// How the link to the controller is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +69,7 @@ impl std::fmt::Display for JoinError {
             Self::Invite(error) => error.fmt(f),
             Self::Paired(id) => write!(
                 f,
-                "this source is paired with another controller, {}",
+                "this source is paired with another controller, {}; `folo pair reset` makes it forget that one",
                 fingerprint(id)
             ),
             Self::Store(error) => error.fmt(f),
@@ -82,12 +78,12 @@ impl std::fmt::Display for JoinError {
 }
 
 /// The controller to dial, and how to introduce ourselves.
-struct Target {
-    key: [u8; 32],
-    name: String,
-    addresses: Vec<String>,
+pub(crate) struct Target {
+    pub key: [u8; 32],
+    pub name: String,
+    pub addresses: Vec<String>,
     /// The waiting invite's code and secret; without one, the node is paired.
-    invite: Option<(String, Secret)>,
+    pub invite: Option<(String, Secret)>,
 }
 
 impl Target {
@@ -118,11 +114,11 @@ impl Target {
         })
     }
 
-    fn id(&self) -> String {
+    pub fn id(&self) -> String {
         node_id(&self.key)
     }
 
-    fn as_owner(&self) -> Value {
+    pub fn as_owner(&self) -> Value {
         json!({
             "id": self.id(),
             "name": self.name,
@@ -152,6 +148,8 @@ pub struct Joiner {
     joins: watch::Sender<u64>,
     /// The state, and the invite count it is about.
     state: watch::Sender<(u64, LinkState)>,
+    /// The request to join without an invite (ADR-0045).
+    pub(crate) asking: Asking,
 }
 
 impl Joiner {
@@ -163,6 +161,7 @@ impl Joiner {
             name: name.chars().take(MAX_NAME).collect(),
             joins: watch::Sender::new(0),
             state: watch::Sender::new((0, LinkState::Idle)),
+            asking: Asking::default(),
         }
     }
 
@@ -198,12 +197,17 @@ impl Joiner {
     ///
     /// [`JoinError`]
     pub fn join_from_environment(&self, code: &str) -> Result<bool, JoinError> {
-        let secrets = self.secrets.read();
+        let secrets = self.secrets.try_read().map_err(JoinError::Store)?;
         let owner = secrets["pairing"]["owner"]["id"].as_str();
         if owner.is_some_and(|id| !id.is_empty()) {
             return Ok(false);
         }
         self.join(code).map(|_| true)
+    }
+
+    /// Reads the pairing again and links by it.
+    pub(crate) fn start_over(&self) {
+        self.joins.send_modify(|count| *count += 1);
     }
 
     /// Waits for the outcome of the invite numbered `join`.
@@ -229,7 +233,7 @@ impl Joiner {
         loop {
             let join = *joins.borrow_and_update();
             tokio::select! {
-                () = joiner.keep_link(join) => {}
+                () = joiner.keep_link(&node, join) => {}
                 _ = joins.changed() => {}
                 _ = halted.wait_for(|halt| *halt) => return,
             }
@@ -245,27 +249,45 @@ impl Joiner {
         }
     }
 
-    async fn target(&self) -> Option<Target> {
+    /// The controller to dial, `None` without one.
+    ///
+    /// # Errors
+    ///
+    /// When `secrets.json` can't be read, which says nothing about the pairing.
+    async fn target(&self) -> Result<Option<Target>, String> {
         let secrets = Arc::clone(&self.secrets);
-        let read = tokio::task::spawn_blocking(move || Target::of(&secrets.read())).await;
-        read.ok().flatten()
+        let read = tokio::task::spawn_blocking(move || secrets.try_read()).await;
+        match read {
+            Ok(Ok(secrets)) => Ok(Target::of(&secrets)),
+            Ok(Err(why)) => Err(why.to_string()),
+            Err(_) => Err("the read failed".into()),
+        }
     }
 
     /// Dials the controller again and again; never returns, so that only a new
     /// invite or the node's end stops it.
-    async fn keep_link(&self, join: u64) {
+    async fn keep_link(&self, node: &Arc<Node>, join: u64) {
         let mut attempt = 0;
         loop {
-            let Some(target) = self.target().await else {
-                self.state.send_replace((join, LinkState::Idle));
-                return std::future::pending().await;
+            let target = match self.target().await {
+                Ok(Some(target)) => target,
+                Ok(None) => {
+                    self.state.send_replace((join, LinkState::Idle));
+                    return std::future::pending().await;
+                }
+                Err(why) => {
+                    log::error!("the pairing can't be read, trying again: {why}");
+                    tokio::time::sleep(delay(attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
             };
             if self.state.borrow().1 != LinkState::Rejected || target.invite.is_some() {
                 self.state.send_replace((join, LinkState::Connecting));
             }
             let controller = fingerprint(&target.id());
             for address in &target.addresses {
-                match self.dial(&target, address, join).await {
+                match self.dial(node, &target, address, join).await {
                     Ended::Lost => {
                         log::info!("the link to controller {controller} ended");
                         attempt = 0;
@@ -299,15 +321,15 @@ impl Joiner {
     /// One address: with the invite while there is one, and then as a paired
     /// source should the controller refuse it, in case it had paired this node
     /// and its answer was lost (ADR-0040 D5).
-    async fn dial(&self, target: &Target, address: &str, join: u64) -> Ended {
+    async fn dial(&self, node: &Arc<Node>, target: &Target, address: &str, join: u64) -> Ended {
         let Some((code, secret)) = &target.invite else {
-            return self.link(target, address, None, join).await;
+            return self.link(node, target, address, None, join).await;
         };
-        let ended = self.link(target, address, Some(secret), join).await;
+        let ended = self.link(node, target, address, Some(secret), join).await;
         if ended != Ended::Rejected {
             return ended;
         }
-        let ended = self.link(target, address, None, join).await;
+        let ended = self.link(node, target, address, None, join).await;
         if ended == Ended::Rejected {
             let code = code.clone();
             self.store(move |secrets| forget_invite(secrets, &code))
@@ -319,6 +341,7 @@ impl Joiner {
     /// One connection: the handshake, and the link until it ends.
     async fn link(
         &self,
+        node: &Arc<Node>,
         target: &Target,
         address: &str,
         invite: Option<&Secret>,
@@ -328,7 +351,11 @@ impl Joiner {
             Ok(connected) => connected,
             Err(why) => return Ended::Unreachable(why),
         };
-        let hello = self.hello(invite.map(|secret| secret.proof(channel.handshake_hash())));
+        let purpose = invite.map_or_else(
+            || json!({"kind": "connect"}),
+            |secret| json!({"kind": "invite", "proof": secret.proof(channel.handshake_hash())}),
+        );
+        let hello = self.hello(&purpose);
         let welcome = match exchange(&mut socket, &mut channel, &hello).await {
             Ok(welcome) => welcome,
             Err(why) => return Ended::Unreachable(why),
@@ -352,7 +379,7 @@ impl Joiner {
             fingerprint(&target.id())
         );
         self.state.send_replace((join, LinkState::Connected));
-        let why = session(&mut socket, &mut channel).await;
+        let why = source_session::session(node, &mut socket, &mut channel).await;
         log::info!("the controller's link: {why}");
         self.state.send_replace((join, LinkState::Connecting));
         Ended::Lost
@@ -360,7 +387,11 @@ impl Joiner {
 
     /// Dials `address` and finishes the Noise handshake, which only the holder
     /// of the pinned key can.
-    async fn connect(&self, target: &Target, address: &str) -> Result<(Socket, Channel), String> {
+    pub(crate) async fn connect(
+        &self,
+        target: &Target,
+        address: &str,
+    ) -> Result<(Socket, Channel), String> {
         let mut request = format!("ws://{address}/api/v1/source-link")
             .into_client_request()
             .map_err(|_| "it isn't an address")?;
@@ -386,11 +417,7 @@ impl Joiner {
     }
 
     /// The source's handshake payload.
-    fn hello(&self, proof: Option<String>) -> Value {
-        let purpose = proof.map_or_else(
-            || json!({"kind": "connect"}),
-            |proof| json!({"kind": "invite", "proof": proof}),
-        );
+    pub(crate) fn hello(&self, purpose: &Value) -> Value {
         json!({
             "version": VERSIONS,
             "node": {
@@ -432,7 +459,7 @@ fn delay(attempt: u32) -> Duration {
     full.mul_f64(1.0 - JITTER * random)
 }
 
-async fn send(socket: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
+pub(crate) async fn send(socket: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
     match timeout(HANDSHAKE_TIMEOUT, socket.send(Message::binary(bytes))).await {
         Ok(Ok(())) => Ok(()),
         _ => Err("the connection ended".into()),
@@ -455,7 +482,7 @@ async fn next(socket: &mut Socket) -> Result<Bytes, String> {
 }
 
 /// Sends the hello and reads the controller's payload, both in the channel.
-async fn exchange(
+pub(crate) async fn exchange(
     socket: &mut Socket,
     channel: &mut Channel,
     hello: &Value,
@@ -466,62 +493,6 @@ async fn exchange(
         .open(&next(socket).await?)
         .map_err(|error| error.to_string())?;
     serde_json::from_slice(&welcome).map_err(|_| "its answer isn't JSON".into())
-}
-
-/// The link, until it ends; returns why it did.
-async fn session(socket: &mut Socket, channel: &mut Channel) -> &'static str {
-    let mut last_seen = Instant::now();
-    let mut ping = tokio::time::interval(PING_EVERY);
-    loop {
-        let message = tokio::select! {
-            message = socket.next() => message,
-            _ = ping.tick() => {
-                if last_seen.elapsed() > LINK_TIMEOUT {
-                    return "nothing arrived for too long";
-                }
-                let sending = socket.send(Message::Ping(Bytes::new()));
-                if !matches!(timeout(PING_EVERY, sending).await, Ok(Ok(()))) {
-                    return "the connection ended";
-                }
-                continue;
-            }
-        };
-        last_seen = Instant::now();
-        match message {
-            Some(Ok(Message::Binary(bytes))) => {
-                let Ok(plaintext) = channel.open(&bytes) else {
-                    return "a message didn't decrypt";
-                };
-                let Some(answer) = answer(&plaintext) else {
-                    continue;
-                };
-                let Ok(sealed) = channel.seal(&answer) else {
-                    return "an answer can't be encrypted";
-                };
-                if send(socket, sealed).await.is_err() {
-                    return "the connection ended";
-                }
-            }
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            _ => return "the controller closed it",
-        }
-    }
-}
-
-/// The answer to a request: this source has no methods before RB-16 step 5.
-fn answer(plaintext: &[u8]) -> Option<Vec<u8>> {
-    let (&TYPE_RPC, body) = plaintext.split_first()? else {
-        return None;
-    };
-    let request: Value = serde_json::from_slice(body).ok()?;
-    let (Some(_), Some(id)) = (request["method"].as_str(), request.get("id")) else {
-        return None;
-    };
-    let failure = json!({"code": METHOD_NOT_FOUND, "message": "method not found"});
-    let body = json!({"jsonrpc": "2.0", "id": id, "error": failure});
-    let mut out = vec![TYPE_RPC];
-    out.extend_from_slice(body.to_string().as_bytes());
-    Some(out)
 }
 
 // ---------------------------------------------------------------- the API and the command
@@ -580,10 +551,85 @@ pub async fn join(
     Json(json!({"controller": controller, "state": state})).into_response()
 }
 
-/// `folo join <code>`: 0 when paired or still trying, 1 when refused or on a
+/// The code as given, or from standard input without one or with `-`.
+fn code_of(given: Option<String>) -> std::io::Result<String> {
+    if let Some(code) = given.filter(|code| code != "-") {
+        return Ok(code);
+    }
+    let input = std::io::stdin();
+    if input.is_terminal() {
+        eprintln!("Paste the invite and press Enter:");
+    }
+    // A line longer than any code is cut, and refused as no invite
+    let mut line = String::new();
+    input
+        .lock()
+        .take(2 * MAX_CODE as u64)
+        .read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+/// `folo pair reset`: makes a source forget its controller and any waiting
+/// invite, for when the controller can't release it. The node must be stopped,
+/// so this takes the rights to its files, which nobody has from afar (ADR-0008
+/// D7). 0 when it isn't paired (any more), 1 on a failure, 3 while the node runs.
+#[must_use]
+pub fn reset_command(location: &LocationArgs) -> u8 {
+    let place = match status::place_for(location, None) {
+        Ok(place) => place,
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            return failure.status;
+        }
+    };
+    let folders = &place.folders;
+    // Nothing is made in a home or data folder that isn't there
+    if !folders.home.is_dir() || !folders.data.join("secrets.json").is_file() {
+        println!("not paired: no node has run on {}", folders.home.display());
+        if !location.service {
+            println!("(for a node that runs as a service, add --service)");
+        }
+        return EXIT_OK;
+    }
+    let _lock = match lock::acquire(&folders.lock_file()) {
+        Ok(lock) => lock,
+        Err(lock::LockError::Held(_)) => {
+            eprintln!("a node runs on {}; stop it first", folders.home.display());
+            return EXIT_NOT_HERE;
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            return EXIT_FAILED;
+        }
+    };
+    let mut forgotten = None;
+    let secrets = SecretsFile::in_dir(&folders.data, &folo_store::new_id());
+    let reset = secrets.update(|secrets| {
+        forgotten = secrets
+            .as_object_mut()
+            .and_then(|all| all.remove("pairing"));
+    });
+    if let Err(error) = reset {
+        eprintln!("{error}");
+        return EXIT_FAILED;
+    }
+    match forgotten {
+        None => println!("not paired"),
+        Some(pairing) => match pairing["owner"]["id"].as_str() {
+            Some(id) => println!(
+                "forgot controller {}; unpair this source there too, if it still runs",
+                fingerprint(id)
+            ),
+            None => println!("forgot the invite that was waiting"),
+        },
+    }
+    EXIT_OK
+}
+
+/// `folo join [<code>]`: 0 when paired or still trying, 1 when refused or on a
 /// failure, 3 when no node runs.
 #[must_use]
-pub fn command(location: &LocationArgs, port: Option<String>, code: &str) -> u8 {
+pub fn command(location: &LocationArgs, port: Option<String>, code: Option<String>) -> u8 {
     let place = match status::place_for(location, port) {
         Ok(place) => place,
         Err(failure) => {
@@ -598,6 +644,13 @@ pub fn command(location: &LocationArgs, port: Option<String>, code: &str) -> u8 
         );
         return EXIT_NOT_HERE;
     }
+    let code = match code_of(code) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("the invite can't be read: {error}");
+            return EXIT_FAILED;
+        }
+    };
     let body = json!({"code": code}).to_string();
     let answer = client::request(
         status::port_of(&place),
@@ -649,25 +702,35 @@ mod tests {
         }
     }
 
-    #[test]
-    fn requests_get_method_not_found_and_the_rest_nothing() {
-        let request =
-            b"\x01{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"config.apply\",\"params\":{}}";
-        let answer = answer(request).unwrap();
-        let body: Value = serde_json::from_slice(&answer[1..]).unwrap();
-        assert_eq!(
-            (&body["id"], &body["error"]["code"]),
-            (&json!(7), &json!(-32601))
-        );
-        for other in [
-            &b""[..],
-            b"\x01",
-            b"\x01{}",
-            b"\x01{\"method\":\"x\"}",
-            b"\x02FOLS",
-        ] {
-            assert_eq!(super::answer(other), None);
+    #[tokio::test]
+    async fn an_unreadable_secrets_file_is_not_an_unpaired_source() {
+        let dir = std::env::temp_dir().join(format!("folo-join-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let (joiner, identity) = (&node.joiner, &node.identity);
+        assert!(matches!(joiner.target().await, Ok(None)), "never paired");
+        std::fs::write(dir.join("secrets.json"), "{").unwrap();
+        assert!(joiner.target().await.is_err());
+        assert!(joiner.join_from_environment("folo://join?x").is_err());
+        // It keeps trying instead of settling as unpaired
+        tokio::select! {
+            () = joiner.keep_link(&node, 0) => {}
+            () = tokio::time::sleep(Duration::from_millis(300)) => {}
         }
+        assert_eq!(joiner.state.borrow().1, LinkState::Idle, "as it began");
+        let key = URL_SAFE_NO_PAD.encode(identity.public_key_bytes());
+        let owner =
+            json!({"id": identity.node_id(), "public_key": key, "addresses": ["127.0.0.1:1"]});
+        let whole = json!({"pairing": {"owner": owner}}).to_string();
+        std::fs::write(dir.join("secrets.json"), whole).unwrap();
+        tokio::select! {
+            () = joiner.keep_link(&node, 0) => {}
+            _ = async { joiner.state.subscribe().wait_for(|s| s.1 == LinkState::Connecting).await.map(|_| ()) } => {}
+        }
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -675,8 +738,13 @@ mod tests {
         let secrets = SecretsFile::in_dir(&std::env::temp_dir(), "abcd1234");
         let identity = Arc::new(Identity::generate().unwrap());
         let joiner = Joiner::new(secrets, identity, &"n".repeat(100));
-        for proof in [None, Some("q".repeat(43))] {
-            serde_json::from_value::<Hello>(joiner.hello(proof)).unwrap();
+        let text = "q".repeat(43);
+        for purpose in [
+            json!({"kind": "connect"}),
+            json!({"kind": "invite", "proof": text}),
+            json!({"kind": "join_request", "commitment": text}),
+        ] {
+            serde_json::from_value::<Hello>(joiner.hello(&purpose)).unwrap();
         }
     }
 }

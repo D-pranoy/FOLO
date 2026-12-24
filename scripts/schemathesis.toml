@@ -7,8 +7,8 @@
 headers = { "Content-Type" = "application/json" }
 
 [checks]
-# Loopback clients need no key: checking authentication needs a client key
-# and another machine, which arrive with RB-15
+# Loopback clients need no key, and the harness is one:
+# crates/folo-node/src/access_tests.rs checks authentication as another machine
 ignored_auth.enabled = false
 # No server errors, but where the operations below document them
 not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx"]
@@ -26,9 +26,6 @@ include-operation-id = [
   "applyScene", "resetShow", "getPacks", "getPack", "removePack", "exportPack",
   "getPackItem", "putPackItem", "deletePackItem", "getPackPreview", "getLibraryItems",
   "getBackup",
-  "getClients", "issueClient", "getClient", "revokeClient",
-  "login", "logout", "requestClientKey", "approveClientKeyRequest", "putSystem",
-  "deleteSource", "getJoinRequests", "approveJoinRequest", "rejectJoinRequest",
   "ingestSurfaces",
   "getUpdates", "approveUpdate", "skipUpdate", "getUpdatePolicy", "putUpdatePolicy",
 ]
@@ -53,10 +50,37 @@ checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "503", "504"
 checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "412", "429", "503", "504"]
 checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", "405", "406", "409", "412", "415", "422", "428", "429", "503", "504"]
 
+# The controller to ask: 400 for a port above 65535 or an IPv6 address that
+# isn't one, which the schema's pattern can't tell
+[[operations]]
+include-operation-id = ["askController"]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429"]
+
 # Documents are clamped, never rejected (docs/specs/config-model.md#clamping-rules)
 [[operations]]
 include-operation-id = ["createZone", "putZone", "putShow", "createProvider", "putProvider", "putSource"]
 checks.negative_data_rejection.enabled = false
+
+# 501 for the parts of /system that later run books build, and 400 for a host
+# that isn't one, which the settings' schema doesn't say
+# (docs/specs/client-api.md#changing-the-system-settings)
+[[operations]]
+include-operation-id = ["putSystem"]
+checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429", "501"]
+checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", "405", "406", "409", "412", "415", "422", "428", "429", "501"]
+
+# Discovery looks for devices on the network, and a `--url` node may search a real
+# one: crates/folo-node/tests/api.rs covers it, with recording kinds
+[[operations]]
+include-operation-id = ["discoverProviders"]
+enabled = false
+
+# The call waits up to 3 minutes for an admin, whom the harness doesn't have:
+# crates/folo-node/src/auth_tests.rs covers it
+[[operations]]
+include-operation-id = ["requestClientKey"]
+enabled = false
 
 # schemathesis has no serializer for application/zip bodies
 [[operations]]

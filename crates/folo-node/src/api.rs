@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
@@ -18,10 +18,12 @@ use folo_protocol::generated::{DiscoverRequest, ProviderInstanceKind};
 use folo_provider::{AdminError, AdminMethod, runbook};
 use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
-use folo_supervisor::{RequestError, RpcError};
+use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
 
+use crate::access::{self, Caller};
 use crate::defaults;
+use crate::hue_sync::{self, SyncError};
 use crate::node::Node;
 use crate::output::{ProviderAbsent, TestRefused};
 use crate::providers;
@@ -30,7 +32,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.5.0";
+pub const CLIENT_API_VERSION: &str = "1.9.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -65,7 +67,7 @@ fn info_of(node: &Node) -> Value {
         "role": node.role,
         "contracts": {
             "client_api": CLIENT_API_VERSION,
-            "source_link": folo_supervisor::link::VERSIONS[0],
+            "source_link": folo_supervisor::link::REMOTE_VERSIONS[0],
             "config": SCHEMA_VERSION,
         },
         "capabilities": [],
@@ -80,16 +82,21 @@ pub async fn effects() -> Json<Value> {
     Json(EFFECTS.clone())
 }
 
-/// `GET /system`, before the desktop app and the service exist
-/// (docs/specs/client-api.md#before-their-run-books).
-fn system_of(node: &Node) -> Value {
+/// `GET /system`: remote access as it is set, and what waits for a restart
+/// (docs/specs/client-api.md#changing-the-system-settings). The desktop app
+/// and the service don't exist yet (#before-their-run-books).
+pub(crate) fn system_of(node: &Node) -> Value {
+    let waiting = node.restart_required();
     let settings = node.settings();
     let remote = &settings.settings.remote_access;
+    // The node runs with the other value until its restart
+    let enabled = remote.enabled != waiting.contains(&"remote_access.enabled");
     let service = node.place.service;
     json!({
-        "remote_access": {"enabled": remote.enabled, "allowed_hosts": remote.allowed_hosts},
+        "remote_access": {"enabled": enabled, "allowed_hosts": remote.allowed_hosts},
         "start_at_sign_in": false,
         "service": {"installed": service, "running": service},
+        "restart_required": waiting,
     })
 }
 
@@ -142,7 +149,15 @@ pub async fn system_status(
     if let Some(refused) = loopback_only(peer) {
         return refused;
     }
-    Json(status::of_running(&node)).into_response()
+    // It reads `secrets.json`: off the async threads, which a slow disk would hold up
+    match tokio::task::spawn_blocking(move || status::of_running(&node)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the status can't be read",
+        ),
+    }
 }
 
 /// `POST /system/reload`; its body is `{}` (openapi.yaml).
@@ -208,6 +223,12 @@ pub async fn system_logs(
 }
 
 // ---------------------------------------------------------------- documents
+
+/// Whether the request has no body, where one may be left out. Only spaces are a body, and one
+/// that isn't JSON.
+pub(crate) fn no_body(body: &Body) -> bool {
+    matches!(body, Ok(bytes) if bytes.is_empty())
+}
 
 /// A body as JSON, or the answer refusing it.
 pub(crate) fn read_json(body: Body) -> Result<Value, Refusal> {
@@ -374,7 +395,13 @@ pub(crate) const ZONES: Items = Items {
     definition: "Zone",
     defaults: Some(defaults::apply),
 };
-const PROVIDERS: Items = Items {
+pub(crate) const CLIENTS: Items = Items {
+    doc: Doc::Clients,
+    key: "clients",
+    definition: "Client",
+    defaults: None,
+};
+pub(crate) const PROVIDERS: Items = Items {
     doc: Doc::Providers,
     key: "providers",
     definition: "ProviderInstance",
@@ -473,8 +500,12 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
     }
 }
 
+/// What a zone's `control` writers can't change: the devices it drives, and
+/// the limiter that protects people (docs/specs/client-api.md#scopes).
+const ADMIN_FIELDS: [&str; 3] = ["targets", "hue_sync", "flash_limiter"];
+
 /// `PUT`: replaces the item with that id, which keeps the id in the path.
-/// `add` adds it when there is none.
+/// `add` adds it when there is none. Without `admin`, [`ADMIN_FIELDS`] must stay as they are.
 fn put_item(
     node: &Node,
     items: Items,
@@ -482,6 +513,7 @@ fn put_item(
     headers: &HeaderMap,
     body: Body,
     add: bool,
+    admin: bool,
 ) -> Response {
     let body = match read_json(body) {
         Ok(body) => body,
@@ -505,6 +537,9 @@ fn put_item(
         }
         let mut all = list(document, items).to_vec();
         match all.iter().position(|item| item["id"] == id) {
+            Some(at) if !admin && ADMIN_FIELDS.iter().any(|f| all[at][*f] != body[*f]) => {
+                return Err(Refused::Raw(Box::new(access::insufficient_scope())));
+            }
             Some(at) => all[at] = body,
             None if add && all.len() >= room(items) => return Err(Refused::Full),
             None if add => all.push(body),
@@ -522,7 +557,7 @@ fn put_item(
     }
 }
 
-fn delete_item(node: &Node, items: Items, id: &str) -> Response {
+pub(crate) fn delete_item(node: &Node, items: Items, id: &str) -> Response {
     let stored = node.store.update(items.doc, |document| {
         let all = list(document, items);
         if !all.iter().any(|item| item["id"] == id) {
@@ -559,10 +594,11 @@ pub async fn zone(State(node): Shared, Path(id): Path<String>) -> Response {
 pub async fn put_zone(
     State(node): Shared,
     Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    put_item(&node, ZONES, &id, &headers, body, false)
+    put_item(&node, ZONES, &id, &headers, body, false, caller.admin)
 }
 
 pub async fn delete_zone(State(node): Shared, Path(id): Path<String>) -> Response {
@@ -579,9 +615,7 @@ fn activation_of(zone: &str, active: bool, conflicts: &[String]) -> Value {
 /// `take_over` from the body of `POST /zones/{id}/activate`, which may be
 /// empty (`ActivateRequest`: only `take_over`, a boolean).
 fn take_over_of(body: Body) -> Result<bool, Refusal> {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     if empty {
         return Ok(false);
     }
@@ -674,9 +708,7 @@ fn test_request_of(body: Body) -> Result<(Pattern, String, f64), Refusal> {
             "the body isn't a TestRequest",
         ))
     };
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty { json!({}) } else { read_json(body)? };
     let fields = request.as_object().ok_or_else(refused)?;
     let known = ["pattern", "target", "seconds"];
@@ -802,14 +834,16 @@ pub async fn put_provider(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    put_item(&node, PROVIDERS, &id, &headers, body, false)
+    put_item(&node, PROVIDERS, &id, &headers, body, false, true)
 }
 
 pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Response {
+    let _saving = node.pairings.saving();
     let answer = delete_item(&node, PROVIDERS, &id);
     if answer.status() == StatusCode::NO_CONTENT {
         // A later instance with the same id must not inherit the credentials
         node.secrets.forget_provider(&id);
+        node.pairings.end(&id);
     }
     answer
 }
@@ -817,9 +851,7 @@ pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Res
 /// `POST /providers/discover`: every registered kind among the request's `kinds` (all of them
 /// by default); empty until a provider arrives. It changes no configuration.
 pub async fn discover_providers(State(node): Shared, body: Body) -> Response {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty {
         Ok(DiscoverRequest::default())
     } else {
@@ -886,7 +918,46 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
             return error(StatusCode::NOT_FOUND, "not_found", "no such provider");
         }
     };
-    match provider.admin(action, method, body).await {
+    // `zone_sync` of a stored zone, by `zone_id`: the node fills in the request and keeps the answer
+    let result = match body.get("zone_id") {
+        Some(zone) if action == "zone_sync" && method == AdminMethod::Change => {
+            let known = ["zone_id", "resolutions", "dry_run"];
+            let alone = body
+                .as_object()
+                .is_some_and(|b| b.keys().all(|k| known.contains(&k.as_str())));
+            let (Some(zone), true) = (zone.as_str(), alone) else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "bad_body",
+                    "with zone_id, the body takes only resolutions and dry_run",
+                );
+            };
+            let resolutions = body["resolutions"].clone();
+            let dry_run = match body.get("dry_run") {
+                None => false,
+                Some(Value::Bool(dry_run)) => *dry_run,
+                Some(_) => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "bad_body",
+                        "dry_run is true or false",
+                    );
+                }
+            };
+            match hue_sync::sync_zone(node, &*provider, id, zone, resolutions, dry_run).await {
+                Ok(answer) => Ok(answer),
+                Err(SyncError::Admin(failure)) => Err(failure),
+                Err(SyncError::Unkept(why)) => {
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &why);
+                }
+                Err(SyncError::NoZone) => {
+                    return error(StatusCode::NOT_FOUND, "not_found", "no such zone");
+                }
+            }
+        }
+        _ => provider.admin(action, method, body).await,
+    };
+    match result {
         Ok(answer) => {
             // A login that worked is kept: the next start reads it from secrets.json
             if method == AdminMethod::Change
@@ -927,9 +998,7 @@ pub async fn post_provider_admin(
     Path((id, action)): Path<(String, String)>,
     body: Body,
 ) -> Response {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty {
         json!({})
     } else {
@@ -980,14 +1049,13 @@ pub async fn put_source(
     body: Body,
 ) -> Response {
     let add = local_runs(&node, &id);
-    put_item(&node, SOURCES, &id, &headers, body, add)
+    put_item(&node, SOURCES, &id, &headers, body, add, true)
 }
 
-/// Whether a request can go to the source `id`: only the local engine
-/// answers requests before RB-16 step 5.
-fn reachable(node: &Node, id: &str) -> Result<(), Refusal> {
-    if local_runs(node, id) {
-        return Ok(());
+/// The link a request to the source `id` goes through.
+fn reachable(node: &Node, id: &str) -> Result<SourceLink, Refusal> {
+    if let Some(link) = node.source_link(id) {
+        return Ok(link);
     }
     if find(&node.store.get(Doc::Sources), SOURCES, id).is_some() {
         return Err(Box::new(offline()));
@@ -1025,10 +1093,13 @@ fn request_failed(failure: &RequestError, not_available: StatusCode) -> Response
 }
 
 pub async fn source_inputs(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    match node.supervisor.request("inputs.list", json!({})).await {
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    match link.request("inputs.list", json!({})).await {
+        // Another node has put its own screens in
+        Ok(inputs) if id != LOCAL_SOURCE => Json(inputs).into_response(),
         Ok(inputs) => Json(with_screens(&node, inputs).await).into_response(),
         Err(failure) => request_failed(&failure, StatusCode::NOT_FOUND),
     }
@@ -1046,37 +1117,34 @@ pub async fn with_screens(node: &Node, mut inputs: Value) -> Value {
 }
 
 /// The source's latest `media` notification, while it's linked.
-fn media_of(node: &Node) -> Option<Value> {
-    if !node.supervisor.linked() {
+fn media_of(link: &SourceLink) -> Option<Value> {
+    if !link.linked() {
         return None;
     }
-    node.supervisor
-        .received(|r| r.notifications.get("media").map(|m| m.value.clone()))
+    link.received(|r| r.notifications.get("media").map(|m| m.value.clone()))
 }
 
 pub async fn source_media(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    media_of(&node).map_or_else(offline, |media| Json(media).into_response())
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    media_of(&link).map_or_else(offline, |media| Json(media).into_response())
 }
 
 pub async fn source_media_art(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    let Some(media) = media_of(&node) else {
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    let Some(media) = media_of(&link) else {
         return offline();
     };
     let art_id = media["art"].as_u64().unwrap_or(0);
     if art_id == 0 {
         return error(StatusCode::NOT_FOUND, "not_available", "no album art");
     }
-    let art = match node
-        .supervisor
-        .request("media.art", json!({"art_id": art_id}))
-        .await
-    {
+    let art = match link.request("media.art", json!({"art_id": art_id})).await {
         Ok(art) => art,
         Err(failure) => return request_failed(&failure, StatusCode::NOT_FOUND),
     };
@@ -1130,11 +1198,11 @@ pub async fn source_media_control(
             "the body must be {\"action\": \"play_pause\" | \"next\" | \"previous\"}",
         );
     };
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    match node
-        .supervisor
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    match link
         .request("media.control", json!({"action": action}))
         .await
     {

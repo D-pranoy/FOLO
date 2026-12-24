@@ -195,6 +195,10 @@ struct Shared {
     wake: Condvar,
     /// Held while files are written, so the writer thread and `flush` don't overlap.
     writing: Mutex<()>,
+    /// Held by whoever changes documents, from reading them on: taken before
+    /// `writing` and `state`. Making a new document can take a while, and
+    /// readers, who only need `state`, don't wait for it.
+    changing: Mutex<()>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -235,6 +239,7 @@ impl Store {
             }),
             wake: Condvar::new(),
             writing: Mutex::new(()),
+            changing: Mutex::new(()),
         });
         let writer = {
             let shared = Arc::clone(&shared);
@@ -298,12 +303,13 @@ impl Store {
         doc: Doc,
         change: impl FnOnce(&Value) -> Result<Value, E>,
     ) -> Result<Arc<Value>, E> {
-        let mut state = locked(&self.shared.state);
-        let current = Arc::clone(&state.docs[index(doc)]);
+        let _changing = locked(&self.shared.changing);
+        let current = self.get(doc);
         let changed = change(&current)?;
         let mut value = clamped(doc.definition(), &changed, &self.dir.join(doc.file()))?;
         stamp(&mut value, revision_of(&current) + 1, &self.server_id);
         let value = Arc::new(value);
+        let mut state = locked(&self.shared.state);
         state.docs[index(doc)] = Arc::clone(&value);
         state.dirty.insert(doc);
         if state.due.is_none() {
@@ -326,6 +332,7 @@ impl Store {
         documents: Vec<(Doc, Value)>,
         place: impl FnOnce(&[(Doc, Vec<u8>)]) -> Result<(), E>,
     ) -> Result<(), E> {
+        let _changing = locked(&self.shared.changing);
         // The order of the writer, so a write in flight finishes first
         let _writing = locked(&self.shared.writing);
         let mut state = locked(&self.shared.state);
@@ -362,6 +369,24 @@ impl Store {
         write_dirty(&self.shared, &self.dir)
     }
 
+    /// Writes one document now, if it changed. The others wait for the writer:
+    /// one of them that can't be written doesn't matter here.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`]; the document is tried again later.
+    pub fn save(&self, doc: Doc) -> Result<(), StoreError> {
+        let _writing = locked(&self.shared.writing);
+        let value = {
+            let mut state = locked(&self.shared.state);
+            if !state.dirty.remove(&doc) {
+                return Ok(());
+            }
+            Arc::clone(&state.docs[index(doc)])
+        };
+        write_one(&self.shared, &self.dir, doc, &value)
+    }
+
     /// Reads the documents again from their files (`folo reload`), after
     /// writing pending changes. Documents whose content changed take a new
     /// revision. Returns those that changed.
@@ -370,6 +395,7 @@ impl Store {
     ///
     /// [`StoreError::Structural`] or [`StoreError::Io`]; then no document changes.
     pub fn reload(&self) -> Result<Vec<Doc>, StoreError> {
+        let _changing = locked(&self.shared.changing);
         // No write between flushing and reading, so every file holds what
         // was in memory when it was read
         let _writing = locked(&self.shared.writing);
@@ -502,18 +528,26 @@ fn write_pending(shared: &Shared, dir: &Path) -> Result<(), StoreError> {
     };
     let mut first_error = None;
     for (doc, value) in pending {
-        let path = dir.join(doc.file());
-        if let Err(error) = files::write_atomic(&path, &encode(&value), false) {
-            let mut state = locked(&shared.state);
-            state.dirty.insert(doc);
-            state
-                .due
-                .get_or_insert_with(|| Instant::now() + RETRY_DELAY);
-            shared.wake.notify_all();
-            first_error.get_or_insert(StoreError::Io { file: path, error });
+        if let Err(error) = write_one(shared, dir, doc, &value) {
+            first_error.get_or_insert(error);
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Writes a document taken from the changed ones; one that can't be written is
+/// changed still, and tried again later.
+fn write_one(shared: &Shared, dir: &Path, doc: Doc, value: &Value) -> Result<(), StoreError> {
+    let file = dir.join(doc.file());
+    files::write_atomic(&file, &encode(value), false).map_err(|error| {
+        let mut state = locked(&shared.state);
+        state.dirty.insert(doc);
+        state
+            .due
+            .get_or_insert_with(|| Instant::now() + RETRY_DELAY);
+        shared.wake.notify_all();
+        StoreError::Io { file, error }
+    })
 }
 
 /// `secrets.json` in `dir`, clamped; missing, its defaults. An existing file
@@ -751,5 +785,37 @@ mod tests {
         }
         let written = write_secrets(&dir.0, &written, "abcd1234").unwrap();
         assert_eq!(written["revision"], 2);
+    }
+
+    /// Readers get the document as it is while a new one is being made, and
+    /// changes still come one after the other.
+    #[test]
+    fn a_slow_change_holds_up_no_reader() {
+        let dir = std::env::temp_dir().join(format!("folo-slow-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir).unwrap();
+        let (started, starting) = std::sync::mpsc::channel();
+        let (finish, finishing) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let store = &store;
+            let slow = scope.spawn(move || {
+                store.update(Doc::Zones, |zones| {
+                    started.send(()).unwrap();
+                    finishing.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok::<_, StoreError>(zones.clone())
+                })
+            });
+            starting.recv().unwrap();
+            let next = scope.spawn(move || {
+                store.update(Doc::Zones, |zones| Ok::<_, StoreError>(zones.clone()))
+            });
+            let before = store.get(Doc::Zones)["revision"].as_u64().unwrap();
+            finish.send(()).unwrap();
+            let first = slow.join().unwrap().unwrap()["revision"].as_u64().unwrap();
+            let second = next.join().unwrap().unwrap()["revision"].as_u64().unwrap();
+            assert_eq!((first, second), (before + 1, before + 2));
+        });
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

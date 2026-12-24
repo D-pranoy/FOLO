@@ -1,22 +1,36 @@
-<!-- The page the node serves. More sections arrive with RB-11's later steps. -->
+<!-- The page the node serves: the header, the sections and the one that is open. -->
 <script lang="ts">
   import { reduceTransparency, setReduceTransparency } from "./lib/appearance";
   import Panel from "./lib/components/Panel.svelte";
   import Pill from "./lib/components/Pill.svelte";
-  import Segmented from "./lib/components/Segmented.svelte";
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
-  import { uniqueName } from "./lib/logic/segments";
   import { toReaction, type Reaction } from "./lib/logic/reactions";
-  import MusicZone from "./lib/pages/MusicZone.svelte";
+  import { routeHref, routeOf, ROUTES, subrouteOf } from "./lib/logic/routes";
+  import Devices from "./lib/pages/Devices.svelte";
+  import Home from "./lib/pages/Home.svelte";
+  import Scenes from "./lib/pages/Scenes.svelte";
+  import Sources from "./lib/pages/Sources.svelte";
+  import System from "./lib/pages/System.svelte";
+  import Zones from "./lib/pages/Zones.svelte";
+  import { advanced, setAdvanced } from "./lib/stores/advanced";
   import { createSession } from "./lib/stores/session";
   import { toast } from "./lib/stores/toasts";
+  import FirstRun from "./lib/wizards/FirstRun.svelte";
 
   const session = createSession({
     onNotice: ({ reason }) =>
       toast(reason === "restarted" ? "Reloaded: the controller restarted" : "Reloaded: changed elsewhere"),
   });
-  const { zones, app, live, saveState } = session;
+  const { app, live, saveState } = session;
+
+  const SECTIONS = { zones: Zones, sources: Sources, devices: Devices, system: System };
+  let route = $state(routeOf(location.hash));
+  let subroute = $state(subrouteOf(location.hash));
+  let firstRun = $state<FirstRun>();
+  let settingUp = $state(false);
+  // The zone Home and Scenes show, kept while another section is open
+  let picked = $state("");
 
   let reduce = $state(reduceTransparency());
   let palettes = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
@@ -51,38 +65,18 @@
       })
       .catch(() => toast("Couldn't load the reactive presets"));
   });
-
-  // Zones with a strip; the music zone first
-  const playable = $derived(
-    ($zones.doc?.zones ?? [])
-      .filter((z) => z.surfaces.some((s) => s.kind === "strip"))
-      .sort((a, b) => Number(b.type === "music") - Number(a.type === "music")),
-  );
-  // Two zones may have one name, so each is picked by its id
-  const names = $derived(
-    playable.reduce<{ name: string; id: string }[]>(
-      (made, z) => [...made, { id: z.id, name: uniqueName(made, z.name) }],
-      [],
-    ),
-  );
-  let picked = $state("");
-  const zone = $derived(playable.find((z) => z.id === picked) ?? playable[0]);
-  const surface = $derived(zone?.surfaces.find((s) => s.kind === "strip"));
 </script>
+
+<svelte:window
+  onhashchange={() => {
+    route = routeOf(location.hash);
+    subroute = subrouteOf(location.hash);
+  }}
+/>
 
 <main>
   <header>
     <h1>FOLO</h1>
-    {#if playable.length > 1}
-      <Segmented
-        label="Zone"
-        options={names.map((n) => n.name)}
-        bind:value={
-          () => names.find((n) => n.id === zone?.id)?.name ?? "",
-          (v) => (picked = names.find((n) => n.name === v)?.id ?? "")
-        }
-      />
-    {/if}
     <span class="pills">
       {#if $app.loaded && $live.state !== "online"}
         <Pill label="Offline" status="err" />
@@ -96,23 +90,39 @@
     </span>
   </header>
 
+  {#if $app.loaded}
+    <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
+  {/if}
+
+  <!-- The first run has the page to itself -->
+  <nav aria-label="Sections" hidden={settingUp}>
+    {#each ROUTES as [id, name] (id)}
+      <a class="btn" href={routeHref(id)} aria-current={route === id ? "page" : undefined}>{name}</a>
+    {/each}
+    <span class="advanced"><Switch label="Advanced" checked={$advanced} onchange={setAdvanced} /></span>
+  </nav>
+
   {#if !$app.loaded}
     <Panel>
       <p>{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
     </Panel>
-  {:else if zone && surface}
-    {#key `${zone.id}/${surface.id}/${surface.sources[0] ?? ""}`}
-      <MusicZone {session} {zone} {surface} {palettes} {reactions} />
-    {/key}
+  {:else if settingUp}
+    <!-- Nothing else until it is done or skipped -->
+  {:else if route === "home"}
+    <Home {session} {palettes} {reactions} bind:picked />
+  {:else if route === "scenes"}
+    <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
   {:else}
-    <Panel title="No zone yet">
-      <p>There is no zone with a light strip to show. Zone setup is still being built in this interface.</p>
-    </Panel>
+    {const Section = $derived(SECTIONS[route])}
+    <Section {session} advanced={$advanced} />
   {/if}
 
   <footer>
     <Switch label="Reduce transparency" bind:checked={reduce} onchange={setReduceTransparency} />
     <a href="./gallery.html">Component gallery</a>
+    {#if $app.loaded && !settingUp}
+      <button type="button" class="btn" onclick={() => firstRun?.resume()}>Open setup</button>
+    {/if}
   </footer>
 </main>
 <Toasts />
@@ -128,11 +138,34 @@
   }
 
   header,
+  nav,
   footer {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 14px;
+  }
+
+  nav {
+    gap: 8px;
+  }
+
+  nav[hidden] {
+    display: none;
+  }
+
+  nav a {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+  }
+
+  nav a[aria-current="page"] {
+    border-color: var(--accent);
+  }
+
+  .advanced {
+    margin-left: auto;
   }
 
   h1 {

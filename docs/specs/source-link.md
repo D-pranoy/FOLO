@@ -1,6 +1,6 @@
 # Source link
 
-Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, and the Noise handshake with the `invite` and `connect` purposes) · Contract version: 1.4
+Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, the Noise handshake with the `invite`, `connect` and `join_request` purposes, and the messages between nodes but for the methods [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D5 leaves out) · Contract version: 1.6
 
 The connection between a source node and a controller. Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
 
@@ -21,10 +21,10 @@ A node's own effect engine uses the same endpoint on loopback, `ws://127.0.0.1:<
 - **Losing the node:** the engine reconnects with the backoff above, and exits after 30 s without its node.
 - **Refused:** a response other than `ok` ends the engine with a non-zero exit status. The node starts a new one with a new token.
 - **Exit status** of `folo-source`: 0 after a stop request or a restart the node asked for; 1 when the link was refused or the node lost; 2 when the environment lacks the link's URL or token.
-- **What the engine answers:**
+- **What the engine answers.** `inputs.list`, `media.control` and `media.art` wait for the sound system or a media player, so they are answered apart from the others: frames, `status` and other answers go on meanwhile and may overtake them. A request that has waited for 5 s, when the node has given up on it, isn't carried out any more.
   - `config.apply`: clamped like any document the node sends, then `{}`.
   - `inputs.list`: the input listing. Its `screens` are empty: the node adds the capture agent's ([display capture](../integrations/display-capture.md#the-agent-and-its-link)).
-  - `media.control`: `{}`, or the error `-32000` when no player took the action.
+  - `media.control`: `{}`, or the error `-32000` when no player took the action (in 3 s on Windows, 1.5 s on Linux) or too many are waiting.
   - `media.art`: the art shown now, or the error `-32000` when `art_id` isn't it any more.
   - `restart {component: engine}`: `{}`, then it exits for the node to start it again. Other components get `-32602`.
   - Every other method gets `-32601`; they belong to the node.
@@ -68,17 +68,36 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
   - `purpose`: one of
     - `connect` (already paired)
     - `invite` with `proof = HMAC-SHA256(invite_secret, handshake_hash)`, base64url
-    - `join_request`
+    - `join_request` with `commitment` ([below](#join-requests))
     - `local` with the launch `token`, on [the local link](#the-local-link) only
 - **Controller response payload:**
   - `version`: the chosen version
   - `result`: `ok`, `pending` (join request) or `rejected`
-  - for join requests: `verification_code`
-- **Verification code:** both sides compute the first 6 decimal digits of `BLAKE2s(handshake_hash ‖ "folo-verify")` and show them for comparison.
+  - with `pending`: `nonce`, the controller's 32 random bytes
+- **`ok`** to an invite means that the pairing is on the controller's disk. When it can't be written, the controller closes the link without an answer (ADR-0041 D3).
 - **After pairing,** a `connect` from a source whose static key isn't paired is rejected.
 - **Pinning:** the source accepts only the controller whose key it has from the invite. Another machine at the same address can't finish the handshake, and the source keeps trying.
 - **Refusals** carry no reason. The controller closes the link after `rejected`.
-- **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. The source sends a WebSocket ping every 5 s, and either end closes a link on which nothing arrived for 15 s. A paired source's new link replaces its old one.
+- **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. Each end sends a heartbeat, a Noise message with an empty plaintext, every 5 s, and closes a link on which no message decrypted for 15 s. WebSocket pings don't count ([ADR-0041](../decisions/ADR-0041-source-link-hardening.md) D1). A paired source's new link replaces its old one.
+
+### Join requests
+
+Decided in [ADR-0045](../decisions/ADR-0045-join-request-verification.md). `‖` joins bytes, hashes are BLAKE2s-256, and every value is sent as base64url without padding and is exactly 32 bytes.
+
+| Step | From | Message | |
+|---|---|---|---|
+| 1 | Source | its handshake payload with `commitment` | `BLAKE2s("folo-commit" ‖ handshake_hash ‖ source_nonce)` |
+| 2 | Controller | `{version, result: "pending", nonce}` | The attempt counts from here |
+| 3 | Source | `{nonce}` | Within 5 s; it has to fit the commitment |
+| 4 | Both | | Show the code, and wait for both people |
+| 5 | Source | `{confirmed: true}` | After its person has confirmed, once |
+| 6 | Controller | `{version, result: "ok"}` | After the admin's approval and step 5, with the pairing on disk |
+
+- **The code** is `BLAKE2s("folo-verify" ‖ handshake_hash ‖ source_nonce ‖ controller_nonce)`: its first 8 bytes as a big-endian number, modulo 1,000,000, with leading zeros.
+- **Limits on the controller:** 10 nonces in any 60 minutes, 8 requests at once, one per source key and 2 per address. More are `rejected`.
+- `rejected` may come instead of 2 or 6. Both ends send heartbeats from step 2 on. Anything else out of this order closes the link, and nothing is paired.
+- A request ends with its link, or 10 minutes after step 2. The source doesn't ask again by itself.
+- Only version 1.6 has join requests. After `ok` the source links again with `connect`.
 
 ## Messages (inside the Noise channel)
 
@@ -87,6 +106,10 @@ Each message starts with one byte for its type:
 - `0x02`: surface frame (binary)
 - `0x03`: signal frame (binary)
 - `0x04`: screen frame (binary), on the loopback links only: the capture link and the node's local link to its engine, never inside Noise
+- `0x05`: a fragment of a longer message, inside Noise only: a byte that is 1 on the last fragment and 0 on the others, then the next part of the message, type byte included. A message is at most 16 MiB ([ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D1).
+- An empty message is the heartbeat.
+
+A source's node passes its engine's messages on, the newest of each at most 60 times a second, from the link's first `config.apply` on. While its engine isn't linked it sends `status` itself (ADR-0043 D3, D4).
 
 A source answers a method it doesn't implement with the JSON-RPC error `-32601` (method not found), and params it can't take with `-32602` (invalid params). It logs and drops messages it can't read, which have no id to answer.
 

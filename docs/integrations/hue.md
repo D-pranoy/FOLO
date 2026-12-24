@@ -1,6 +1,6 @@
 # Philips Hue
 
-Status: Accepted · Implementation: Partial (RB-13 steps 1–10 in the provider; the node doesn't run zone sync by itself, and live verification is still to come)
+Status: Accepted · Implementation: Partial (RB-13 steps 1–10: the provider, and the node's automatic zone sync; live verification is still to come)
 
 Decided in [ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md). Administration scope is in [ADR-0014](../decisions/ADR-0014-device-administration-scope.md).
 
@@ -96,7 +96,8 @@ Scenes, automations and accessories stay in the Hue app.
 
 What `crates/folo-provider-hue` does, where this page leaves a choice.
 
-- **Pieces.** `HueKind` is the kind a node registers; `HueProvider` is an instance. Outside the provider traits the crate offers `bridge::probe` (ask an address who it is, and whether its certificate is believed) and `pairing::pair` (the link-button flow). Their results belong to the node: the credentials go to the secrets store (`app_key` and `client_key`; the application id is read from `/auth/v1` at every connection and isn't stored), and a confirmed certificate goes back in through `HueOptions::pins`. The node keeps the confirmed certificates in `secrets.json` (`pinned_certificates`, by lowercase bridge id; `SecretsPins` in `folo-node`) and reads the credentials from `providers.<id>`; nothing in the node writes the credentials yet, because the pairing route isn't built.
+- **Requests.** The bridge client follows no redirect and obeys a `429`'s `Retry-After` for at most 10 s: both come from whatever answers at the address.
+- **Pieces.** `HueKind` is the kind a node registers; `HueProvider` is an instance. Outside the provider traits the crate offers `bridge::probe` (ask an address who it is, and whether its certificate is believed) and `pairing::pair` (the link-button flow). Their results belong to the node: the credentials go to the secrets store (`app_key` and `client_key`; the application id is read from `/auth/v1` at every connection and isn't stored), and a confirmed certificate goes back in through `HueOptions::pins`. The node keeps the confirmed certificates in `secrets.json` (`pinned_certificates`, by lowercase bridge id; `SecretsPins` in `folo-node`) and reads the credentials from `providers.<id>`; [`POST /providers/{id}/hue/pair`](../specs/client-api.md#hue-pairing) writes them (`ProviderKind::pair`, `folo-node/src/pairing.rs`).
 - **Trust.**
   - The REST client is `reqwest` over rustls (ring) with a verifier of our own ([ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md) D3): the chain is checked with OpenSSL against the bundled Signify roots and the common name against the bridge id, the handshake signatures by rustls.
   - The roots are `root-bridge` (fingerprint `F0:BD:8E:65:…:8A:CF`) and `Hue Root CA 01` (`D8:B8:94:48:…:28:B8`), in `src/signify_roots.pem`, and a test pins their SHA-256 fingerprints.
@@ -137,7 +138,7 @@ What `crates/folo-provider-hue` does, where this page leaves a choice.
   | `zone_sync` (below) | | syncs a zone with a configuration |
   | `update_status` | the bridge's software update state | |
 
-- **Zone sync** is the `zone_sync` action (`src/sync.rs`). The node passes the body of a `POST` only, so the preview is `"dry_run": true` in it. The provider stores nothing: the caller sends the zone and keeps what comes back.
+- **Zone sync** is the `zone_sync` action (`src/sync.rs`). The node passes the body of a `POST` only, so the preview is `"dry_run": true` in it. The provider stores nothing: the caller sends the zone and keeps what comes back (the node does both, below).
 
   | Field | |
   |---|---|
@@ -155,7 +156,15 @@ What `crates/folo-provider-hue` does, where this page leaves a choice.
   - `desk` and `custom` both read as `other`, and `monitor` as `screen`: neither counts as a change, and a `monitor` configuration stays one.
   - The managed configuration can't be synced. No sync (dry run included), `entertainment_create` or `entertainment_update` names an area `FOLO`, so that only the managed one goes by that name. Also, an export that would take more than 20 channels, hold no light, or edit the configuration being streamed to is refused.
 - **Changes on the bridge** are told by `HueProvider::area_changes`: the event stream's `add`, `delete` and content `update` events of entertainment configurations (not stream starts and stops).
-- **Not wired yet.** The node doesn't watch `area_changes`, run a sync by itself or keep `base`, and there is no UI: two-way sync happens when `zone_sync` is called. `zones.json` holds the zone's `hue_sync.mode` (`off`, `import`, `export` or `two_way`) and `configuration_id` ([configuration model](../specs/config-model.md#entities-summary)), but nothing reads or writes them yet: `zone_sync` takes its `mode` and `configuration_id` from its own request.
+- **The node's sync** (`hue_sync.rs` in `folo-node`) runs the action by itself, in the controller role, for every zone whose `hue_sync.mode` isn't `off`. It uses the zone's stored `mode` and `configuration_id`.
+  - **Which bridge.** The one the zone's Hue targets are on. A zone with no Hue target, or with targets on several bridges, goes to the bridge that has its area. Without a `configuration_id` such a zone (an `export` of lights on two bridges, or of no light) isn't synced.
+  - **When.** Within a second of a change to the zone's name, type, bounds, targets or `hue_sync`; when the event stream tells of its area; when the stream is opened (again); and every five minutes, for events that were missed. A failed sync is tried again after 30 s, except after a failed creation (below).
+  - **An area is made once.** Before an export asks the bridge for a new area, the node notes in `hue-sync.json` what the zone read as, and drops the note once the area's id is saved in `zones.json`. While the note matches the zone, the node doesn't sync it by itself: not after 30 s, on a reopened stream, at the five-minute pass or after a restart. So a lost answer, an answer without an id or a failed save makes no second area. A change to the zone tries again. If the note can't be written, no area is made. A rejected creation is noted the same way, so it also waits for a change.
+  - **What it keeps.** The answer's `zone` and `configuration_id` go into `zones.json`, and `base` into `hue-sync.json` in the data folder (by zone id, with the instance and area it belongs to; a base of another isn't used). A zone edited while its sync ran keeps the edit, gets no new base and is synced again.
+  - **Forgetting.** A zone set to `off` or deleted loses its base, and a restore removes the file: the next two-way sync asks about differences instead of taking the restored values for new edits.
+  - **One area, one zone.** When two linked zones name the same area, only the first in the document is synced.
+  - **Conflicts** write nothing and are logged. A person settles them with `zone_sync` and the zone's `zone_id` (below). There is no UI for it yet.
+- **By zone id.** A `POST` of `zone_sync` with `{"zone_id", "resolutions"?, "dry_run"?}` syncs the stored zone as the node would: the node fills in `mode`, `zone`, `configuration_id` and `base`, and keeps the answer unless it is a `dry_run`. Any other field with `zone_id`, or a `dry_run` that isn't a boolean, is `400 bad_body`; an unknown zone is `404`.
 
   A configuration FOLO streams to isn't edited or deleted. A request that is wrong answers `provider_error` with "invalid request", because the admin errors have no bad-request kind.
 - **Tests.** The fake bridge (`tests/support/`) restores streamed lights as described above, a while after the stop unless a start cancels it, and serves the old `/api`, `/auth/v1`, the CLIP v2 resources, configuration CRUD and the event stream over HTTPS with a test authority, and a DTLS-PSK endpoint that decrypts what it is sent. `tests/openssl_server.rs` also runs the run book's `openssl s_server`; it is skipped on Windows and without the command unless `FOLO_OPENSSL_TESTS=1`, which CI's Ubuntu job sets.

@@ -14,8 +14,8 @@ use folo_provider::Registry;
 use folo_settings::{Launch, Layered, changes};
 use folo_store::{Doc, Store};
 use folo_supervisor::capture::{CaptureCommand, CaptureSink, CaptureSupervisor};
-use folo_supervisor::config::{capture_request, local_config};
-use folo_supervisor::{EngineCommand, LogSink, Supervisor};
+use folo_supervisor::config::{LOCAL_SOURCE, capture_of, capture_request, local_config};
+use folo_supervisor::{EngineCommand, LogSink, SourceLink, Supervisor};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -24,11 +24,36 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    import, join, live, lock, logs, output, providers, restore, server, source_links, zones,
+    access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
+    providers, restore, server, source_links, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
 const SERVER_STOP: Duration = Duration::from_secs(3);
+
+/// The node's settings while it runs.
+struct Settings {
+    /// What it runs with.
+    running: Mutex<Layered>,
+    /// Changed settings that wait for a restart.
+    waiting: Mutex<Vec<&'static str>>,
+    /// Held while `node.toml` is read, changed and written.
+    file: Mutex<()>,
+}
+
+impl Settings {
+    fn new(layered: Layered) -> Self {
+        Self {
+            running: Mutex::new(layered),
+            waiting: Mutex::default(),
+            file: Mutex::default(),
+        }
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The running node, as the server's routes see it.
 pub struct Node {
@@ -43,7 +68,7 @@ pub struct Node {
     pub role: String,
     pub listen: SocketAddr,
     flags: Vec<(&'static str, String)>,
-    settings: Mutex<Layered>,
+    settings: Settings,
     pub store: Store,
     pub supervisor: Supervisor,
     /// The display capture agent (RB-14, ADR-0037).
@@ -56,10 +81,18 @@ pub struct Node {
     pub output: output::Output,
     /// What the node keeps of the providers' credentials (`secrets.json`).
     pub secrets: Arc<providers::SecretsFile>,
+    /// Hue zone sync (RB-13).
+    pub hue_sync: hue_sync::HueSync,
+    /// The pairings under way (RB-13).
+    pub pairings: pairing::Pairings,
     /// The node's static key, for the source link's Noise handshake.
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
     pub sources: source_links::SourceLinks,
+    /// Client keys, their scopes and the wrong ones (RB-15).
+    pub access: access::Access,
+    /// The client keys waiting for an admin's approval (RB-15).
+    pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
 }
@@ -67,7 +100,7 @@ pub struct Node {
 impl Node {
     /// The settings as last read.
     pub fn settings(&self) -> MutexGuard<'_, Layered> {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.settings.running)
     }
 
     /// Whether the engine should run: always in the source role, while the
@@ -92,7 +125,7 @@ impl Node {
                 &zones::with_effective(&self.store.get(Doc::Zones)),
                 &self.store.get(Doc::Show),
                 &self.store.get(Doc::Sources),
-                self.live.wanted(),
+                self.live.wanted(LOCAL_SOURCE),
             )
         })
     }
@@ -107,24 +140,116 @@ impl Node {
 
     /// Sends the engine its configuration again when it changed: after a
     /// document it comes from changed, or what live clients watch.
+    /// So does every paired source. In the source role the controller's
+    /// configuration stays.
     pub fn refresh_engine(&self) {
-        self.supervisor.set_config(self.engine_config());
+        if self.role == "controller" {
+            self.supervisor.set_config(self.engine_config());
+            self.sources.configure(self);
+        }
         self.capture.set_wanted(self.capture_wanted());
+    }
+
+    /// Takes the configuration this source's controller sent (ADR-0043 D3).
+    pub fn take_config(&self, config: Value) {
+        self.supervisor.set_config(Some(config));
+        self.capture.set_wanted(self.capture_wanted());
+    }
+
+    /// The node's end of a source's link: its own engine's, while it runs one,
+    /// or a paired source's.
+    pub fn source_link(&self, id: &str) -> Option<SourceLink> {
+        if id == LOCAL_SOURCE {
+            return self.engine_runs().then(|| (*self.supervisor).clone());
+        }
+        self.sources.link(id)
+    }
+
+    /// Every source's link: the engine's, then the paired ones in the order of
+    /// `sources.json`.
+    pub fn source_links(&self) -> Vec<(String, SourceLink)> {
+        let mut links = vec![(LOCAL_SOURCE.to_owned(), (*self.supervisor).clone())];
+        links.extend(self.sources.links());
+        links
     }
 
     /// What the capture agent should capture (ADR-0037 D3): something only
     /// while the node's own engine runs, which draws the Screen effect from
-    /// the agent's frames, in the controller role (a source gets its
-    /// configuration from its controller with RB-16).
+    /// the agent's frames. A source captures what its controller's
+    /// configuration asks for.
     fn capture_wanted(&self) -> Option<Value> {
-        if self.role != "controller" || !self.engine_runs() {
+        if !self.engine_runs() {
             return None;
+        }
+        if self.role != "controller" {
+            return self.supervisor.with_config(|config| capture_of(config?));
         }
         capture_request(
             &self.store.get(Doc::Zones),
             &self.store.get(Doc::Show),
             &self.store.get(Doc::Sources),
         )
+    }
+
+    /// The changed settings that wait for a restart.
+    #[must_use]
+    pub fn restart_required(&self) -> Vec<&'static str> {
+        locked(&self.settings.waiting).clone()
+    }
+
+    /// Writes remote access to `node.toml` and applies it as
+    /// [`Node::reload`] does (ADR-0044 D8). Of the hosts, those `added` by a
+    /// variable or a flag go into the file only if it has them already.
+    ///
+    /// # Errors
+    ///
+    /// When `node.toml` can't be read or written, or the reload fails; the
+    /// file is then as it was.
+    pub fn set_remote_access(
+        &self,
+        enabled: Option<bool>,
+        mut allowed_hosts: Vec<String>,
+        added: &[String],
+    ) -> Result<(), String> {
+        let _turn = locked(&self.settings.file);
+        let path = self.place.folders.settings_file();
+        let failed = |why: String| format!("{}: {why}", path.display());
+        let file = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(failed(error.to_string())),
+        };
+        let before = file.as_deref().unwrap_or_default();
+        let own = folo_settings::layer(Some(before), &|_| None, &[], Launch::Managed)
+            .map_err(|e| failed(e.to_string()))?;
+        let own = &own.settings.remote_access.allowed_hosts;
+        allowed_hosts.retain(|host| {
+            !added.contains(host) || own.iter().any(|theirs| theirs.as_str() == host)
+        });
+        let text = folo_settings::with_remote_access(before, enabled, &allowed_hosts)
+            .map_err(|e| failed(e.to_string()))?;
+        if text == before {
+            return self.reload().map(drop);
+        }
+        folo_store::files::write_atomic(&path, text.as_bytes(), false)
+            .map_err(|e| failed(e.to_string()))?;
+        let Err(why) = self.reload() else {
+            return Ok(());
+        };
+        // The reload reads the secrets and the documents too. When one can't be
+        // read nothing was applied, so the file mustn't keep the change either:
+        // the next start would take it
+        let back = match &file {
+            Some(text) => folo_store::files::write_atomic(&path, text.as_bytes(), false),
+            None => std::fs::remove_file(&path),
+        };
+        match back {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!(
+                "{why}; and {} keeps the change: {error}",
+                path.display()
+            )),
+        }
     }
 
     /// `folo reload` (ADR-0034 D7): reads `node.toml` and the documents
@@ -142,6 +267,8 @@ impl Node {
         };
         let fresh = folo_settings::layer(file.as_deref(), &env_var, &self.flags, self.place.launch)
             .map_err(|e| format!("{}: {e}", file_path.display()))?;
+        // Read first: when this fails, nothing has changed
+        self.secrets.load().map_err(|e| e.to_string())?;
         let documents = self.store.reload().map_err(|e| e.to_string())?;
         let found = {
             let mut settings = self.settings();
@@ -156,6 +283,7 @@ impl Node {
             *settings = kept;
             found
         };
+        locked(&self.settings.waiting).clone_from(&found.restart_required);
         for warning in &fresh.warnings {
             log::warn!("{warning}");
         }
@@ -220,12 +348,14 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
     Arc::new(Node {
         started: SystemTime::now(),
         place,
+        access: access::Access::in_dir(dir),
+        requests: auth_api::Requests::default(),
         id: "0123456789abcdef".into(),
         name: "test".into(),
         role: layered.json["role"].as_str().unwrap_or("controller").into(),
         listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8777),
         flags: Vec::new(),
-        settings: Mutex::new(layered),
+        settings: Settings::new(layered),
         store: Store::open(dir).expect("the test's data folder opens"),
         supervisor,
         capture,
@@ -236,6 +366,8 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
+        hue_sync: hue_sync::HueSync::default(),
+        pairings: pairing::Pairings::default(),
     })
 }
 
@@ -428,7 +560,17 @@ pub(crate) async fn run_inner(
         eprintln!("--managed takes no other flags (ADR-0034 D2)");
         return EXIT_USAGE;
     }
-    match start(location, flags, launch, engine, registry, capture).await {
+    match start(
+        location,
+        flags,
+        launch,
+        engine,
+        registry,
+        capture,
+        args.listener.as_deref(),
+    )
+    .await
+    {
         Ok((node, listeners, _lock)) => serve_until(node, listeners, stop).await,
         Err(failure) => {
             if log::max_level() == log::LevelFilter::Off {
@@ -444,6 +586,7 @@ pub(crate) async fn run_inner(
 
 /// Everything up to serving: the lock, the settings, the log, the first
 /// run, the documents, the identity, the listeners and the supervisor.
+#[allow(clippy::too_many_lines)] // the node is put together here, part by part
 async fn start(
     location: &LocationArgs,
     flags: Vec<(&'static str, String)>,
@@ -451,6 +594,7 @@ async fn start(
     engine: Option<EngineCommand>,
     registry: Option<Registry>,
     capture: Option<CaptureCommand>,
+    listener: Option<&std::net::TcpListener>,
 ) -> Result<(Arc<Node>, Vec<TcpListener>, lock::HomeLock), Failure> {
     let place = locate(location, &flags, launch)?;
     let folders = &place.folders;
@@ -493,13 +637,11 @@ async fn start(
     }
     let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     let identity = Arc::new(ensure_identity(&store)?);
-    let secrets = providers::SecretsFile::of(&store);
+    let secrets = load_secrets(&store)?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    let role = place.layered.json["role"]
-        .as_str()
-        .unwrap_or("controller")
-        .to_owned();
-    let (listeners, listen) = bind(&place.layered).await?;
+    let role = role_of(&place.layered);
+    access::ensure_master(&role, &place.folders.data);
+    let (listeners, listen) = bind(&place.layered, listener).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
     let supervisor = Supervisor::start(engine, url, Arc::new(EngineLog), wanted);
@@ -522,6 +664,8 @@ async fn start(
     );
     let node = Arc::new(Node {
         started: SystemTime::now(),
+        access: access::Access::in_dir(&place.folders.data),
+        requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         sources: source_links::SourceLinks::default(),
@@ -530,7 +674,7 @@ async fn start(
         role,
         listen,
         flags,
-        settings: Mutex::new(place.layered.clone()),
+        settings: Settings::new(place.layered.clone()),
         library: Arc::new(Library::open(
             place.folders.data.join("library"),
             library_version(),
@@ -542,6 +686,8 @@ async fn start(
         live: live::Hub::default(),
         output: output::Output::new(registry),
         secrets,
+        hue_sync: hue_sync::HueSync::default(),
+        pairings: pairing::Pairings::default(),
     });
     node.check_zones();
     node.refresh_engine();
@@ -552,6 +698,12 @@ async fn start(
         node.role
     );
     Ok((node, listeners, home_lock))
+}
+
+/// The role the settings give the node.
+fn role_of(layered: &Layered) -> String {
+    let role = layered.json["role"].as_str();
+    role.unwrap_or("controller").to_owned()
 }
 
 /// The computer's host name, which is the node's name (ADR-0035 D9).
@@ -616,15 +768,43 @@ fn ensure_identity(store: &Store) -> Result<Identity, Failure> {
     Ok(identity)
 }
 
+/// The shared secrets, read once, so that the providers' credentials are known.
+fn load_secrets(store: &Store) -> Result<Arc<providers::SecretsFile>, Failure> {
+    let secrets = providers::SecretsFile::of(store);
+    let failed = |e: folo_store::StoreError| Failure::new(EXIT_FAILED, e.to_string());
+    secrets.load().map_err(failed)?;
+    Ok(secrets)
+}
+
 /// `secrets.json` as the node last wrote it.
 fn ensure_secrets(store: &Store) -> Result<Value, Failure> {
     folo_store::read_secrets(store.dir()).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))
 }
 
+/// Serves a listener the caller has bound ([`RunArgs::listener`]).
+fn adopt(bound: &std::net::TcpListener) -> Result<(Vec<TcpListener>, SocketAddr), Failure> {
+    let adopted = || {
+        let listener = bound.try_clone()?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        Ok((vec![TcpListener::from_std(listener)?], address))
+    };
+    adopted().map_err(|e: std::io::Error| {
+        Failure::new(EXIT_FAILED, format!("can't use the given listener: {e}"))
+    })
+}
+
 /// Binds the node's port: loopback only while remote access is off
 /// (ADR-0034 D6); otherwise `listen.address`, plus `127.0.0.1` for the
 /// local link and the command line when that address doesn't take it.
-async fn bind(layered: &Layered) -> Result<(Vec<TcpListener>, SocketAddr), Failure> {
+/// `bound` is served instead when there is one ([`RunArgs::listener`]).
+async fn bind(
+    layered: &Layered,
+    bound: Option<&std::net::TcpListener>,
+) -> Result<(Vec<TcpListener>, SocketAddr), Failure> {
+    if let Some(bound) = bound {
+        return adopt(bound);
+    }
     let port = u16::try_from(layered.settings.listen.port.get()).unwrap_or(u16::MAX);
     // A source listens on loopback only, whatever remote access says (ADR-0040 D9)
     let source = layered.json["role"] == "source";
@@ -673,10 +853,12 @@ async fn serve_until(
 ) -> u8 {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
+    let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
     let output_task = tokio::spawn(output::Output::run(Arc::clone(&node), output_halted));
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
     let mut servers = tokio::task::JoinSet::new();
+    let advertiser = discovery::advertise(&node);
     for listener in listeners {
         let mut halted = halted.clone();
         servers.spawn(server::serve(listener, Arc::clone(&node), async move {
@@ -691,13 +873,19 @@ async fn serve_until(
             status = EXIT_FAILED;
         }
     }
+    if let Some(advertiser) = advertiser {
+        advertiser.stop().await;
+    }
     node.live.stop();
+    node.pairings.stop();
     node.sources.stop();
+    node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;
     // The output stops stepping, then its senders release their targets while the engine stops
     let _ = output_halt.send(true);
     let _ = output_task.await;
+    let _ = sync_task.await;
     // The agent first: no frames are left to forward to a stopping engine
     node.capture.shutdown().await;
     tokio::join!(node.supervisor.shutdown(), node.output.shutdown());

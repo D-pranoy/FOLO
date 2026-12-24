@@ -1,0 +1,24 @@
+[package]
+name = "folo-discovery"
+description = "Finding controllers on the LAN: advertising and browsing _folo._tcp over mDNS (RB-15 step 6, RB-16 steps 2 and 4)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+folo-identity = { path = "../folo-identity" }
+folo-pairing = { path = "../folo-pairing" }
+log = "0.4"
+mdns-sd = { version = "0.21", default-features = false, features = ["logging"] }
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

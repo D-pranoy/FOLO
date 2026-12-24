@@ -38,6 +38,38 @@ class ApplyResult(TypedDict):
     skipped: list[str]
 
 
+class ApproveRequest(TypedDict):
+    # The new key's scope.
+    scope: NotRequired[Literal['control', 'admin']]
+
+
+# A controller to ask, as it advertises itself.
+class AskController(TypedDict):
+    # host:port, or [IPv6]:port.
+    address: str
+    # Its static X25519 key: 32 bytes, base64url.
+    public_key: str
+    name: NotRequired[str]
+
+
+# This source's join request.
+class AskedController(TypedDict):
+    controller: AskedControllerController
+    # pending: compare the codes. confirmed: confirmed here, waiting for the controller.
+    state: Literal['connecting', 'pending', 'confirmed', 'connected', 'rejected', 'failed']
+    # While pending or confirmed: 6 digits, also shown on the controller.
+    verification_code: NotRequired[str]
+    # Unix seconds, with the code.
+    expires: NotRequired[int]
+    # Why it failed.
+    message: NotRequired[str]
+
+
+class AskedControllerController(TypedDict):
+    id: str
+    name: str
+
+
 class AudioApp(TypedDict):
     exe: str
     name: str
@@ -169,6 +201,17 @@ class ClientInfo(TypedDict):
     last_used: int
 
 
+# A client waiting for an admin's approval.
+class ClientKeyRequest(TypedDict):
+    # The request id its user sees.
+    id: str
+    name: str
+    # Where the request came from.
+    address: str
+    # Unix seconds.
+    expires: int
+
+
 class ClientRequest(TypedDict):
     name: str
     scope: NotRequired[Literal['control', 'admin']]
@@ -176,6 +219,11 @@ class ClientRequest(TypedDict):
 
 # #RRGGBB, upper-cased when clamped.
 type Color = str
+
+
+class ComparedCode(TypedDict):
+    # The code a person has compared on both screens.
+    verification_code: str
 
 
 class ConfigChanged(TypedDict):
@@ -271,6 +319,12 @@ class Health(TypedDict):
     status: Literal['ok']
 
 
+class HuePairRequest(TypedDict):
+    # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
+    # named it (SHA-256, hexadecimal).
+    certificate_sha256: NotRequired[str]
+
+
 # Progress of the link-button pairing.
 class HuePairing(TypedDict):
     state: Literal['waiting', 'paired', 'failed', 'timeout']
@@ -351,6 +405,14 @@ class Invite(TypedDict):
     expires: int
 
 
+class InviteInfo(TypedDict):
+    id: str
+    # How many more sources may use it.
+    uses: int
+    # Unix seconds.
+    expires: int
+
+
 class InviteRequest(TypedDict):
     # More than 1 only for handover invites.
     uses: NotRequired[int]
@@ -380,7 +442,18 @@ class JoinRequest(TypedDict):
     node: NodeSummary
     # 6 digits, also shown on the source.
     verification_code: str
+    # Unix seconds.
     expires: int
+    # The person at the source has confirmed the code.
+    confirmed: bool
+    # An admin has approved it here.
+    approved: bool
+
+
+class JoinRequests(TypedDict):
+    requests: list[JoinRequest]
+    # Unix seconds: no new request is taken before. Absent while one may come; invites always work.
+    limited_until: NotRequired[int]
 
 
 class JoinResult(TypedDict):
@@ -1094,6 +1167,8 @@ class SystemSettings(TypedDict):
     # Loopback only.
     start_at_sign_in: bool
     service: ServiceStatus
+    # Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.
+    restart_required: NotRequired[list[str]]
 
 
 type Tags = list[str]

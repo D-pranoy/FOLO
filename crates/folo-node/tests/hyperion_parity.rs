@@ -4,14 +4,18 @@
 //! renderer goldens, with the legacy origin "Audio Effects").
 //!
 //! The fake engine is this test binary run again by the node, as in `api.rs`: the test
-//! `fake_engine_replay` acts as an engine when the link's variables are set. It sends the
-//! plan's frames one per interval once the test has made the `go` file.
+//! `fake_engine_replay` acts as an engine when the link's variables are set. It repeats the frame
+//! of the plan that the test's `go` file names, and the test names the next one when Hyperion has
+//! got that one. Neither side counts on time: the node only draws the newest frame, so of two
+//! sent together after a stall the first would be lost.
+
+mod support;
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use folo_node::cli::{LocationArgs, RunArgs};
+use folo_node::cli::LocationArgs;
 use folo_provider_hyperion::testing::{FakeHyperion, edge_leds};
 use folo_supervisor::EngineCommand;
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -23,11 +27,13 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 /// Where the test tells the engine what to send (the engine is a process of its own).
 const SCRATCH: &str = env!("CARGO_TARGET_TMPDIR");
 const PLAN: &str = "hyperion-parity-plan.json";
+/// Holds how many of the plan's frames may be sent so far.
 const GO: &str = "hyperion-parity-go";
 /// Where the engine notes the width it was last asked to publish.
 const WIDTH: &str = "hyperion-parity-width";
-/// Longer than a sender tick (25 ms at 40 Hz) and a node step, so every frame is sent.
-const INTERVAL_MS: u64 = 150;
+/// How often the engine repeats its frame and that it is active, as a real one does. The node
+/// goes black half a second after the last frame, and two seconds after the last report.
+const INTERVAL_MS: u64 = 25;
 /// The parity run counts frames, so no other node of this binary runs beside it.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -98,28 +104,29 @@ async fn engine(url: &str, token: &str) -> i32 {
         })
         .collect();
     let mut surface: Option<u16> = None;
-    let mut next_row = 0usize;
-    let mut told_active = false;
+    let mut sequence = 0u32;
+    let mut last_row = 0usize;
     let mut tick = tokio::time::interval(Duration::from_millis(INTERVAL_MS));
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let go = Path::new(SCRATCH).join(GO).exists();
-                let Some(index) = surface.filter(|_| go) else { continue };
-                if !told_active {
-                    told_active = true;
-                    let active = json!({"jsonrpc": "2.0", "method": "activity",
-                        "params": {"active": true}});
-                    if socket.send(rpc(&active)).await.is_err() {
-                        return 1;
-                    }
+                // Read while it is written, the number may be cut short: that is an earlier frame
+                // or none, and the next tick reads it again
+                let go = std::fs::read_to_string(Path::new(SCRATCH).join(GO)).ok();
+                let row = go
+                    .and_then(|go| go.parse::<usize>().ok()?.checked_sub(1))
+                    .filter(|row| *row >= last_row)
+                    .and_then(|row| Some((row, rows.get(row)?)));
+                let (Some(index), Some((row, levels))) = (surface, row) else { continue };
+                last_row = row;
+                let active = json!({"jsonrpc": "2.0", "method": "activity",
+                    "params": {"active": true}});
+                if socket.send(rpc(&active)).await.is_err() {
+                    return 1;
                 }
-                if let Some(row) = rows.get(next_row) {
-                    let sequence = u32::try_from(next_row + 1).unwrap();
-                    if socket.send(surface_frame(index, sequence, row)).await.is_err() {
-                        return 1;
-                    }
-                    next_row += 1;
+                sequence += 1;
+                if socket.send(surface_frame(index, sequence, levels)).await.is_err() {
+                    return 1;
                 }
             }
             message = socket.next() => {
@@ -227,14 +234,6 @@ fn levels_of(line: &str) -> Vec<u8> {
         .collect()
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Runs the node on `home` with the built-in providers until the case's frames were sent, and
 /// returns the `color` lines the fake Hyperion received, as [`compared`] reads them.
 async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
@@ -249,10 +248,7 @@ async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
     )
     .unwrap();
     let _ = std::fs::remove_file(Path::new(SCRATCH).join(GO));
-    let args = RunArgs {
-        port: Some(free_port().to_string()),
-        ..RunArgs::default()
-    };
+    let (args, _) = support::on_a_port_of_its_own();
     let location = LocationArgs {
         home: Some(home.0.clone()),
         service: false,
@@ -278,52 +274,66 @@ async fn run_case(config: &str, lines: &[String], origin: &str) -> Vec<String> {
         assert!(Instant::now() < deadline, "{config}: the sender never sent");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    std::fs::write(Path::new(SCRATCH).join(GO), b"").unwrap();
-    // Until as many frames as expected arrived, then a moment more for any extra one. Waiting
-    // for the last line alone is not enough: a case can end in black, which the idle keepalive
-    // sends too. At the deadline the caller's assertions report what is missing
+    // One frame more each time Hyperion got the last one, then a moment more for any extra one.
+    // At the deadline the caller's assertions report what is missing
     let deadline = Instant::now() + Duration::from_secs(30);
-    while compared(hyperion_lines(&hyperion), lines).len() < lines.len()
-        && Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut allowed = 0;
+    let mut named = Vec::new();
+    loop {
+        let arrived = compared(&hyperion, lines, &named).len();
+        if arrived >= lines.len() || Instant::now() >= deadline {
+            break;
+        }
+        if arrived + 1 > allowed {
+            allowed = arrived + 1;
+            // Taken before the engine can see it, so no frame of this number was sent earlier
+            named.push((allowed, tokio::time::Instant::now()));
+            std::fs::write(Path::new(SCRATCH).join(GO), allowed.to_string()).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     let _ = stop.send(());
     assert_eq!(node.await.unwrap(), 0);
     let _ = std::fs::remove_file(Path::new(SCRATCH).join(GO));
-    compared(hyperion_lines(&hyperion), lines)
+    compared(&hyperion, lines, &named)
 }
 
-fn hyperion_lines(hyperion: &FakeHyperion) -> Vec<String> {
-    hyperion
-        .color_frames()
-        .into_iter()
-        .map(|received| received.line)
-        .collect()
-}
+/// The node takes the engine's last frame for stale after this long (`folo_compositor::STALE_US`).
+const STALE: Duration = Duration::from_millis(500);
 
-/// Consecutive repeats are keepalives, which the legacy sender also writes.
-fn without_repeats(lines: Vec<String>) -> Vec<String> {
+/// The `color` lines the fake Hyperion got that are compared with `expected`. Left out are:
+/// - consecutive repeats: keepalives, which the legacy sender also writes
+/// - the idle black the node sends before the engine's first frame, as the studio's sender does
+///   for silence
+/// - a black that isn't expected and comes [`STALE`] or longer after the engine was told to send
+///   the frame before it: the machine stalled, and the node rightly went dark. One that comes
+///   sooner is an error and stays
+///
+/// `named` is when each number of frames was allowed. A stale black is at least [`STALE`] after
+/// that, however late the fake reads. The time between two reads is no measure: after a stall,
+/// lines sent half a second apart can be read together.
+fn compared(
+    hyperion: &FakeHyperion,
+    expected: &[String],
+    named: &[(usize, tokio::time::Instant)],
+) -> Vec<String> {
+    let dark = |line: &String| levels_of(line).iter().all(|v| *v == 0);
     let mut out: Vec<String> = Vec::new();
-    for line in lines {
-        if out.last() != Some(&line) {
-            out.push(line);
+    for received in hyperion.color_frames() {
+        if out.last() == Some(&received.line) {
+            continue;
         }
+        // Before the first frame is allowed, any black is the node's idle one
+        let allowed_at = named.iter().rev().find(|(frames, _)| *frames <= out.len());
+        let idle = allowed_at.is_none_or(|(_, at)| received.at.duration_since(*at) >= STALE);
+        let wanted = expected.get(out.len()).is_some_and(dark);
+        if idle && !wanted && dark(&received.line) {
+            continue;
+        }
+        out.push(received.line);
     }
     out
-}
-
-/// The received lines that are compared with `expected`: without keepalives, and without the
-/// idle black the node sends before the engine's first frame, as the studio's sender does for
-/// silence.
-fn compared(lines: Vec<String>, expected: &[String]) -> Vec<String> {
-    let mut sent = without_repeats(lines);
-    let dark = |line: &String| levels_of(line).iter().all(|v| *v == 0);
-    if sent.first().is_some_and(dark) && !expected.first().is_some_and(dark) {
-        sent.remove(0);
-    }
-    sent
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -339,10 +349,7 @@ async fn a_changed_led_count_rescales_the_stored_zones() {
     };
     let configured = usize::try_from(count(&home)).unwrap();
     hyperion.set_leds(0, edge_leds(configured));
-    let args = RunArgs {
-        port: Some(free_port().to_string()),
-        ..RunArgs::default()
-    };
+    let (args, _) = support::on_a_port_of_its_own();
     let location = LocationArgs {
         home: Some(home.0.clone()),
         service: false,
@@ -439,11 +446,7 @@ async fn a_restore_leaves_a_deliberately_short_target_short() {
         json!({"hyperion/0": {"count": strip}}).to_string(),
     )
     .unwrap();
-    let port = free_port();
-    let args = RunArgs {
-        port: Some(port.to_string()),
-        ..RunArgs::default()
-    };
+    let (args, port) = support::on_a_port_of_its_own();
     let location = LocationArgs {
         home: Some(home.0.clone()),
         service: false,

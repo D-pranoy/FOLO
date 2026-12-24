@@ -18,7 +18,7 @@
       "oneOf": [
         {"type": "object", "properties": {"kind": {"const": "connect"}}, "required": ["kind"], "additionalProperties": false},
         {"type": "object", "properties": {"kind": {"const": "invite"}, "proof": {"description": "HMAC-SHA256(invite secret, final handshake hash), base64url.", "type": "string", "maxLength": 64}}, "required": ["kind", "proof"], "additionalProperties": false},
-        {"type": "object", "properties": {"kind": {"const": "join_request"}}, "required": ["kind"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "join_request"}, "commitment": {"description": "BLAKE2s(folo-commit, handshake hash, source nonce), base64url (ADR-0045 D1).", "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}}, "required": ["kind", "commitment"], "additionalProperties": false},
         {"type": "object", "properties": {"kind": {"const": "local"}, "token": {"description": "The node's launch token for its own effect engine, on the loopback link only.", "type": "string", "maxLength": 64}}, "required": ["kind", "token"], "additionalProperties": false}
       ]
     },
@@ -28,9 +28,23 @@
       "properties": {
         "version": {"description": "The version chosen.", "type": "string", "maxLength": 16},
         "result": {"enum": ["ok", "pending", "rejected"]},
-        "verification_code": {"description": "For join requests: 6 digits shown on both sides.", "type": "string", "pattern": "^[0-9]{6}$"}
+        "nonce": {"description": "With pending, for join requests: the controller's 32 random bytes, base64url.", "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}
       },
       "required": ["version", "result"],
+      "additionalProperties": false
+    },
+    "JoinReveal": {
+      "description": "The source's nonce, once the controller has sent its own (ADR-0045 D1).",
+      "type": "object",
+      "properties": {"nonce": {"description": "32 random bytes, base64url; they fit the commitment.", "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}},
+      "required": ["nonce"],
+      "additionalProperties": false
+    },
+    "JoinConfirmed": {
+      "description": "The person at the source has confirmed that the codes match (ADR-0045 D6).",
+      "type": "object",
+      "properties": {"confirmed": {"const": true}},
+      "required": ["confirmed"],
       "additionalProperties": false
     },
     "RpcRequest": {

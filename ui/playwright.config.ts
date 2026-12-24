@@ -1,6 +1,22 @@
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
 import { defineConfig, devices } from "@playwright/test";
 
-const port = 4319;
+// Every checkout serves its own build on its own port, so that two checkouts on
+// one machine can't test each other's. FOLO_E2E_PORT picks one by hand.
+const checkout = fileURLToPath(new URL(".", import.meta.url));
+const ownPort = 20_000 + (createHash("sha256").update(checkout).digest().readUInt32BE(0) % 10_000);
+const port = Number(process.env.FOLO_E2E_PORT || ownPort);
+if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+  throw new Error(`FOLO_E2E_PORT is not a port: ${process.env.FOLO_E2E_PORT}`);
+}
+
+// The tests are about the page behind the first run; first-run.spec.ts starts without this
+const setUp = {
+  name: "folo.wizards",
+  value: JSON.stringify({ controller: { closed: true }, source: { closed: true } }),
+};
 
 export default defineConfig({
   testDir: "e2e",
@@ -8,7 +24,10 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI ? "github" : "list",
-  use: { baseURL: `http://127.0.0.1:${port}` },
+  use: {
+    baseURL: `http://127.0.0.1:${port}`,
+    storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${port}`, localStorage: [setUp] }] },
+  },
   // The production build, served with the node's Content Security Policy
   webServer: {
     command: `npm run build && npx vite preview --host 127.0.0.1 --port ${port} --strictPort`,

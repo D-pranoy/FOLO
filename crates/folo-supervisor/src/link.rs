@@ -26,6 +26,17 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Silence after which the engine counts as hung (ADR-0032 D4).
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The same for another machine's source, and how often it gets a heartbeat,
+/// an empty message (ADR-0041 D1).
+pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const REMOTE_HEARTBEAT: Duration = Duration::from_secs(5);
+/// How long another machine has to take a whole message, which may be a large
+/// one. Its writer gives each part of it less.
+const REMOTE_SEND: Duration = Duration::from_secs(60);
+/// The source-link versions nodes speak with each other, newest first
+/// (ADR-0043). Join requests need the newest (ADR-0045).
+pub const REMOTE_VERSIONS: [&str; 2] = ["1.6", "1.5"];
+
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const TYPE_RPC: u8 = 0x01;
 const TYPE_SURFACE: u8 = 0x02;
@@ -42,6 +53,28 @@ pub enum Message {
 pub trait LinkSocket: Send {
     /// The next message; `None` once the connection is closed.
     fn recv(&mut self) -> impl Future<Output = Option<Message>> + Send;
+    /// Sends a message; false once the connection is closed.
+    fn send(&mut self, message: Message) -> impl Future<Output = bool> + Send;
+}
+
+/// A link's connection in two halves: a session reads while it sends. With
+/// one end sending a large configuration and the other its frames, both would
+/// wait for the other to read otherwise.
+pub trait SplitSocket: Send {
+    type Reader: LinkReader;
+    type Writer: LinkWriter;
+    fn split(self) -> (Self::Reader, Self::Writer);
+}
+
+/// The reading half.
+pub trait LinkReader: Send {
+    /// The next message; `None` once the connection is closed. Dropping the
+    /// future loses no message.
+    fn recv(&mut self) -> impl Future<Output = Option<Message>> + Send;
+}
+
+/// The writing half.
+pub trait LinkWriter: Send {
     /// Sends a message; false once the connection is closed.
     fn send(&mut self, message: Message) -> impl Future<Output = bool> + Send;
 }
@@ -79,7 +112,11 @@ enum Refusal {
 }
 
 /// Serves one connection to the link's endpoint until it ends.
-pub(crate) async fn serve<S: LinkSocket>(shared: &Shared, mut socket: S, loopback: bool) {
+pub(crate) async fn serve<S: LinkSocket + SplitSocket>(
+    shared: &Shared,
+    mut socket: S,
+    loopback: bool,
+) {
     let Ok(Some(Message::Text(first))) = timeout(HANDSHAKE_TIMEOUT, socket.recv()).await else {
         log::warn!("a connection to the source link sent no handshake");
         return;
@@ -106,7 +143,7 @@ pub(crate) async fn serve<S: LinkSocket>(shared: &Shared, mut socket: S, loopbac
         return;
     }
     log::info!("the effect engine linked (source link {version})");
-    let ended = session(shared, &mut socket, &mut generation, engine).await;
+    let ended = session(shared, socket, &mut generation, engine).await;
     shared.release(engine);
     let _ = shared.events.send((engine, ended));
 }
@@ -158,11 +195,137 @@ fn check_hello(shared: &Shared, first: &str, loopback: bool) -> Result<&'static 
     Ok(version)
 }
 
+/// Frees a link when its session ends, however it ends.
+struct Release<'a> {
+    shared: &'a Shared,
+    generation: u64,
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.shared.release(self.generation);
+    }
+}
+
+/// Serves a remote source's link, which its handshake has let in already. It
+/// takes the place of an older one, whose session ends.
+pub(crate) async fn serve_remote<S: SplitSocket>(shared: &Shared, socket: S) {
+    let mut generation = shared.generation.subscribe();
+    let current = {
+        let mut state = shared.lock();
+        shared.generation.send_modify(|g| *g += 1);
+        state.linked = true;
+        state.requests = None;
+        state.received = Received {
+            updates: state.received.updates,
+            ..Received::default()
+        };
+        // Until this link's own `config.apply` is answered, no frame counts
+        state.apply_pending = true;
+        state.apply_id = None;
+        *generation.borrow_and_update()
+    };
+    shared.link_changed();
+    let _release = Release {
+        shared,
+        generation: current,
+    };
+    session(shared, socket, &mut generation, current).await;
+}
+
+/// The two halves of a session's connection, and what it keeps of the reading.
+struct Duplex<'a, R, W> {
+    shared: &'a Shared,
+    /// The generation this session belongs to.
+    engine: u64,
+    reader: R,
+    writer: W,
+    last_seen: Instant,
+    pending: Pending,
+}
+
+impl<R: LinkReader, W: LinkWriter> Duplex<'_, R, W> {
+    /// Sends a message, and takes what arrives meanwhile: `None` once sent, or
+    /// why the session ends. A peer that stops reading counts as hung, as one
+    /// that stops sending does.
+    async fn send(&mut self, message: Message) -> Option<Event> {
+        let limit = if self.shared.remote {
+            REMOTE_SEND
+        } else {
+            HEARTBEAT_TIMEOUT
+        };
+        let deadline = Instant::now() + limit;
+        let Self {
+            shared,
+            engine,
+            reader,
+            writer,
+            last_seen,
+            pending,
+        } = self;
+        let sending = writer.send(message);
+        tokio::pin!(sending);
+        let sent = loop {
+            tokio::select! {
+                sent = &mut sending => break Some(sent),
+                () = sleep_until(deadline) => break None,
+                message = reader.recv() => {
+                    if let Some(ended) = take(shared, *engine, last_seen, pending, message) {
+                        return Some(ended);
+                    }
+                }
+            }
+        };
+        match sent {
+            Some(true) => None,
+            Some(false) => Some(Event::Unlinked),
+            None => {
+                log::error!(
+                    "{} read nothing for {} s",
+                    self.shared.peer,
+                    limit.as_secs()
+                );
+                Some(Event::Hung)
+            }
+        }
+    }
+}
+
+/// Takes what a session's reader gave; why the session ends, if it does.
+fn take(
+    shared: &Shared,
+    engine: u64,
+    last_seen: &mut Instant,
+    pending: &mut Pending,
+    message: Option<Message>,
+) -> Option<Event> {
+    let Some(message) = message else {
+        log::info!("{} closed the link", shared.peer);
+        return Some(Event::Unlinked);
+    };
+    // A newer session has taken over: this one mustn't mix its data in
+    if *shared.generation.borrow() != engine {
+        return Some(Event::Unlinked);
+    }
+    *last_seen = Instant::now();
+    receive(shared, &message, pending);
+    None
+}
+
+/// How long the other end may be silent before it counts as hung.
+fn silence_of(shared: &Shared) -> Duration {
+    if shared.remote {
+        REMOTE_TIMEOUT
+    } else {
+        HEARTBEAT_TIMEOUT
+    }
+}
+
 /// The linked session: sends `config.apply` and requests, watches the
 /// heartbeat, and keeps what the engine sends. Returns why it ended.
-async fn session<S: LinkSocket>(
+async fn session<S: SplitSocket>(
     shared: &Shared,
-    socket: &mut S,
+    socket: S,
     generation: &mut tokio::sync::watch::Receiver<u64>,
     engine: u64,
 ) -> Event {
@@ -176,19 +339,26 @@ async fn session<S: LinkSocket>(
         receiver
     };
     let _ = shared.events.send((engine, Event::Linked));
-    let mut last_seen = Instant::now();
+    let (reader, writer) = socket.split();
+    let mut link = Duplex {
+        shared,
+        engine,
+        reader,
+        writer,
+        last_seen: Instant::now(),
+        pending: Pending::new(),
+    };
     let mut next_id: u64 = 1;
-    let mut pending = Pending::new();
     config.mark_changed();
+    let silence = silence_of(shared);
+    let mut heartbeat = tokio::time::interval(REMOTE_HEARTBEAT);
     loop {
         tokio::select! {
-            message = socket.recv() => {
-                let Some(message) = message else {
-                    log::info!("the effect engine closed the link");
-                    return Event::Unlinked;
-                };
-                last_seen = Instant::now();
-                receive(shared, &message, &mut pending);
+            message = link.reader.recv() => {
+                let (seen, pending) = (&mut link.last_seen, &mut link.pending);
+                if let Some(ended) = take(shared, engine, seen, pending, message) {
+                    return ended;
+                }
             }
             changed = config.changed() => {
                 if changed.is_err() {
@@ -201,14 +371,18 @@ async fn session<S: LinkSocket>(
                     let request = rpc(next_id, "config.apply", &params);
                     {
                         let mut state = shared.lock();
+                        // Under the lock a newer session takes over with
+                        if *shared.generation.borrow() != engine {
+                            return Event::Unlinked;
+                        }
                         state.apply_pending = false;
                         state.apply_id = Some(next_id);
                     }
                     next_id += 1;
-                    if let Some(ended) = send(socket, Message::Binary(request)).await {
+                    if let Some(ended) = link.send(Message::Binary(request)).await {
                         return ended;
                     }
-                    log::debug!("sent configuration {revision} to the effect engine");
+                    log::debug!("sent configuration {revision} to {}", shared.peer);
                 }
             }
             changed = screen.changed() => {
@@ -218,7 +392,7 @@ async fn session<S: LinkSocket>(
                 // Forwarded as it came (ADR-0037 D1); the engine checks it
                 let frame = screen.borrow_and_update().clone();
                 if let Some(frame) = frame
-                    && let Some(ended) = send(socket, Message::Binary(frame.to_vec())).await
+                    && let Some(ended) = link.send(Message::Binary(frame.to_vec())).await
                 {
                     return ended;
                 }
@@ -231,14 +405,14 @@ async fn session<S: LinkSocket>(
                     // Its caller gave up (504): the engine mustn't act on it late
                     Some(Request::Call { reply, .. }) if reply.is_closed() => continue,
                     Some(Request::Call { method, params, reply }) => {
-                        pending.retain(|_, waiting| !waiting.is_closed());
-                        pending.insert(next_id, reply);
+                        link.pending.retain(|_, waiting| !waiting.is_closed());
+                        link.pending.insert(next_id, reply);
                         rpc(next_id, &method, &params)
                     }
                     None => continue,
                 };
                 next_id += 1;
-                if let Some(ended) = send(socket, Message::Binary(message)).await {
+                if let Some(ended) = link.send(Message::Binary(message)).await {
                     return ended;
                 }
             }
@@ -246,30 +420,15 @@ async fn session<S: LinkSocket>(
                 // The supervisor is done with this engine.
                 return Event::Unlinked;
             }
-            () = sleep_until(last_seen + HEARTBEAT_TIMEOUT) => {
-                log::error!(
-                    "the effect engine sent nothing for {} s",
-                    HEARTBEAT_TIMEOUT.as_secs()
-                );
+            _ = heartbeat.tick(), if shared.remote => {
+                if let Some(ended) = link.send(Message::Binary(Vec::new())).await {
+                    return ended;
+                }
+            }
+            () = sleep_until(link.last_seen + silence) => {
+                log::error!("{} sent nothing for {} s", shared.peer, silence.as_secs());
                 return Event::Hung;
             }
-        }
-    }
-}
-
-/// Sends a message in the session: `None` once sent, or why the session
-/// ends. An engine that stops reading counts as hung, as one that stops
-/// sending does.
-async fn send<S: LinkSocket>(socket: &mut S, message: Message) -> Option<Event> {
-    match timeout(HEARTBEAT_TIMEOUT, socket.send(message)).await {
-        Ok(true) => None,
-        Ok(false) => Some(Event::Unlinked),
-        Err(_) => {
-            log::error!(
-                "the effect engine read nothing for {} s",
-                HEARTBEAT_TIMEOUT.as_secs()
-            );
-            Some(Event::Hung)
         }
     }
 }
@@ -315,6 +474,8 @@ fn receive(shared: &Shared, message: &Message, pending: &mut Pending) {
                 }
             }
         }
+        // A remote source's heartbeat
+        None => {}
         other => log::debug!("ignored a message of type {other:?}"),
     }
 }
@@ -371,7 +532,8 @@ fn receive_rpc(shared: &Shared, mut rpc: Value, pending: &mut Pending) {
                 let _ = reply.send(Err(error));
             }
             None => log::warn!(
-                "the effect engine answered request {} with {} ({})",
+                "{} answered request {} with {} ({})",
+                shared.peer,
                 rpc["id"],
                 error.message,
                 error.code
@@ -403,6 +565,87 @@ mod tests {
         fn send(&mut self, message: Message) -> impl Future<Output = bool> + Send {
             std::future::ready(self.outgoing.send(message).is_ok())
         }
+    }
+
+    impl SplitSocket for Pipe {
+        type Reader = UnboundedReceiver<Message>;
+        type Writer = UnboundedSender<Message>;
+
+        fn split(self) -> (Self::Reader, Self::Writer) {
+            (self.incoming, self.outgoing)
+        }
+    }
+
+    impl LinkReader for UnboundedReceiver<Message> {
+        fn recv(&mut self) -> impl Future<Output = Option<Message>> + Send {
+            UnboundedReceiver::recv(self)
+        }
+    }
+
+    impl LinkWriter for UnboundedSender<Message> {
+        fn send(&mut self, message: Message) -> impl Future<Output = bool> + Send {
+            std::future::ready(UnboundedSender::send(self, message).is_ok())
+        }
+    }
+
+    /// A connection whose other end takes a message only once it has got rid
+    /// of its own, as two full socket buffers make it.
+    struct Congested {
+        incoming: tokio::sync::mpsc::Receiver<Message>,
+        outgoing: UnboundedSender<Message>,
+        clear: Arc<tokio::sync::Semaphore>,
+    }
+
+    struct CongestedWriter(UnboundedSender<Message>, Arc<tokio::sync::Semaphore>);
+
+    impl SplitSocket for Congested {
+        type Reader = tokio::sync::mpsc::Receiver<Message>;
+        type Writer = CongestedWriter;
+
+        fn split(self) -> (Self::Reader, Self::Writer) {
+            (self.incoming, CongestedWriter(self.outgoing, self.clear))
+        }
+    }
+
+    impl LinkReader for tokio::sync::mpsc::Receiver<Message> {
+        fn recv(&mut self) -> impl Future<Output = Option<Message>> + Send {
+            tokio::sync::mpsc::Receiver::recv(self)
+        }
+    }
+
+    impl LinkWriter for CongestedWriter {
+        async fn send(&mut self, message: Message) -> bool {
+            let clear = self.1.acquire().await.is_ok();
+            clear && self.0.send(message).is_ok()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_reads_while_it_sends() {
+        let engine = Supervisor::shared_for_tests();
+        let link = crate::SourceLink { shared: engine }.for_remote("source x".into());
+        link.set_config(Some(json!({"surfaces": []})));
+        let (to_node, incoming) = tokio::sync::mpsc::channel(1);
+        let (outgoing, mut from_node) = unbounded_channel();
+        let clear = Arc::new(tokio::sync::Semaphore::new(0));
+        let congested = Congested {
+            incoming,
+            outgoing,
+            clear: Arc::clone(&clear),
+        };
+        let serving = link.clone();
+        let session = tokio::spawn(async move { serving.serve(congested).await });
+        // Far more than fits, before the node's first message is taken
+        for _ in 0..100 {
+            let sent = timeout(Duration::from_secs(1), to_node.send(status())).await;
+            sent.expect("the node reads").unwrap();
+        }
+        clear.add_permits(1000);
+        let first = timeout(Duration::from_secs(1), from_node.recv()).await;
+        assert!(first.unwrap().is_some());
+        assert!(link.linked() && link.received(|r| r.notifications.contains_key("status")));
+        drop(to_node);
+        session.await.unwrap();
     }
 
     fn pipe() -> (Pipe, Pipe) {
@@ -744,6 +987,58 @@ mod tests {
             welcome_of(engine.incoming.recv().await)["result"],
             "rejected"
         );
+    }
+
+    /// The next request, past the heartbeats, which are empty.
+    async fn next_request(source: &mut Pipe) -> Value {
+        loop {
+            match source.incoming.recv().await {
+                Some(Message::Binary(bytes)) if bytes.is_empty() => {}
+                other => return rpc_of(other),
+            }
+        }
+    }
+
+    /// A remote source's link: its configuration, then its frames; a newer link
+    /// takes over, and the end of the older one doesn't disturb it.
+    #[tokio::test(start_paused = true)]
+    async fn a_remote_source_links_and_a_newer_link_replaces_it() {
+        let engine = Supervisor::shared_for_tests();
+        let arrivals = engine.arrivals.subscribe();
+        let link = crate::SourceLink { shared: engine }.for_remote("source x".into());
+        let config = json!({"inputs": {}, "surfaces": [], "scenes": [], "publish": {}});
+        link.set_config(Some(config));
+        let start = |link: &crate::SourceLink| {
+            let (ours, theirs) = pipe();
+            let link = link.clone();
+            (tokio::spawn(async move { link.serve(ours).await }), theirs)
+        };
+        let (first, mut source) = start(&link);
+        let apply = next_request(&mut source).await;
+        assert_eq!(apply["method"], "config.apply");
+        assert!(link.linked() && arrivals.has_changed().unwrap());
+        source.outgoing.send(surface_frame(0)).unwrap();
+        let answer = json!({"jsonrpc": "2.0", "id": apply["id"], "result": {}});
+        source.outgoing.send(from_engine(&answer)).unwrap();
+        source.outgoing.send(surface_frame(1)).unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let frames = link.received(|r| r.frames.keys().copied().collect::<Vec<_>>());
+        assert_eq!(frames, [(TYPE_SURFACE, 1)], "only after the answer");
+
+        let (second, mut newer) = start(&link);
+        assert_eq!(next_request(&mut newer).await["method"], "config.apply");
+        first.await.unwrap();
+        assert!(link.linked(), "the newer one");
+        assert!(link.received(|r| r.frames.is_empty()));
+        // Heartbeats alone keep it, silence ends it
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            newer.outgoing.send(Message::Binary(Vec::new())).unwrap();
+        }
+        assert!(link.linked());
+        tokio::time::sleep(REMOTE_TIMEOUT + Duration::from_millis(100)).await;
+        second.await.unwrap();
+        assert!(!link.linked());
     }
 
     #[tokio::test(start_paused = true)]

@@ -17,6 +17,7 @@ from folo_source.inputs.media.art import ART_PIXELS, MAX_ART_BYTES, cover_colors
 
 # Optional, and only on Windows: the type checker may not find them either
 try:
+    from winrt.windows.foundation import AsyncStatus  # pyright: ignore[reportMissingImports]
     from winrt.windows.graphics.imaging import (  # pyright: ignore[reportMissingImports]
         BitmapAlphaMode,
         BitmapDecoder,
@@ -41,6 +42,7 @@ except ImportError:  # pragma: no cover - the studio runs without it
 
 CHECK_EVERY = 1.0  # seconds between checks, besides the sessions' change events
 PROPERTIES_EVERY = 5.0  # seconds between reading the title anyway (missed events)
+CONTROL_TIMEOUT = 3.0  # seconds a player has for play/pause: the node waits 5
 ART_RETRY = 2.0  # players often set the art a moment after the title
 # Short names for players whose app id says little
 APP_NAMES = {
@@ -135,7 +137,10 @@ class NowPlaying:
         }
 
     def control(self, action: object) -> bool:
-        """Play/pause, next or previous on the session shown. True if the player took it."""
+        """
+        Play/pause, next or previous on the session shown. True if the player
+        took it, False too when it doesn't answer within CONTROL_TIMEOUT.
+        """
         session = self._session
         if session is None or action not in ACTIONS:
             return False
@@ -145,7 +150,11 @@ class NowPlaying:
             'previous': session.try_skip_previous_async,
         }[action]
         try:
-            done = bool(call().get())
+            operation = call()
+            if operation.wait(CONTROL_TIMEOUT) != AsyncStatus.COMPLETED:
+                operation.cancel()
+                return False
+            done = bool(operation.get_results())
         except Exception:  # pylint: disable=broad-except
             return False
         self._wake.set()

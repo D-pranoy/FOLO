@@ -10,13 +10,12 @@
   import Card from "../components/Card.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
   import { segmentsOf, withSegments, type Layer } from "../logic/layers";
+  import { routeHref } from "../logic/routes";
   import { settleLanes } from "../logic/lanes";
   import type { Segment } from "../logic/segment";
   import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
-  import AmbientLight from "../panels/AmbientLight.svelte";
-  import AudioInput from "../panels/AudioInput.svelte";
   import Music from "../panels/Music.svelte";
   import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
@@ -39,9 +38,11 @@
     /** The palettes of the installed packs, by name. */
     palettes: ReadonlyMap<string, readonly string[]>;
     reactions: readonly Reaction[];
+    /** Which page of the zone: its controls, the scene gallery or the editor. */
+    view: "home" | "gallery" | "edit";
   }
 
-  let { session, zone, surface, palettes, reactions }: Props = $props();
+  let { session, zone, surface, palettes, reactions, view }: Props = $props();
 
   const NEW_PALETTES = ["Abyss", "Neon Pink", "Violet", "Synthwave", "Ocean", "Fire"];
   const KINDS: readonly Kind[] = ["Lows", "Mids", "Highs"];
@@ -159,13 +160,12 @@
     document.getElementById("photosensitivity-warning")?.focus();
   }
 
-  let ambientCard = $state<HTMLElement>();
   let musicCard = $state<HTMLElement>();
 
   /** Delete and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
     const target = event.target as HTMLElement;
-    if (event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
+    if (view !== "edit" || event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
     if (event.key === "Escape") chosen = null;
     else if (event.key === "Delete") remove();
     else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
@@ -313,33 +313,39 @@
 
 <svelte:window onkeydown={shortcut} />
 
-<ZoneBar
-  {session}
-  {zone}
-  master={surface.master}
-  {sourceId}
-  {startDrag}
-  onbrightness={setBrightness}
-  onreactive={setReactive}
-  onoutput={() => void toggleOutput()}
-  onambient={() => ambientCard?.scrollIntoView({ block: "start" })}
-  onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
-/>
-
-<Card title="Effects" key="effects">
-  <Library
+{#if view === "home"}
+  <ZoneBar
     {session}
-    {segments}
-    {layers}
-    {ledCount}
-    {reactions}
-    {newId}
-    onapply={(entry) => void apply(entry)}
-    onwarning={() => void showWarning()}
+    {zone}
+    master={surface.master}
+    {sourceId}
+    {startDrag}
+    onbrightness={setBrightness}
+    onreactive={setReactive}
+    onoutput={() => void toggleOutput()}
+    onambient={() => (location.hash = `${routeHref("zones")}/${zone.id}`)}
+    onmusic={() => musicCard?.scrollIntoView({ block: "start" })}
   />
-</Card>
+{/if}
 
-{#if !scene}
+{#if view === "gallery"}
+  <Card title="Effects" key="effects">
+    <Library
+      {session}
+      {segments}
+      {layers}
+      {ledCount}
+      {reactions}
+      {newId}
+      onapply={(entry) => void apply(entry)}
+      onwarning={() => void showWarning()}
+    />
+  </Card>
+{/if}
+
+{#if view !== "edit"}
+  <!-- The editor is under Scenes → Edit -->
+{:else if !scene}
   <Card title="Segments" key="segments">
     <p>{zone.name} plays no scene yet.</p>
     <button type="button" class="btn" onclick={() => void reset()}>Use the default segments</button>
@@ -423,32 +429,16 @@
   </Card>
 {/if}
 
-<div bind:this={ambientCard}>
-  <Card title="Ambient light" key="ambient">
-    <AmbientLight
-      {session}
-      {zone}
-      {sourceId}
-      {startDrag}
-      onreactive={setReactive}
-      onchange={(ambient) => writeZone((z) => (z.ambient = ambient))}
-    />
-  </Card>
-</div>
-
-{#if played}
+{#if view === "home" && played}
   <div bind:this={musicCard}>
     <Card title="Music" key="music">
       <Music {session} {zone} source={played} {startDrag} onzone={writeZone} />
     </Card>
   </div>
-  <Card title="Audio input" key="audio-input">
-    <AudioInput {session} source={played} {startDrag} />
-  </Card>
 {/if}
 
 <Card bind:this={settingsCard} title="Settings" key="settings" folded>
-  <Settings {session} {zone} {surface} onzone={writeZone} />
+  <Settings {session} {zone} {surface} />
 </Card>
 
 <style>

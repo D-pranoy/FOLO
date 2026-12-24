@@ -3,25 +3,39 @@
 //! its identity, serves the client API, the live channel and the UI on its
 //! port, supervises the effect engine and reports its status.
 
+pub mod access;
+#[cfg(test)]
+mod access_tests;
 pub mod api;
 pub mod apply_api;
+pub mod asking;
+pub mod auth_api;
+#[cfg(test)]
+mod auth_tests;
 pub mod backup_api;
 pub mod cli;
 pub mod client;
+pub mod clients_api;
 pub mod defaults;
 pub mod demo;
+mod discovery;
+pub mod hue_sync;
 pub mod import;
 pub mod join;
+pub mod join_requests;
 pub mod library_api;
 pub mod live;
 pub mod lock;
 pub mod logs;
 pub mod node;
 pub mod output;
+pub mod pairing;
 pub mod providers;
 pub mod restore;
 pub mod server;
 pub mod source_links;
+pub mod source_session;
 pub mod status;
+pub mod system_api;
 pub mod ui;
 pub mod zones;

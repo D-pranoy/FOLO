@@ -489,3 +489,11 @@ describe("actions", () => {
     expect(action).not.toHaveBeenCalled();
   });
 });
+
+describe("the live topics", () => {
+  it("asks for the status, without which the node sends none", async () => {
+    const { live, session } = await setup();
+    expect(live.subscribe).toHaveBeenCalledWith("status");
+    session.stop();
+  });
+});

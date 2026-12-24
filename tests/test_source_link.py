@@ -206,3 +206,90 @@ def test_engine_summary_fits_the_contract() -> None:
     summary = link.engine_summary()
     assert set(summary) == {'id', 'name', 'version', 'platform'}
     assert all(0 < len(value) <= 32 for value in summary.values())
+
+
+class Slow(Engine):
+    """Answers `media.control` only when told to, and records what it carried out."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.go = threading.Event()
+        self.begun = threading.Event()
+        self.done: list[Any] = []
+
+    def handle(self, method: str, params: Mapping[str, Any]) -> Any:
+        if method != 'media.control':
+            return super().handle(method, params)
+        self.begun.set()
+        assert self.go.wait(10.0)
+        self.done.append(params['n'])
+        return {'n': params['n']}
+
+
+@pytest.fixture
+def slow(node: FakeNode) -> Iterator[tuple[Slow, LocalLink]]:
+    engine = Slow()
+    linked = LocalLink(node.url, TOKEN, engine.handle, engine.on_end, slow=['media.control'])
+    linked.backoff_first = 0.05
+    linked.start()
+    assert linked.wait_connected(5.0)
+    yield engine, linked
+    engine.go.set()
+    stop(linked)
+
+
+def test_a_slow_answer_holds_nothing_up(node: FakeNode, slow: tuple[Slow, LocalLink]) -> None:
+    engine, linked = slow
+    node.send_request('media.control', {'n': 1}, 1)
+    node.send_request('media.control', {'n': 2}, 2)
+    assert engine.begun.wait(5.0)
+    linked.notify('status', {'state': 'running'})
+    node.wait_for(lambda: node.notifications('status'))
+    assert node.request('config.apply', {}, 3)['result'] == {}  # overtakes them
+    assert node.answer(1) is None
+    engine.go.set()
+    assert node.wait_for(lambda: node.answer(2))['result'] == {'n': 2}
+    assert node.answer(1) == {'jsonrpc': '2.0', 'id': 1, 'result': {'n': 1}}
+    assert engine.done == [1, 2]  # in the order they came
+
+
+def test_requests_the_node_gave_up_on_are_not_carried_out(
+    node: FakeNode, slow: tuple[Slow, LocalLink], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, _ = slow
+    monkeypatch.setattr(link, 'ANSWER_WITHIN', 0.2)
+    node.send_request('media.control', {'n': 1}, 1)
+    assert engine.begun.wait(5.0)
+    node.send_request('media.control', {'n': 2}, 2)
+    threading.Event().wait(0.4)
+    engine.go.set()
+    node.wait_for(lambda: node.answer(1))
+    assert node.request('media.control', {'n': 3}, 3)['result'] == {'n': 3}
+    assert engine.done == [1, 3]
+
+
+def test_too_many_waiting_requests_are_refused(
+    node: FakeNode, slow: tuple[Slow, LocalLink]
+) -> None:
+    engine, _ = slow
+    node.send_request('media.control', {'n': 0}, 1)
+    assert engine.begun.wait(5.0)  # the first is being carried out, the rest wait
+    for n in range(link.MAX_WAITING):
+        node.send_request('media.control', {'n': n}, 2 + n)
+    refused = node.request('media.control', {'n': 99}, 99)
+    assert refused['error']['code'] == link.NOT_CARRIED_OUT
+
+
+def test_a_slow_answer_never_goes_to_a_newer_connection(
+    node: FakeNode, slow: tuple[Slow, LocalLink]
+) -> None:
+    engine, linked = slow
+    node.send_request('media.control', {'n': 1}, 1)
+    assert engine.begun.wait(5.0)
+    node.drop()
+    node.wait_for(lambda: node.connections == 2)
+    assert linked.wait_connected(5.0)
+    engine.go.set()
+    assert node.request('media.control', {'n': 2}, 2)['result'] == {'n': 2}
+    assert engine.done == [1, 2]
+    assert node.answer(1) is None  # the node's request 1 is another one now

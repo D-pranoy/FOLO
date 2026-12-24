@@ -418,6 +418,7 @@ class Operations(Transport):
     async def pair_hue_bridge(
         self,
         id: str,
+        body: models.HuePairRequest | None = None,
         *,
         timeout: float = 60,
     ) -> models.HuePairing:
@@ -431,6 +432,7 @@ class Operations(Transport):
                 'pair',
             ),
             timeout=timeout,
+            body=body,
         )
 
     async def get_sources(
@@ -487,7 +489,7 @@ class Operations(Transport):
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        """Unpair a source."""
+        """Unpair a source; its link ends at once."""
         await self._send(
             'DELETE',
             (
@@ -569,6 +571,21 @@ class Operations(Transport):
             body=body,
         )
 
+    async def get_invites(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> list[models.InviteInfo]:
+        """The invites that can still be used, without their codes (admin)."""
+        return await self._fetch_json(
+            'GET',
+            (
+                'sources',
+                'invites',
+            ),
+            timeout=timeout,
+        )
+
     async def create_invite(
         self,
         body: models.InviteRequest | None = None,
@@ -586,11 +603,28 @@ class Operations(Transport):
             body=body,
         )
 
+    async def cancel_invite(
+        self,
+        id: str,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Cancel an invite (admin)."""
+        await self._send(
+            'DELETE',
+            (
+                'sources',
+                'invites',
+                id,
+            ),
+            timeout=timeout,
+        )
+
     async def get_join_requests(
         self,
         *,
         timeout: float = DEFAULT_TIMEOUT,
-    ) -> list[models.JoinRequest]:
+    ) -> models.JoinRequests:
         """Get join requests."""
         return await self._fetch_json(
             'GET',
@@ -604,10 +638,13 @@ class Operations(Transport):
     async def approve_join_request(
         self,
         id: str,
+        body: models.ComparedCode,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        """Approve join request."""
+        """
+        Approve a join request whose code matches (admin); paired once its own person confirms.
+        """
         await self._send(
             'POST',
             (
@@ -617,6 +654,7 @@ class Operations(Transport):
                 'approve',
             ),
             timeout=timeout,
+            body=body,
         )
 
     async def reject_join_request(
@@ -1039,6 +1077,71 @@ class Operations(Transport):
             body=body,
         )
 
+    async def get_asked_controller(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.AskedController:
+        """This source's join request; loopback only."""
+        return await self._fetch_json(
+            'GET',
+            (
+                'system',
+                'join-request',
+            ),
+            timeout=timeout,
+        )
+
+    async def ask_controller(
+        self,
+        body: models.AskController,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.AskedController:
+        """Ask a controller to let this source in without an invite; loopback only."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'system',
+                'join-request',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def cancel_asked_controller(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Cancel the request, as when the codes differ; loopback only."""
+        await self._send(
+            'DELETE',
+            (
+                'system',
+                'join-request',
+            ),
+            timeout=timeout,
+        )
+
+    async def confirm_asked_controller(
+        self,
+        body: models.ComparedCode,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Confirm that both screens show this code; loopback only."""
+        await self._send(
+            'POST',
+            (
+                'system',
+                'join-request',
+                'confirm',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
     async def get_logs(
         self,
         *,
@@ -1125,6 +1228,21 @@ class Operations(Transport):
             timeout=timeout,
         )
 
+    async def get_client_key_requests(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> list[models.ClientKeyRequest]:
+        """The clients waiting for an admin's approval, oldest first (admin)."""
+        return await self._fetch_json(
+            'GET',
+            (
+                'auth',
+                'requests',
+            ),
+            timeout=timeout,
+        )
+
     async def request_client_key(
         self,
         body: models.AuthRequest,
@@ -1148,6 +1266,7 @@ class Operations(Transport):
     async def approve_client_key_request(
         self,
         id: str,
+        body: models.ApproveRequest | None = None,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
@@ -1159,6 +1278,25 @@ class Operations(Transport):
                 'requests',
                 id,
                 'approve',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def reject_client_key_request(
+        self,
+        id: str,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Reject client key request."""
+        await self._send(
+            'POST',
+            (
+                'auth',
+                'requests',
+                id,
+                'reject',
             ),
             timeout=timeout,
         )

@@ -62,16 +62,29 @@ class FakeNode:
 
     def request(self, method: str, params: Any, rid: int | str) -> dict[str, Any]:
         """Sends a request to the linked engine and waits for its response."""
+        self.send_request(method, params, rid)
+        return self.wait_for(lambda: self.answer(rid))
+
+    def send_request(self, method: str, params: Any, rid: int | str) -> None:
+        """Sends a request without waiting; `answer()` has the response once it came."""
         self.send(
             bytes([TYPE_RPC])
             + json.dumps({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params}).encode()
         )
-        return self.wait_for(lambda: self._responses.get(rid))
+
+    def answer(self, rid: int | str) -> dict[str, Any] | None:
+        return self._responses.get(rid)
 
     def send(self, message: bytes | str) -> None:
         loop, ws = self._loop, self._ws
         assert loop is not None and ws is not None, 'no engine linked'
         asyncio.run_coroutine_threadsafe(ws.send(message), loop).result(TIMEOUT)
+
+    def drop(self) -> None:
+        """Closes the engine's connection; it may come back."""
+        loop, ws = self._loop, self._ws
+        assert loop is not None and ws is not None, 'no engine linked'
+        asyncio.run_coroutine_threadsafe(ws.close(), loop).result(TIMEOUT)
 
     def received(self, kind: int) -> list[bytes]:
         """The messages of one type (their type byte removed)."""
@@ -135,4 +148,5 @@ class FakeNode:
         except ConnectionClosed:
             pass
         finally:
-            self._ws = None
+            if self._ws is ws:  # not a newer connection's
+                self._ws = None

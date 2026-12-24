@@ -1,6 +1,6 @@
 # Control plane
 
-Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API, and pairing by invite; no join requests or discovery yet)
+Status: Accepted · Implementation: Partial (the node's settings, folders, documents, identity, local link, supervision, logs, command line and client API, pairing by invite, and controllers advertising themselves; no join requests or browsing yet)
 
 Covers roles, ports, pairing, links, settings, supervision and status. Decided in [ADR-0003](../decisions/ADR-0003-system-roles.md), [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md), [ADR-0009](../decisions/ADR-0009-client-access.md) and [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md).
 
@@ -43,7 +43,18 @@ Going back: the owner controller releases the source, or someone at the machine 
   - `pk`: its static public key
   - `api`: the API version
   - `name`
+- **The records** (`crates/folo-discovery`):
+  - The instance name is the controller id, so it is unique and stays when the controller is renamed.
+  - `pk` is in base64url, as in an invite. `api` is the client API's full version. `name` is cut to 64 characters and 250 bytes.
+  - The host is the first label of the computer's own name with `.local` (`pc.local` for `pc.example.com`), which the Host check accepts. It is shared with the operating system's mDNS and other nodes on the computer, so FOLO doesn't probe for it: a conflict would rename it.
+  - A node that stops withdraws its records, the computer's address among them. A search that is under way may then miss another node on that computer; the next search finds it.
+  - The addresses are the computer's, and follow its changes. Loopback isn't advertised. A controller that listens on one address (`listen.address`) advertises that one, on its network only.
+- **A controller advertises only while remote access is on** and it listens for other machines (`crates/folo-node/src/discovery.rs`). Before that, none could connect. When mDNS fails, the node logs it and runs on: invites hold addresses.
 - **Sources may browse** for controllers to offer join requests. It can be turned off; invites carry addresses.
+- **An answer proves nothing,** because anyone on the LAN can send one:
+  - It is ignored unless `id` is the node id of `pk`, and it has a version, a port and a private IPv4 or IPv6 (`fc00::/7`) address or an IPv4 link-local one. IPv6 link-local addresses are left out: they need a zone.
+  - Its addresses are only places to dial, in the order of an invite: the `.local` name, then the IP addresses. The [source link](../specs/source-link.md#handshake)'s handshake proves the key.
+  - A source refreshes its controller's addresses by looking for the key it pinned, never by name. Several answers can claim that key, and it tries each until a handshake succeeds.
 
 ## Pairing a source
 
@@ -52,7 +63,7 @@ Formats are in [pairing and connect](../specs/pairing-and-connect.md).
 | Method | Flow |
 |---|---|
 | **Invite** (primary) | The controller shows a QR code and link holding its addresses, its static public key, a one-time 128-bit secret and an expiry (10 minutes). The source uses it via scan or paste in its UI, `folo join`, or `FOLO_JOIN`. |
-| **Join request** | The source finds a controller over mDNS and sends a join request. Both screens show a 6-digit verification code derived from the handshake. An admin approves on the controller. |
+| **Join request** | The source finds a controller over mDNS and sends a join request. Both screens show a 6-digit code. An admin approves on the controller, and a person confirms the code on the source. |
 
 A source has exactly one **owner** controller, which holds admin rights, and optionally **consumer** controllers that only receive surfaces. Only the owner can:
 - change the source's configuration
@@ -127,11 +138,11 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo status [--json]` | The [status](#status-and-health), from the running node or, when none runs, from the home's files | 0 while a node runs; 1 when it doesn't answer; 3 when none runs |
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |
-| `folo token show\|rotate` | The master admin key ([RB-15](../runbooks/m7-network.md#rb-15-client-access)) | |
-| `folo join <code>` | Gives the running source an invite, and says how it went (ADR-0040 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
-| `folo pair reset` | Pairing recovery ([RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) step 9) | |
+| `folo token show\|rotate` | Prints the master admin key, or replaces it and prints the new one ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D2), whether or not the node runs. | 0 when printed; 1 on a failure, or when there is no key yet |
+| `folo join [<code>]` | Gives the running source an invite, from standard input without a code or with `-`, and says how it went (ADR-0040 D6, ADR-0041 D6) | 0 when paired, or while the source keeps trying; 1 when refused or on a failure; 3 when no node runs |
+| `folo pair reset` | Makes a source forget its controller and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
 
-A usage error exits with status 2. Until their run books land, `token` and `pair` say so and exit with status 1.
+A usage error exits with status 2.
 
 **First run:** a node whose data folder has no `zones.json` imports the first `studio.json` it finds, in its home and then in its working directory, with `folo-source migrate-v1` (ADR-0034 D10, [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md) D5).
 

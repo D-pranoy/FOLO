@@ -255,6 +255,16 @@ pub struct NewInvite {
     pub expires: u64,
 }
 
+/// An invite that can still be used, without its secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outstanding {
+    pub id: String,
+    /// How many more sources may use it.
+    pub uses: u32,
+    /// Unix seconds.
+    pub expires: u64,
+}
+
 /// Why no invite was issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueError {
@@ -339,6 +349,32 @@ impl Invites {
         Some(Redeemed {
             id: invite.id.clone(),
         })
+    }
+
+    /// The invites that can still be used, oldest first.
+    #[must_use]
+    pub fn outstanding(&self, now: Instant, unix: u64) -> Vec<Outstanding> {
+        let mut issued = self.lock();
+        issued.retain(|i| i.live(now, unix));
+        let usable = issued.iter().filter(|i| i.uses > 0);
+        usable
+            .map(|i| Outstanding {
+                id: i.id.clone(),
+                uses: i.uses,
+                expires: i.expires,
+            })
+            .collect()
+    }
+
+    /// Ends an invite for good; false when none that can be used has this id.
+    /// A use taken already can't be given back to it.
+    pub fn cancel(&self, id: &str, now: Instant, unix: u64) -> bool {
+        let mut issued = self.lock();
+        issued.retain(|i| i.live(now, unix));
+        let Some(at) = issued.iter().position(|i| i.id == id) else {
+            return false;
+        };
+        issued.remove(at).uses > 0
     }
 
     /// Gives a use back, when the source couldn't be paired after all.
@@ -506,6 +542,26 @@ mod tests {
         invites.give_back(&second);
         assert!(invites.redeem(&proof, &hash, now, UNIX).is_some());
         assert_eq!(invites.redeem(&proof, &hash, now, UNIX), None);
+    }
+
+    #[test]
+    fn a_cancelled_invite_is_gone_and_the_others_stay() {
+        let (invites, now, hash) = (Invites::default(), Instant::now(), [1; 32]);
+        let first = invites.issue(2, TTL, now, UNIX).unwrap();
+        let second = invites.issue(1, TTL, now, UNIX).unwrap();
+        let proof = first.secret.proof(&hash);
+        let taken = invites.redeem(&proof, &hash, now, UNIX).unwrap();
+        let left = invites.outstanding(now, UNIX);
+        let left: Vec<_> = left.iter().map(|i| (i.id.as_str(), i.uses)).collect();
+        assert_eq!(left, [(first.id.as_str(), 1), (second.id.as_str(), 1)]);
+
+        assert!(invites.cancel(&first.id, now, UNIX));
+        assert!(!invites.cancel(&first.id, now, UNIX));
+        assert_eq!(invites.redeem(&proof, &hash, now, UNIX), None);
+        invites.give_back(&taken);
+        assert_eq!(invites.redeem(&proof, &hash, now, UNIX), None);
+        assert_eq!(invites.outstanding(now, UNIX).len(), 1);
+        assert!(invites.outstanding(now + TTL, UNIX).is_empty(), "expired");
     }
 
     #[test]

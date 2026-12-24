@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.5.0
+  version: 1.9.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -309,6 +309,10 @@ paths:
       tags: [providers]
       operationId: pairHueBridge
       summary: The link-button pairing flow, with progress
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/HuePairRequest'}
       responses:
         '200':
           description: Pairing progress.
@@ -351,7 +355,7 @@ paths:
     delete:
       tags: [sources]
       operationId: deleteSource
-      summary: Unpair a source
+      summary: Unpair a source; its link ends at once
       responses:
         '204': {description: Unpaired.}
         default: {$ref: '#/components/responses/Error'}
@@ -410,6 +414,19 @@ paths:
         '204': {description: Done.}
         default: {$ref: '#/components/responses/Error'}
   /sources/invites:
+    get:
+      tags: [sources]
+      operationId: getInvites
+      summary: The invites that can still be used, without their codes (admin)
+      responses:
+        '200':
+          description: The outstanding invites, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: 'schema/api.json#/$defs/InviteInfo'}
+        default: {$ref: '#/components/responses/Error'}
     post:
       tags: [sources]
       operationId: createInvite
@@ -425,24 +442,37 @@ paths:
             application/json:
               schema: {$ref: 'schema/api.json#/$defs/Invite'}
         default: {$ref: '#/components/responses/Error'}
+  /sources/invites/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    delete:
+      tags: [sources]
+      operationId: cancelInvite
+      summary: Cancel an invite (admin)
+      responses:
+        '204': {description: Cancelled.}
+        default: {$ref: '#/components/responses/Error'}
   /sources/join-requests:
     get:
       tags: [sources]
       operationId: getJoinRequests
       responses:
         '200':
-          description: Pending join requests.
+          description: Pending join requests, and whether more may come.
           content:
             application/json:
-              schema:
-                type: array
-                items: {$ref: 'schema/api.json#/$defs/JoinRequest'}
+              schema: {$ref: 'schema/api.json#/$defs/JoinRequests'}
         default: {$ref: '#/components/responses/Error'}
   /sources/join-requests/{id}/approve:
     parameters: [{$ref: '#/components/parameters/Id'}]
     post:
       tags: [sources]
       operationId: approveJoinRequest
+      summary: Approve a join request whose code matches (admin); paired once its own person confirms
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/ComparedCode'}
       responses:
         '204': {description: Approved.}
         default: {$ref: '#/components/responses/Error'}
@@ -749,6 +779,51 @@ paths:
             application/json:
               schema: {$ref: 'schema/api.json#/$defs/JoinResult'}
         default: {$ref: '#/components/responses/Error'}
+  /system/join-request:
+    get:
+      tags: [system]
+      operationId: getAskedController
+      summary: This source's join request; loopback only
+      security: []
+      responses:
+        '200': {$ref: '#/components/responses/AskedController'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [system]
+      operationId: askController
+      summary: Ask a controller to let this source in without an invite; loopback only
+      description: Answers with the code to compare, after at most 10 s (ADR-0045).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/AskController'}
+      responses:
+        '200': {$ref: '#/components/responses/AskedController'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [system]
+      operationId: cancelAskedController
+      summary: Cancel the request, as when the codes differ; loopback only
+      security: []
+      responses:
+        '204': {description: Cancelled.}
+        default: {$ref: '#/components/responses/Error'}
+  /system/join-request/confirm:
+    post:
+      tags: [system]
+      operationId: confirmAskedController
+      summary: Confirm that both screens show this code; loopback only
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/ComparedCode'}
+      responses:
+        '204': {description: Confirmed.}
+        default: {$ref: '#/components/responses/Error'}
   /system/logs:
     get:
       tags: [system]
@@ -813,6 +888,19 @@ paths:
         '204': {description: Logged out.}
         default: {$ref: '#/components/responses/Error'}
   /auth/requests:
+    get:
+      tags: [auth]
+      operationId: getClientKeyRequests
+      summary: The clients waiting for an admin's approval, oldest first (admin)
+      responses:
+        '200':
+          description: The waiting requests.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: 'schema/api.json#/$defs/ClientKeyRequest'}
+        default: {$ref: '#/components/responses/Error'}
     post:
       tags: [auth]
       operationId: requestClientKey
@@ -835,8 +923,20 @@ paths:
     post:
       tags: [auth]
       operationId: approveClientKeyRequest
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/ApproveRequest'}
       responses:
         '204': {description: Approved.}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/requests/{id}/reject:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      tags: [auth]
+      operationId: rejectClientKeyRequest
+      responses:
+        '204': {description: Rejected.}
         default: {$ref: '#/components/responses/Error'}
   /live:
     get:
@@ -983,6 +1083,11 @@ components:
       content:
         application/json:
           schema: {$ref: 'schema/providers.json#/$defs/ProviderInstance'}
+    AskedController:
+      description: The request as it is now.
+      content:
+        application/json:
+          schema: {$ref: 'schema/api.json#/$defs/AskedController'}
     Source:
       description: The source, as clamped.
       content:

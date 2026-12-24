@@ -360,7 +360,7 @@ export interface paths {
         /** Inputs, assignments, priorities (clamped) */
         put: operations["putSource"];
         post?: never;
-        /** Unpair a source */
+        /** Unpair a source; its link ends at once */
         delete: operations["deleteSource"];
         options?: never;
         head?: never;
@@ -450,11 +450,31 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** The invites that can still be used, without their codes (admin) */
+        get: operations["getInvites"];
         put?: never;
         /** Create a source invite (admin) */
         post: operations["createInvite"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sources/invites/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel an invite (admin) */
+        delete: operations["cancelInvite"];
         options?: never;
         head?: never;
         patch?: never;
@@ -487,6 +507,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Approve a join request whose code matches (admin); paired once its own person confirms */
         post: operations["approveJoinRequest"];
         delete?: never;
         options?: never;
@@ -812,6 +833,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/join-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** This source's join request; loopback only */
+        get: operations["getAskedController"];
+        put?: never;
+        /**
+         * Ask a controller to let this source in without an invite; loopback only
+         * @description Answers with the code to compare, after at most 10 s (ADR-0045).
+         */
+        post: operations["askController"];
+        /** Cancel the request, as when the codes differ; loopback only */
+        delete: operations["cancelAskedController"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/join-request/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm that both screens show this code; loopback only */
+        post: operations["confirmAskedController"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/logs": {
         parameters: {
             query?: never;
@@ -903,7 +963,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** The clients waiting for an admin's approval, oldest first (admin) */
+        get: operations["getClientKeyRequests"];
         put?: never;
         /** Approval-based client pairing; the call returns once an admin decides or it expires (3 minutes) */
         post: operations["requestClientKey"];
@@ -925,6 +986,24 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["approveClientKeyRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/requests/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rejectClientKeyRequest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2915,6 +2994,8 @@ export interface components {
             /** @description Loopback only. */
             start_at_sign_in: boolean;
             service: components["schemas"]["ServiceStatus"];
+            /** @description Changed settings that wait for a restart, by their path in node.toml. Ignored in a request. */
+            restart_required?: string[];
         };
         /** @description Everything a UI needs to start, in one call. */
         State: {
@@ -3006,6 +3087,10 @@ export interface components {
             name: string;
             address: string;
         };
+        HuePairRequest: {
+            /** @description The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal). */
+            certificate_sha256?: string;
+        };
         /** @description Progress of the link-button pairing. */
         HuePairing: {
             /** @enum {unknown} */
@@ -3058,6 +3143,13 @@ export interface components {
             /** @enum {unknown} */
             action: "play_pause" | "next" | "previous";
         };
+        InviteInfo: {
+            id: string;
+            /** @description How many more sources may use it. */
+            uses: number;
+            /** @description Unix seconds. */
+            expires: number;
+        };
         InviteRequest: {
             /**
              * @description More than 1 only for handover invites.
@@ -3085,7 +3177,21 @@ export interface components {
             node: components["schemas"]["NodeSummary"];
             /** @description 6 digits, also shown on the source. */
             verification_code: string;
+            /** @description Unix seconds. */
             expires: number;
+            /** @description The person at the source has confirmed the code. */
+            confirmed: boolean;
+            /** @description An admin has approved it here. */
+            approved: boolean;
+        };
+        JoinRequests: {
+            requests: components["schemas"]["JoinRequest"][];
+            /** @description Unix seconds: no new request is taken before. Absent while one may come; invites always work. */
+            limited_until?: number;
+        };
+        ComparedCode: {
+            /** @description The code a person has compared on both screens. */
+            verification_code: string;
         };
         PackInfo: {
             id: string;
@@ -3478,6 +3584,32 @@ export interface components {
              */
             state: "connected" | "connecting" | "rejected";
         };
+        /** @description This source's join request. */
+        AskedController: {
+            controller: {
+                id: string;
+                name: string;
+            };
+            /**
+             * @description pending: compare the codes. confirmed: confirmed here, waiting for the controller.
+             * @enum {unknown}
+             */
+            state: "connecting" | "pending" | "confirmed" | "connected" | "rejected" | "failed";
+            /** @description While pending or confirmed: 6 digits, also shown on the controller. */
+            verification_code?: string;
+            /** @description Unix seconds, with the code. */
+            expires?: number;
+            /** @description Why it failed. */
+            message?: string;
+        };
+        /** @description A controller to ask, as it advertises itself. */
+        AskController: {
+            /** @description host:port, or [IPv6]:port. */
+            address: string;
+            /** @description Its static X25519 key: 32 bytes, base64url. */
+            public_key: string;
+            name?: string;
+        };
         LogLine: {
             /** @description Unix milliseconds. */
             time_ms: number;
@@ -3493,6 +3625,16 @@ export interface components {
         LoginRequest: {
             key: string;
         };
+        /** @description A client waiting for an admin's approval. */
+        ClientKeyRequest: {
+            /** @description The request id its user sees. */
+            id: string;
+            name: string;
+            /** @description Where the request came from. */
+            address: string;
+            /** @description Unix seconds. */
+            expires: number;
+        };
         /** @description Approval-based client pairing (docs/specs/pairing-and-connect.md#approval-based-client-pairing). */
         AuthRequest: {
             name: string;
@@ -3504,6 +3646,14 @@ export interface components {
             state: "pending" | "approved" | "rejected" | "expired";
             /** @description Only when approved. */
             key?: string;
+        };
+        ApproveRequest: {
+            /**
+             * @description The new key's scope.
+             * @default control
+             * @enum {unknown}
+             */
+            scope: "control" | "admin";
         };
         /** @description status, or a topic about one source, zone, surface or target. */
         Topic: string;
@@ -3730,6 +3880,15 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["ProviderInstance"];
+            };
+        };
+        /** @description The request as it is now. */
+        AskedController: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["AskedController"];
             };
         };
         /** @description The source, as clamped. */
@@ -4278,7 +4437,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["HuePairRequest"];
+            };
+        };
         responses: {
             /** @description Pairing progress. */
             200: {
@@ -4466,6 +4629,27 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getInvites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The outstanding invites, oldest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteInfo"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     createInvite: {
         parameters: {
             query?: never;
@@ -4491,6 +4675,27 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    cancelInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getJoinRequests: {
         parameters: {
             query?: never;
@@ -4500,13 +4705,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Pending join requests. */
+            /** @description Pending join requests, and whether more may come. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JoinRequest"][];
+                    "application/json": components["schemas"]["JoinRequests"];
                 };
             };
             default: components["responses"]["Error"];
@@ -4521,7 +4726,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComparedCode"];
+            };
+        };
         responses: {
             /** @description Approved. */
             204: {
@@ -5071,6 +5280,78 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getAskedController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["AskedController"];
+            default: components["responses"]["Error"];
+        };
+    };
+    askController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskController"];
+            };
+        };
+        responses: {
+            200: components["responses"]["AskedController"];
+            default: components["responses"]["Error"];
+        };
+    };
+    cancelAskedController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    confirmAskedController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComparedCode"];
+            };
+        };
+        responses: {
+            /** @description Confirmed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getLogs: {
         parameters: {
             query?: {
@@ -5180,6 +5461,27 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getClientKeyRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The waiting requests. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientKeyRequest"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     requestClientKey: {
         parameters: {
             query?: never;
@@ -5214,9 +5516,34 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveRequest"];
+            };
+        };
         responses: {
             /** @description Approved. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    rejectClientKeyRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rejected. */
             204: {
                 headers: {
                     [name: string]: unknown;

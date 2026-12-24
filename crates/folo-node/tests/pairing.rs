@@ -2,6 +2,7 @@
 //! processes on loopback, each with a home and port of its own, and a client
 //! made here for what a `folo` never sends.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -79,7 +80,7 @@ impl Drop for Node {
 }
 
 impl Node {
-    fn start(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
+    fn spawn(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
         let process = folo(&home.0)
             .args(["run", "--role", role, "--port", &port.to_string()])
             .args(["--local-source", "off", "--log-level", "debug"])
@@ -87,19 +88,46 @@ impl Node {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let node = Self { process, port };
-        until("the node answers", || {
-            client::request(port, "GET", "/api/v1/health", None).is_ok()
-        });
+        Self { process, port }
+    }
+
+    fn start(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
+        let node = Self::spawn(home, role, port, variables);
+        assert!(
+            node.is_the_one_that_answers(home),
+            "another node has port {port}"
+        );
         node
     }
 
+    /// A node on any free port.
+    fn anywhere(home: &Home, role: &str) -> Self {
+        loop {
+            let node = Self::spawn(home, role, free_port(), &[]);
+            if node.is_the_one_that_answers(home) {
+                return node;
+            }
+        }
+    }
+
+    /// Whether this node is the one that answers on its port. A test picks a free
+    /// port and lets go of it, so another test's node can have taken it: this one
+    /// ends then, and the test would talk to the other without noticing.
+    fn is_the_one_that_answers(&self, home: &Home) -> bool {
+        let folder = home.0.file_name().unwrap().to_string_lossy();
+        until("the node answers", || {
+            client::request(self.port, "GET", "/api/v1/health", None).is_ok()
+        });
+        let (_, status) = self.call("GET", "/system/status", &Value::Null);
+        status["home"].as_str().unwrap().ends_with(&*folder)
+    }
+
     fn controller(home: &Home) -> Self {
-        Self::start(home, "controller", free_port(), &[])
+        Self::anywhere(home, "controller")
     }
 
     fn source(home: &Home) -> Self {
-        Self::start(home, "source", free_port(), &[])
+        Self::anywhere(home, "source")
     }
 
     fn call(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
@@ -125,10 +153,16 @@ impl Node {
     }
 
     fn join(&self, home: &Home, code: &str) -> Output {
+        // On standard input, as people should
         let port = self.port.to_string();
         let mut command = folo(&home.0);
-        command.args(["join", code, "--port", &port]);
-        command.output().unwrap()
+        command.args(["join", "--port", &port]);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        writeln!(input, "{code}").unwrap();
+        drop(input);
+        child.wait_with_output().unwrap()
     }
 }
 
@@ -228,6 +262,262 @@ fn a_source_joins_by_invite_once_and_links_again_after_a_loss() {
     ] {
         assert_no_secret(home, code);
     }
+}
+
+/// A source whose controller is gone for good forgets it at the machine, and
+/// keeps its identity.
+#[test]
+fn pair_reset_lets_a_source_join_another_controller() {
+    let (lost_home, new_home, source_home) = (Home::new(), Home::new(), Home::new());
+    let reset = || {
+        let output = folo(&source_home.0)
+            .args(["pair", "reset"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.code(), said)
+    };
+    assert_eq!(reset().0, Some(0), "nothing to forget");
+    assert_eq!(
+        std::fs::read_dir(&source_home.0).unwrap().count(),
+        0,
+        "or to make"
+    );
+
+    let lost = Node::controller(&lost_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &lost.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let id = source.status()["id"].clone();
+    drop(lost);
+    let new = Node::controller(&new_home);
+    let refused = source.join(&source_home, &new.invite(&json!({})));
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("folo pair reset"));
+
+    assert_eq!(reset().0, Some(3), "not while the node runs");
+    drop(source);
+    let (status, said) = reset();
+    assert_eq!(status, Some(0));
+    assert!(said.starts_with("forgot controller"), "{said}");
+    assert!(source_home.secrets().get("pairing").is_none());
+    assert_eq!(reset(), (Some(0), "not paired\n".into()));
+
+    let source = Node::source(&source_home);
+    assert_eq!(source.status()["id"], id);
+    let joined = source.join(&source_home, &new.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    assert_eq!(new.sources()[0]["id"], id);
+}
+
+/// Unpairing lasts: over a restart too, and until a new invite.
+#[test]
+fn unpaired_sources_and_cancelled_invites_are_out() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let delete = |node: &Node, path: &str| {
+        let (status, body) = node.call("DELETE", path, &json!({}));
+        (status, body["error"]["code"].clone())
+    };
+    let missing = (404, json!("not_found"));
+
+    let cancelled = controller.invite(&json!({"uses": 2}));
+    let (_, listed) = controller.call("GET", "/sources/invites", &Value::Null);
+    assert_eq!(
+        (listed[0]["uses"].as_u64(), listed[1].is_null()),
+        (Some(2), true)
+    );
+    assert_eq!(listed[0].as_object().unwrap().len(), 3, "no code");
+    let invite = format!("/sources/invites/{}", listed[0]["id"].as_str().unwrap());
+    assert_eq!(delete(&controller, &invite).0, 204);
+    assert_eq!(delete(&controller, &invite), missing);
+    let refused = source.join(&source_home, &cancelled);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+
+    let code = controller.invite(&json!({}));
+    let joined = source.join(&source_home, &code);
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let (_, none) = controller.call("GET", "/sources/invites", &Value::Null);
+    assert_eq!(none, json!([]), "used up");
+    let paired = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    assert_eq!(delete(&controller, &paired).0, 204);
+    let stored = std::fs::read(controller_home.0.join("sources.json")).unwrap();
+    let stored: Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(stored["sources"], json!([]), "on disk with the answer");
+    assert_eq!(delete(&controller, &paired), missing);
+    assert_eq!(
+        delete(&controller, "/sources/local"),
+        (409, json!("not_paired"))
+    );
+    until("the source is refused", || {
+        controller_home.log().contains("it isn't paired\"")
+    });
+
+    let port = controller.port;
+    drop(controller);
+    let controller = Node::start(&controller_home, "controller", port, &[]);
+    let refusals = || controller_home.log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("it is refused after a restart too", || refusals() > before);
+    assert_eq!(controller.sources().len(), 0);
+    assert_eq!(links(&controller_home), 1);
+}
+
+/// A controller that can't save a pairing doesn't promise it: the source and
+/// the invite wait, and pair once it can (ADR-0041 D3).
+#[test]
+fn a_pairing_that_cant_be_saved_is_not_promised() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let code = controller.invite(&json!({}));
+    // A folder where the document goes makes every write of it fail
+    let document = controller_home.0.join("sources.json");
+    std::fs::create_dir(&document).unwrap();
+    std::fs::write(document.join("full"), "").unwrap();
+    let (status, result) = source.call("POST", "/system/join", &json!({"code": code}));
+    assert_eq!((status, &result["state"]), (200, &json!("connecting")));
+    assert!(controller_home.log().contains("the pairing can't be saved"));
+    assert_eq!(controller.sources().len(), 0);
+    assert_eq!(links(&controller_home), 0);
+    assert_eq!(source_home.secrets()["pairing"]["invite"], code.as_str());
+
+    // Only that document matters: another one that can't be written doesn't
+    let other = controller_home.0.join("zones.json");
+    let _ = std::fs::remove_file(&other);
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("full"), "").unwrap();
+    assert_eq!(
+        controller.call("POST", "/zones", &json!({"name": "A"})).0,
+        201
+    );
+    std::fs::remove_dir_all(&document).unwrap();
+    until("the source pairs with the same invite", || {
+        controller.sources().len() == 1 && links(&controller_home) == 1
+    });
+    assert!(document.is_file());
+    assert_no_secret(&controller_home, &code);
+}
+
+/// While `sources.json` can't be written, unpairing says so each time it is
+/// asked: the disk still has the key, and a crash would bring the source back.
+#[test]
+fn unpairing_isnt_done_before_it_is_on_disk() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let path = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    let delete = || controller.call("DELETE", &path, &json!({})).0;
+    // A folder where the document goes makes every write of it fail
+    let document = controller_home.0.join("sources.json");
+    std::fs::remove_file(&document).unwrap();
+    std::fs::create_dir(&document).unwrap();
+    std::fs::write(document.join("full"), "").unwrap();
+    assert_eq!((delete(), delete()), (500, 500));
+    assert_eq!(controller.sources().len(), 0, "out already");
+    std::fs::remove_dir_all(&document).unwrap();
+    assert_eq!(delete(), 404);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&document).unwrap()).unwrap();
+    assert_eq!(stored["sources"], json!([]));
+}
+
+/// Sends a request with a body of bytes; returns the status and the body.
+fn raw(port: u16, head: &str, body: &[u8]) -> (String, Vec<u8>) {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let length = body.len();
+    let head = format!(
+        "{head} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/zip\r\nContent-Length: {length}\r\n\r\n"
+    );
+    std::io::Write::write_all(&mut stream, head.as_bytes()).unwrap();
+    std::io::Write::write_all(&mut stream, body).unwrap();
+    let mut answer = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut answer).unwrap();
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let status = String::from_utf8_lossy(&answer[9..12]).into_owned();
+    (status, answer.split_off(end))
+}
+
+/// A restore that couldn't move its files is finished at the next start. What
+/// has been unpaired by then stays so.
+#[test]
+fn finishing_a_restore_lets_no_unpaired_source_in() {
+    let (controller_home, source_home) = (Home::new(), Home::new());
+    let controller = Node::controller(&controller_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let path = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    let (_, backup) = raw(controller.port, "GET /api/v1/system/backup", b"");
+    // A folder where the zones go makes their move fail, and the rest waits
+    let zones = controller_home.0.join("zones.json");
+    let _ = std::fs::remove_file(&zones);
+    std::fs::create_dir(&zones).unwrap();
+    std::fs::write(zones.join("full"), "").unwrap();
+    let (status, _) = raw(controller.port, "POST /api/v1/system/restore", &backup);
+    assert_eq!(status, "204");
+    assert!(controller_home.0.join("restore.pending").exists());
+    std::fs::remove_dir_all(&zones).unwrap();
+    assert_eq!(controller.sources().len(), 1, "still paired");
+    assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+
+    let (port, linked) = (controller.port, links(&controller_home));
+    drop(controller);
+    let controller = Node::start(&controller_home, "controller", port, &[]);
+    assert!(!controller_home.0.join("restore.pending").exists());
+    assert!(zones.is_file(), "the restore is finished");
+    assert_eq!(controller.sources().len(), 0);
+    let refusals = || controller_home.log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("the source is refused", || refusals() > before);
+    assert_eq!(links(&controller_home), linked);
+}
+
+/// A backup from before an unpairing gives the source its settings back, not
+/// its access. A source that is still paired stays so.
+#[test]
+fn a_restore_lets_no_unpaired_source_in() {
+    let homes = [Home::new(), Home::new(), Home::new()];
+    let controller = Node::controller(&homes[0]);
+    let (gone, kept) = (Node::source(&homes[1]), Node::source(&homes[2]));
+    for (source, home) in [(&gone, &homes[1]), (&kept, &homes[2])] {
+        let joined = source.join(home, &controller.invite(&json!({})));
+        assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    }
+    let id = gone.status()["id"].clone();
+    let path = format!("/sources/{}", id.as_str().unwrap());
+    let named = json!({"name": "Attic"});
+    assert_eq!(controller.call("PUT", &path, &named).0, 200);
+    let (status, backup) = raw(controller.port, "GET /api/v1/system/backup", b"");
+    assert_eq!(status, "200");
+    assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+    let linked = links(&homes[0]);
+
+    let (status, _) = raw(controller.port, "POST /api/v1/system/restore", &backup);
+    assert_eq!(status, "204");
+    let sources = controller.sources();
+    let of = |id: &Value| sources.iter().find(|s| s["id"] == *id).unwrap();
+    assert_eq!(
+        (&of(&id)["name"], &of(&id)["public_key"]),
+        (&json!("Attic"), &json!(""))
+    );
+    assert_ne!(of(&kept.status()["id"])["public_key"], "");
+    assert_eq!(controller.status()["pairing"]["sources"], 1);
+    let refusals = || homes[0].log().matches("it isn't paired\"").count();
+    let before = refusals();
+    until("the unpaired source is refused still", || {
+        refusals() > before
+    });
+    assert_eq!(links(&homes[0]), linked);
+
+    // A new invite pairs it again, under its settings
+    let joined = gone.join(&homes[1], &controller.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let (_, again) = controller.call("GET", &path, &Value::Null);
+    assert_eq!(again["name"], "Attic");
+    assert_ne!(again["public_key"], "");
 }
 
 #[test]
@@ -352,6 +642,13 @@ async fn next(socket: &mut Socket) -> Option<Vec<u8>> {
     read.await.expect("an answer or the end")
 }
 
+/// Waits for the end of a link, past the controller's heartbeats.
+async fn ended(socket: &mut Socket) {
+    let end = async { while next(socket).await.is_some() {} };
+    let end = tokio::time::timeout(Duration::from_secs(4), end).await;
+    end.expect("the link ends at once");
+}
+
 async fn noise(port: u16, me: &Identity, controller: &[u8; 32]) -> (Socket, Channel, Vec<u8>) {
     let mut socket = dial(port).await;
     let (initiator, first) = Initiator::start(me.secret_key(), controller).unwrap();
@@ -365,7 +662,7 @@ async fn noise(port: u16, me: &Identity, controller: &[u8; 32]) -> (Socket, Chan
 
 fn hello(id: &str, purpose: &Value) -> Vec<u8> {
     let node = json!({"id": id, "name": "Test", "version": "0", "platform": "test"});
-    let hello = json!({"version": ["1.3"], "node": node, "purpose": purpose});
+    let hello = json!({"version": ["1.5"], "node": node, "purpose": purpose});
     hello.to_string().into_bytes()
 }
 
@@ -411,7 +708,6 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
     for purpose in [
         json!({"kind": "invite"}),
         json!({"kind": "connect"}),
-        json!({"kind": "join_request"}),
         json!({"kind": "local", "token": ""}),
         json!(null),
     ] {
@@ -458,10 +754,36 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
     let (mut newer, mut newer_channel, _) = noise(port, &me, &key).await;
     let connect = hello(&id, &json!({"kind": "connect"}));
     assert_eq!(result(&mut newer, &mut newer_channel, &connect).await, "ok");
-    assert_eq!(next(&mut socket).await, None, "the old link is closed");
-    // A message that doesn't decrypt ends the link
+    ended(&mut socket).await;
+    // Pings aren't proof that the source is there: without a heartbeat the
+    // link ends, though the controller's own heartbeats keep coming
+    let started = Instant::now();
+    let mut heartbeats = 0;
+    loop {
+        newer.send(Message::Ping(vec![].into())).await.ok();
+        match tokio::time::timeout(Duration::from_secs(1), next(&mut newer)).await {
+            Ok(Some(message)) => {
+                // Its configuration comes first, then heartbeats
+                let message = newer_channel.open(&message).unwrap();
+                if message.is_empty() {
+                    heartbeats += 1;
+                } else {
+                    let request: Value = serde_json::from_slice(&message[1..]).unwrap();
+                    assert_eq!(request["method"], "config.apply");
+                }
+            }
+            Ok(None) => break,
+            Err(_) => assert!(started.elapsed() < Duration::from_secs(25), "still open"),
+        }
+    }
+    assert!(started.elapsed() > Duration::from_secs(14));
+    assert!(heartbeats >= 3);
+
+    // A message that doesn't decrypt ends the link at once
+    let (mut newer, mut newer_channel, _) = noise(port, &me, &key).await;
+    assert_eq!(result(&mut newer, &mut newer_channel, &connect).await, "ok");
     newer.send(Message::binary(vec![0; 40])).await.unwrap();
-    assert_eq!(next(&mut newer).await, None);
+    ended(&mut newer).await;
     assert_eq!(controller.sources().len(), 1);
     assert_no_secret(&home, &code);
 }

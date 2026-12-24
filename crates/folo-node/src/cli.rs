@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
@@ -102,6 +103,11 @@ pub struct RunArgs {
     /// The local source: on or off.
     #[arg(long = "local-source", value_name = "ON|OFF")]
     pub local_source: Option<String>,
+    /// Not a flag: a listener already bound to `127.0.0.1` and [`port`](Self::port), served
+    /// instead of binding the port again. A test that picks a free port and lets go of it can
+    /// lose it to another process before the node binds it.
+    #[arg(skip)]
+    pub listener: Option<Arc<std::net::TcpListener>>,
 }
 
 impl RunArgs {
@@ -158,20 +164,20 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// The master admin key (arrives with RB-15).
+    /// The master admin key: print it, or replace it and print the new one.
     Token {
         #[command(subcommand)]
         command: TokenCommand,
     },
-    /// Pairing recovery (arrives with RB-16).
+    /// Pairing recovery.
     Pair {
         #[command(subcommand)]
         command: PairCommand,
     },
     /// Join a controller with an invite: this node must run as a source.
     Join {
-        /// The invite link.
-        code: String,
+        /// The invite link; without it, or with `-`, it is read from standard input.
+        code: Option<String>,
         /// The port the node listens on, if not node.toml's.
         #[arg(long, value_name = "PORT")]
         port: Option<String>,
@@ -195,6 +201,7 @@ pub enum TokenCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum PairCommand {
+    /// Forget this source's controller. The node must be stopped.
     Reset,
 }
 
@@ -302,17 +309,13 @@ pub fn main() -> ExitCode {
         Some(Command::Config {
             command: ConfigCommand::Import { path },
         }) => crate::import::command(&cli.location, path),
-        Some(Command::Token { .. }) => not_yet("folo token", "RB-15"),
-        Some(Command::Pair { .. }) => not_yet("folo pair reset", "RB-16"),
-        Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, &code),
+        Some(Command::Token { command }) => crate::access::command(&cli.location, &command),
+        Some(Command::Pair {
+            command: PairCommand::Reset,
+        }) => crate::join::reset_command(&cli.location),
+        Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
     ExitCode::from(status)
-}
-
-/// A command whose run book hasn't landed yet.
-fn not_yet(command: &str, run_book: &str) -> u8 {
-    eprintln!("{command} isn't available yet: it arrives with {run_book}.");
-    EXIT_FAILED
 }
 
 #[cfg(test)]
@@ -418,6 +421,8 @@ mod tests {
             "folo reload",
             "folo config import",
             "folo join",
+            "folo pair reset",
+            "folo token show\\|rotate",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
         }

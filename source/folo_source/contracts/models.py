@@ -89,6 +89,79 @@ class ApplyResult(BaseModel):
     ]
 
 
+class ApproveRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    scope: Annotated[
+        Literal['control', 'admin'], Field(description="The new key's scope.")
+    ] = 'control'
+
+
+class AskController(BaseModel):
+    """
+    A controller to ask, as it advertises itself.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    address: Annotated[
+        str,
+        Field(
+            description='host:port, or [IPv6]:port.',
+            max_length=264,
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$',
+        ),
+    ]
+    public_key: Annotated[
+        str,
+        Field(
+            description='Its static X25519 key: 32 bytes, base64url.',
+            pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$',
+        ),
+    ]
+    name: Annotated[str | None, Field(max_length=64)] = None
+
+
+class Controller(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    name: Annotated[str, Field(max_length=64)]
+
+
+class AskedController(BaseModel):
+    """
+    This source's join request.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    controller: Controller
+    state: Annotated[
+        Literal['connecting', 'pending', 'confirmed', 'connected', 'rejected', 'failed'],
+        Field(
+            description='pending: compare the codes. confirmed: confirmed here, waiting for the controller.'
+        ),
+    ]
+    verification_code: Annotated[
+        str | None,
+        Field(
+            description='While pending or confirmed: 6 digits, also shown on the controller.',
+            pattern='^[0-9]{6}$',
+        ),
+    ] = None
+    expires: Annotated[
+        int | None, Field(description='Unix seconds, with the code.', ge=0)
+    ] = None
+    message: Annotated[str | None, Field(description='Why it failed.', max_length=500)] = (
+        None
+    )
+
+
 class AudioApp(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -157,7 +230,11 @@ class AuthRequest(BaseModel):
     )
     name: Annotated[str, Field(max_length=64)]
     request_id: Annotated[
-        str, Field(description="Random, shown to the client's user.", max_length=64)
+        str,
+        Field(
+            description="Random, shown to the client's user.",
+            pattern='^[A-Za-z0-9_-]{4,64}$',
+        ),
     ]
 
 
@@ -419,6 +496,24 @@ class ClientInfo(BaseModel):
     last_used: Annotated[int, Field(ge=0)]
 
 
+class ClientKeyRequest(BaseModel):
+    """
+    A client waiting for an admin's approval.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str, Field(description='The request id its user sees.', max_length=64)
+    ]
+    name: Annotated[str, Field(max_length=64)]
+    address: Annotated[
+        str, Field(description='Where the request came from.', max_length=64)
+    ]
+    expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
+
+
 class ClientRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -433,6 +528,19 @@ class Color(RootModel[str]):
         Field(
             description='#RRGGBB, upper-cased when clamped.',
             pattern='^#[0-9A-Fa-f]{6}$',
+        ),
+    ]
+
+
+class ComparedCode(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    verification_code: Annotated[
+        str,
+        Field(
+            description='The code a person has compared on both screens.',
+            pattern='^[0-9]{6}$',
         ),
     ]
 
@@ -569,6 +677,19 @@ class Health(BaseModel):
     status: Literal['ok']
 
 
+class HuePairRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).",
+            max_length=95,
+        ),
+    ] = None
+
+
 class HuePairing(BaseModel):
     """
     Progress of the link-button pairing.
@@ -697,6 +818,17 @@ class Invite(BaseModel):
     expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
 
 
+class InviteInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    uses: Annotated[
+        int, Field(description='How many more sources may use it.', ge=1, le=64)
+    ]
+    expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
+
+
 class InviteRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -732,6 +864,17 @@ class IssuedClient(BaseModel):
     ]
 
 
+class JoinConfirmed(BaseModel):
+    """
+    The person at the source has confirmed that the codes match (ADR-0045 D6).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    confirmed: Literal[True]
+
+
 class JoinController(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -745,14 +888,6 @@ class JoinController(BaseModel):
     ]
 
 
-class Controller(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    id: Annotated[str, Field(max_length=64)]
-    name: Annotated[str, Field(max_length=64)]
-
-
 class JoinResult(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -761,6 +896,23 @@ class JoinResult(BaseModel):
     state: Annotated[
         Literal['connected', 'connecting', 'rejected'],
         Field(description='connecting: the source keeps trying.'),
+    ]
+
+
+class JoinReveal(BaseModel):
+    """
+    The source's nonce, once the controller has sent its own (ADR-0045 D1).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nonce: Annotated[
+        str,
+        Field(
+            description='32 random bytes, base64url; they fit the commitment.',
+            pattern='^[A-Za-z0-9_-]{43}$',
+        ),
     ]
 
 
@@ -1413,6 +1565,13 @@ class Purpose3(BaseModel):
         extra='forbid',
     )
     kind: Literal['join_request']
+    commitment: Annotated[
+        str,
+        Field(
+            description='BLAKE2s(folo-commit, handshake hash, source nonce), base64url (ADR-0045 D1).',
+            pattern='^[A-Za-z0-9_-]{43}$',
+        ),
+    ]
 
 
 class Purpose4(BaseModel):
@@ -1923,6 +2082,13 @@ class SystemSettings(BaseModel):
     remote_access: RemoteAccess
     start_at_sign_in: Annotated[bool, Field(description='Loopback only.')]
     service: ServiceStatus
+    restart_required: Annotated[
+        list[RestartRequiredItem] | None,
+        Field(
+            description='Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.',
+            max_length=16,
+        ),
+    ] = None
 
 
 class Tag(RootModel[str]):
@@ -2153,11 +2319,11 @@ class Welcome(BaseModel):
     )
     version: Annotated[str, Field(description='The version chosen.', max_length=16)]
     result: Literal['ok', 'pending', 'rejected']
-    verification_code: Annotated[
+    nonce: Annotated[
         str | None,
         Field(
-            description='For join requests: 6 digits shown on both sides.',
-            pattern='^[0-9]{6}$',
+            description="With pending, for join requests: the controller's 32 random bytes, base64url.",
+            pattern='^[A-Za-z0-9_-]{43}$',
         ),
     ] = None
 
@@ -2484,7 +2650,25 @@ class JoinRequest(BaseModel):
         str,
         Field(description='6 digits, also shown on the source.', pattern='^[0-9]{6}$'),
     ]
-    expires: Annotated[int, Field(ge=0)]
+    expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
+    confirmed: Annotated[
+        bool, Field(description='The person at the source has confirmed the code.')
+    ]
+    approved: Annotated[bool, Field(description='An admin has approved it here.')]
+
+
+class JoinRequests(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    requests: Annotated[list[JoinRequest], Field(max_length=8)]
+    limited_until: Annotated[
+        int | None,
+        Field(
+            description='Unix seconds: no new request is taken before. Absent while one may come; invites always work.',
+            ge=0,
+        ),
+    ] = None
 
 
 class LineGeometry(BaseModel):

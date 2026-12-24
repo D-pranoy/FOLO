@@ -1,18 +1,20 @@
 # M7 Network
 
-Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the parts of step 2 noted there; RB-18 step 2)
+Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1 to 5 and 9, but for the parts noted there; RB-18 step 2)
 
 ## RB-15: Client access
 
 **Goal:** LAN-only remote access with per-client keys, connect codes and several controllers per client.
 **Depends on:** RB-07, RB-11.
+**Decided in:** [ADR-0009](../decisions/ADR-0009-client-access.md), with [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md).
+**Status:** steps 1 (`system_api`) and 2 are done in `folo-node` (`access`, `clients_api`), with the connect code of step 3 (`folo-pairing`), the API of step 4 and step 5 (`auth_api`), and their tests from step 8. Still missing: the UI of steps 3 and 4 and its login form, step 7, and the browsing that step 6 is for (RB-16 steps 2 and 4): a controller advertises itself (`folo-node`'s `discovery`).
 
 1. **Remote access setting:** off by default. When on, bind the configured interface, allow private client ranges only (loopback, RFC 1918, link-local, fc00::/7) and extend the Host allowlist with LAN names.
 2. **Client keys** per [pairing and connect](../specs/pairing-and-connect.md#client-connect-code):
    - `folo_c_` prefix, stored hashed, `control` and `admin` scopes, revocation
    - the master admin key (`folo token show|rotate`)
 3. **Connect codes:** "Add a device" issues a key and shows the QR code and the link.
-4. **Approval-based pairing:** `POST /auth/requests` with a request id; admin approval in the UI; expiry after 3 minutes.
+4. **Approval-based pairing:** `POST /auth/requests` with a request id; listing, approving and rejecting; admin approval in the UI; expiry after 3 minutes.
 5. **Browser sessions:** login form → HttpOnly, SameSite=Strict cookie; Origin checks; failed-login backoff; an audit log of admin actions.
 6. **mDNS:** advertise `_folo._tcp` with `id`, `pk`, `api` and `name`.
 7. **CORS** rules admitting the desktop app's and the future Android app's origins.
@@ -24,8 +26,8 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the par
 
 **Goal:** remote sources joining by invite or join request, over Noise-encrypted links, managed centrally.
 **Depends on:** RB-06, RB-07, RB-08.
-**Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
-**Status:** steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
+**Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), [ADR-0041](../decisions/ADR-0041-source-link-hardening.md) and [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
+**Status:** step 4 is done but for what needs mDNS: browsing, its setting, and picking a controller from a list or a command ([ADR-0045](../decisions/ADR-0045-join-request-verification.md); `folo-pairing`'s `request`, `folo-node`'s `join_requests` and `asking`). The UI for both sides remains (RB-11). Step 5 is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`). Of step 6, each source gets its own configuration; keeping it over a restart, packs and consumer controllers remain. Step 9 is done (`folo pair reset`, with the node stopped). Steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled, and a source unpaired (`DELETE /sources/{id}`, the controller's half of step 7's release). Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
 
 1. **Invites:** `POST /sources/invites` issues one-time codes ([format](../specs/pairing-and-connect.md#source-invite)); multi-use handover invites; expiry.
 2. **Source side:**
@@ -33,7 +35,7 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the par
    - `role=source` binds the local API to loopback only
    - reconnect with backoff; addresses refreshed from mDNS
 3. **Handshake:** `Noise_IK_25519_ChaChaPoly_BLAKE2s` through `snow` over the WebSocket. The invite proof is `HMAC(secret, handshake_hash)`. Payloads carry versions and node information ([source link](../specs/source-link.md#handshake)).
-4. **Join requests:** first settle how the verification code resists forcing (ADR-0040, consequences); source-side mDNS browsing (can be turned off); a pending list on the controller; a 6-digit verification code on both screens; approve or reject; expiry.
+4. **Join requests:** the exchange and limits of ADR-0045; source-side mDNS browsing (can be turned off); a pending list on the controller; a 6-digit verification code on both screens; approve or reject; expiry.
 5. **Messages:**
    - JSON-RPC methods and notifications per the spec
    - surface frames: newest wins, staleness timeout
@@ -65,7 +67,9 @@ Status: Accepted · Implementation: Partial (RB-16 steps 1 to 3, but for the par
    - install-type detection from the packaging marker
    - checks every 24 h with jitter, and on demand, against GitHub Releases (`folo-update.json`)
    - stable and beta channels
-2. **Verification:** minisign signatures through `minisign-verify` against the public key built into FOLO, plus the SHA-256 from the manifest. There is no option to skip either.
+2. **Verification:** minisign signatures through `minisign-verify` against the public key built into FOLO, plus the SHA-256 from the manifest. There is no option to skip either. The manifest is signed too ([ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md)).
+
+   Steps 1 and 2 are decided by `crates/folo-update`, without network I/O. **Still to do:** the node fetches and schedules the checks, and the public key is built in once it exists.
 3. **Approvals:**
    - the controller's update table for every node
    - policy: manual by default, automatic patches, maintenance windows
