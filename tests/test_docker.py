@@ -1,0 +1,74 @@
+"""
+The controller image's files (RB-22, ADR-0055), without building the image:
+what they repeat from elsewhere in the repository is the same there. CI builds
+and runs the image (scripts/smoke_container.py).
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCKERFILE = (ROOT / 'docker' / 'Dockerfile').read_text(encoding='utf-8')
+IGNORE = (ROOT / '.dockerignore').read_text(encoding='utf-8')
+COMPOSE = {
+    name: (ROOT / 'docker' / name).read_text(encoding='utf-8')
+    for name in ('compose.yaml', 'compose.bridge.yaml')
+}
+
+
+def instructions(name: str) -> list[str]:
+    """The arguments of every `name` instruction, continued lines joined."""
+    joined = DOCKERFILE.replace('\\\n', ' ')
+    return re.findall(rf'^{name} (.+)$', joined, re.MULTILINE)
+
+
+def test_base_images_are_pinned_by_digest():
+    images = [line.split(' AS ')[0].split()[-1] for line in instructions('FROM')]
+    assert len(images) == 3
+    for image in images:
+        assert re.fullmatch(r'\S+:\S+@sha256:[0-9a-f]{64}', image), image
+
+
+def test_the_rust_version_is_the_pinned_one():
+    pinned = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text(encoding='utf-8'))
+    assert f' rust:{pinned["toolchain"]["channel"]}-alpine' in f' {instructions("FROM")[1]}'
+
+
+def test_what_is_copied_from_the_repository_reaches_the_build():
+    allowed = {line[1:] for line in IGNORE.splitlines() if line.startswith('!')}
+    copied = {
+        source
+        for line in instructions('COPY')
+        if '--from' not in line
+        for source in line.split()[:-1]
+    }
+    for source in copied:
+        path = source.rstrip('/')
+        assert (ROOT / path).exists(), source
+        assert any(path == entry or path.startswith(f'{entry}/') for entry in allowed), source
+
+
+def test_the_image_is_a_controller_that_isnt_root():
+    environment = instructions('ENV')[0]
+    for setting in ('FOLO_HOME=/data', 'FOLO_ROLE=controller', 'FOLO_LOCAL_SOURCE_ENABLED=off'):
+        assert setting in environment
+    # Remote access is for the compose files to turn on (ADR-0055 D6)
+    assert 'REMOTE_ACCESS' not in environment
+    assert instructions('USER') == ['65532:65532']
+    marker = 'echo docker > /out/opt/folo/install-type'
+    assert marker in DOCKERFILE
+    assert '`docker`' in (ROOT / 'docs' / 'specs' / 'update-manifest.md').read_text(encoding='utf-8')
+
+
+def test_both_compose_files_run_the_same_locked_down_container():
+    for name, text in COMPOSE.items():
+        for line in ('read_only: true', 'cap_drop: [ALL]', "'no-new-privileges:true'", '- data:/data'):
+            assert line in text, f'{name}: {line}'
+        assert "FOLO_REMOTE_ACCESS_ENABLED: 'on'" in text, name
+    assert 'network_mode: host' in COMPOSE['compose.yaml']
+    # An invite holds the port the node listens on (ADR-0055 D7)
+    assert "'${FOLO_PORT:-8777}:${FOLO_PORT:-8777}'" in COMPOSE['compose.bridge.yaml']
+    assert "FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'" in COMPOSE['compose.bridge.yaml']

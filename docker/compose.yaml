@@ -1,0 +1,39 @@
+# A FOLO controller (RB-22). The guide is docs/guides/docker.md.
+#
+#   docker compose -f docker/compose.yaml up -d --build
+#   docker compose -f docker/compose.yaml exec folo folo token show
+#
+# Host networking, recommended on Linux: finding Hue bridges and WLED devices,
+# and being found by sources, use multicast, which doesn't cross a bridge
+# network. Without host networking, use compose.bridge.yaml.
+name: folo
+
+services:
+  folo:
+    # No image is published yet: --build makes it from this checkout.
+    image: ghcr.io/d-pranoy/folo:latest
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: folo
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      # Lets other machines on the LAN in. Each needs a key (docs/guides/docker.md#the-admin-key).
+      # The UI can't change what is set here; without this line only this machine reaches FOLO.
+      FOLO_REMOTE_ACCESS_ENABLED: 'on'
+      # Another port, if 8777 is taken:
+      # FOLO_LISTEN_PORT: '8778'
+      # A name of this machine that others use, if it isn't its host name:
+      # FOLO_REMOTE_ACCESS_ALLOWED_HOSTS: 'folo.example.lan'
+    volumes:
+      - data:/data
+    # The node needs nothing but its data folder and its sockets
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    # It releases the lights before it stops
+    stop_grace_period: 20s
+
+volumes:
+  data:

@@ -1,0 +1,39 @@
+# A FOLO controller on a bridge network (RB-22), for hosts without host
+# networking. The guide is docs/guides/docker.md.
+#
+#   FOLO_HOST=192.168.1.10 docker compose -f docker/compose.bridge.yaml up -d --build
+#
+# FOLO_HOST is this machine's address or name on the LAN: the container can't
+# know it, and invites and connect codes have to hold it. Nothing is discovered:
+# give Hue bridges and WLED devices by address, and pair sources by invite.
+name: folo
+
+services:
+  folo:
+    # No image is published yet: --build makes it from this checkout.
+    image: ghcr.io/d-pranoy/folo:latest
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: folo
+    hostname: folo
+    restart: unless-stopped
+    ports:
+      # The same number on both sides, and in FOLO_LISTEN_PORT: invites hold it
+      - '${FOLO_PORT:-8777}:${FOLO_PORT:-8777}'
+    environment:
+      FOLO_LISTEN_PORT: '${FOLO_PORT:-8777}'
+      # Without it nothing outside the container reaches FOLO. Each client needs a key.
+      FOLO_REMOTE_ACCESS_ENABLED: 'on'
+      FOLO_REMOTE_ACCESS_ALLOWED_HOSTS: '${FOLO_HOST:?set FOLO_HOST to the address or name of this machine on the LAN}'
+    volumes:
+      - data:/data
+    # The node needs nothing but its data folder and its sockets
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    # It releases the lights before it stops
+    stop_grace_period: 20s
+
+volumes:
+  data:
