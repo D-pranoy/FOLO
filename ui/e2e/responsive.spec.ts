@@ -446,3 +446,85 @@ test("a menu closes when its segment goes", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Select Bass", includeHidden: true })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+/** Real touches, through the Chrome protocol; the last call of a gesture passes no fingers. */
+async function fingers(page: Page): Promise<(...at: [number, number][]) => Promise<void>> {
+  const session = await page.context().newCDPSession(page);
+  let down = 0;
+  return async (...at) => {
+    const type = at.length > down ? "touchStart" : at.length < down ? "touchEnd" : "touchMove";
+    down = at.length;
+    const touchPoints = at.map(([x, y], id) => ({ x, y, id }));
+    await session.send("Input.dispatchTouchEvent", { type, touchPoints });
+  };
+}
+
+test.describe("two fingers", () => {
+  test.use({ viewport: SIZES.tablet.viewport, hasTouch: true, isMobile: true });
+  test.skip(({ browserName }) => browserName !== "chromium", "touch is driven through the Chrome protocol");
+
+  test("zoom the map, take a drag back and keep the picked light", async ({ page }) => {
+    const server = await node(page);
+    await settled(page, "zone-setup");
+    const left = page.getByRole("button", { name: "Left lamp" });
+    const zoom = page.getByRole("group", { name: "Zoom the map" });
+    const map = page.getByLabel("Map of the zone's lights, seen from above");
+    await left.tap();
+    await map.evaluate((canvas) => canvas.scrollIntoView({ block: "center" }));
+    const { x, y, width, height } = await box(map);
+    const [cx, cy] = [x + width / 2, y + height / 2];
+    const touch = await fingers(page);
+
+    // The first finger is on the floor, and had slipped already
+    await touch([cx - 40, cy + 40]);
+    await touch([cx - 40, cy + 55]);
+    await touch([cx - 40, cy + 55], [cx + 40, cy + 55]);
+    await touch([cx - 80, cy + 55], [cx + 80, cy + 55]);
+    await touch();
+    await expect(zoom).toContainText("2.0×");
+    await expect(left).toHaveAttribute("aria-pressed", "true");
+    await zoom.getByRole("button", { name: "Fit" }).tap();
+
+    // The first finger drags another lamp, which the second one puts back
+    const scale = Math.min(width - 48, height - 48) / 4;
+    const lamp: [number, number] = [cx + 1.5 * scale, cy - 0.4 * scale];
+    const saved = page.waitForRequest((request) => request.method() === "PUT");
+    await touch(lamp);
+    await touch([lamp[0] - 30, lamp[1] + 30]);
+    await touch([lamp[0] - 60, lamp[1] + 60]);
+    await touch([lamp[0] - 60, lamp[1] + 60], [cx - 60, cy + 90]);
+    await touch();
+    await saved;
+    await expect(left).toHaveAttribute("aria-pressed", "true");
+    const at = () => server.zone().targets.find((t) => t.id === "right")?.geometry.position?.x;
+    await expect.poll(at).toBe(1.5);
+
+    // One finger still drags, and a tap on the floor still deselects
+    await touch(lamp);
+    await touch([lamp[0] - scale / 2, lamp[1]]);
+    await touch();
+    await expect.poll(at).toBe(1);
+    await touch([cx, cy + 60]);
+    await touch();
+    await expect(page.getByText("Pick a light on the map or in the list.")).toBeVisible();
+  });
+
+  test("zoom the track from a segment without selecting it", async ({ page }) => {
+    const server = await node(page);
+    await settled(page, "editor");
+    const track = page.getByLabel("Segment track");
+    await track.evaluate((canvas) => canvas.scrollIntoView({ block: "center" }));
+    const { x, y, width } = await box(track);
+    const touch = await fingers(page);
+    // It had dragged Mids to the left
+    await touch([x + width * 0.5, y + 16]);
+    await touch([x + width * 0.4, y + 16]);
+    await touch([x + width * 0.4, y + 16], [x + width * 0.6, y + 16]);
+    await touch([x + width * 0.3, y + 16], [x + width * 0.7, y + 16]);
+    await touch();
+    await expect(page.getByRole("group", { name: "Zoom the track" })).toContainText("2.0×");
+    await expect(page.getByRole("button", { name: "Select Bass" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Select Mids" })).toContainText("LED 20–39");
+    expect(server.segments()).toEqual(["Bass", "Mids", "Highs"]);
+  });
+});

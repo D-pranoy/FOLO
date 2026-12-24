@@ -42,8 +42,10 @@
 
   const pinch = createPinch();
   let camera = $state.raw(HOME);
-  /** A drag of the empty floor of a zoomed map: the place under the pointer. */
+  /** A press on the empty floor, which pans a zoomed map: the place under the pointer. */
   let pan: { id: number; room: Point; from: Point; moved: boolean } | null = null;
+  /** What was selected when the first finger landed. */
+  let kept: string | null = null;
 
   const current = () => view(element.clientWidth, element.clientHeight, bounds, camera);
   /** Not snapped, unlike `toRoom`. */
@@ -77,6 +79,7 @@
     const before = drag?.original;
     if (before && targets.find((t) => t.id === before.id) !== before) onchange(before);
     drag = pan = null;
+    if (selected !== kept) onselect(kept);
     hold.drop();
   }
 
@@ -92,17 +95,18 @@
     if (event.button !== 0) return;
     const { x, y } = localPos(event);
     if (event.pointerType === "touch" && pinch.down(event.pointerId, { x, y })) return abandon();
+    kept = selected;
     if (hold.busy || pan) return;
     const v = current();
     const hit = hitZone(v, targets, selected, x, y, tolerance(event.pointerType));
-    if (!hit && camera.zoom > 1) {
+    if (!hit) {
       capture(event);
       pan = { id: event.pointerId, room: placeAt({ x, y }), from: { x, y }, moved: false };
       return;
     }
-    onselect(hit?.id ?? null);
-    const target = targets.find((t) => t.id === hit?.id);
-    if (!hit || !target) return;
+    onselect(hit.id);
+    const target = targets.find((t) => t.id === hit.id);
+    if (!target) return;
     hold.take(event.pointerId, startDrag);
     capture(event);
     drag = { hit, original: target, from: toRoom(v, x, y) };

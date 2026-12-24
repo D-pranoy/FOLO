@@ -85,7 +85,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 - **Long-press menus** repeat actions that have a visible control elsewhere, and never hold one of their own. A right click and the keyboard's menu key open the same menu.
 - **Pinch and pan** on the zone map and the track:
   - Two fingers zoom and pan. So does the wheel with Ctrl (a trackpad's pinch), at the pointer.
-  - A second finger ends a drag that has not moved yet and starts the pinch. Once a drag has moved, other fingers are ignored until it ends.
+  - A second finger always starts the pinch. It ends the first one's drag, puts back what that had moved, and leaves the selection as it was.
   - On a zoomed map, dragging empty floor pans.
   - Zoom out, zoom in and Fit buttons do the same without a gesture, centred on the selected item.
 - **Steppers** next to sliders on coarse pointers. Holding one repeats it.

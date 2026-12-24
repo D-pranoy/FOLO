@@ -63,6 +63,8 @@
   $effect(() => hold.drop);
   let element: HTMLCanvasElement;
   const pinch = createPinch();
+  /** What was selected when the first finger landed. */
+  let kept: string | null = null;
   let zoomed = $state.raw(WHOLE);
   const span = $derived(fitSpan(zoomed, ledCount));
 
@@ -96,6 +98,7 @@
     drag = null;
     dragLanes = creating = null;
     readout = { text: "", flip: false };
+    if (selected !== kept) onselect(kept);
     hold.drop();
   }
 
@@ -126,6 +129,7 @@
     if (event.button !== 0) return;
     const { x, y } = localPos(event);
     if (event.pointerType === "touch" && pinch.down(event.pointerId, { x, y })) return abandon();
+    kept = selected;
     if (!hold.take(event.pointerId, startDrag)) return;
     const g = leds();
     const now = computeLanes(segments);

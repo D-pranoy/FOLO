@@ -18,16 +18,12 @@ export interface Pinch {
   factor: number;
 }
 
-/** A drag that got this far, in pixels, is meant; another finger no longer ends it. */
-const SLOP = 8;
 /** Fingers closer than this, in pixels, count as this far apart. */
 const CLOSEST = 24;
 
 /** The fingers on a canvas. One drags, two pinch. */
 export function createPinch() {
   const fingers = new Map<number, Point>();
-  let start: Point | null = null;
-  let strayed = false;
   let pinched = false;
 
   const measure = (): { at: Point; apart: number } => {
@@ -41,12 +37,6 @@ export function createPinch() {
   return {
     /** True when this finger is part of a pinch, which ends the first one's drag. */
     down(id: number, at: Point): boolean {
-      if (!fingers.size) {
-        start = at;
-        strayed = pinched = false;
-      } else if (!pinched && strayed) {
-        return false;
-      }
       if (fingers.size < 2) fingers.set(id, at);
       pinched ||= fingers.size === 2;
       return pinched;
@@ -55,7 +45,6 @@ export function createPinch() {
       if (!fingers.has(id)) return null;
       if (fingers.size < 2) {
         fingers.set(id, at);
-        if (start && Math.hypot(at.x - start.x, at.y - start.y) > SLOP) strayed = true;
         return null;
       }
       const before = measure();

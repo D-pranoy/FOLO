@@ -8,24 +8,16 @@ const WIDTH = 620;
 const LEDS = 60;
 
 describe("the fingers on a canvas", () => {
-  it("pinch when the second lands before the first has moved", () => {
+  it("pinch when the second lands, however far the first has moved", () => {
     const pinch = createPinch();
     expect(pinch.down(1, { x: 100, y: 50 })).toBe(false);
+    expect(pinch.move(1, { x: 160, y: 50 })).toBeNull();
     expect(pinch.move(1, { x: 104, y: 50 })).toBeNull();
     expect(pinch.down(2, { x: 200, y: 50 })).toBe(true);
     const move = pinch.move(2, { x: 296, y: 50 });
     expect(move?.factor).toBeCloseTo(2);
     expect(move?.from.x).toBe(152);
     expect(move?.to.x).toBe(200);
-  });
-
-  it("leave a drag that is under way alone", () => {
-    const pinch = createPinch();
-    pinch.down(1, { x: 100, y: 50 });
-    pinch.move(1, { x: 140, y: 50 });
-    expect(pinch.down(2, { x: 200, y: 50 })).toBe(false);
-    expect(pinch.move(2, { x: 300, y: 50 })).toBeNull();
-    expect(pinch.pinching).toBe(false);
   });
 
   it("don't drag with the one left of a pinch, and can pinch again with it", () => {
