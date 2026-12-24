@@ -1,5 +1,7 @@
 <!-- A zone's global controls and status (parity checklist §1). -->
 <script lang="ts">
+  import { untrack } from "svelte";
+
   import { brightnessKey } from "../a11y/shortcuts";
   import type { Zone } from "../api/types";
   import type { StartDrag } from "../canvas/pointer";
@@ -67,6 +69,14 @@
     return { label: input.message ?? "No audio", status: "warn" as const };
   });
 
+  // The input as it is said: from the first one on, also when it goes away. A
+  // lost connection says nothing about it, and is said elsewhere
+  let heard = $state<string>();
+  $effect.pre(() => {
+    const now = $live.status && (input || untrack(() => heard) !== undefined) ? audio.label : undefined;
+    if (now !== undefined) heard = now;
+  });
+
   const percent = $derived(percentFromScale(master));
 
   function keys(event: KeyboardEvent): void {
@@ -84,7 +94,7 @@
     <Pill label={audio.label} status={audio.status} />
     <Pill label={output.label} status={output.status} />
     <!-- From their first news on, so that opening the page says nothing; PageStatus says "Offline" -->
-    {#if input}<Live text={audio.label} delay={1500} />{/if}
+    {#if heard !== undefined}<Live text={heard} delay={1500} />{/if}
     {#if $live.status}<Live text={output.label} delay={1500} />{/if}
     {#if media && (media.state === "playing" || media.state === "paused")}
       <button type="button" class={["btn", "playing", { paused: media.state === "paused" }]} onclick={onmusic}>

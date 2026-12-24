@@ -509,7 +509,7 @@ test("a failed save is said, and so is its recovery", async ({ page }) => {
 
 test("the zone bar says what changes, not what it opens with", async ({ page }) => {
   const { zone } = await node(page);
-  let send: (label: string) => void = () => undefined;
+  let send: (label?: string) => void = () => undefined;
   await page.routeWebSocket("**/api/v1/live", (ws) => {
     send = (label) => {
       const input = {
@@ -526,7 +526,7 @@ test("the zone bar says what changes, not what it opens with", async ({ page }) 
         auto_gain_db: 0,
       };
       const id = (zone.surfaces[0] as { sources?: string[] }).sources?.[0] ?? "local";
-      const data = { sources: { [id]: { state: "connected", input } }, zones: {}, providers: {} };
+      const data = { sources: { [id]: { state: "connected", ...(label ? { input } : {}) } }, zones: {}, providers: {} };
       ws.send(JSON.stringify({ type: "status", data }));
     };
     ws.onMessage((message) => {
@@ -539,6 +539,8 @@ test("the zone bar says what changes, not what it opens with", async ({ page }) 
   await expect(said(page, /Speakers|Output on|No audio/)).toHaveCount(0);
   send("Microphone");
   await expect(said(page, "Microphone")).toHaveCount(1);
+  send();
+  await expect(said(page, "No audio")).toHaveCount(1);
 });
 
 test("everything that can be pressed has a name, and what folds says what it folds", async ({ page }) => {
