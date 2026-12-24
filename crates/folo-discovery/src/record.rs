@@ -8,6 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use folo_identity::node_id;
 use folo_pairing::invite::{MAX_NAME, address};
 use mdns_sd::{ResolvedService, ScopedIp, ServiceInfo};
+use unicode_width::UnicodeWidthChar as _;
 
 use crate::{DiscoveryError, SERVICE_TYPE};
 
@@ -167,12 +168,25 @@ fn is_api(api: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
+/// How many characters without a width of their own, such as accents, may follow
+/// each other. A pile of them draws over the lines around it. Few names need
+/// more, and those lose the rest.
+const MAX_MARKS: usize = 2;
+
 /// Text of an unknown machine as it may be shown (ADR-0058 D4): one line with
-/// single spaces, without control characters, invisible ones, and marks that
-/// change the direction of writing.
+/// single spaces, without control characters, invisible ones, marks that change
+/// the direction of writing, and piles of accents.
 #[must_use]
 pub fn plain(text: &str) -> String {
-    let shown: String = text.chars().filter(|c| !is_hidden(*c)).collect();
+    let mut marks = 0;
+    let shown: String = text
+        .chars()
+        .filter(|c| !is_hidden(*c))
+        .filter(|c| {
+            marks = if c.width() == Some(0) { marks + 1 } else { 0 };
+            marks <= MAX_MARKS
+        })
+        .collect();
     let words: Vec<&str> = shown.split_whitespace().collect();
     words.join(" ")
 }
@@ -201,6 +215,8 @@ fn is_hidden(c: char) -> bool {
                 | '\u{feff}'
                 | '\u{ffa0}'
                 | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
                 | '\u{e0000}'..='\u{e0fff}'
         )
 }
@@ -405,9 +421,17 @@ mod tests {
             ("\u{feff}\u{3164}\u{e0041}", ""),
             ("TV \u{a0}\u{3000}   room", "TV room"),
             ("Гостиная 客厅 غرفة 🎵", "Гостиная 客厅 غرفة 🎵"),
+            // Two accents on a letter, and Korean written in its parts
+            (
+                "ê\u{301}t \u{1112}\u{1161}\u{11ab}",
+                "ê\u{301}t \u{1112}\u{1161}\u{11ab}",
+            ),
+            ("T\u{1bca1}V\u{1d175}", "TV"),
         ] {
             assert_eq!(claimed_name(name), shown, "{name:?}");
         }
+        let pile = format!("T{}V", "\u{335}\u{489}".repeat(20));
+        assert_eq!(claimed_name(&pile), "T\u{335}\u{489}V");
         assert_eq!(claimed_name(&format!("{} x", "a".repeat(63))).len(), 63);
     }
 
