@@ -194,7 +194,8 @@ class Container:
             pass
         else:
             check(False, 'the port answers on IPv6, where the LAN filter may see no client address')
-        published = json.loads(self.inspect('{{json .NetworkSettings.Ports}}')) or {}
+        ports = self.inspect('{{json .NetworkSettings.Ports}}')
+        published: dict[str, list[dict[str, str]] | None] = json.loads(ports) or {}
         hosts = {at['HostIp'] for bound in published.values() for at in bound or []}
         check(hosts == ({'0.0.0.0'} if self.bridge else set()), f'the port is published on {hosts}')
         return True
