@@ -1,0 +1,201 @@
+// The task wizards (docs/architecture/ui.md#wizards) against a mocked controller.
+import { readFileSync } from "node:fs";
+
+import { expect, type Page, test } from "@playwright/test";
+
+interface Zone {
+  id: string;
+  name: string;
+  active: boolean;
+  surfaces: { sources: string[] }[];
+}
+
+interface State {
+  info: { role: string };
+  zones: { revision: number; zones: Zone[] };
+  providers: { revision: number; providers: object[] };
+  sources: { revision: number; sources: { id: string; name: string }[] };
+  show: { revision: number; active: Record<string, string>; scenes: { id: string; name: string }[] };
+}
+
+const read = (): State => JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
+
+const desk = {
+  id: "k3xq2mfaq7tc4pzr",
+  name: "Desk PC",
+  role: "owner",
+  public_key: "",
+  surfaces: [],
+  inputs: {
+    audio: { device: "default", app: "", app_mode: "only", gain: 0, auto_level: false },
+    media: { enabled: true },
+    screens: [],
+  },
+};
+
+async function controller(page: Page) {
+  const state = read();
+  const made = state.zones.zones[0] as Zone;
+  const sent: [string, unknown][] = [];
+  const problems: string[] = [];
+  let tell = (_document: string, _revision: number): void => undefined;
+  page.on("pageerror", (error) => problems.push(error.message));
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const path = decodeURIComponent(new URL(request.url()).pathname.replace("/api/v1", ""));
+    const body: unknown = request.postDataJSON();
+    if (method !== "GET") sent.push([`${method} ${path}`, body]);
+    if (path === "/state") return route.fulfill({ json: state });
+    if (path === "/zones" && method === "POST") {
+      const zone = { ...structuredClone(made), ...(body as object), id: "shelf" };
+      state.zones = { ...state.zones, revision: state.zones.revision + 1, zones: [...state.zones.zones, zone] };
+      return route.fulfill({ status: 201, json: zone });
+    }
+    if (path === "/zones") return route.fulfill({ json: state.zones });
+    if (path === "/zones/shelf/activate") {
+      const takeOver = (body as { take_over: boolean }).take_over;
+      if (!takeOver) return route.fulfill({ json: { active: false, conflicts: [made.id] } });
+      for (const zone of state.zones.zones) zone.active = zone.id === "shelf";
+      state.zones.revision++;
+      return route.fulfill({ json: { active: true, conflicts: [] } });
+    }
+    if (path.startsWith("/zones/") && method === "PUT") {
+      state.zones.zones = state.zones.zones.map((z) => (path === `/zones/${z.id}` ? (body as Zone) : z));
+      state.zones.revision++;
+      return route.fulfill({ json: body as object });
+    }
+    if (path === "/providers/discover") {
+      return route.fulfill({ json: [{ kind: "wled", id: "aabbcc", name: "Shelf strip", address: "wled.test" }] });
+    }
+    if (path === "/providers" && method === "POST") {
+      const provider = { id: "w1", enabled: true, rate_hz: 60, output: "element", ...(body as object) };
+      state.providers.providers = [provider];
+      state.providers.revision++;
+      return route.fulfill({ status: 201, json: provider });
+    }
+    if (path === "/providers") return route.fulfill({ json: state.providers });
+    if (path === "/providers/w1/admin/info") {
+      return route.fulfill({ json: { name: "Shelf strip", leds: { count: 60, lc: 1 }, targets: ["strip"] } });
+    }
+    if (path === "/sources") return route.fulfill({ json: state.sources });
+    if (path === "/sources/invites" && method === "POST") {
+      const expires = Math.floor(Date.now() / 1000) + 600;
+      return route.fulfill({ status: 201, json: { id: "one", code: "made-up-invite-code", expires } });
+    }
+    if (path.startsWith("/scenes/")) {
+      const zone = (body as { zone: string }).zone;
+      state.show.scenes.push({
+        ...structuredClone(state.show.scenes[0] ?? { id: "", name: "" }),
+        id: "s9",
+        name: "Ocean",
+      });
+      state.show.active[zone] = "s9";
+      state.show.revision++;
+      return route.fulfill({ json: {} });
+    }
+    if (path === "/library/items" && request.url().includes("scenes")) {
+      const scene = { ...structuredClone(read().show.scenes[0] ?? {}), id: "ocean", name: "Ocean" };
+      return route.fulfill({
+        json: [{ ref: "folo/core:ocean", pack: "folo/core", item: { id: "ocean", description: "Slow blue", scene } }],
+      });
+    }
+    if (path === "/library/packs/folo/core") return route.fulfill({ json: { categories: [] } });
+    return route.fulfill({ json: [] });
+  });
+  await page.routeWebSocket("**/api/v1/live", (ws) => {
+    tell = (document, revision) => ws.send(JSON.stringify({ type: "config_changed", data: { document, revision } }));
+    ws.onMessage(() => {
+      const providers = { w1: { state: "connected" } };
+      ws.send(JSON.stringify({ type: "status", data: { sources: {}, zones: {}, providers } }));
+    });
+  });
+  return {
+    state,
+    sent,
+    problems,
+    join() {
+      state.sources = { ...state.sources, revision: state.sources.revision + 1, sources: [desk] };
+      tell("sources", state.sources.revision);
+    },
+  };
+}
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const step = (page: Page, title: string) => page.getByRole("heading", { name: title });
+
+test("WLED is found and added, and goes into a new zone", async ({ page }, info) => {
+  const server = await controller(page);
+  await page.goto("/#/devices");
+  await page.getByRole("link", { name: "Add WLED, step by step" }).click();
+  await expect(step(page, "Find the WLED light")).toBeFocused();
+  await expect(page.getByRole("navigation", { name: "Sections" })).toBeHidden();
+  // Nothing searches the network by itself
+  expect(server.sent).toEqual([]);
+  await button(page, "Search the network").click();
+  expect(server.sent).toEqual([["POST /providers/discover", { kinds: ["wled"] }]]);
+  await button(page, "Add Shelf strip").click();
+  await expect(step(page, "Check the connection")).toBeVisible();
+  await expect(page.getByText(/It answers, with one light: Shelf strip \(RGB, 60 LEDs\)/)).toBeVisible();
+
+  // Left half way, it resumes where it was
+  await button(page, "Finish later").click();
+  await page.getByRole("link", { name: "Continue: Add WLED" }).click();
+  await expect(step(page, "Check the connection")).toBeVisible();
+  await button(page, "Continue").click();
+  await button(page, "Create a zone").click();
+
+  await page.getByRole("button", { name: /^Room/ }).click();
+  await button(page, "Continue").click();
+  await expect(button(page, "Continue")).toBeDisabled();
+  await page.getByLabel("Zone name").fill("Shelf");
+  await page.reload();
+  await expect(page.getByLabel("Zone name")).toHaveValue("Shelf");
+  await button(page, "Continue").click();
+  await button(page, "Show lights").click();
+  await page.getByRole("checkbox", { name: /Shelf strip/ }).click();
+  await button(page, "Create the zone").click();
+  await expect(page.getByLabel("Map of the zone's lights, seen from above")).toBeVisible();
+  await page.screenshot({ path: `screenshots/${info.project.name}-create-zone.png`, fullPage: true });
+  // The zone is made: there is no way back to before it
+  await expect(button(page, "Back")).toHaveCount(0);
+  expect(server.sent.find(([what]) => what === "POST /zones")?.[1]).toMatchObject({
+    name: "Shelf",
+    type: "room",
+    active: false,
+  });
+  await button(page, "Continue").click();
+  await button(page, "Skip this step").click();
+  await button(page, "Turn it on").click();
+  // Another zone has its lights: that needs its own answer
+  await expect(page.getByRole("alertdialog")).toContainText("drives some of these lights");
+  await button(page, "Take over").click();
+  await page.getByRole("button", { name: /^Ocean/ }).click();
+  await expect(page.getByText("Shelf plays Ocean.")).toBeVisible();
+  await button(page, "Finish").click();
+  await expect(page.getByRole("link", { name: "Create a zone, step by step" })).toBeVisible();
+  expect(server.sent.some(([what]) => what === "POST /zones/shelf/test")).toBe(false);
+  expect(server.problems).toEqual([]);
+});
+
+test("a source is added with an invite", async ({ page }) => {
+  const server = await controller(page);
+  await page.goto("/#/setup/add-source");
+  await button(page, "Continue").click();
+  await button(page, "Create an invite").click();
+  const code = page.getByRole("textbox", { name: "Invite for a source, as a link" });
+  await expect(code).toHaveValue("made-up-invite-code");
+  // It is as good as a password: it stays out of the browser's storage
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("made-up-invite-code");
+  server.join();
+  await expect(page.getByText("Desk PC joined.")).toBeVisible();
+  await expect(code).toHaveCount(0);
+  await button(page, "Continue").click();
+  await expect(page.getByLabel("Source name")).toHaveValue("Desk PC");
+  await button(page, "Continue").click();
+  await page.getByRole("switch").first().check({ force: true });
+  await expect.poll(() => server.state.zones.zones[0]?.surfaces[0]?.sources).toContain(desk.id);
+  await button(page, "Finish").click();
+  await expect(page).toHaveURL(/#\/sources$/);
+  expect(server.problems).toEqual([]);
+});

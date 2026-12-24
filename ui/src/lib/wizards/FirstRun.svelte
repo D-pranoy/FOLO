@@ -28,9 +28,11 @@
     onclose?: () => void;
     /** Whether it is showing, for the page to make room. */
     open?: boolean;
+    /** Shows nothing for now: a task wizard is open over it. */
+    paused?: boolean;
   }
 
-  let { session, flow, pages = {}, onhost, onclose, open = $bindable(false) }: Props = $props();
+  let { session, flow, pages = {}, onhost, onclose, open = $bindable(false), paused = false }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const { app, zones } = session;
@@ -173,7 +175,7 @@
   const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
 </script>
 
-{#if step}
+{#if step && !paused}
   <Wizard
     title={step.title}
     step={position + 1}
