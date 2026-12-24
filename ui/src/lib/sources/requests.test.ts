@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  answered,
   follow,
   followAsked,
   isKey,
@@ -13,6 +14,7 @@ import {
   type Asked,
   type JoinRequest,
   type Shown,
+  type Sources,
 } from "./requests";
 
 const request = (id: string, change: Partial<JoinRequest> = {}): JoinRequest => ({
@@ -25,7 +27,11 @@ const request = (id: string, change: Partial<JoinRequest> = {}): JoinRequest => 
   ...change,
 });
 
-const none = (): boolean => false;
+const sources = (ids: string[] = [], linked: string[] = []): Sources => ({
+  ids: new Set(ids),
+  linked: (id) => linked.includes(id),
+});
+const none = sources();
 
 describe("the controller's list", () => {
   it("keeps the place of a request that ended, and adds new ones at the end", () => {
@@ -42,26 +48,66 @@ describe("the controller's list", () => {
     const ended = follow(follow([], [request("a")], none), [], none);
     expect(follow(ended, [request("a")], none).map(isOver)).toEqual([true]);
   });
+});
 
-  it("says what became of a request", () => {
-    const end = (change: Partial<JoinRequest>, answers = 1) => {
-      let shown = follow([], [request("a", change)], none);
-      for (let i = 0; i < answers; i++) shown = follow(shown, [], none);
-      return shown[0] as Shown;
-    };
-    expect(outcome(end({ approved: true }), true)).toBe("Paired.");
-    // It leaves the list just before the source is paired
-    expect(settling(end({ approved: true }))).toBe(true);
-    expect(outcome(end({ approved: true }), false)).toBe("Finishing…");
-    expect(outcome(end({ approved: true }, 2), false)).toContain("Nothing was paired");
-    // In the list for another reason: nobody approved this one
-    expect(outcome(end({}), true)).toContain("Nothing was paired");
-    expect(outcome({ ...end({ approved: true }), rejected: true }, true)).toContain("Rejected");
+describe("how a request ended", () => {
+  /** What the screen says after each answer of the node: its requests, its sources, those linked. */
+  const says = (...answers: [requests: JoinRequest[], sources?: string[], linked?: string[]][]): string[] => {
+    let shown: Shown[] = [];
+    return answers.map(([requests, ids, linked]) => {
+      shown = follow(shown, requests, sources(ids, linked));
+      const [first] = shown;
+      return first && isOver(first) ? outcome(first) : "open";
+    });
+  };
+  const LOOKING = "The request ended. Looking for the result…";
+  const NOT_PAIRED = "The request ended, and this computer is not among the paired sources.";
+
+  it.each([
+    ["the admin first", [request("a", { approved: true })]],
+    ["the source first", [request("a", { confirmed: true })]],
+    ["both between two answers", [request("a")]],
+  ])("is paired when the node lists the source: %s", (_, last) => {
+    expect(says([[request("a")]], [last], [[], ["node-a"]])).toEqual(["open", "open", "Paired."]);
+    // Its document is late, by however much
+    expect(says([last], [[]], [[]], [[]], [[], ["node-a"]])).toEqual(["open", LOOKING, LOOKING, NOT_PAIRED, "Paired."]);
   });
 
-  it("remembers whether the source was paired before it asked", () => {
-    const [a, b] = follow([], [request("a"), request("b")], (id) => id === "node-b");
-    expect([a?.known, b?.known]).toEqual([false, true]);
+  it("is paired for a page opened halfway", () => {
+    expect(says([[request("a", { approved: true })]], [[], ["node-a"]])).toEqual(["open", "Paired."]);
+    expect(says([[request("a", { confirmed: true })]], [[], ["node-a"]])).toEqual(["open", "Paired."]);
+  });
+
+  it("isn't paired by an approval alone", () => {
+    expect(says([[request("a", { approved: true })]], [[]], [[]], [[]]).at(-1)).toBe(NOT_PAIRED);
+  });
+
+  it("asks more of a source that was in the list before: a new link", () => {
+    const a = ["node-a"];
+    const before = "The request ended. This source was paired before, and has not linked again since.";
+    expect(says([[request("a")], a], [[], a], [[], a], [[], a], [[], a, a])).toEqual([
+      "open",
+      LOOKING,
+      LOOKING,
+      before,
+      "Paired.",
+    ]);
+    // Its old link, not ended yet, is no new one
+    expect(says([[request("a")], a, a], [[], a, a], [[], a, a], [[], a, a]).at(-1)).toBe(before);
+  });
+
+  it("takes no link for new because the live channel was down", () => {
+    const down: Sources = { ids: new Set(["node-a"]), linked: () => undefined };
+    const shown = follow(follow([], [request("a")], down), [], sources(["node-a"], ["node-a"]));
+    expect(shown.map((each) => each.paired)).toEqual([false]);
+  });
+
+  it("notes this screen's answer, also once the request is off the list", () => {
+    const gone = follow(follow([], [request("a", { confirmed: true })], none), [], none);
+    expect(answered(gone, "a", "approved")[0]?.approved).toBe(true);
+    const rejected = follow(answered(gone, "a", "rejected"), [], sources(["node-a"]));
+    expect(rejected.map(outcome)).toEqual(["Rejected. Nothing was paired."]);
+    expect(rejected.some(settling)).toBe(false);
   });
 });
 

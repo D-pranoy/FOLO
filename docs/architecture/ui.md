@@ -85,6 +85,7 @@ The screens of [pairing without an invite](../specs/pairing-and-connect.md#join-
   - The refusing button comes first. The confirming button isn't styled as the primary one, never gets the focus by itself, and takes no click in the first second, so a double click can't confirm.
   - Confirming sends the code that is on the screen, never one that was read later.
 - **A request on screen is never replaced.** One that ended stays in its place and says so until it is dismissed, so no other request moves under the pointer. When the source's request gets another code, the screen says that the first one ended.
+- **How a request ended comes from the node:** the two people answer in either order, and the source is paired when the node lists it (one that was listed before: when it has linked again). Until the list tells, the screen says that it is looking, and it never says that nothing was paired because an answer is missing.
 - **"The codes differ"** ends the request, and says that someone may be in between and to use an invite.
 - What the other computer says of itself is shown as a stranger's words: as plain text, isolated from the text around it, next to the fingerprint made from its key.
 - The header of every page says when a source asks to join, with a link to the requests.

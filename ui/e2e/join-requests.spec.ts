@@ -110,6 +110,40 @@ test("an admin compares the code and lets a source in", async ({ page }, info) =
   expect(problems).toEqual([]);
 });
 
+test("the last answer pairs it, whichever side gives it, also after a reload", async ({ page }) => {
+  let requests: Asks[] = [{ ...asks("k3xq", "Desk PC", "012345"), confirmed: true }];
+  const { state, problems } = await node(page, "controller", (method, path) => {
+    if (path === "/sources/join-requests") return { json: { requests } };
+    if (method !== "POST" || !path.endsWith("/approve")) return null;
+    if (requests[0]?.confirmed) requests = [];
+    for (const each of requests) each.approved = true;
+    return { status: 204 };
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  const pair = (id: string, name: string): void => {
+    state.sources = { ...state.sources, sources: [...state.sources.sources, source({ id, name })] };
+  };
+  await page.goto("/#/sources");
+  const desk = page.getByRole("group", { name: /k3xq-2mfa-q7tc-4pzr|Desk PC/ });
+  // Confirmed there first: the approval ends the request before the source is listed
+  await desk.getByRole("button", { name: "The codes match, let it in" }).click();
+  await expect(desk).toContainText("Looking for the result");
+  pair("k3xq2mfaq7tc4pzr", "Desk PC");
+  await expect(desk).toContainText("Paired.");
+
+  // Approved here first, and the page opened anew before the other side confirms
+  requests = [asks("b2yz", "Other PC", "777777")];
+  const other = page.getByRole("group", { name: /b2yz-2mfa-q7tc-4pzr|Other PC/ });
+  await other.getByRole("button", { name: "The codes match, let it in" }).click();
+  await expect(other).toContainText("Now confirm the code on the other computer");
+  await page.reload();
+  await expect(other).toContainText("Now confirm the code on the other computer");
+  requests = [];
+  pair("b2yz2mfaq7tc4pzr", "Other PC");
+  await expect(other).toContainText("Paired.");
+  expect(problems).toEqual([]);
+});
+
 /** A source as the document holds it, whatever the fixture has. */
 const source = (item: { id: string; name: string }) => ({
   role: "owner",

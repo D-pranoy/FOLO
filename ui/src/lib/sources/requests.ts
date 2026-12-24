@@ -17,45 +17,85 @@ export interface Shown {
   request: JoinRequest;
   /** How many answers in a row didn't list it any more; 0 while it is open. */
   missed: number;
-  /** Rejected on this screen. */
+  /** The node took this screen's rejection. */
   rejected: boolean;
-  /** The source was paired before it asked, so being in the list says nothing. */
+  /** The node said that it is approved, here or anywhere. */
+  approved: boolean;
+  /** The source was in the list before, so being there says nothing by itself. */
   known: boolean;
+  /** It was seen without a link since it asked, so a link is a new one. */
+  away: boolean;
+  /** The node has paired it since it asked. */
+  paired: boolean;
+}
+
+/** What the node says of its sources at the time of an answer. */
+export interface Sources {
+  /** The paired ones, from `GET /sources`. */
+  ids: ReadonlySet<string>;
+  /** `undefined` while the live channel is down. */
+  linked: (id: string) => boolean | undefined;
 }
 
 export const isOver = (shown: Shown): boolean => shown.missed > 0;
 
+/** Whether the node paired it: it is new in the list, or was there and has linked again. */
+const isPaired = ({ known, away }: Shown, id: string, sources: Sources): boolean =>
+  sources.ids.has(id) && (!known || (away && !!sources.linked(id)));
+
 /**
- * The requests on screen after another answer. One that ended keeps its place,
- * so that no other moves under the pointer; new ones go to the end.
+ * The requests on screen after another answer. One that ended keeps its place;
+ * new ones go to the end. The two people answer in either order, and an admin
+ * may answer on another screen, so only the node's list of sources tells how a
+ * request ended, never which answer this screen saw last.
  */
-export function follow(
-  shown: readonly Shown[],
-  listed: readonly JoinRequest[],
-  known: (source: string) => boolean,
-): Shown[] {
+export function follow(shown: readonly Shown[], listed: readonly JoinRequest[], sources: Sources): Shown[] {
   const kept = shown.map((each): Shown => {
+    const { id } = each.request.node;
+    const away = each.away || sources.linked(id) === false;
     const request = listed.find((r) => r.id === each.request.id);
     // An ended request never opens again: its id is made for one link
-    return request && !each.missed ? { ...each, request } : { ...each, missed: each.missed + 1 };
+    if (request && !each.missed) return { ...each, request, away, approved: each.approved || request.approved };
+    const paired = each.paired || (!each.rejected && isPaired({ ...each, away }, id, sources));
+    return { ...each, away, paired, missed: each.missed + 1 };
   });
   const added = listed.filter((r) => !shown.some((each) => each.request.id === r.id));
-  return [...kept, ...added.map((request) => ({ request, missed: 0, rejected: false, known: known(request.node.id) }))];
+  return [
+    ...kept,
+    ...added.map((request) => ({
+      request,
+      missed: 0,
+      rejected: false,
+      approved: request.approved,
+      known: sources.ids.has(request.node.id),
+      away: sources.linked(request.node.id) === false,
+      paired: false,
+    })),
+  ];
 }
 
-/**
- * Whether it was approved and has just gone. The node takes a request off its
- * list right before it pairs the source, so one more answer tells which it was.
- */
-export const settling = (shown: Shown): boolean => shown.missed === 1 && shown.request.approved && !shown.rejected;
+/** Notes what the node took from this screen, also when the request is off its list already. */
+export const answered = (shown: readonly Shown[], id: string, answer: "approved" | "rejected"): Shown[] =>
+  shown.map((each) => (each.request.id === id ? { ...each, [answer]: true } : each));
 
-/** What became of a request that ended. */
-export function outcome(shown: Shown, paired: boolean): string {
-  const { approved } = shown.request;
+/** How many answers it takes until a request that ended counts as ended without a pairing. */
+const SETTLED = 3;
+
+/**
+ * Whether it has only just gone. The node takes a request off its list right
+ * before it pairs the source, so its list of sources may not have it yet.
+ */
+export const settling = (shown: Shown): boolean =>
+  isOver(shown) && shown.missed < SETTLED && !shown.rejected && !shown.paired;
+
+/** What became of a request that ended: what the node said, and no guess. */
+export function outcome(shown: Shown): string {
   if (shown.rejected) return "Rejected. Nothing was paired.";
-  if (approved && paired) return "Paired.";
-  if (settling(shown)) return "Finishing…";
-  return "The request ended before both sides had confirmed it. Nothing was paired.";
+  if (shown.paired) return "Paired.";
+  if (settling(shown)) return "The request ended. Looking for the result…";
+  return shown.known
+    ? "The request ended. This source was paired before, and has not linked again since."
+    : "The request ended, and this computer is not among the paired sources.";
 }
 
 // ---------------------------------------------------------------- the source

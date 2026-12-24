@@ -6,7 +6,17 @@
   import { ApiError } from "../api/client";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
-  import { follow, isOver, outcome, repeat, settling, timeLeft, type Shown } from "./requests";
+  import {
+    answered,
+    follow,
+    isOver,
+    outcome,
+    repeat,
+    settling,
+    timeLeft,
+    type JoinRequest,
+    type Shown,
+  } from "./requests";
   import Stranger from "./Stranger.svelte";
 
   interface Props {
@@ -22,8 +32,6 @@
 
   // svelte-ignore state_referenced_locally
   const live = session.live;
-  // svelte-ignore state_referenced_locally
-  const sources = session.sources;
 
   let shown = $state.raw<Shown[]>([]);
   let limitedUntil = $state<number | undefined>(undefined);
@@ -32,15 +40,25 @@
   let now = $state(Date.now());
 
   const open = $derived(shown.filter((each) => !isOver(each)));
-  const inList = (source: string): boolean => !!$sources.doc?.sources.some((s) => s.id === source);
-  /** Whether its source is paired now; one that was before has to have linked again. */
-  const paired = ({ request: { node }, known }: Shown): boolean =>
-    inList(node.id) && (!known || $live.status?.sources[node.id]?.state === "connected");
+  const linked = (source: string): boolean | undefined =>
+    $live.status ? $live.status.sources[source]?.state === "connected" : undefined;
+
+  /** The paired sources, asked for after the requests: the document here may be older. */
+  async function sourcesFor(requests: readonly JoinRequest[]): Promise<ReadonlySet<string>> {
+    if (!requests.length && !shown.length) return new Set();
+    return new Set((await session.client.get("/sources")).sources.map((s) => s.id));
+  }
 
   async function read(): Promise<void> {
     try {
       const answer = await session.client.get("/sources/join-requests");
-      shown = follow(shown, answer.requests, inList);
+      const paired = await sourcesFor(answer.requests);
+      const before = shown;
+      shown = follow(before, answer.requests, { ids: paired, linked });
+      for (const each of shown) {
+        const was = before.find((other) => other.request.id === each.request.id);
+        if (each.paired && !was?.paired) onpaired?.(each.request.node.id);
+      }
       limitedUntil = answer.limited_until;
       failed = "";
     } catch (cause) {
@@ -70,18 +88,6 @@
     if (pending) reader?.now();
   });
 
-  // Each source once, whichever tells of it first
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- only read by the effect that fills it
-  const told = new Set<string>();
-  $effect(() => {
-    for (const each of shown) {
-      const { id, node, approved } = each.request;
-      if (!isOver(each) || !approved || each.rejected || told.has(id) || !paired(each)) continue;
-      told.add(id);
-      onpaired?.(node.id);
-    }
-  });
-
   async function answer(each: Shown, act: () => Promise<unknown>): Promise<void> {
     busy = each.request.id;
     failed = "";
@@ -96,17 +102,19 @@
   }
 
   const approve = (each: Shown, code: string): Promise<void> =>
-    answer(each, () =>
-      session.client.post("/sources/join-requests/{id}/approve", {
-        path: { id: each.request.id },
+    answer(each, async () => {
+      const { id } = each.request;
+      await session.client.post("/sources/join-requests/{id}/approve", {
+        path: { id },
         body: { verification_code: code },
-      }),
-    );
+      });
+      shown = answered(shown, id, "approved");
+    });
 
   const reject = (each: Shown): Promise<void> =>
     answer(each, async () => {
       await session.client.post("/sources/join-requests/{id}/reject", { path: { id: each.request.id } });
-      shown = shown.map((other) => (other.request.id === each.request.id ? { ...other, rejected: true } : other));
+      shown = answered(shown, each.request.id, "rejected");
     });
 </script>
 
@@ -123,7 +131,7 @@
   <div class="request" role="group" aria-label={`Request of ${request.node.name || "an unnamed computer"}`}>
     <Stranger name={request.node.name} id={request.node.id} platform={request.node.platform} />
     {#if isOver(each)}
-      <p role="status">{outcome(each, paired(each))}</p>
+      <p role="status">{outcome(each)}</p>
       {#if !settling(each)}
         <button
           type="button"
@@ -133,7 +141,7 @@
           Dismiss
         </button>
       {/if}
-    {:else if request.approved}
+    {:else if each.approved}
       <p class="mono" role="status">
         {request.verification_code.slice(0, 3)}
         {request.verification_code.slice(3)}: approved here. Now confirm the code on the other computer.
