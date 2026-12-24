@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use folo_update::ReleaseVersion;
+use serde_json::json;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -198,7 +199,10 @@ impl Updates {
         let url = updates.feed.address(&update.version, &artifact.file);
         let progress = |part: f64| {
             let mut state = updates.state();
-            let same = state.job.as_ref().is_some_and(|j| j.version == update.version);
+            let same = state
+                .job
+                .as_ref()
+                .is_some_and(|j| j.version == update.version);
             if same && matches!(state.activity, Activity::Downloading(_)) {
                 state.activity = Activity::Downloading(part);
             }
@@ -208,7 +212,10 @@ impl Updates {
             return Self::own_failed(node, &update.version, &why, false).await;
         }
         let mut state = updates.state();
-        let same = state.job.as_ref().is_some_and(|j| j.version == update.version);
+        let same = state
+            .job
+            .as_ref()
+            .is_some_and(|j| j.version == update.version);
         // Otherwise it was given up in this very moment
         if same {
             log::info!("FOLO {} is downloaded and checked", update.version);
@@ -248,10 +255,16 @@ impl Updates {
     }
 
     /// Ends what this node was doing with its update.
-    fn finished(&self, _version: &ReleaseVersion, _result: &str, _message: &str) {
+    fn finished(&self, version: &ReleaseVersion, result: &str, message: &str) {
+        let mut report = json!({"version": version.to_string(), "result": result});
+        if !message.is_empty() {
+            report["message"] = json!(limited(message));
+        }
         let mut state = self.state();
         state.job = None;
         state.activity = Activity::None;
+        state.ordered = None;
+        state.result = Some(report);
         drop(state);
         self.wake.notify_one();
     }

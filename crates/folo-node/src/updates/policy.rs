@@ -51,7 +51,9 @@ impl Default for Window {
 }
 
 /// A time of day, `HH:MM`, as minutes since midnight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(try_from = "String", into = "String")]
 pub struct Clock(u16);
 
@@ -207,7 +209,10 @@ mod tests {
         let zone = TimeZone::get("Asia/Kolkata").unwrap();
         assert!(own.open("2026-12-24T21:30:00Z".parse().unwrap(), &zone));
         // A zone that has gone from the time-zone data installs nothing
-        assert!(!open(&window("00:00", "23:59", "Nowhere/Gone"), "2026-12-24T12:00:00Z"));
+        assert!(!open(
+            &window("00:00", "23:59", "Nowhere/Gone"),
+            "2026-12-24T12:00:00Z"
+        ));
     }
 
     #[test]

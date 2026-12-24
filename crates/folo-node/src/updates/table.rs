@@ -33,6 +33,8 @@ pub struct Row {
     pub current: String,
     /// The verified update it may go to.
     pub available: Option<ReleaseVersion>,
+    /// This node is a source, and its owner approved this update.
+    pub ordered: bool,
     pub install_type: Option<InstallType>,
     /// Whether it can install an update itself.
     pub installs: bool,
@@ -83,6 +85,9 @@ impl Row {
     pub fn approved(&self, kept: &Kept) -> bool {
         if self.available.is_none() || !self.installs {
             return false;
+        }
+        if self.ordered {
+            return true;
         }
         let version = self.version();
         let is = |other: Option<&String>| other == Some(&version);
@@ -272,6 +277,16 @@ mod tests {
         };
         kept.policy.mode = Mode::Notify;
         assert!(!row().approved(&kept));
+    }
+
+    #[test]
+    fn a_source_goes_by_its_owners_word() {
+        let ordered = Row {
+            ordered: true,
+            remote: false,
+            ..row()
+        };
+        assert!(ordered.approved(&Kept::default()));
     }
 
     #[test]

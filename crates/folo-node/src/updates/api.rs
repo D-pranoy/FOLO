@@ -37,10 +37,7 @@ impl Refusal {
                 StatusCode::CONFLICT,
                 "this node doesn't install updates itself",
             ),
-            Self::NotifyOnly => (
-                StatusCode::CONFLICT,
-                "the update policy only shows updates",
-            ),
+            Self::NotifyOnly => (StatusCode::CONFLICT, "the update policy only shows updates"),
             Self::Installing => (StatusCode::CONFLICT, "the update is being installed"),
         };
         error(status, self.code(), message)

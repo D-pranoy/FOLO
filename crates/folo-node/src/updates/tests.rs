@@ -522,3 +522,159 @@ async fn a_policy_that_only_shows_updates_refuses_approvals() {
     refused.is(400, "bad_body");
     setup.stop().await;
 }
+
+// ---------------------------------------------------------------- over the source link
+
+const SOURCE: &str = "fedcba9876543210";
+
+/// A controller with a paired source that has linked at 1.0.0.
+async fn with_source(version: &str) -> (Setup, Releases) {
+    let applier = Arc::new(FakeApplier::default());
+    let (setup, releases) = found(version, &applier).await;
+    let sources = json!({"id": SOURCE, "name": "Desk", "role": "owner", "public_key": "k"});
+    let added = setup.node.store.update(Doc::Sources, |document| {
+        let mut all = list(document, SOURCES).to_vec();
+        all.push(sources);
+        Ok::<_, folo_store::StoreError>(crate::api::with_list(document, SOURCES, all))
+    });
+    added.unwrap();
+    setup.node.updates.linked(SOURCE, &json!("1.0.0"));
+    (setup, releases)
+}
+
+#[tokio::test]
+async fn every_paired_source_has_a_row_and_keeps_its_approval_while_it_is_away() {
+    let (setup, _releases) = with_source("1.2.0").await;
+    {
+        let mut state = setup.node.updates.state();
+        let remote = state.remotes.get_mut(SOURCE).unwrap();
+        remote.available = Some(ReleaseVersion::parse("1.2.0").unwrap());
+        remote.install_type = Some(InstallType::Deb);
+    }
+    let rows = setup.ask(LOCAL, "GET", "/updates", &[], &NONE).await.body;
+    serde_json::from_value::<UpdateStatus>(rows.clone()).expect("an UpdateStatus");
+    let row = &rows["nodes"][1];
+    assert_eq!(
+        (&row["node"], &row["current"]),
+        (&json!(SOURCE), &json!("1.0.0"))
+    );
+    let nodes = json!({"nodes": [SOURCE, "gone"]});
+    let answer = setup
+        .ask(LOCAL, "POST", "/updates/approve", &[], &nodes)
+        .await;
+    let refused = json!([{"node": SOURCE, "code": "not_installable"},
+        {"node": "gone", "code": "not_found"}]);
+    assert_eq!(answer.body, json!({"approved": [], "refused": refused}));
+    let mut state = setup.node.updates.state();
+    let remote = state.remotes.get_mut(SOURCE).unwrap();
+    remote.install_type = Some(InstallType::AppImage);
+    drop(state);
+    let answer = setup
+        .ask(LOCAL, "POST", "/updates/approve", &[], &NONE)
+        .await;
+    assert_eq!(answer.body["approved"], json!([OWN, SOURCE]));
+    step(&setup.node).await;
+    let rows = setup.ask(LOCAL, "GET", "/updates", &[], &NONE).await.body;
+    assert_eq!(rows["nodes"][1]["waiting"], "offline");
+    // The approval is on disk, for after the controller's own restart
+    let kept = KeptFile::open(setup.node.store.dir()).now();
+    assert_eq!(kept.approved.get(SOURCE).map(String::as_str), Some("1.2.0"));
+    setup.stop().await;
+}
+
+/// A source at 1.1.0 that has found 1.2.0.
+async fn source(applier: Arc<FakeApplier>) -> (Setup, Releases) {
+    let releases = Releases::new().await;
+    releases.publish("1.2.0", "1.7");
+    let toml = "role = \"source\"\n";
+    let setup = Setup::updating(toml, |dir| releases.service(dir, "1.1.0").applying(applier));
+    setup.node.updates.check(Channel::Stable).await;
+    (setup, releases)
+}
+
+#[tokio::test]
+async fn a_source_installs_only_what_it_found_itself_and_was_approved() {
+    let applier = Arc::new(FakeApplier::default());
+    let (setup, _releases) = source(Arc::clone(&applier)).await;
+    let node = &setup.node;
+    for (method, params, code) in [
+        ("update.approve", json!({"version": "1.3.0"}), -32000),
+        ("update.approve", json!({"version": "newest"}), -32602),
+        ("update.approve", Value::Null, -32602),
+        ("update.check", json!({"channel": "nightly"}), -32602),
+        ("update.other", Value::Null, -32601),
+    ] {
+        let refused = link::answer(node, method, &params).await.unwrap_err();
+        assert_eq!(refused.code, code, "{method} {params}");
+    }
+    step(node).await;
+    assert_eq!(own(&setup).await["state"], "available");
+    let mut reported = link::Reported::default();
+    let available = json!({"version": "1.2.0", "install_type": "linux-headless"});
+    assert_eq!(
+        node.updates.reports(&mut reported),
+        [("update.available", available)]
+    );
+    assert!(
+        node.updates.reports(&mut reported).is_empty(),
+        "nothing new"
+    );
+    let approve = json!({"version": "1.2.0"});
+    link::answer(node, "update.approve", &approve)
+        .await
+        .unwrap();
+    until(&setup, "installing").await;
+    let progress = json!({"version": "1.2.0", "progress": 1.0});
+    assert_eq!(
+        node.updates.reports(&mut reported),
+        [("update.progress", progress)]
+    );
+    let late = link::answer(node, "update.cancel", &Value::Null).await;
+    assert_eq!(late.unwrap_err().code, -32000);
+    let next = tokio::time::timeout(Duration::from_secs(5), node.updates.leaving());
+    assert_eq!(next.await.unwrap(), Next::Exit(75));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_source_reports_a_failure_once_and_before_anything_else() {
+    let applier = Arc::new(FakeApplier {
+        refuses_download: true,
+        ..FakeApplier::default()
+    });
+    let (setup, _releases) = source(applier).await;
+    let node = &setup.node;
+    let approve = json!({"version": "1.2.0"});
+    link::answer(node, "update.approve", &approve)
+        .await
+        .unwrap();
+    until(&setup, "failed").await;
+    // As on a new link
+    let sent = node.updates.reports(&mut link::Reported::default());
+    let result = json!({"version": "1.2.0", "result": "failed",
+        "message": "its checksum is wrong"});
+    assert_eq!(sent[0], ("update.result", result));
+    assert_eq!(sent[1].0, "update.available");
+    let again = node.updates.reports(&mut link::Reported::default());
+    assert!(again.iter().all(|(method, _)| *method != "update.result"));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_source_keeps_the_channel_its_owner_tells_it() {
+    let (setup, releases) = source(Arc::default()).await;
+    releases.publish("1.3.0-beta.1", "1.7");
+    let node = &setup.node;
+    let beta = json!({"channel": "beta"});
+    link::answer(node, "update.check", &beta).await.unwrap();
+    for _ in 0..200 {
+        step(node).await;
+        if own(&setup).await["available"] == "1.3.0-beta.1" {
+            let kept = KeptFile::open(node.store.dir()).now();
+            assert_eq!(kept.channel, Channel::Beta);
+            return setup.stop().await;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the beta was never found");
+}

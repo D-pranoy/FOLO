@@ -11,6 +11,8 @@ pub mod apply;
 mod feed;
 mod install;
 mod kept;
+pub mod link;
+mod order;
 mod policy;
 mod table;
 #[cfg(test)]
@@ -38,6 +40,8 @@ use apply::{Applier, Next};
 use feed::{Failed, Feed, Look};
 use install::{Job, Trial};
 use kept::{Kept, KeptFile};
+use link::Remote;
+use order::{Order, speaks};
 use table::{Activity, Row, tidy};
 
 /// How often the service looks at what has changed without being woken.
@@ -74,6 +78,12 @@ struct State {
     activity: Activity,
     job: Option<Job>,
     trial: Option<Trial>,
+    /// On a source: the version its owner approved.
+    ordered: Option<ReleaseVersion>,
+    /// On a source: how its last update ended, until its owner has been told.
+    result: Option<Value>,
+    /// On a controller: its sources, by their id.
+    remotes: HashMap<String, Remote>,
     /// The table's rows as clients were last told, each with the number of its last change.
     told: HashMap<String, (u64, Value)>,
     /// The number of the last change.
@@ -172,6 +182,9 @@ impl Updates {
 
     /// Checks this node soon, and every linked source.
     pub fn check_all(&self) {
+        for remote in self.state().remotes.values_mut() {
+            remote.check = true;
+        }
         self.check_now();
     }
 
@@ -190,6 +203,8 @@ impl Updates {
             linked: true,
             current: env!("CARGO_PKG_VERSION").to_owned(),
             available: state.found.as_ref().map(|found| found.version.clone()),
+            ordered: state.ordered.is_some()
+                && state.ordered == state.found.as_ref().map(|found| found.version.clone()),
             install_type,
             installs: self.applier.is_some()
                 && install_type.is_some_and(InstallType::updates_itself),
@@ -212,12 +227,26 @@ impl Updates {
             if source["public_key"].as_str().is_none_or(str::is_empty) {
                 continue;
             }
+            let linked = node.sources.linked(id);
+            let remote = self.state().remotes.get(id).cloned().unwrap_or_default();
+            let gone = !linked && remote.activity != Activity::Installing;
             rows.push(Row {
                 node: id.to_owned(),
                 role: "source",
                 remote: true,
-                linked: node.sources.linked(id),
-                ..Row::default()
+                linked,
+                current: remote.current,
+                available: remote.available,
+                ordered: false,
+                install_type: remote.install_type,
+                installs: remote.install_type.is_some_and(InstallType::updates_itself),
+                activity: if gone {
+                    Activity::None
+                } else {
+                    remote.activity
+                },
+                message: remote.message,
+                checked: remote.checked,
             });
         }
         rows
@@ -231,20 +260,29 @@ impl Updates {
     #[must_use]
     pub fn table(&self, node: &Node) -> Value {
         let kept = self.kept.now();
-        let open = window_open(&kept);
+        let order = self.order(&kept);
         let rows = self.rows(node);
-        let rows: Vec<Value> = rows.iter().map(|row| shown(row, &kept, open)).collect();
+        let rows = rows
+            .iter()
+            .map(|row| row.json(&kept, order.waits_for(row, &kept)));
+        let rows: Vec<Value> = rows.collect();
         json!({"nodes": rows})
+    }
+
+    /// Forgets the sources that aren't paired any more.
+    fn forget_gone(&self, rows: &[Row]) {
+        let paired = |id: &str| rows.iter().any(|row| row.node == *id);
+        self.state().remotes.retain(|id, _| paired(id));
     }
 
     /// Numbers what has changed in the table since the last time, for the live channel.
     fn tell_changes(&self, rows: &[Row], kept: &Kept) {
-        let open = window_open(kept);
+        let order = self.order(kept);
         let mut state = self.state();
         let State { told, changes, .. } = &mut *state;
         told.retain(|node, _| rows.iter().any(|row| row.node == *node));
         for row in rows {
-            let shown = shown(row, kept, open);
+            let shown = row.json(kept, order.waits_for(row, kept));
             if told
                 .get(&row.node)
                 .is_none_or(|(_, before)| *before != shown)
@@ -252,6 +290,18 @@ impl Updates {
                 *changes += 1;
                 told.insert(row.node.clone(), (*changes, shown));
             }
+        }
+    }
+
+    /// What approved updates wait for now.
+    fn order(&self, kept: &Kept) -> Order {
+        let found = self.state().found.clone();
+        let window = &kept.policy.window;
+        Order {
+            window_open: window.open(Timestamp::now(), &TimeZone::system()),
+            running: self.own.version.clone(),
+            found: found.map(|found| (found.version, found.source_link)),
+            speaks: speaks(),
         }
     }
 
@@ -358,18 +408,6 @@ impl Updates {
     }
 }
 
-/// Whether updates may start installing now (ADR-0052 D10).
-fn window_open(kept: &Kept) -> bool {
-    let window = &kept.policy.window;
-    window.open(Timestamp::now(), &TimeZone::system())
-}
-
-/// A row as the API shows it.
-fn shown(row: &Row, kept: &Kept, window_open: bool) -> Value {
-    let waits = row.approved(kept) && row.activity != Activity::Installing;
-    row.json(kept, if waits && !window_open { "window" } else { "" })
-}
-
 /// A changed row, as the live channel's `Event`.
 fn event(row: &Value) -> Value {
     let mut event = json!({"kind": "update", "id": row["node"], "state": row["state"]});
@@ -421,7 +459,11 @@ pub async fn run(node: Arc<Node>, mut halted: watch::Receiver<bool>) {
 /// Starts what is due, and numbers what has changed.
 async fn step(node: &Arc<Node>) {
     let updates = &node.updates;
+    for (id, version, why) in updates.hear(node) {
+        Updates::failed(node, &id, &version, &why).await;
+    }
     let rows = updates.rows(node);
+    updates.forget_gone(&rows);
     let mut kept = updates.kept.now();
     if tidy(&mut kept, &rows) {
         let (work, rows) = (Arc::clone(node), rows.clone());
@@ -438,7 +480,10 @@ async fn step(node: &Arc<Node>) {
     if !Updates::on_trial(node).await {
         let (own, kept) = (updates.own_row(node), updates.kept.now());
         let approved = own.approved(&kept);
-        Updates::own_update(node, approved, window_open(&kept)).await;
+        let may_install = updates.order(&kept).waits_for(&own, &kept).is_empty();
+        Updates::own_update(node, approved, may_install).await;
     }
+    let (rows, kept) = (updates.rows(node), updates.kept.now());
+    Updates::tell(node, &rows, &kept, &updates.order(&kept));
     updates.tell_changes(&updates.rows(node), &updates.kept.now());
 }

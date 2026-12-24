@@ -1,0 +1,416 @@
+//! Updates over the source link (ADR-0052 D13 to D17,
+//! docs/specs/source-link.md#updates): what the controller hears from its
+//! sources and tells them, and what a source answers and reports.
+
+use std::sync::Arc;
+
+use folo_supervisor::{RequestError, RpcError};
+use folo_update::{Channel, InstallType, ReleaseVersion};
+use serde_json::{Value, json};
+
+use super::order::Order;
+use super::table::{Activity, Row};
+use super::{Kept, Updates, limited};
+use crate::access::unix_now;
+use crate::node::Node;
+
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const NOT_AVAILABLE: i64 = -32000;
+/// The longest version of `NodeUpdate`.
+const MAX_VERSION: usize = 32;
+
+/// What the controller knows of a source.
+#[derive(Default, Clone)]
+pub(super) struct Remote {
+    pub current: String,
+    pub available: Option<ReleaseVersion>,
+    pub install_type: Option<InstallType>,
+    pub activity: Activity,
+    pub message: String,
+    pub checked: u64,
+    /// The newest of the link's messages taken.
+    seen: u64,
+    /// The version it was told to install.
+    told: Option<ReleaseVersion>,
+    /// The channel it was told, since this controller started.
+    channel: Option<Channel>,
+    /// It should check now.
+    pub check: bool,
+}
+
+/// What a source has reported on its link.
+#[derive(Default)]
+pub struct Reported {
+    available: Option<Value>,
+    progress: Option<Value>,
+}
+
+/// Text of a source, shown to people: without control characters.
+fn plain(text: &Value, length: usize) -> String {
+    let text = text.as_str().unwrap_or_default();
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(length)
+        .collect()
+}
+
+fn refusal(code: i64, message: &str) -> RpcError {
+    RpcError {
+        code,
+        message: message.to_owned(),
+    }
+}
+
+// ---------------------------------------------------------------- the controller
+
+impl Updates {
+    /// The source `id` has linked, and runs `version`. What it was doing is
+    /// over: it tells again.
+    pub fn linked(&self, id: &str, version: &Value) {
+        let mut state = self.state();
+        let before = state.remotes.remove(id).unwrap_or_default();
+        let remote = Remote {
+            current: plain(version, MAX_VERSION),
+            seen: before.seen,
+            channel: before.channel,
+            check: before.check,
+            ..Remote::default()
+        };
+        state.remotes.insert(id.to_owned(), remote);
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    /// Takes what the linked sources have sent since the last time. Returns
+    /// the updates that failed: the source, the version and why.
+    pub(super) fn hear(&self, node: &Node) -> Vec<(String, ReleaseVersion, String)> {
+        let mut failed = Vec::new();
+        for (id, link) in node.sources.links() {
+            let (mut news, newest) = link.received(|received| {
+                let updates = received.notifications.iter();
+                let updates = updates.filter(|(method, _)| method.starts_with("update."));
+                let updates = updates.map(|(m, sent)| (sent.update, m.clone(), sent.value.clone()));
+                (updates.collect::<Vec<_>>(), received.updates)
+            });
+            news.sort_by_key(|(at, ..)| *at);
+            let mut state = self.state();
+            let Some(remote) = state.remotes.get_mut(&id) else {
+                continue;
+            };
+            // Another link's count, after the source was paired again
+            if newest < remote.seen {
+                remote.seen = 0;
+            }
+            for (at, method, params) in news {
+                if at > remote.seen {
+                    remote.seen = at;
+                    if let Some((version, why)) = remote.take(&method, &params) {
+                        failed.push((id.clone(), version, why));
+                    }
+                }
+            }
+        }
+        failed
+    }
+
+    /// Tells the linked sources what follows from the approvals, the order and
+    /// the policy: to check, to install, or to stop.
+    pub(super) fn tell(node: &Arc<Node>, rows: &[Row], kept: &Kept, order: &Order) {
+        for row in rows.iter().filter(|row| row.remote && row.linked) {
+            let may = row.approved(kept) && order.waits_for(row, kept).is_empty();
+            let wanted = row.available.clone().filter(|_| may);
+            let mut state = node.updates.state();
+            let Some(remote) = state.remotes.get_mut(&row.node) else {
+                continue;
+            };
+            let channel = kept.policy.channel;
+            if remote.check || remote.channel != Some(channel) {
+                if remote.channel.is_some_and(|before| before != channel) {
+                    // Found on the channel it leaves
+                    remote.available = None;
+                }
+                remote.check = false;
+                remote.channel = Some(channel);
+                ask(
+                    node,
+                    &row.node,
+                    "update.check",
+                    json!({"channel": channel}),
+                    None,
+                );
+            }
+            if remote.told == wanted || remote.activity == Activity::Installing {
+                continue;
+            }
+            if remote.told.take().is_some() {
+                remote.activity = Activity::None;
+                ask(node, &row.node, "update.cancel", Value::Null, None);
+            } else if let Some(version) = wanted {
+                if kept.approved.get(&row.node) != Some(&version.to_string()) {
+                    let line = format!("policy approved FOLO {version} for {}", row.node);
+                    node.access.audit(&line);
+                }
+                let params = json!({"version": version.to_string()});
+                remote.told = Some(version.clone());
+                remote.activity = Activity::Downloading(0.0);
+                ask(node, &row.node, "update.approve", params, Some(version));
+            }
+        }
+    }
+}
+
+impl Remote {
+    /// Takes a notification; the version that failed and why, if one did.
+    fn take(&mut self, method: &str, params: &Value) -> Option<(ReleaseVersion, String)> {
+        let version = ReleaseVersion::parse(params["version"].as_str().unwrap_or_default()).ok();
+        match method {
+            "update.available" => {
+                self.available = version;
+                let install_type = params["install_type"].as_str().unwrap_or_default();
+                self.install_type = InstallType::parse(install_type).ok();
+                self.message = limited(&plain(&params["message"], usize::MAX));
+                self.checked = unix_now();
+            }
+            "update.progress" if version.is_some() && version == self.told => {
+                let part = params["progress"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0);
+                self.activity = if part < 1.0 {
+                    Activity::Downloading(part)
+                } else {
+                    Activity::Installing
+                };
+            }
+            "update.result" => {
+                self.told = None;
+                self.activity = Activity::None;
+                let version = version?;
+                let why = plain(&params["message"], usize::MAX);
+                match params["result"].as_str() {
+                    Some("installed") => {
+                        log::info!("a source runs FOLO {version}");
+                        self.message.clear();
+                    }
+                    Some("rolled_back") if why.is_empty() => {
+                        return Some((version, "It went back to the version before.".into()));
+                    }
+                    _ if why.is_empty() => return Some((version, "It failed.".into())),
+                    _ => return Some((version, limited(&why))),
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// Sends a source a request. When it can't be delivered, it is due again;
+/// `version` is what an approval is about.
+fn ask(
+    node: &Arc<Node>,
+    id: &str,
+    method: &'static str,
+    params: Value,
+    version: Option<ReleaseVersion>,
+) {
+    let (node, id) = (Arc::clone(node), id.to_owned());
+    tokio::spawn(async move {
+        let Some(link) = node.sources.link(&id) else {
+            return;
+        };
+        let answer = link.request(method, params).await;
+        let updates = &node.updates;
+        match answer {
+            Ok(_) => {}
+            Err(RequestError::Rpc(error)) => {
+                log::warn!("source {id} refused {method}: {}", error.message);
+                if let Some(version) = version {
+                    // Noted first: otherwise it would be told again at once
+                    let why = plain(&json!(error.message), usize::MAX);
+                    Updates::failed(&node, &id, &version, &why).await;
+                    if let Some(remote) = updates.state().remotes.get_mut(&id) {
+                        remote.told = None;
+                        remote.activity = Activity::None;
+                    }
+                } else if method == "update.check"
+                    && let Some(remote) = updates.state().remotes.get_mut(&id)
+                {
+                    remote.message = "This source can't be updated from here.".into();
+                }
+            }
+            Err(RequestError::Offline | RequestError::Timeout) => {
+                if let Some(remote) = updates.state().remotes.get_mut(&id) {
+                    if method == "update.check" {
+                        remote.channel = None;
+                    } else if version.is_some() && remote.told == version {
+                        remote.told = None;
+                        remote.activity = Activity::None;
+                    }
+                }
+            }
+        }
+        updates.wake.notify_one();
+    });
+}
+
+// ---------------------------------------------------------------- the source
+
+/// Answers its owner's `update.*` requests.
+///
+/// # Errors
+///
+/// The JSON-RPC error to answer.
+pub async fn answer(node: &Arc<Node>, method: &str, params: &Value) -> Result<Value, RpcError> {
+    let updates = &node.updates;
+    match method {
+        "update.check" => {
+            if let Some(channel) = params.get("channel") {
+                let channel: Channel = serde_json::from_value(channel.clone())
+                    .map_err(|_| refusal(INVALID_PARAMS, "no such channel"))?;
+                let work = Arc::clone(node);
+                let keep = move || {
+                    work.updates
+                        .kept
+                        .change_anyway(|kept| kept.channel = channel)
+                };
+                let _ = tokio::task::spawn_blocking(keep).await;
+            }
+            updates.check_now();
+        }
+        "update.approve" => {
+            let version = params["version"].as_str().unwrap_or_default();
+            let version = ReleaseVersion::parse(version)
+                .map_err(|_| refusal(INVALID_PARAMS, "version must be a version"))?;
+            updates.may_order(&version)?;
+            let (work, id) = (Arc::clone(node), node.id.clone());
+            let forget = move || {
+                work.updates.kept.change_anyway(|kept| {
+                    kept.failed.remove(&id);
+                });
+            };
+            let _ = tokio::task::spawn_blocking(forget).await;
+            updates.state().ordered = Some(version);
+            updates.wake.notify_one();
+        }
+        "update.cancel" => {
+            let mut state = updates.state();
+            if state.activity == Activity::Installing {
+                return Err(refusal(NOT_AVAILABLE, "the update is being installed"));
+            }
+            state.ordered = None;
+            drop(state);
+            updates.wake.notify_one();
+        }
+        _ => return Err(refusal(METHOD_NOT_FOUND, "method not found")),
+    }
+    Ok(json!({}))
+}
+
+impl Updates {
+    /// Whether this source may install what its owner names (ADR-0052 D17).
+    fn may_order(&self, version: &ReleaseVersion) -> Result<(), RpcError> {
+        if let Some(why) = self.why_not() {
+            return Err(refusal(NOT_AVAILABLE, &why));
+        }
+        let state = self.state();
+        if state
+            .found
+            .as_ref()
+            .is_none_or(|found| found.version != *version)
+        {
+            let why = "This source hasn't found that version itself.";
+            return Err(refusal(NOT_AVAILABLE, why));
+        }
+        let itself = |t: &InstallType| t.updates_itself();
+        let install_type = self.own.install_type.as_ref().ok().copied().flatten();
+        if self.applier.is_none() || !install_type.as_ref().is_some_and(itself) {
+            return Err(refusal(NOT_AVAILABLE, "This source can't install updates."));
+        }
+        Ok(())
+    }
+
+    /// The notifications due on a source's link, given what it has `reported`.
+    /// A result goes first, before the version it is about is offered again.
+    #[must_use]
+    pub fn reports(&self, reported: &mut Reported) -> Vec<(&'static str, Value)> {
+        let why_not = self.why_not();
+        let mut state = self.state();
+        let mut out = Vec::new();
+        if let Some(result) = state.result.take() {
+            out.push(("update.result", result));
+        }
+        if state.checked > 0 || why_not.is_some() {
+            let found = state.found.as_ref().map(|found| found.version.to_string());
+            let mut available = json!({"version": found.unwrap_or_default()});
+            if let Ok(Some(install_type)) = &self.own.install_type {
+                available["install_type"] = json!(install_type.id());
+            }
+            let message = why_not.unwrap_or_else(|| state.message.clone());
+            if !message.is_empty() {
+                available["message"] = json!(message);
+            }
+            // A check with the same outcome is news too
+            let news = json!([available, state.checked]);
+            if reported.available.as_ref() != Some(&news) {
+                reported.available = Some(news);
+                out.push(("update.available", available));
+            }
+        }
+        let progress = state.job.as_ref().map(|job| {
+            let part = match state.activity {
+                Activity::Downloading(part) => part.clamp(0.0, 1.0),
+                Activity::None | Activity::Ready | Activity::Installing => 1.0,
+            };
+            json!({"version": job.version.to_string(), "progress": part})
+        });
+        if progress != reported.progress {
+            reported.progress.clone_from(&progress);
+            out.extend(progress.map(|progress| ("update.progress", progress)));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(text: &str) -> ReleaseVersion {
+        ReleaseVersion::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_sources_messages_make_its_row() {
+        let mut remote = Remote::default();
+        let available = json!({"version": "1.2.0", "install_type": "appimage"});
+        assert!(remote.take("update.available", &available).is_none());
+        assert_eq!(remote.available, Some(v("1.2.0")));
+        assert_eq!(remote.install_type, Some(InstallType::AppImage));
+        // Progress of an update it wasn't told to install counts for nothing
+        let half = json!({"version": "1.2.0", "progress": 0.5});
+        remote.take("update.progress", &half);
+        assert_eq!(remote.activity, Activity::None);
+        remote.told = Some(v("1.2.0"));
+        remote.take("update.progress", &half);
+        assert_eq!(remote.activity, Activity::Downloading(0.5));
+        remote.take(
+            "update.progress",
+            &json!({"version": "1.2.0", "progress": 1}),
+        );
+        assert_eq!(remote.activity, Activity::Installing);
+        let result = json!({"version": "1.2.0", "result": "rolled_back"});
+        let (version, why) = remote.take("update.result", &result).unwrap();
+        assert_eq!(version, v("1.2.0"));
+        assert!(!why.is_empty());
+        assert_eq!((remote.activity, &remote.told), (Activity::None, &None));
+        let installed = json!({"version": "1.2.0", "result": "installed"});
+        assert!(remote.take("update.result", &installed).is_none());
+        // Nothing there, and why; what a source says is shown without control characters
+        let refused = json!({"version": "", "message": "no\u{7} key"});
+        remote.take("update.available", &refused);
+        assert_eq!(
+            (&remote.available, remote.message.as_str()),
+            (&None, "no key")
+        );
+        assert_eq!(remote.install_type, None);
+    }
+}
