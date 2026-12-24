@@ -292,6 +292,11 @@ async fn what_syncs_to_a_hue_bridge_is_an_admins_to_change() {
             let now = setup.with_key(&control, "GET", &path, &NONE).await.body;
             if writes {
                 answer.is(403, "insufficient_scope");
+                let message = answer.body["error"]["message"].as_str().unwrap();
+                assert!(
+                    message.contains(&format!("the zone's {field} ")),
+                    "{message}"
+                );
                 assert_eq!(now[*field], zone[*field], "{mode} {field}");
             } else {
                 assert_eq!(answer.status, StatusCode::OK, "{mode} {field}");
