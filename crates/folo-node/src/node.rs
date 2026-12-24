@@ -1102,7 +1102,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("folo-rest-{}", folo_store::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let node = for_tests(&dir, "role = \"source\"\n");
-        let layer = json!({"id": "l", "effect": "screen", "enabled": true});
+        let layer = json!({"id": "l", "effect": {"id": "screen"}, "enabled": true});
         let config = json!({
             "inputs": {"screens": [{"id": "one", "enabled": true}]},
             "surfaces": [{"index": 0, "scene": "s", "role": "canvas.screen"}],
