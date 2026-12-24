@@ -2,11 +2,15 @@
 The engine's logs: stdlib logging, written to stderr as JSON lines for the
 node to collect (docs/architecture/control-plane.md#supervision). Each line
 is one object: `ts` (UTC, RFC 3339 with milliseconds), `level`, `logger`,
-`msg`, and `exc` with the traceback when there is one.
+`msg`, and `exc` with the traceback when there is one. Only a crash in native
+code writes anything else: dump_crashes() has it leave every thread's traceback
+as plain lines, which the node logs as errors.
 """
 
 from __future__ import annotations
 
+import faulthandler
+import io
 import json
 import logging
 import sys
@@ -59,6 +63,18 @@ def setup(level: int | str = logging.INFO, stream: TextIO | None = None) -> logg
     sys.excepthook = _log_uncaught
     threading.excepthook = _log_uncaught_in_thread
     return handler
+
+
+def dump_crashes() -> None:
+    """
+    Has a crash in native code (an access violation, a segmentation fault) write the
+    traceback of every thread to stderr before the process ends as it would have. It
+    is written from the crash itself, when nothing can be formatted as JSON any more.
+    """
+    try:
+        faulthandler.enable(file=sys.stderr, all_threads=True)
+    except (AttributeError, RuntimeError, io.UnsupportedOperation) as error:
+        log.debug('crashes will leave no traceback: %s', error)  # stderr isn't a file
 
 
 def _log_uncaught(

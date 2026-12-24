@@ -66,6 +66,7 @@ def migrate_v1(studio: Path, out_dir: Path) -> int:
 
 def run(seed: int | None, demo: bool = False) -> int:
     """Runs the engine until it is stopped or its link ends."""
+    logs.dump_crashes()
     try:
         url, token = link_settings(os.environ)
     except LinkError as error:
