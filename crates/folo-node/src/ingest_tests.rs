@@ -721,10 +721,10 @@ async fn a_token_works_at_the_endpoint_of_its_kind_only() {
 
 /// The review's L4: a program that sends too fast can't go on by connecting again.
 #[tokio::test]
-async fn a_flood_ends_the_connection_and_the_next_one_too() {
+async fn a_flood_ends_the_connection_and_counts_for_the_next_one() {
     let setup = Setup::new(REMOTE);
     add_zone(&setup).await;
-    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["side"])})).await;
+    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": on(&["side"])})).await;
     let (port, server) = serve(&setup.node, LAN).await;
     let mut client = connect(port, "/ingest/surfaces", &token).await;
     told(&mut client).await;
@@ -744,9 +744,15 @@ async fn a_flood_ends_the_connection_and_the_next_one_too() {
         }
     };
     assert!(reason.is_none_or(|reason| reason == "too many messages"));
-    let mut again = connect(port, "/ingest/surfaces", &token).await;
-    let (code, reason) = closed(&mut again).await;
-    assert_eq!((code, reason.as_str()), (POLICY, "too many messages"));
+    // The next one goes on with what is left, whether or not it is let in by now:
+    // a count of its own would be at 1,140
+    let _again = connect(port, "/ingest/surfaces", &token).await;
+    let start = Instant::now();
+    while !setup.node.ingest.connected(&id) && start.elapsed() < Duration::from_secs(1) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let left = setup.node.ingest.left(&id);
+    assert!(left < 1_100.0, "{left}");
     server.abort();
     setup.stop().await;
 }

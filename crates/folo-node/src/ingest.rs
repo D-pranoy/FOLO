@@ -224,6 +224,12 @@ impl Ingest {
         allowance.take(now, surfaces, messages)
     }
 
+    /// What a token may still send, as of its last message.
+    #[cfg(test)]
+    pub(crate) fn left(&self, token: &str) -> f64 {
+        self.lock().allowances[token].left
+    }
+
     /// Keeps a frame, unless the connection has ended meanwhile.
     fn put(&self, token: &str, number: u64, place: &Place, bytes: Bytes) {
         let mut connections = self.lock();
@@ -587,7 +593,10 @@ async fn run(
     let mut view = View::new(token);
     view.look(node, token.kind);
     let mut heard = Instant::now();
-    if !(node.ingest).spend(&token.id, heard, view.places.len(), CONNECTION_COST) {
+    if !node
+        .ingest
+        .spend(&token.id, heard, view.places.len(), CONNECTION_COST)
+    {
         return End(Some(CLOSE_POLICY), TOO_MANY);
     }
     if !deliver(socket, view.message()).await {
