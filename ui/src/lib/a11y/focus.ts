@@ -1,0 +1,68 @@
+// Where focus goes when what had it is gone (docs/architecture/ui.md#accessibility).
+import { tick } from "svelte";
+import type { Attachment } from "svelte/attachments";
+
+/** The id of the start of the open page (`PageStart`). */
+export const PAGE_START = "page-start";
+export const pageStart = (): HTMLElement | null => document.getElementById(PAGE_START);
+
+/** Whether nothing has focus: the element that had it left the page. */
+export const focusLost = (): boolean => !document.activeElement || document.activeElement === document.body;
+
+type Finder = () => HTMLElement | null | undefined;
+
+/**
+ * Notes whether something has focus now. The returned function, called after
+ * a change that may have removed it, focuses the first of the given elements
+ * that is there, or the start of the page. Without focus to begin with (a
+ * press in Safari gives a button none) nothing moves, nor scrolls.
+ */
+export function holdFocus(): (...finders: Finder[]) => Promise<void> {
+  const had = !focusLost();
+  return async (...finders) => {
+    await tick();
+    for (const find of [...finders, pageStart]) {
+      if (!had || !focusLost()) return;
+      const element = find();
+      if (element?.isConnected) element.focus();
+    }
+  };
+}
+
+/** `holdFocus` for a change made just now, which the page doesn't show yet. */
+export const rescueFocus = (...finders: Finder[]): Promise<void> => holdFocus()(...finders);
+
+/** Focuses the first heading in `root`, which takes no Tab stop from it. */
+export function focusHeading(root: ParentNode | null | undefined): void {
+  const heading = root?.querySelector<HTMLElement>("h1, h2, h3");
+  if (!heading) return;
+  // A heading with a button in it (a card's) has that to focus
+  const inner = heading.querySelector<HTMLElement>("button");
+  if (!inner) heading.tabIndex = -1;
+  (inner ?? heading).focus();
+}
+
+/**
+ * For something that opens in place: focus goes to what `first` finds in it,
+ * and back to what had it before once it closes, unless it went elsewhere.
+ * Escape anywhere in it closes it.
+ */
+export function opened(first: string, close: () => void): Attachment<HTMLElement> {
+  return (element) => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    element.querySelector<HTMLElement>(first)?.focus();
+    const key = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      close();
+    };
+    element.addEventListener("keydown", key);
+    return () => {
+      element.removeEventListener("keydown", key);
+      const had = element.contains(document.activeElement);
+      void tick().then(() => {
+        if ((had || focusLost()) && opener?.isConnected) opener.focus();
+      });
+    };
+  };
+}

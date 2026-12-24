@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createAnnouncer, SETTLE_MS } from "./announce";
+import { connectionSaid, createAnnouncer, saveSaid, SETTLE_MS } from "./announce";
 
 describe("a live region", () => {
   beforeEach(() => void vi.useFakeTimers());
@@ -39,5 +39,32 @@ describe("a live region", () => {
     region.stop();
     vi.advanceTimersByTime(SETTLE_MS * 2);
     expect(said).toEqual([]);
+  });
+});
+
+describe("what is said of the page's state", () => {
+  const run = (say: (last: string, state: string) => string, first: string, states: string[]): string[] => {
+    let last = first;
+    return states.map((state) => (last = say(last, state)));
+  };
+
+  it("is the connection lost and back, not a hidden page's pause", () => {
+    expect(run(connectionSaid, "Online", ["connecting", "online", "paused", "connecting", "online"])).toEqual(
+      Array(5).fill("Online"),
+    );
+    expect(run(connectionSaid, "Online", ["offline", "connecting", "online"])).toEqual([
+      "Offline",
+      "Offline",
+      "Online",
+    ]);
+  });
+
+  it("is a failed save and its recovery, not each edit", () => {
+    expect(run(saveSaid, "Changes saved", ["unsaved", "saved"])).toEqual(["Changes saved", "Changes saved"]);
+    expect(run(saveSaid, "Changes saved", ["failed", "unsaved", "saved"])).toEqual([
+      "Save failed",
+      "Save failed",
+      "Changes saved",
+    ]);
   });
 });

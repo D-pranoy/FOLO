@@ -26,3 +26,11 @@ export function createAnnouncer(say: (text: string) => void, first = "", delay =
     },
   };
 }
+
+/** The connection as it is said: connecting and a hidden page's pause say nothing new. */
+export const connectionSaid = (last: string, state: string): string =>
+  state === "online" ? "Online" : state === "offline" ? "Offline" : last;
+
+/** The save state as it is said: every edit is unsaved for a moment, which isn't news. */
+export const saveSaid = (last: string, state: string): string =>
+  state === "failed" ? "Save failed" : state === "saved" ? "Changes saved" : last;
