@@ -307,9 +307,6 @@ pub async fn hue_pair(
     Json(answer).into_response()
 }
 
-/// A probe that hasn't ended by now is given up: a client waits no longer than 30 s.
-const PROBE_AT_MOST: Duration = Duration::from_secs(20);
-
 /// The instance a `HueProbeRequest` describes, to be probed and not stored. Its address is held
 /// to what an instance's settings and [`Endpoint`] take.
 fn candidate_of(body: Body) -> Result<ProviderInstance, Box<Response>> {
@@ -357,17 +354,8 @@ pub async fn hue_probe(State(node): State<Arc<Node>>, body: Body) -> Response {
             "this node can't ask Hue bridges",
         );
     };
-    match tokio::time::timeout(PROBE_AT_MOST, asked).await {
-        Ok(Ok(bridge)) => Json(json!(bridge)).into_response(),
-        Ok(Err(why)) => {
-            // Some of it may be the device's own words
-            let why: String = why.to_string().chars().take(500).collect();
-            error(StatusCode::BAD_GATEWAY, "provider_error", &why)
-        }
-        Err(_) => error(
-            StatusCode::BAD_GATEWAY,
-            "provider_error",
-            "the bridge took too long to answer",
-        ),
+    match asked.await {
+        Ok(bridge) => Json(json!(bridge)).into_response(),
+        Err(why) => error(StatusCode::BAD_GATEWAY, "provider_error", why.message()),
     }
 }

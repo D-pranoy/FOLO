@@ -394,6 +394,8 @@ async fn a_probe_takes_an_address_and_nothing_else() {
         (status, &answer["error"]["code"]),
         (502, &json!("provider_error"))
     );
+    let message = &answer["error"]["message"];
+    assert_eq!(*message, "no Hue bridge answered at this address");
     node.stop().await;
 }
 

@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::areas::{AreaStore, MemoryAreas};
-use crate::bridge::{BridgeInfo, ProbeTrust, client_for, probe};
+use crate::bridge::{BridgeInfo, ProbeTrust, SUPPORTED_MODELS, client_for, probe};
 use crate::discovery::{DiscoveryConfig, discover};
 use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
@@ -162,21 +162,36 @@ impl ProviderKind for HueKind {
 const MAX_NAME: usize = 64;
 
 /// Which bridge says it is at `address`, when FOLO can use it. A claim for a person to confirm:
-/// it reads and writes no pin, and [`pair_bridge`] judges the bridge again.
+/// it reads and writes no pin, and [`pair_bridge`] judges the bridge again. An address without a
+/// bridge gets one answer whatever is there, and no error repeats what the address said: this
+/// isn't a way to look around a network.
 async fn probe_address(options: &HueOptions, address: &str) -> Result<HueBridge, ProviderError> {
+    let failed = |why: &str| Err(ProviderError::Failed(why.into()));
+    let no_bridge = || failed("no Hue bridge answered at this address");
     let endpoint = Endpoint::parse(address)?;
-    let found = probe(&endpoint, &options.anchors, options.rest).await?;
+    let asked = probe(&endpoint, &options.anchors, options.rest);
+    let Ok(Ok(found)) = tokio::time::timeout(options.rest.timeout, asked).await else {
+        return no_bridge();
+    };
     let bridge_id = found.info.bridge_id.to_ascii_lowercase();
     if bridge_id.len() != 16 || !bridge_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(ProviderError::Failed(
-            "that is not a Hue bridge: its bridge id isn't one".into(),
-        ));
+        return no_bridge();
     }
-    found.info.check_supported()?;
+    let known_model = SUPPORTED_MODELS
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(&found.info.model_id));
+    if !known_model {
+        return failed("FOLO can't use this model of Hue bridge");
+    }
+    if found.info.check_supported().is_err() {
+        return failed("the bridge's software is too old: update it in the Hue app");
+    }
     let signed = match found.trust {
         ProbeTrust::Trusted => true,
         ProbeTrust::NeedsConfirmation(_) => false,
-        ProbeTrust::Rejected(why) => return Err(ProviderError::Refused(why.to_string())),
+        ProbeTrust::Rejected(_) => {
+            return failed("the device's certificate isn't for the bridge it says it is");
+        }
     };
     // Whatever answered chose the name, and a person reads it
     let name: String = found

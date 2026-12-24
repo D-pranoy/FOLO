@@ -74,13 +74,14 @@ async fn a_bridge_says_who_it_is_and_whether_signify_signed_it() {
 async fn a_certificate_for_another_name_is_refused() {
     let bridge = FakeBridge::with_certificate(Certificate::WrongName).await;
     let error = probe(&bridge).await.unwrap_err();
-    assert!(matches!(error, ProviderError::Refused(_)), "{error}");
+    assert!(error.to_string().contains("certificate"), "{error}");
 
     // A genuine certificate doesn't back a claim to another bridge's id
     let bridge = FakeBridge::start().await;
     bridge.state().claims = Some(claims(&json!({"bridgeid": "001788fffe999999"})));
     let error = probe(&bridge).await.unwrap_err();
-    assert!(error.to_string().contains("001788fffe999999"), "{error}");
+    assert!(error.to_string().contains("certificate"), "{error}");
+    assert!(!error.to_string().contains("999999"), "{error}");
 }
 
 #[tokio::test]
@@ -98,6 +99,55 @@ async fn only_a_bridge_folo_can_use_is_answered() {
         bridge.state().claims = Some(claims(&change));
         assert!(probe(&bridge).await.is_err());
     }
+}
+
+const NO_BRIDGE: &str = "no Hue bridge answered at this address";
+
+#[tokio::test]
+async fn an_address_without_a_bridge_gets_one_answer_whatever_is_there() {
+    let mut told = Vec::new();
+    // Another device, a wrong answer, one that is too long
+    for claims in [
+        json!({"name": "NAS", "secret": "s3cret"}),
+        json!([1, 2]),
+        claims(&json!({"bridgeid": "s3cret"})),
+        claims(&json!({"padding": "x".repeat(70_000)})),
+    ] {
+        let bridge = FakeBridge::start().await;
+        bridge.state().claims = Some(claims);
+        told.push(probe(&bridge).await.unwrap_err().to_string());
+    }
+    // Nobody there, and something that takes the connection and says nothing
+    let bridge = FakeBridge::start().await;
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut options = support::options(&bridge);
+    options.rest.timeout = std::time::Duration::from_millis(300);
+    let kind = HueKind::new(options);
+    for port in [1, silent.local_addr().unwrap().port()] {
+        let mut candidate = serde_json::to_value(at(&bridge, "")).unwrap();
+        candidate["settings"]["address"] = json!(format!("127.0.0.1:{port}"));
+        let candidate = serde_json::from_value(candidate).unwrap();
+        let error = kind.probe(&candidate).unwrap().await.unwrap_err();
+        told.push(error.to_string());
+    }
+    assert_eq!(told, vec![NO_BRIDGE; 6]);
+}
+
+#[tokio::test]
+async fn a_probe_waits_no_longer_than_one_request() {
+    let bridge = FakeBridge::start().await;
+    {
+        let mut state = bridge.state();
+        state.rate_limited = 2;
+        state.retry_after = 10;
+    }
+    let mut options = support::options(&bridge);
+    options.rest.timeout = std::time::Duration::from_millis(500);
+    let started = std::time::Instant::now();
+    let kind = HueKind::new(options);
+    let error = kind.probe(&at(&bridge, "")).unwrap().await.unwrap_err();
+    assert_eq!(error.to_string(), NO_BRIDGE);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 #[tokio::test]
