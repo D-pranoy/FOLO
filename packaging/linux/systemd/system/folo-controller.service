@@ -1,0 +1,73 @@
+# A headless controller, as a systemd system unit (RB-21 step 1, ADR-0017 D6).
+# Packages install it disabled; turn it on with
+#
+#   sudo systemctl enable --now folo-controller
+#
+# Its home is /var/lib/folo (--service): node.toml, the documents and the logs.
+# Commands about it need the same user and home:
+#
+#   sudo -u folo /usr/lib/folo/folo --service token show
+#
+# Remote access is off until someone turns it on, as in every install: until
+# then only this computer reaches the controller.
+
+[Unit]
+Description=FOLO controller
+Documentation=https://github.com/D-pranoy/FOLO/blob/v1/docs/architecture/platform-and-packaging.md
+Wants=network-online.target
+After=network-online.target
+# Nobody may be there to start it again: it is tried for as long as it fails, for
+# example while the address it listens on isn't up yet
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=folo
+Group=folo
+# As in the Docker image: a controller without a source of its own, because a
+# system unit reaches no user's sound or screen. `systemctl edit` can change it.
+Environment=FOLO_ROLE=controller
+Environment=FOLO_LOCAL_SOURCE_ENABLED=off
+ExecStart=/usr/lib/folo/folo run --service
+WorkingDirectory=/var/lib/folo
+StateDirectory=folo
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+# 2: a usage error. 3: another node holds the home
+RestartPreventExitStatus=2 3
+# Only the node gets SIGTERM: it stops its workers itself, 5 s each at the most
+KillMode=mixed
+TimeoutStopSec=30
+
+# It talks to the network and writes /var/lib/folo, and needs nothing else.
+# MemoryDenyWriteExecute= is left out: the effect engine, which the node also
+# runs to import a studio.json, may need memory that is written, then run.
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RemoveIPC=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+# AF_NETLINK: listing the network interfaces, for mDNS
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

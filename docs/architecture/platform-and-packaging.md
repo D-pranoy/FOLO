@@ -27,16 +27,19 @@ Decided in [ADR-0017](../decisions/ADR-0017-desktop-app-tray-autostart-and-servi
 
 ## Services
 
-Services start the node with `--service`, which picks the service folders ([folders](control-plane.md#folders)).
+System services start the node with `--service`, which picks the service folders ([folders](control-plane.md#folders)). The Linux user unit runs as the signed-in user and uses that user's folders, so it does not.
 
 - **Windows:** the node runs as a Windows service through the `windows-service` crate:
   - name `FOLO`, delayed automatic start
   - restarts after failures (5 s, three times, counter reset daily)
   - data in `%ProgramData%\FOLO`
   - The service account is decided by a verification step: a virtual service account if loopback audio capture works under it, otherwise LocalSystem.
-- **Linux:**
-  - `folo.service` is a **systemd user unit**: it runs the node with a local source and can capture audio from the user's PipeWire.
-  - `folo-controller.service` is a system unit for headless controllers, running as user `folo` with data in `/var/lib/folo`.
+- **Linux:** the units are in `packaging/linux/`. They run the node from `/usr/lib/folo`, restart it after a failure and leave it stopped after exit status 2 (a usage error) or 3 (another node holds the home).
+  - `folo.service` is a **systemd user unit**: it runs the node with a local source and can capture audio from the user's PipeWire. It restarts after 5 s, and gives up after five starts in five minutes. Its hardening is limited to what the audio capture and the capture agent, which inherits it, can run under: no file-system or user namespaces, no ban on executable memory or on real-time scheduling.
+  - `folo-controller.service` is a system unit for headless controllers, running as user `folo` with data in `/var/lib/folo`. It restarts after 10 s for as long as it fails: nobody may be there to start it, and an address it listens on can come up late.
+    - The user comes from a `sysusers.d` entry, and the folder (mode 0700) from the unit's `StateDirectory=`.
+    - As in the [Docker image](#docker-controller), the role is `controller` and the local source is off, set through `FOLO_*` variables in the unit. `systemctl edit folo-controller` can change them.
+    - It is sandboxed: a read-only system, no home folders, no devices, no capabilities, and network sockets only.
   - The capture agent is a user unit named `app-<app-id>-capture.service`, `PartOf=` and `After=graphical-session.target`. Reserved with service mode: the node starts the agent itself until RB-19 and RB-20 decide how a unit gets the node's launch token ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D2).
 - **Default for desktops is user mode** (start at sign-in, if enabled). Service mode suits headless controllers and audio-only sources, because **screen capture needs a signed-in session** ([display capture](../integrations/display-capture.md#where-capture-runs)).
 
@@ -48,6 +51,33 @@ Services start the node with `--service`, which picks the service folders ([fold
 | Linux x64 and arm64 | `.deb`, `.rpm`; Arch package `folo-bin` (AUR, repackaging the release tarball) | `.AppImage`; headless `folo_<v>_linux_<arch>.tar.gz` |
 | Docker | `ghcr.io/d-pranoy/folo:<v>` (amd64, arm64) | n/a |
 | All | `SHA256SUMS`, `latest.json`, `folo-update.json`, `.sig` files, provenance attestations | |
+
+## Archives
+
+`scripts/archives.py` puts the headless and portable archives together from programs that are already built, and checks them. Each holds one folder, named like the archive without its suffix:
+
+| In the folder | Archives | What it is |
+|---|---|---|
+| `folo` (`folo.exe`) | all | The **launcher**, which starts the version that `launcher.json` names |
+| `launcher.json` | all | The version and its program ([specification](../specs/archive-install.md#launcherjson)) |
+| `portable.ini` | Windows portable | Keeps the data in `data` beside it ([folders](control-plane.md#folders)) |
+| `systemd/user/folo.service`, `systemd/system/folo-controller.service`, `sysusers.d/folo.conf` | Linux | The [units](#services), for the Arch package and for installing by hand. They expect the folder's content in `/usr/lib/folo` |
+| `versions/<version>/` | all | Everything of that version: the rows below |
+| … `folo`, `folo-source`, `folo-capture` (`.exe` on Windows) | all | The node, with the effect engine and the capture agent it looks for beside itself |
+| … `_internal/` | all | The frozen engine's modules, the metadata and licences of its packages, and the contracts' schema file |
+| … `install-type` | all | The [marker](../specs/update-manifest.md#install-type-marker): `linux-headless`, `windows-headless` or `windows-portable` |
+| … `LICENSE`, `THIRD_PARTY_NOTICES` | all | Licences |
+
+- These installs update themselves: an update adds a folder to `versions/` and the launcher changes over ([archive install](../specs/archive-install.md)). Where the node may only read its folder, as `folo-controller.service` may only read `/usr/lib/folo`, an admin updates it.
+- The portable archive must not be released before the node looks for `portable.ini` beside the launcher, which is part of RB-17: it would lose its data folder.
+- **The check** refuses everything else. That includes files the freeze shouldn't have left in `_internal/` (the installer's files with the repository's path, `.env`, tests, sources), text files there that hold a folder of the building computer, programs and modules that aren't 64-bit ones for the archive's system and architecture, links that lead outside or through another link, names that Windows doesn't take, and libraries that are neither in the archive nor certain to be on the system ([Linux](#linked-libraries), [Windows](#windows-runtime-libraries)).
+  - **What it doesn't see:** delay-loaded DLLs, libraries that a program loads while it runs (libpulse, a dependency of every package, and libEGL, which the capture agent can do without), and a system library that is there but too old, such as glibc.
+  - A package that the engine starts to use is added to `PACKAGES` in the script.
+  - The check doesn't look for paths inside programs: Rust puts the folder of cargo's registry into panic messages ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline) step 1).
+- The same programs give the same bytes: files belong to root and carry the time in `SOURCE_DATE_EPOCH`, which a release sets to its commit's.
+- The portable archive gets the desktop app with RB-19. Until then it holds the node alone.
+- `SHA256SUMS` lists every file of a release, as `sha256sum -c` reads it. The script refuses to write one for a folder with folders in it.
+- `scripts/notices.py check --release` must pass before an archive is published ([RB-24](../runbooks/m8-release.md#rb-24-documentation-completion) step 5): it checks that `THIRD_PARTY_NOTICES` has every licence text.
 
 ## Running a build without a package
 
@@ -71,6 +101,13 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
   - `PREUNINSTALL` stops the service; it removes the service and the start-at-sign-in entry unless this is an update.
 - **Firewall:** a Private-profile rule is added only when remote access is first turned on, after the user confirms in the UI.
 
+### Windows runtime libraries
+
+- Windows brings the Universal C Runtime, but not the Visual C++ runtime (`vcruntime140.dll`). Rust links that one by default, and a program that needs it doesn't start on a fresh Windows.
+- **Provisional:** release builds have it built into the node and the capture agent, with `-C target-feature=+crt-static` in the build job's environment. The alternative is Microsoft's DLL beside them, which its terms allow, as one more file to keep current. Built in, the runtime's fixes also need a FOLO release.
+- The effect engine brings the copy that Python ships, in `_internal/`, where the other programs don't find it.
+- `packaging/windows/libraries.txt` lists the system's DLLs that the programs may use. `scripts/archives.py` refuses a program that needs another one which isn't beside it.
+
 ## Linux packages
 
 - **deb and rpm:**
@@ -78,10 +115,29 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
   - The node and its workers go to `/usr/lib/folo/`.
   - `postinst` runs `systemctl daemon-reload` only (Debian policy: no interactive prompts).
   - The app's first run asks about the background service and start at sign-in.
-  - Runtime dependencies: `libpipewire-0.3`, `libpulse0` (audio capture, [ADR-0031](../decisions/ADR-0031-linux-audio-capture.md); `pulseaudio-libs` in the rpm), `xdg-desktop-portal` (plus the KDE or GNOME backend), `libwebkit2gtk-4.1`, `libayatana-appindicator3`.
-- **Arch / AUR:** `packaging/arch/PKGBUILD` for `folo-bin`. It repackages the signed release tarball, ships the same units and depends on `pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1` and `libayatana-appindicator`. CI validates it with `makepkg` in an Arch container.
+  - Runtime dependencies: the [linked libraries](#linked-libraries), `libpulse0` (loaded for audio capture, [ADR-0031](../decisions/ADR-0031-linux-audio-capture.md); `pulseaudio-libs` in the rpm), `xdg-desktop-portal` (plus the KDE or GNOME backend), `libwebkit2gtk-4.1`, `libayatana-appindicator3`.
+- **Arch / AUR:** `packaging/arch/PKGBUILD` for `folo-bin`. It repackages the signed release tarball, ships the same units and depends on the packages of the [linked libraries](#linked-libraries), `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1` and `libayatana-appindicator`. `packaging/arch/check.sh` validates it with `makepkg` and `namcap` in an Arch container, in CI and by hand.
+  - It puts the node and workers from the [archive](#archives)'s version folder in `/usr/lib/folo`, without the launcher, links `/usr/bin/folo` to the node, and writes the install type `aur`.
+  - The checksums in the repository are zeros, so it refuses to build until a release's are filled in.
+  - A beta's version loses its hyphen, which pacman doesn't allow: `1.2.0-beta.1` becomes `1.2.0beta.1`.
 - **AppImage:** start at sign-in uses an XDG entry with the `$APPIMAGE` path, with a warning if the file moves. It links the system's libpipewire.
-- Desktop builds are compiled on Ubuntu 22.04 runners for a low glibc baseline.
+- Builds are compiled on Ubuntu 22.04 runners for a low glibc baseline. Provisional ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md), Proposed): the capture agent alone is built on Ubuntu 24.04, so screen capture needs PipeWire 1.0 and is expected to need a glibc of up to 2.39, which is not measured yet. Older systems run FOLO without it.
+
+### Linked libraries
+
+What the Linux programs need from the system to start, and the package that has it. `packaging/linux/libraries.txt` holds the list by library.
+
+| Libraries | Arch | Debian, Ubuntu | Fedora | Needed by |
+|---|---|---|---|---|
+| glibc | `glibc` | `libc6` | `glibc` | all |
+| libgcc | `gcc-libs` | `libgcc-s1` | `libgcc` | all |
+| zlib | `zlib` | `zlib1g` | `zlib-ng-compat` | the effect engine |
+| OpenSSL 3 | `openssl-3` | `libssl3` | `libssl.so.3()(64bit)`, `libcrypto.so.3()(64bit)` | the node, for Hue |
+| PipeWire | `pipewire` | `libpipewire-0.3-0` | `pipewire-libs` | the capture agent |
+
+- **OpenSSL:** the node links the system's OpenSSL 3 on Linux and doesn't start without it. Arch and Fedora 45 have version 4 by default, and version 3 in a package of its own (`openssl-3`, `openssl3-libs`). The rpm therefore requires the library, not a package's name.
+  - A headless archive or an AppImage brings no packages along, so on those systems someone has to install OpenSSL 3 first. **Provisional** ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md) D6, Proposed): build OpenSSL into the node on Linux as on Windows, which removes this row.
+- **Checks:** `scripts/archives.py` reads the libraries that every program in a Linux archive asks for, and refuses one that is neither in the archive nor in the list. CI does that with the programs it has built. `packaging/arch/check.sh` looks up that the Arch packages have the libraries, and a unit test compares the list with the PKGBUILD and with this table.
 
 ## Docker (controller)
 

@@ -1,0 +1,28 @@
+# The DLLs that FOLO's Windows programs and the engine's modules may take from
+# the system: all of them are part of Windows 10 and 11. scripts/archives.py
+# refuses a program that needs another one which isn't in the archive.
+#
+# Never add the Visual C++ runtime (vcruntime140.dll, msvcp140.dll): Windows
+# doesn't have it until some other program installs it. The node and the capture
+# agent have it built in (`-C target-feature=+crt-static`), the engine brings
+# its own. The names that begin with api-ms-win- and ext-ms-win- are always
+# accepted: the Universal C Runtime and Windows' API sets.
+advapi32.dll
+bcrypt.dll
+bcryptprimitives.dll
+combase.dll
+crypt32.dll
+d3d11.dll
+d3dcompiler_47.dll
+dxgi.dll
+gdi32.dll
+iphlpapi.dll
+kernel32.dll
+ntdll.dll
+ole32.dll
+oleaut32.dll
+propsys.dll
+rpcrt4.dll
+user32.dll
+version.dll
+ws2_32.dll

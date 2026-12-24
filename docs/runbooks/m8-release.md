@@ -64,18 +64,18 @@ Status: Accepted · Implementation: Not started
 
 1. **Units:**
    - `folo.service` (user unit, `Restart=on-failure`)
-   - `folo-controller.service` (system unit, user `folo`, `/var/lib/folo`)
+   - `folo-controller.service` (system unit, user `folo`, `/var/lib/folo`), with the user in `packaging/linux/sysusers.d/folo.conf`
    - `app-io.github.d-pranoy.folo-capture.service` (user unit, `PartOf=`/`After=graphical-session.target`), reserved with service mode: how it gets the node's launch token is decided with RB-19 and RB-20 ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D2)
 2. **deb and rpm** through Tauri's `files`:
-   - units into `/usr/lib/systemd/{user,system}/`; the node and workers into `/usr/lib/folo/`
+   - units into `/usr/lib/systemd/{user,system}/`, the user `folo` into `/usr/lib/sysusers.d/`; the node and workers into `/usr/lib/folo/`
    - `postinst` runs `daemon-reload` only; units are not enabled
    - `prerm` stops the units
-   - dependencies: `libpipewire-0.3`, `libpulse0` (`pulseaudio-libs` in the rpm), `xdg-desktop-portal` with a backend, `libwebkit2gtk-4.1`, `libayatana-appindicator3`
+   - dependencies: the [linked libraries](../architecture/platform-and-packaging.md#linked-libraries) (OpenSSL 3 among them), `libpulse0` (`pulseaudio-libs` in the rpm), `xdg-desktop-portal` with a backend, `libwebkit2gtk-4.1`, `libayatana-appindicator3`
 3. **First run** asks about the background service (`systemctl --user enable --now folo`) and start at sign-in. `folo service install --user` does the same.
 4. **AppImage:** start at sign-in through XDG with the `$APPIMAGE` path (warn if it moves); links the system libpipewire.
-5. **Arch:** `packaging/arch/PKGBUILD` for `folo-bin`, repackaging the release tarball with the same units and Arch dependency names (`pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1`, `libayatana-appindicator`). CI validates it with `makepkg` in an `archlinux` container. Publishing to the AUR is a maintainer step in the release checklist.
+5. **Arch:** `packaging/arch/PKGBUILD` for `folo-bin`, repackaging the release tarball with the same units and Arch dependency names (`openssl-3`, `pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1`, `libayatana-appindicator`). CI validates it with `makepkg` in an `archlinux` container (`packaging/arch/check.sh`). For a release, set `_version` and fill the checksums from its `SHA256SUMS`. Publishing to the AUR is a maintainer step in the release checklist.
 6. **Build hosts:** `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64).
-   - **Open, to decide with an ADR before this step:** these hosts can't build `folo-capture` with its `portal` feature, which needs PipeWire 1.0's development files ([display capture](../integrations/display-capture.md#linux-wayland)); without it the packages have no screen capture. Either the agent is built elsewhere, which raises its glibc baseline above [ADR-0018](../decisions/ADR-0018-packaging-and-supported-platforms.md) D4's, or newer PipeWire headers are brought to these hosts. CI's `package-capture-linux` job shows the release build working on Ubuntu 24.04.
+   - **Provisional, to accept or reject before this step:** these hosts can't build `folo-capture` with its `portal` feature, which needs PipeWire 1.0's development files ([display capture](../integrations/display-capture.md#linux-wayland)). [ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md) (Proposed) builds the agent alone on `ubuntu-24.04` and `ubuntu-24.04-arm`, as CI's `package-capture-linux` job does.
 7. **Tests:**
    - install the deb in Ubuntu 22.04 and 24.04 containers and check the layout (`dpkg -c`)
    - `systemd-analyze verify`
@@ -109,10 +109,10 @@ Status: Accepted · Implementation: Not started
 1. **`build.yml`** (reusable and manual), on a matrix of `windows-latest` (x64), `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64):
    1. Build the UI.
    2. Freeze the effect engine with the Python version of [`packaging/notices.toml`](../../packaging/notices.toml) ([RB-24](#rb-24-documentation-completion) step 5; PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
-   3. Build the node and the capture agent.
+   3. Build the node and the capture agent, on Windows with the C runtime built in (`-C target-feature=+crt-static`, [why](../architecture/platform-and-packaging.md#windows-runtime-libraries)), and with `--remap-path-prefix` for the build host's folders, which panic messages would show otherwise.
    4. Bundle them into the Tauri app.
    5. `tauri build` (Windows: NSIS; Linux: deb, rpm, AppImage) with updater artifacts.
-   6. Assemble the Windows portable zip and the headless archives.
+   6. Assemble the Windows portable zip and the headless archives with `scripts/archives.py` ([layout](../architecture/platform-and-packaging.md#archives)).
    7. Write install-type markers and SHA-256 checksums; upload artifacts.
 2. **Signing:** update signatures with the update signing key from secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). `folo-update.json` lists every artifact by install type and architecture ([specification](../specs/update-manifest.md)). It is signed last, as `folo-update.json.sig`.
 3. **`release.yml`** (on `v*` tags):
