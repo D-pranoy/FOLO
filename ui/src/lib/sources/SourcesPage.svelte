@@ -6,6 +6,8 @@
   import Card from "../components/Card.svelte";
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
+  import Ingest from "./Ingest.svelte";
+  import type { IngestToken } from "./ingest";
   import Invite from "./Invite.svelte";
   import Join from "./Join.svelte";
   import Priority from "./Priority.svelte";
@@ -37,6 +39,7 @@
   });
 
   const sources = $derived(listed($saved.doc?.sources ?? [], local));
+  let programs = $state.raw<readonly IngestToken[]>([]);
   const startDrag = (): (() => void) => session.drag();
 </script>
 
@@ -46,13 +49,19 @@
 
 {#if $app.info?.role === "controller"}
   <Card title="Priority" key="source-priority">
-    <Priority {session} {sources} />
+    <Priority {session} {sources} {programs} />
   </Card>
   <Card title="Add a source" key="source-invite">
     <Invite {session} />
   </Card>
+  <Card title="External ingest tokens" key="source-ingest">
+    <Ingest {session} local={false} bind:tokens={programs} />
+  </Card>
 {:else if $app.info?.role === "source"}
   <Card title="Join a controller" key="source-join">
     <Join {session} />
+  </Card>
+  <Card title="Programs on this computer" key="source-ingest">
+    <Ingest {session} local={true} bind:tokens={programs} />
   </Card>
 {/if}

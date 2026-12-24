@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+
+import { askable, choices, drawsOn, endpoint, lastUsed, programsFor, type IngestToken } from "./ingest";
+import { sourceName, type Ranked } from "./sources";
+
+const token = (over: Partial<IngestToken> = {}): IngestToken => ({
+  id: "ingest-1",
+  name: "Game",
+  kind: "surfaces",
+  surfaces: ["main"],
+  created: 1,
+  last_used: 0,
+  connected: false,
+  ...over,
+});
+
+const surface = (zoneId: string, surfaceId: string, title: string): Ranked => ({
+  key: `${zoneId}/${surfaceId}`,
+  zoneId,
+  surfaceId,
+  title,
+  sources: [],
+  blend: false,
+});
+
+describe("asking for a token", () => {
+  it("needs a name, and surfaces on a controller only", () => {
+    expect(askable("Game", ["main"], false)).toBe(true);
+    expect(askable("  ", ["main"], false)).toBe(false);
+    expect(askable("x".repeat(65), ["main"], false)).toBe(false);
+    expect(askable("Game", [], false)).toBe(false);
+    expect(
+      askable(
+        "Game",
+        Array.from({ length: 17 }, (_, i) => String(i)),
+        false,
+      ),
+    ).toBe(false);
+    expect(askable("Script", [], true)).toBe(true);
+  });
+
+  it("offers a surface id once, with every zone that has it", () => {
+    const all = [surface("a", "main", "Desk"), surface("b", "main", "TV"), surface("b", "wall", "TV · canvas")];
+    expect(choices(all)).toEqual([
+      { id: "main", title: "Desk, TV" },
+      { id: "wall", title: "TV · canvas" },
+    ]);
+  });
+});
+
+describe("a token", () => {
+  it("says where it draws and when it was used", () => {
+    const surfaces = [surface("a", "main", "Desk")];
+    expect(drawsOn(token({ surfaces: ["main", "x"] }), surfaces)).toBe("Desk, a deleted surface (x)");
+    expect(drawsOn(token({ kind: "local", surfaces: [] }), surfaces)).toBe("The surfaces assigned to this computer");
+    expect(lastUsed(token())).toBe("Never used");
+    expect(lastUsed(token({ last_used: 5 }))).toMatch(/^Last used /);
+    expect(lastUsed(token({ last_used: 5, connected: true }))).toBe("Connected");
+  });
+
+  it("has its name in the priority lists of its own surfaces", () => {
+    const tokens = [token(), token({ id: "ingest-2", surfaces: ["wall"] }), token({ id: "ingest-3", kind: "local" })];
+    expect(programsFor(tokens, "main").map((t) => t.id)).toEqual(["ingest-1"]);
+    expect(sourceName([], "ingest-1", tokens)).toBe("Game (program)");
+    expect(sourceName([], "ingest-9", tokens)).toBe("Unknown source (ingest-9)");
+  });
+});
+
+describe("endpoint", () => {
+  it("is on the page's own address and never holds a token", () => {
+    expect(endpoint({ protocol: "http:", host: "tv.local:8777" }, false)).toBe(
+      "ws://tv.local:8777/api/v1/ingest/surfaces",
+    );
+    expect(endpoint({ protocol: "http:", host: "127.0.0.1:8777" }, true)).toBe(
+      "ws://127.0.0.1:8777/api/v1/ingest/local",
+    );
+  });
+});

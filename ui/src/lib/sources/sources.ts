@@ -17,8 +17,15 @@ export function listed(saved: readonly Source[], local: Source | undefined): Sou
   return [...(own ? [own] : []), ...saved.filter((s) => s.id !== LOCAL)];
 }
 
-export function sourceName(sources: readonly Source[], id: string): string {
+/** A source's name; `programs` are those that ingest frames, which are sources too. */
+export function sourceName(
+  sources: readonly Source[],
+  id: string,
+  programs: readonly { id: string; name: string }[] = [],
+): string {
   if (id === LOCAL) return "This computer";
+  const program = programs.find((p) => p.id === id);
+  if (program) return `${program.name} (program)`;
   return sources.find((s) => s.id === id)?.name ?? `Unknown source (${id})`;
 }
 
