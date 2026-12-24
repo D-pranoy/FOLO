@@ -177,7 +177,9 @@ impl Updates {
     pub fn last_failure(&self) -> Option<String> {
         let applier = self.applier.as_ref().filter(|_| !self.is_held())?;
         match applier.started() {
-            apply::Started::Failed { message, .. } => Some(message),
+            apply::Started::Failed { message, .. } | apply::Started::Unclear { message } => {
+                Some(message)
+            }
             _ => None,
         }
     }

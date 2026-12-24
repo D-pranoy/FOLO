@@ -384,8 +384,8 @@ struct FakeApplier {
     /// The download goes on until it is stopped.
     never_done: bool,
     by_hand: Option<String>,
-    /// This start follows a failed update.
-    failed: bool,
+    /// This start isn't a normal one.
+    start: Option<apply::Started>,
     /// This start is on trial until then.
     trial: Option<std::time::Instant>,
     /// Whether each download was approved by a person.
@@ -426,12 +426,8 @@ impl Applier for FakeApplier {
     }
 
     fn started(&self) -> apply::Started {
-        if self.failed {
-            return apply::Started::Failed {
-                version: ReleaseVersion::parse("1.2.0").unwrap(),
-                rolled_back: true,
-                message: "FOLO 1.2.0 didn't work. The settings are kept in X.".into(),
-            };
+        if let Some(start) = &self.start {
+            return start.clone();
         }
         let version = ReleaseVersion::parse("1.1.0").unwrap();
         self.trial
@@ -984,7 +980,11 @@ async fn a_controller_refuses_what_would_cut_off_its_sources_and_offers_the_step
 async fn after_a_rollback_the_table_and_a_refused_start_say_what_to_do() {
     let releases = Releases::new().await;
     let applier: Arc<dyn Applier> = Arc::new(FakeApplier {
-        failed: true,
+        start: Some(apply::Started::Failed {
+            version: ReleaseVersion::parse("1.2.0").unwrap(),
+            rolled_back: true,
+            message: "FOLO 1.2.0 didn't work. The settings are kept in X.".into(),
+        }),
         ..FakeApplier::default()
     });
     let setup = Setup::updating("", |dir| releases.service(dir, "1.1.0").applying(applier));
@@ -1144,4 +1144,39 @@ async fn approving_a_failed_version_again_remembers_the_failure() {
     assert!(kept.approved.is_empty() && kept.retried.is_empty());
     assert_eq!(kept.failed[SOURCE].at, 6);
     setup.stop().await;
+}
+
+/// Sources must not follow a version that failed and still runs, or one of
+/// which nobody knows whether it is on trial.
+#[tokio::test]
+async fn a_start_that_isnt_sound_is_shown_and_holds_the_sources_back() {
+    let releases = Releases::new().await;
+    let failed = apply::Started::Failed {
+        version: ReleaseVersion::parse("1.1.0").unwrap(),
+        rolled_back: false,
+        message: "it doesn't run properly".into(),
+    };
+    let unclear = apply::Started::Unclear {
+        message: "the record can't be read".into(),
+    };
+    for (start, message) in [
+        (failed, "it doesn't run properly"),
+        (unclear, "the record can't be read"),
+    ] {
+        let applier: Arc<dyn Applier> = Arc::new(FakeApplier {
+            start: Some(start),
+            ..FakeApplier::default()
+        });
+        let setup = Setup::updating("", |dir| releases.service(dir, "1.1.0").applying(applier));
+        let node = &setup.node;
+        // As after any later restart: the failure is known already
+        for _ in 0..2 {
+            node.updates.state().unwell = None;
+            Updates::after_start(node).await;
+            step(node).await;
+            assert_eq!(own(&setup).await["message"], message);
+            assert!(!node.updates.order(node, &Kept::default()).settled);
+        }
+        setup.stop().await;
+    }
 }

@@ -112,12 +112,21 @@ impl Updates {
                 rolled_back,
                 message,
             }) => {
+                if !rolled_back {
+                    // It runs all the same, at every start
+                    node.updates.state().unwell = Some(limited(&message));
+                }
                 // Told at every start: once is enough
                 let kept = node.updates.kept.now();
                 let known = kept.failed.get(&node.id);
                 if known.is_none_or(|known| known.version != version.to_string()) {
                     Self::own_failed(node, &version, &message, rolled_back).await;
                 }
+            }
+            // Not a normal start: nothing may rely on this version
+            Ok(Started::Unclear { message }) => {
+                log::error!("{message}");
+                node.updates.state().unwell = Some(limited(&message));
             }
             Ok(Started::Normally) | Err(_) => {}
         }
@@ -159,6 +168,7 @@ impl Updates {
                 }
                 Err(_) => {
                     let why = "It doesn't run properly.";
+                    node.updates.state().unwell = Some(why.into());
                     Self::own_failed(node, &trial.version, why, false).await;
                 }
             }

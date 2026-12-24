@@ -37,6 +37,11 @@ pub enum Started {
         /// What a person should know of it.
         message: String,
     },
+    /// It can't be told, since the record of the last update can't be read: this
+    /// version may be on trial, and its launcher about to go back.
+    Unclear {
+        message: String,
+    },
 }
 
 /// Downloads and installs updates for this node's install type.
