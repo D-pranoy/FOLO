@@ -63,10 +63,10 @@ Status: Accepted · Implementation: Not started
 
 1. **Units:**
    - `folo.service` (user unit, `Restart=on-failure`)
-   - `folo-controller.service` (system unit, user `folo`, `/var/lib/folo`)
+   - `folo-controller.service` (system unit, user `folo`, `/var/lib/folo`), with the user in `packaging/linux/sysusers.d/folo.conf`
    - `app-io.github.d-pranoy.folo-capture.service` (user unit, `PartOf=`/`After=graphical-session.target`), reserved with service mode: how it gets the node's launch token is decided with RB-19 and RB-20 ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D2)
 2. **deb and rpm** through Tauri's `files`:
-   - units into `/usr/lib/systemd/{user,system}/`; the node and workers into `/usr/lib/folo/`
+   - units into `/usr/lib/systemd/{user,system}/`, the user `folo` into `/usr/lib/sysusers.d/`; the node and workers into `/usr/lib/folo/`
    - `postinst` runs `daemon-reload` only; units are not enabled
    - `prerm` stops the units
    - dependencies: `libpipewire-0.3`, `libpulse0` (`pulseaudio-libs` in the rpm), `xdg-desktop-portal` with a backend, `libwebkit2gtk-4.1`, `libayatana-appindicator3`

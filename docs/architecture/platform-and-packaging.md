@@ -27,16 +27,19 @@ Decided in [ADR-0017](../decisions/ADR-0017-desktop-app-tray-autostart-and-servi
 
 ## Services
 
-Services start the node with `--service`, which picks the service folders ([folders](control-plane.md#folders)).
+System services start the node with `--service`, which picks the service folders ([folders](control-plane.md#folders)). The Linux user unit runs as the signed-in user and uses that user's folders, so it does not.
 
 - **Windows:** the node runs as a Windows service through the `windows-service` crate:
   - name `FOLO`, delayed automatic start
   - restarts after failures (5 s, three times, counter reset daily)
   - data in `%ProgramData%\FOLO`
   - The service account is decided by a verification step: a virtual service account if loopback audio capture works under it, otherwise LocalSystem.
-- **Linux:**
-  - `folo.service` is a **systemd user unit**: it runs the node with a local source and can capture audio from the user's PipeWire.
+- **Linux:** the units are in `packaging/linux/`. They run the node from `/usr/lib/folo`, restart it after a failure (5 s, at most five starts in five minutes) and leave it stopped after exit status 2 (a usage error) or 3 (another node holds the home).
+  - `folo.service` is a **systemd user unit**: it runs the node with a local source and can capture audio from the user's PipeWire. Its hardening is limited to what the audio capture and the capture agent, which inherits it, can run under: no file-system or user namespaces, no ban on executable memory or on real-time scheduling.
   - `folo-controller.service` is a system unit for headless controllers, running as user `folo` with data in `/var/lib/folo`.
+    - The user comes from a `sysusers.d` entry, and the folder (mode 0700) from the unit's `StateDirectory=`.
+    - As in the [Docker image](#docker-controller), the role is `controller` and the local source is off, set through `FOLO_*` variables in the unit. `systemctl edit folo-controller` can change them.
+    - It is sandboxed: a read-only system, no home folders, no devices, no capabilities, and network sockets only.
   - The capture agent is a user unit named `app-<app-id>-capture.service`, `PartOf=` and `After=graphical-session.target`. Reserved with service mode: the node starts the agent itself until RB-19 and RB-20 decide how a unit gets the node's launch token ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D2).
 - **Default for desktops is user mode** (start at sign-in, if enabled). Service mode suits headless controllers and audio-only sources, because **screen capture needs a signed-in session** ([display capture](../integrations/display-capture.md#where-capture-runs)).
 

@@ -1,0 +1,46 @@
+# The node with a local source, as a systemd user unit (RB-21 step 1, ADR-0017
+# D6). Packages install it disabled; turn it on for one user with
+#
+#   systemctl --user enable --now folo
+#
+# It runs as the signed-in user, with that user's folders, so it does not take
+# --service (docs/architecture/platform-and-packaging.md#services).
+#
+# Hardening: a user unit can only have a file system of its own (ProtectSystem=,
+# PrivateTmp=, ProtectHome= and the like) inside a new user namespace. The
+# capture agent would inherit it, and the desktop portal looks its callers up in
+# /proc, so none of those are set until that is tried on a real desktop. Also
+# left out:
+#   MemoryDenyWriteExecute=  the audio capture's callbacks (cffi) and Mesa's
+#                            shaders need memory that is written, then run
+#   RestrictRealtime=        PipeWire's client asks for real-time scheduling
+#   PrivateDevices=          the capture agent downscales on /dev/dri
+
+[Unit]
+Description=FOLO node
+Documentation=https://github.com/D-pranoy/FOLO/blob/v1/docs/architecture/platform-and-packaging.md
+# The engine reconnects when a sound server comes later; this only saves a try
+After=pipewire-pulse.service pulseaudio.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/folo/folo run
+Restart=on-failure
+RestartSec=5
+# 2: a usage error. 3: another node, such as the desktop app's, holds the home
+RestartPreventExitStatus=2 3
+# Only the node gets SIGTERM: it stops its workers itself, 5 s each at the most
+KillMode=mixed
+TimeoutStopSec=30
+
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
