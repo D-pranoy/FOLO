@@ -43,6 +43,12 @@ def parser() -> argparse.ArgumentParser:
         action='store_true',
         help="play synthetic music instead of capturing this computer's sound and players",
     )
+    out.add_argument(
+        '--dump-crashes',
+        action='store_true',
+        help="for finding a crash in native code: write every thread's traceback to stderr "
+        '(on Windows also for native errors that are handled)',
+    )
     commands = out.add_subparsers(dest='command')
     migrate = commands.add_parser(
         'migrate-v1', help="turn the studio's studio.json into the v2 documents"
@@ -66,7 +72,6 @@ def migrate_v1(studio: Path, out_dir: Path) -> int:
 
 def run(seed: int | None, demo: bool = False) -> int:
     """Runs the engine until it is stopped or its link ends."""
-    logs.dump_crashes()
     try:
         url, token = link_settings(os.environ)
     except LinkError as error:
@@ -99,4 +104,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     logs.setup()
     if args.command == 'migrate-v1':
         return migrate_v1(args.studio, args.out_dir)
+    if args.dump_crashes:
+        logs.dump_crashes()
     return run(args.seed, args.demo)

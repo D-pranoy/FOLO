@@ -100,16 +100,17 @@ class Engine:
         faulthandler._read_null()
 
 cli.SourceEngine = Engine
-cli.main(['--demo'])
+cli.main(['--demo', *sys.argv[1:]])
 """
 
 
-def test_a_crash_in_native_code_leaves_the_tracebacks_after_the_json_lines() -> None:
+def crash(*flags: str) -> tuple[dict[str, Any], list[str]]:
+    """The command crashing in native code: its first log line, and the lines after that."""
     env = dict(os.environ, FOLO_SOURCE_LINK='ws://127.0.0.1:9', FOLO_SOURCE_TOKEN='c' * 43)
     env.pop('PYTHONFAULTHANDLER', None)  # the command turns it on, not the environment
     env['PYTHONPATH'] = str(Path(__file__).resolve().parent.parent / 'source')
     crashed = subprocess.run(
-        [sys.executable, '-c', CRASHING],
+        [sys.executable, '-c', CRASHING, *flags],
         env=env,
         capture_output=True,
         timeout=120,
@@ -118,7 +119,18 @@ def test_a_crash_in_native_code_leaves_the_tracebacks_after_the_json_lines() -> 
     # It still ends as a crash, which is what the node restarts it for
     assert crashed.returncode in (0xC0000005, -signal.SIGSEGV), crashed.stderr
     first, *rest = crashed.stderr.decode('utf-8', 'replace').splitlines()
-    assert json.loads(first)['msg'].startswith('demo: ')
+    return json.loads(first), rest
+
+
+def test_a_crash_leaves_no_plain_lines_unless_asked() -> None:
+    first, rest = crash()
+    assert first['msg'].startswith('demo: ')
+    assert rest == []
+
+
+def test_dump_crashes_leaves_the_tracebacks_after_the_json_lines() -> None:
+    first, rest = crash('--dump-crashes')
+    assert first['msg'].startswith('demo: ')
     text = '\n'.join(rest)
     assert 'access violation' in text or 'Segmentation fault' in text, text
     assert 'in start' in text
