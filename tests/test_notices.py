@@ -269,6 +269,25 @@ def test_a_licence_is_found_whatever_its_name(tmp_path: Path) -> None:
     assert finder.unknown[1:] == ['crate: src/notice.rs looks like a licence, but was not read']
 
 
+def test_a_licence_is_found_in_a_folder_of_licences(tmp_path: Path) -> None:
+    # REUSE's layout, LICENSES/<name>.txt, was skipped once, and so were these names
+    texts = ('LICENSE', 'LICENSES/BSD-3-Clause.txt', 'LICENSING.md', 'LEGAL.txt', 'doc/EULA.txt')
+    crate = tmp_path / 'crate'
+    for file in (*texts, 'src/illegal.txt', 'README.md'):
+        (crate / file).parent.mkdir(parents=True, exist_ok=True)
+        (crate / file).write_text(file)
+    finder = Finder()
+    assert finder.package('crate', crate) == {file: file for file in sorted(texts)}
+
+    info = write_wheel(tmp_path, 'foo', '1.0', 'py3-none-any', {'terms.txt': 'Terms'})
+    (info / 'RECORD').write_text('foo/LICENSES/MIT.txt,,\nfoo/data/other.txt,,\n')
+    (tmp_path / 'foo' / 'LICENSES').mkdir(parents=True)
+    (tmp_path / 'foo' / 'LICENSES' / 'MIT.txt').write_text(MIT)
+    wheel = notices.installed([tmp_path], ['foo'], finder)['foo', '1.0', 'linux-x64']
+    assert set(wheel.files.values()) == {'Terms', MIT}
+    assert finder.unknown == []
+
+
 def test_a_file_that_is_left_out_needs_a_reason_in_the_settings(tmp_path: Path) -> None:
     (tmp_path / 'notice.rs').write_text('code')
     (tmp_path / 'LICENSE').write_text(MIT)

@@ -86,9 +86,13 @@ ABOUT = {
     NATIVE: 'Code that no package manager lists: libraries inside other packages, the Python '
     'interpreter and the start program of the frozen engine.',
 }
-# What could be a licence or a notice, by its name. Files that can't be a text need an entry
+# What could be a licence or a notice, by its name or that of a folder it is in, such as
+# LICENSES/MIT.txt. Files that can't be a text need an entry
 # in notices.toml's [[not_a_licence]], and so does a text that is left out.
-LOOKS_LIKE = re.compile(r'(?i)licen[sc]e|copying|copyright|notice|patent|authors|contributors')
+LOOKS_LIKE = re.compile(
+    r'(?i)licen[sc](e|ing)|copying|copyright|copyleft|notice|patent|authors|contributors'
+    r'|(?<![a-z])(legal|eula)(?![a-z])'
+)
 NO_TEXT = re.compile(
     r'(?i)\.(c|cc|cpp|h|hpp|html|js|json|mjs|pem|png|pm|py|pyi|rs|rtf|sh|toml|ts|yaml|yml)$'
 )
@@ -177,9 +181,8 @@ class Finder:
             Path(where, name).relative_to(folder).as_posix()
             for where, _, names in os.walk(folder)
             for name in names
-            if LOOKS_LIKE.search(name)
         ]
-        return self.read(component, folder, sorted(files))
+        return self.read(component, folder, sorted(filter(LOOKS_LIKE.search, files)))
 
     def wheel(self, component: str, info: Path, stated: Sequence[str]) -> dict[str, str]:
         """
@@ -187,10 +190,9 @@ class Finder:
         what its `License-File` lines name, and what looks like one, there or in the package.
         """
         files = {
-            path.relative_to(info).as_posix()
+            file
             for path in info.rglob('*')
-            if path.is_file()
-            and (path.is_relative_to(info / 'licenses') or LOOKS_LIKE.search(path.name))
+            if path.is_file() and LOOKS_LIKE.search(file := path.relative_to(info).as_posix())
         }
         for name in stated:
             if f'licenses/{name}' not in files and name not in files:
@@ -199,7 +201,7 @@ class Finder:
         lines = record.read_text(encoding='utf-8').splitlines() if record.is_file() else []
         for name, *_ in csv.reader(lines):
             inside = name.startswith(f'{info.name}/') or '__pycache__' in name
-            if not inside and LOOKS_LIKE.search(name.rpartition('/')[2]):
+            if not inside and LOOKS_LIKE.search(name):
                 files.add(f'../{name}')
         return self.read(component, info, sorted(files))
 
