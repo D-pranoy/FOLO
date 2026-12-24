@@ -107,7 +107,7 @@ Status: Accepted · Implementation: Not started
 
 1. **`build.yml`** (reusable and manual), on a matrix of `windows-latest` (x64), `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64):
    1. Build the UI.
-   2. Freeze the effect engine (PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
+   2. Freeze the effect engine with the Python version of [`packaging/notices.toml`](../../packaging/notices.toml) ([RB-24](#rb-24-documentation-completion) step 5; PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
    3. Build the node and the capture agent.
    4. Bundle them into the Tauri app.
    5. `tauri build` (Windows: NSIS; Linux: deb, rpm, AppImage) with updater artifacts.
@@ -115,13 +115,13 @@ Status: Accepted · Implementation: Not started
    7. Write install-type markers and SHA-256 checksums; upload artifacts.
 2. **Signing:** update signatures with the update signing key from secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). `folo-update.json` lists every artifact by install type and architecture ([specification](../specs/update-manifest.md)). It is signed last, as `folo-update.json.sig`.
 3. **`release.yml`** (on `v*` tags):
-   1. Run the clean-room rewrite gate, `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py`; a failure stops the release ([ADR-0038](../decisions/ADR-0038-content-library.md) D24).
+   1. Run the clean-room rewrite gate, `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py`; a failure stops the release ([ADR-0038](../decisions/ADR-0038-content-library.md) D24). So does a failure of `scripts/notices.py check --release --ui-maps <build>`: every licence text is there and every licence is decided ([RB-24](#rb-24-documentation-completion) step 5).
    2. Call build.
    3. Create a draft release with notes from release-please.
    4. Upload artifacts, `SHA256SUMS`, `latest.json`, `folo-update.json` and signatures.
    5. Attest build provenance for every artifact.
    6. Publish after the `release` environment's approval.
-4. **`docker.yml`:** multi-arch push to `ghcr.io/d-pranoy/folo` with tags `X.Y.Z`, `X.Y`, `latest` (stable) and `edge` (the default branch, `v1` during the rebuild); provenance (max mode), SBOM, attestations. It runs the clean-room rewrite gate with `FOLO_RELEASE_GATE=1` before any push, `edge` included, so no image is published until the gate is closed ([ADR-0038](../decisions/ADR-0038-content-library.md) D24).
+4. **`docker.yml`:** multi-arch push to `ghcr.io/d-pranoy/folo` with tags `X.Y.Z`, `X.Y`, `latest` (stable) and `edge` (the default branch, `v1` during the rebuild); provenance (max mode), SBOM, attestations. It runs the clean-room rewrite gate with `FOLO_RELEASE_GATE=1` and `scripts/notices.py check --release --ui-maps <build>` before any push, `edge` included, so no image is published until both pass ([ADR-0038](../decisions/ADR-0038-content-library.md) D24, [RB-24](#rb-24-documentation-completion) step 5).
 5. **`release-please.yml`:** the release PR and changelog; versions kept in sync across `package.json`, `Cargo.toml` and `tauri.conf.json`.
    - Pull requests and tags made with the default `GITHUB_TOKEN` don't trigger workflows: release PRs would get no CI, and its tags wouldn't start `release.yml`.
    - So the workflow uses a GitHub App installation token (for example through `actions/create-github-app-token`, pinned to a SHA). The repository owner creates a small FOLO release App and stores its app id and private key as secrets ([governance](../process/governance.md#key-custody)).
@@ -144,6 +144,14 @@ Status: Accepted · Implementation: Not started
 3. **User guides:** troubleshooting (for example the Hue stream being in use, Wayland re-prompts, protected content, a dark strip with everything else working).
 4. **Operator run books:** releasing, rotating the update key and client keys, recovering a source, migrating from `studio.json`.
 5. **`THIRD_PARTY_NOTICES`:** dependencies, the source of the bundled Hue root certificates, any copied code with its notices.
+   - The file ships with every program, package and image. Copied code and the certificates are written by hand; `scripts/notices.py generate` writes the rest: every dependency per system, with the full licence texts.
+   - **CI:** `scripts/notices.py check` fails when the file is out of date, when a dependency has no licence text, and when a licence isn't accepted (`deny.toml`, [`packaging/notices.toml`](../../packaging/notices.toml)). `scripts/notices.py engine` compares each frozen engine with it.
+   - **Every program the repository can build** is named in `[programs]` of `packaging/notices.toml`, as shipped or not. A new one in neither list fails the check.
+   - **Known gaps and open decisions** are there too. Each licence that `deny.toml` doesn't allow waits for a person's decision, with what is known, what accepting it requires and what could be done instead. A licence that asks for source also needs an `offer`, which is printed into the notices. Gaps and open decisions pass in CI, but `check --release` fails until there are none.
+   - **Texts that no installed package has** are in [`packaging/licences/`](../../packaging/licences), read from the project's own source at the version FOLO ships. `packaging/notices.toml` records the address and the SHA-256 of each. A text of another version is never put in its place.
+   - **After an update,** `generate` stops when `notices.toml` describes another version (the Rust toolchain, a wheel's inner libraries, the locked wheels). Read the new version's texts, and record them, before changing the version there.
+   - **Wheels for another system:** unpack the `.dist-info` folders of the locked wheels into a folder, and give it to `generate` with `--wheels`.
+   - **Python:** `[python]` in `notices.toml` names the version whose texts are in the file. The jobs of RB-23 that freeze the engine for a release have to ask for exactly that one, with `UV_PYTHON=<version>` and `UV_MANAGED_PYTHON=1`, and run `scripts/notices.py engine build/folo-source --release`, which fails for any other. `.python-version` stays at `3.13`: it also decides what every other job and every checkout uses.
 6. Optional: publish the docs as a site (mkdocs-material on GitHub Pages) from the default branch.
 
 **Done when:** a fresh install on every Tier 1 platform can be completed from the documentation alone.
