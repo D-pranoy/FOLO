@@ -93,9 +93,11 @@ The node applies them in `POST /zones`, to each of `surfaces` and `mappings` the
 
 The defaults give each line target a surface of its own, and a scene binds its strip role to one of them, so a second strip added that way would stay dark under the scene that plays. The UI therefore maps a target it adds onto a surface the zone's active scene has layers for (provisional):
 - **A line** takes its own `strip.<target>` when the scene has layers for that role, else the first strip surface the scene plays on, with one manual range from all of its cells (`cells_width` when set) to all of the line's elements, so the strip shows the whole scene over its length.
-- **A point or a grid** takes a canvas the scene plays on, with a plane mapping, else such a strip surface with a manual range: a point then shows the strip's mean.
+- **A point or a grid** gets two mappings with `max`, so that it follows a scene of either kind: a plane mapping from the canvas the scene plays on, else from the zone's default canvas (`canvas.screen` in a screen zone with a TV, else `canvas.room`), and a manual range from such a strip surface, or the zone's first one, of which a point shows the mean. A missing `canvas.screen` is made, with a black background; a missing `canvas.room` only when the zone has no strip.
 - **A strip role of the scene without a surface** (its light was taken out of an older zone) becomes the role of a new strip surface for the line.
 - **Where the scene reaches nothing, or none plays,** the target shares the zone's first strip surface, else it gets what the defaults above would give it, and the UI says that it stays dark until a scene reaches it.
+- **The surfaces are chosen once,** when the target is added, and not again when another scene is applied.
+- **Taking a target out** removes its mappings and the strip surface that only it showed. The strip the scene plays on stays when no other strip has a target, so that the next one shows the scene again.
 - **A target the zone has already** (the same id, or overlapping addresses on one instance) is refused.
 
 ## Mappings and projection

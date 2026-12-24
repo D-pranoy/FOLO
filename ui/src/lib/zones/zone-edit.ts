@@ -139,9 +139,11 @@ export interface Added {
 /**
  * The zone with more lights. A light shows what the zone plays: a strip with a
  * surface of its own that the scene has layers for keeps it, and any other
- * shares a surface the scene reaches, stretched over a strip or as its mean on a
- * single light. Only where no scene reaches anything does a light get what the
- * node gives one of a new zone. A light the zone has already is refused.
+ * shares one the scene reaches, stretched over its length. A lamp or a matrix
+ * shows a strip (a lamp its mean) and the zone's canvas, so it follows a scene of
+ * either kind, also one picked later. Only where the zone has nothing to share
+ * does a light get what the node gives one of a new zone. A light the zone has
+ * already is refused.
  */
 export function addTargets(
   zone: Zone,
@@ -162,7 +164,9 @@ export function addTargets(
     blend_sources: like?.blend_sources ?? false,
   };
 
-  function make(surface: Pick<Surface, "kind" | "role" | "resolution" | "placement">): Surface | null {
+  function make(
+    surface: Pick<Surface, "kind" | "role" | "resolution" | "placement"> & Partial<Surface>,
+  ): Surface | null {
     if (surfaces.length >= MAX_SURFACES) return null;
     const made = { id: newId(), ...looks, ...surface };
     surfaces.push(made);
@@ -171,46 +175,42 @@ export function addTargets(
   const strip = (role: string, count: number): Surface | null =>
     make({ kind: "strip", role, resolution: { width: count, height: 1 }, placement: { kind: "none" } });
 
-  /** The node's default canvas: the TV's in a screen zone, else the room's floor. */
+  /** The node's default canvas: the TV's in a screen zone, else the room's floor. Black, so that it adds nothing. */
   function canvas(): Surface | null {
     const [role, plane] = hasTv(zone)
       ? (["canvas.screen", screenPlane(zone.reference)] as const)
       : (["canvas.room", floor(zone.bounds)] as const);
     const placement = { kind: "plane", plane } as const;
     const resolution = { width: 64, height: 36 };
-    return surfaces.find((s) => s.role === role) ?? make({ kind: "canvas", role, resolution, placement });
+    return make({ kind: "canvas", role, resolution, placement, background: "#000000" });
   }
 
-  function feed(target: Target): { surface: Surface | null; reached: boolean } {
-    const line = target.geometry.kind === "line";
-    const reached = surfaces.filter((s) => played.has(s.role));
-    const strips = reached.filter((s) => s.kind === "strip");
-    const plane = reached.find((s) => s.kind === "canvas");
-    const own = strips.find((s) => s.role === stripRole(target.id)) ?? strips[0];
-    const found = line ? (own ?? (isPlaced(target) ? plane : undefined)) : (plane ?? own);
-    if (found) return { surface: found, reached: true };
-    // The scene's strip lost its surface: this one takes its place
-    const free = [...played].find((role) => role.startsWith("strip.") && !surfaces.some((s) => s.role === role));
-    if (line && free) return { surface: strip(free, lengthOf(target)), reached: true };
-    const other = surfaces.find((s) => s.kind === "strip");
-    if (other) return { surface: other, reached: false };
-    return { surface: line ? strip(stripRole(target.id), lengthOf(target)) : canvas(), reached: false };
+  /** The surfaces a light shows, and whether the scene that plays reaches one. */
+  function feed(target: Target): { shown: Surface[]; reached: boolean } {
+    const strips = surfaces.filter((s) => s.kind === "strip");
+    const lit = strips.filter((s) => played.has(s.role));
+    const own = lit.find((s) => s.role === stripRole(target.id)) ?? lit[0];
+    if (target.geometry.kind === "line") {
+      if (own) return { shown: [own], reached: true };
+      const plane = surfaces.find((s) => s.kind === "canvas" && played.has(s.role));
+      if (plane && isPlaced(target)) return { shown: [plane], reached: true };
+      // The scene's strip lost its surface: this one takes its place
+      const free = [...played].find((role) => role.startsWith("strip.") && !surfaces.some((s) => s.role === role));
+      const made = strips[0] && !free ? strips[0] : strip(free ?? stripRole(target.id), lengthOf(target));
+      return { shown: made ? [made] : [], reached: made !== null && free !== undefined };
+    }
+    // A place in the room follows a canvas, and a strip while only that plays: both, for scenes yet to come.
+    // Without a strip or a TV that is the node's default canvas, made when it is missing
+    const place =
+      surfaces.find((s) => s.kind === "canvas" && played.has(s.role)) ??
+      surfaces.find((s) => s.role === (hasTv(zone) ? "canvas.screen" : "canvas.room")) ??
+      (hasTv(zone) || !strips.length ? canvas() : null);
+    const shown = [place, own ?? strips[0]].filter((s) => s != null);
+    return { shown, reached: shown.some((s) => played.has(s.role)) };
   }
 
-  for (const target of targets) {
-    const why = clash([...zone.targets, ...added], target);
-    if (why) {
-      refused.push({ name: target.name, why });
-      continue;
-    }
-    if (zone.targets.length + added.length >= MAX_TARGETS || mappings.length >= MAX_MAPPINGS) {
-      refused.push({ name: target.name, why: "The zone is full." });
-      continue;
-    }
-    const { surface, reached } = feed(target);
-    added.push(target);
-    if (!surface || !reached) dark.push(target);
-    if (!surface) continue;
+  /** Feeds a light from a surface. Where it has two, the brighter one shows: the other is dark while its scene doesn't play. */
+  function map(target: Target, surface: Surface): void {
     const to = {
       id: newId(),
       surface: surface.id,
@@ -220,13 +220,30 @@ export function addTargets(
       edge: "clamp",
     } as const;
     const kernel = { type: "area", radius: 0.5 } as const;
-    if (surface.kind === "canvas") mappings.push({ ...to, method: "plane", kernel, ranges: [] });
-    else {
-      // The length the surface's cells are written for
-      const cells = { start: 0, count: surface.cells_width ?? surface.resolution.width };
-      const elements = { start: 0, count: lengthOf(target) };
-      mappings.push({ ...to, method: "manual", kernel, ranges: [{ cells, elements, reversed: false }] });
+    if (surface.kind === "canvas") {
+      mappings.push({ ...to, method: "plane", kernel, ranges: [] });
+      return;
     }
+    // The length the surface's cells are written for
+    const cells = { start: 0, count: surface.cells_width ?? surface.resolution.width };
+    const elements = { start: 0, count: lengthOf(target) };
+    mappings.push({ ...to, method: "manual", kernel, ranges: [{ cells, elements, reversed: false }] });
+  }
+
+  for (const target of targets) {
+    const why = clash([...zone.targets, ...added], target);
+    if (why) {
+      refused.push({ name: target.name, why });
+      continue;
+    }
+    if (zone.targets.length + added.length >= MAX_TARGETS || mappings.length + 2 > MAX_MAPPINGS) {
+      refused.push({ name: target.name, why: "The zone is full." });
+      continue;
+    }
+    const { shown, reached } = feed(target);
+    added.push(target);
+    if (!reached) dark.push(target);
+    for (const surface of shown) map(target, surface);
   }
   return {
     zone: { ...zone, targets: [...zone.targets, ...added.map(cleaned)], surfaces, mappings },

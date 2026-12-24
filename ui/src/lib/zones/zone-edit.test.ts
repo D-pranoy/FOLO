@@ -90,10 +90,49 @@ describe("lights added to a zone", () => {
     expect(mappingOf(next, "strip")?.ranges[0]?.cells).toEqual({ start: 0, count: 50 });
   });
 
+  it("follow the strip and the TV's canvas in a zone that has both, whatever plays now", () => {
+    const reference = { ...zone.reference, kind: "tv" as const };
+    const canvas = {
+      ...room,
+      id: "tv",
+      role: "canvas.screen",
+      placement: { kind: "plane", plane: screenPlane(reference) },
+    };
+    const tv = { ...zone, reference, surfaces: [room, canvas, ...zone.surfaces] } as Zone;
+    const roles = (played: string[]) => {
+      const made = addTargets(tv, [lamp], ids(), new Set(played));
+      const by = made.zone.mappings.map((m) => [m.surface, m.method, m.blend]);
+      return { by, dark: made.dark.length };
+    };
+    const by = [
+      ["tv", "plane", "max"],
+      ["s1", "manual", "max"],
+    ];
+    expect(roles(["strip.main"])).toEqual({ by, dark: 0 });
+    expect(roles(["canvas.screen"])).toEqual({ by, dark: 0 });
+    expect(roles(["strip.main", "canvas.screen"])).toEqual({ by, dark: 0 });
+    // Nothing plays yet: it is dark now, and either kind of scene reaches it later
+    expect(roles([])).toEqual({ by, dark: 1 });
+    // Without its canvas, the zone gets the node's: black, so that it hides nothing of the strip
+    const without = addTargets({ ...zone, reference }, [lamp, matrix], ids(), MAIN);
+    const [made] = without.zone.surfaces.filter((s) => s.role === "canvas.screen");
+    expect(made).toMatchObject({ background: "#000000", placement: { plane: screenPlane(reference) } });
+    expect(without.zone.surfaces).toHaveLength(2);
+    expect(without.zone.mappings.map((m) => [m.target, m.surface])).toEqual([
+      ["lamp", made?.id],
+      ["lamp", "s1"],
+      ["matrix", made?.id],
+      ["matrix", "s1"],
+    ]);
+    // Taken out, or undone, all of it goes
+    expect(undoAdded(without.zone, without, MAIN)).toEqual({ ...zone, reference });
+    expect(removeTarget(without.zone, "lamp", MAIN).mappings.map((m) => m.target)).toEqual(["matrix", "matrix"]);
+  });
+
   it("take a canvas that plays where a place in the room matters", () => {
     const both = new Set(["strip.main", "canvas.room"]);
     const next = addTargets(withRoom, [strip, lamp], ids(), both).zone;
-    expect(mappingOf(next, "lamp")).toMatchObject({ surface: "room", method: "plane", ranges: [] });
+    expect(next.mappings.filter((m) => m.target === "lamp").map((m) => m.surface)).toEqual(["room", "s1"]);
     expect(roleOf(next, "strip")).toBe("strip.main");
     // A strip without a line on the map can't be reached by it
     const loose = { ...strip, geometry: { ...strip.geometry, path: [] } } as Target;
@@ -181,7 +220,8 @@ describe("lights added to a zone", () => {
     const later = addTargets(made.zone, [matrix], ids(), none).zone;
     const left = undoAdded(later, made, none);
     expect(left.targets.map((t) => t.id)).toEqual(["matrix"]);
-    expect(left.surfaces).toHaveLength(1);
+    // Both were made for the first two, and the matrix shows them now
+    expect(left.surfaces).toEqual(made.zone.surfaces);
   });
 
   it("leave no empty strip beside one with a light, which later scenes would go to", () => {
