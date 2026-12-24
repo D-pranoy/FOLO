@@ -11,11 +11,13 @@ use axum::extract::State as Served;
 use axum::http::{StatusCode, Uri};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use folo_protocol::generated::UpdateStatus;
 use minisign::{KeyAlgorithm, KeyPair};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::*;
+use crate::access_tests::{LAN, LOCAL, REMOTE, Setup};
 
 const ARTIFACT: &[u8] = b"the headless archive";
 
@@ -138,14 +140,14 @@ impl Releases {
     }
 
     /// The service of a headless Linux node that runs `version` and trusts this server's key.
-    pub fn service(&self, dir: &Dir, version: &str) -> Updates {
+    pub fn service(&self, dir: &Path, version: &str) -> Updates {
         let public = STANDARD.encode(self.key.pk.to_box().unwrap().into_string());
         let own = Own {
             version: Some(ReleaseVersion::parse(version).unwrap()),
             install_type: Ok(Some(InstallType::LinuxHeadless)),
             keys: TrustedKeys::new(&[&public]),
         };
-        Updates::with(&dir.0, own, Feed::at(&self.address))
+        Updates::with(dir, own, Feed::at(&self.address))
     }
 }
 
@@ -159,7 +161,7 @@ fn outcome(updates: &Updates) -> (Option<String>, String) {
 #[tokio::test]
 async fn a_check_finds_the_newest_release_of_the_channel() {
     let (dir, releases) = (Dir::new(), Releases::new().await);
-    let updates = releases.service(&dir, "1.1.0");
+    let updates = releases.service(&dir.0, "1.1.0");
     updates.check(Channel::Stable).await;
     assert_eq!(outcome(&updates), (None, String::new()));
     assert!(updates.state().checked > 0);
@@ -175,7 +177,7 @@ async fn a_check_finds_the_newest_release_of_the_channel() {
 #[tokio::test]
 async fn a_tampered_release_is_refused_without_falling_back() {
     let (dir, releases) = (Dir::new(), Releases::new().await);
-    let updates = releases.service(&dir, "1.1.0");
+    let updates = releases.service(&dir.0, "1.1.0");
     releases.publish("1.2.0", "1.7");
     updates.check(Channel::Stable).await;
     assert!(outcome(&updates).0.is_some());
@@ -190,7 +192,7 @@ async fn a_tampered_release_is_refused_without_falling_back() {
 #[tokio::test]
 async fn an_unreachable_server_keeps_what_was_found() {
     let (dir, releases) = (Dir::new(), Releases::new().await);
-    let updates = releases.service(&dir, "1.1.0");
+    let updates = releases.service(&dir.0, "1.1.0");
     releases.publish("1.2.0", "1.7");
     updates.check(Channel::Stable).await;
     releases.files.lock().unwrap().clear();
@@ -218,7 +220,7 @@ fn a_build_that_cant_trust_a_release_asks_for_none_and_says_so() {
 #[tokio::test]
 async fn a_node_checks_at_most_once_a_minute_but_for_another_channel() {
     let (dir, releases) = (Dir::new(), Releases::new().await);
-    let updates = releases.service(&dir, "1.1.0");
+    let updates = releases.service(&dir.0, "1.1.0");
     assert!(!updates.begin_check(Channel::Stable), "nobody asked");
     let mut begun = Vec::new();
     for channel in [Channel::Stable, Channel::Stable, Channel::Beta] {
@@ -233,4 +235,97 @@ async fn a_node_checks_at_most_once_a_minute_but_for_another_channel() {
     assert_eq!(releases.asked(), 2);
     updates.hold("not now");
     assert_eq!(updates.why_not().as_deref(), Some("not now"));
+}
+
+// ---------------------------------------------------------------- the API
+
+const NONE: Value = Value::Null;
+/// The id of the node `for_tests` makes.
+const OWN: &str = "0123456789abcdef";
+
+/// The only row of a node without sources.
+async fn own(setup: &Setup) -> Value {
+    let table = setup.ask(LOCAL, "GET", "/updates", &[], &NONE).await;
+    assert_eq!(table.status, StatusCode::OK);
+    let parsed = serde_json::from_value::<UpdateStatus>(table.body.clone());
+    parsed.expect("an UpdateStatus");
+    table.body["nodes"][0].clone()
+}
+
+#[tokio::test]
+async fn the_table_says_that_this_build_refuses_every_update() {
+    let setup = Setup::new("");
+    let row = own(&setup).await;
+    assert_eq!((&row["node"], &row["state"]), (&json!(OWN), &json!("idle")));
+    let Err(UpdateError::NoKeys) = setup.node.updates.own.keys else {
+        return setup.stop().await;
+    };
+    assert!(
+        row["message"]
+            .as_str()
+            .unwrap()
+            .contains("refuses every update")
+    );
+    let checked = setup.ask(LOCAL, "POST", "/updates/check", &[], &NONE).await;
+    assert_eq!(checked.status, StatusCode::ACCEPTED);
+    let path = format!("/updates/{OWN}/approve");
+    let refused = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+    refused.is(409, "up_to_date");
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn changing_anything_about_updates_needs_the_admin_scope() {
+    let setup = Setup::new(REMOTE);
+    let (_, key) = setup.issue("control").await;
+    let table = setup.with_key(&key, "GET", "/updates", &NONE).await;
+    assert_eq!(table.status, StatusCode::OK);
+    for (method, path) in [
+        ("POST", "/updates/check".to_owned()),
+        ("POST", "/updates/approve".to_owned()),
+        ("POST", format!("/updates/{OWN}/approve")),
+        ("POST", format!("/updates/{OWN}/skip")),
+        ("PUT", "/updates/policy".to_owned()),
+    ] {
+        let refused = setup.with_key(&key, method, &path, &json!({})).await;
+        refused.is(403, "insufficient_scope");
+        let keyless = setup.ask(LAN, method, &path, &[], &json!({})).await;
+        assert_eq!(keyless.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_source_leaves_the_decisions_to_its_controller() {
+    let setup = Setup::new("role = \"source\"\n");
+    assert_eq!(own(&setup).await["role"], "source");
+    for path in [
+        "/updates/approve".to_owned(),
+        format!("/updates/{OWN}/skip"),
+    ] {
+        let refused = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+        refused.is(409, "not_a_controller");
+    }
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn bodies_that_break_the_contract_are_refused() {
+    let setup = Setup::new("");
+    let one = format!("/updates/{OWN}/approve");
+    for (path, body) in [
+        ("/updates/check", json!({"now": true})),
+        ("/updates/approve", json!([])),
+        ("/updates/approve", json!({"nodes": "all"})),
+        ("/updates/approve", json!({"nodes": [1]})),
+        (&one, json!({"version": 1})),
+        (&one, json!({"version": "1".repeat(33)})),
+        (&one, json!({"other": 1})),
+    ] {
+        let refused = setup.ask(LOCAL, "POST", path, &[], &body).await;
+        refused.is(400, "bad_body");
+    }
+    let gone = setup.ask(LOCAL, "POST", "/updates/gone/approve", &[], &NONE);
+    gone.await.is(404, "not_found");
+    setup.stop().await;
 }

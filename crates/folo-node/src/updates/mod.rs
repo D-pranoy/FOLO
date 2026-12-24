@@ -5,25 +5,32 @@
 //! A build without an update public key trusts no release, so it asks for
 //! none (ADR-0052 D2). Tests ask a fake server on loopback only.
 
+pub mod api;
 mod feed;
 mod kept;
+mod table;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use folo_store::Doc;
 use folo_update::{
     Channel, InstallType, ReleaseVersion, TrustedKeys, Update, UpdateError, first_check, next_check,
 };
+use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use crate::access::unix_now;
+use crate::api::{SOURCES, list};
 use crate::node::Node;
 use feed::{Failed, Feed, Look};
-use kept::KeptFile;
+use kept::{Kept, KeptFile};
+use table::{Activity, Row, tidy};
 
 /// How often the service looks at what has changed without being woken.
 const TICK: Duration = Duration::from_secs(1);
@@ -55,6 +62,12 @@ struct State {
     checking: bool,
     /// When the last check began, and on which channel.
     last: Option<(Instant, Channel)>,
+    /// What this node is doing with its update.
+    activity: Activity,
+    /// The table's rows as clients were last told, each with the number of its last change.
+    told: HashMap<String, (u64, Value)>,
+    /// The number of the last change.
+    changes: u64,
 }
 
 pub struct Updates {
@@ -134,6 +147,108 @@ impl Updates {
         self.wake.notify_one();
     }
 
+    /// Checks this node soon, and every linked source.
+    pub fn check_all(&self) {
+        self.check_now();
+    }
+
+    /// This node, as far as updates go.
+    fn own_row(&self, node: &Node) -> Row {
+        let state = self.state();
+        let install_type = self.own.install_type.as_ref().ok().copied().flatten();
+        Row {
+            node: node.id.clone(),
+            role: if node.role == "source" {
+                "source"
+            } else {
+                "controller"
+            },
+            remote: false,
+            linked: true,
+            current: env!("CARGO_PKG_VERSION").to_owned(),
+            available: state.found.as_ref().map(|found| found.version.clone()),
+            install_type,
+            installs: false,
+            activity: state.activity,
+            message: self.why_not().unwrap_or_else(|| state.message.clone()),
+            checked: state.checked,
+        }
+    }
+
+    /// Every node: this one, then the paired sources in the order of `sources.json`.
+    fn rows(&self, node: &Node) -> Vec<Row> {
+        let mut rows = vec![self.own_row(node)];
+        if node.role != "controller" {
+            return rows;
+        }
+        let sources = node.store.get(Doc::Sources);
+        for source in list(&sources, SOURCES) {
+            let id = source["id"].as_str().unwrap_or_default();
+            // The node's own engine has no key: it is part of this node
+            if source["public_key"].as_str().is_none_or(str::is_empty) {
+                continue;
+            }
+            rows.push(Row {
+                node: id.to_owned(),
+                role: "source",
+                remote: true,
+                linked: node.sources.linked(id),
+                ..Row::default()
+            });
+        }
+        rows
+    }
+
+    fn row(&self, node: &Node, id: &str) -> Option<Row> {
+        self.rows(node).into_iter().find(|row| row.node == id)
+    }
+
+    /// `GET /updates`: the API's `UpdateStatus`.
+    #[must_use]
+    pub fn table(&self, node: &Node) -> Value {
+        let kept = self.kept.now();
+        let rows = self.rows(node);
+        let rows: Vec<Value> = rows.iter().map(|row| shown(row, &kept)).collect();
+        json!({"nodes": rows})
+    }
+
+    /// Numbers what has changed in the table since the last time, for the live channel.
+    fn tell_changes(&self, rows: &[Row], kept: &Kept) {
+        let mut state = self.state();
+        let State { told, changes, .. } = &mut *state;
+        told.retain(|node, _| rows.iter().any(|row| row.node == *node));
+        for row in rows {
+            let shown = shown(row, kept);
+            if told
+                .get(&row.node)
+                .is_none_or(|(_, before)| *before != shown)
+            {
+                *changes += 1;
+                told.insert(row.node.clone(), (*changes, shown));
+            }
+        }
+    }
+
+    /// The number of the last change, for a client that has just read the table.
+    #[must_use]
+    pub fn last_change(&self) -> u64 {
+        self.state().changes
+    }
+
+    /// The live channel's events (docs/specs/client-api.md#updates) of the
+    /// rows changed after the change `seen`, and the number of the last one.
+    #[must_use]
+    pub fn events_since(&self, seen: u64) -> (u64, Vec<Value>) {
+        let state = self.state();
+        if state.changes == seen {
+            return (seen, Vec::new());
+        }
+        let mut changed: Vec<_> = state.told.values().filter(|(at, _)| *at > seen).collect();
+        changed.sort_by_key(|(at, _)| *at);
+        let events = changed.into_iter().map(|(_, row)| event(row)).collect();
+        (state.changes, events)
+    }
+
     /// Begins a check when one is wanted and due.
     fn begin_check(&self, channel: Channel) -> bool {
         let mut state = self.state();
@@ -194,6 +309,23 @@ impl Updates {
     }
 }
 
+/// A row as the API shows it.
+fn shown(row: &Row, kept: &Kept) -> Value {
+    row.json(kept, "")
+}
+
+/// A changed row, as the live channel's `Event`.
+fn event(row: &Value) -> Value {
+    let mut event = json!({"kind": "update", "id": row["node"], "state": row["state"]});
+    if row["state"] == "downloading" {
+        event["progress"] = row["progress"].clone();
+    }
+    if row["message"] != "" {
+        event["message"] = row["message"].clone();
+    }
+    event
+}
+
 /// A message within the contract's length.
 fn limited(message: &str) -> String {
     message.chars().take(MAX_MESSAGE).collect()
@@ -225,15 +357,26 @@ pub async fn run(node: Arc<Node>, mut halted: watch::Receiver<bool>) {
             due = Instant::now() + next_check(random());
             updates.state().wanted = true;
         }
-        step(&node);
+        step(&node).await;
     }
 }
 
-/// Starts what is due.
-fn step(node: &Arc<Node>) {
-    let channel = node.updates.kept.now().channel;
-    if node.updates.begin_check(channel) {
+/// Starts what is due, and numbers what has changed.
+async fn step(node: &Arc<Node>) {
+    let updates = &node.updates;
+    let rows = updates.rows(node);
+    let mut kept = updates.kept.now();
+    if tidy(&mut kept, &rows) {
+        let (work, rows) = (Arc::clone(node), rows.clone());
+        let tidied = move || work.updates.kept.change(|kept| tidy(kept, &rows));
+        if let Ok(Err(why)) = tokio::task::spawn_blocking(tidied).await {
+            log::warn!("updates.json can't be written: {why}");
+        }
+    }
+    let channel = kept.channel;
+    if updates.begin_check(channel) {
         let node = Arc::clone(node);
         tokio::spawn(async move { node.updates.check(channel).await });
     }
+    updates.tell_changes(&updates.rows(node), &updates.kept.now());
 }

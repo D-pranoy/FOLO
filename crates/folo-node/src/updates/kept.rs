@@ -1,6 +1,7 @@
 //! What the update service keeps on disk: `updates.json` in the data folder
 //! (ADR-0052 D11). Node state without a schema, like `hue-areas.json`.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -17,6 +18,21 @@ const FILE: &str = "updates.json";
 pub struct Kept {
     /// A source's channel, which its controller tells it.
     pub channel: Channel,
+    /// The version approved for each node, by its id.
+    pub approved: BTreeMap<String, String>,
+    /// The version skipped for each node.
+    pub skipped: BTreeMap<String, String>,
+    /// The version that failed on each node: not tried again until it is
+    /// approved again.
+    pub failed: BTreeMap<String, Failure>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Failure {
+    pub version: String,
+    /// Why, for a person.
+    pub message: String,
 }
 
 pub struct KeptFile {

@@ -315,6 +315,16 @@ impl Node {
 /// settings from `node_toml`, and no engine.
 #[cfg(test)]
 pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
+    for_update_tests(dir, node_toml, updates::Updates::new(dir, dir))
+}
+
+/// [`for_tests`] with an update service of the test's own.
+#[cfg(test)]
+pub(crate) fn for_update_tests(
+    dir: &std::path::Path,
+    node_toml: &str,
+    updates: updates::Updates,
+) -> Arc<Node> {
     use folo_settings::folders::{Folders, Mode};
     let layered = folo_settings::layer(Some(node_toml), &|_| None, &[], Launch::Foreground)
         .expect("the test's node.toml reads");
@@ -370,7 +380,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         secrets,
         hue_sync: hue_sync::HueSync::default(),
         pairings: pairing::Pairings::default(),
-        updates: updates::Updates::new(dir, dir),
+        updates,
     })
 }
 

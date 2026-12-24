@@ -1,0 +1,246 @@
+//! `/updates` (docs/specs/client-api.md#updates, ADR-0052 D5 to D7, D12, D19).
+//! The server has checked the caller's scope: changes need `admin`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use serde_json::{Map, Value, json};
+
+use super::kept::Kept;
+use super::table::{Refusal, Row};
+use crate::access::Caller;
+use crate::api::{self, no_body, read_json};
+use crate::node::Node;
+use crate::server::error;
+use crate::source_links::not_a_controller;
+
+type Shared = State<Arc<Node>>;
+
+impl Refusal {
+    fn response(&self) -> Response {
+        let (status, message) = match self {
+            Self::NotFound => (StatusCode::NOT_FOUND, "no such node"),
+            Self::UpToDate => (StatusCode::CONFLICT, "this node has no update"),
+            Self::OtherVersion(version) => {
+                let body = json!({"error": {
+                    "code": self.code(),
+                    "message": "this node's update is another version",
+                    "details": {"version": version},
+                }});
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
+            Self::NotInstallable => (
+                StatusCode::CONFLICT,
+                "this node doesn't install updates itself",
+            ),
+            Self::Installing => (StatusCode::CONFLICT, "the update is being installed"),
+        };
+        error(status, self.code(), message)
+    }
+}
+
+fn bad_body(why: &str) -> Response {
+    error(StatusCode::BAD_REQUEST, "bad_body", why)
+}
+
+/// The members of a body that may be left out, and none but the `known` ones.
+fn members(body: api::Body, known: &[&str]) -> Result<Map<String, Value>, api::Refusal> {
+    if no_body(&body) {
+        return Ok(Map::new());
+    }
+    match read_json(body)? {
+        Value::Object(members) if members.keys().all(|key| known.contains(&key.as_str())) => {
+            Ok(members)
+        }
+        _ => Err(Box::new(bad_body("the body has members it may not have"))),
+    }
+}
+
+/// The version the client showed.
+fn shown(members: &Map<String, Value>) -> Result<Option<&str>, api::Refusal> {
+    members.get("version").map_or(Ok(None), |version| {
+        let text = version.as_str().filter(|text| text.chars().count() <= 32);
+        let refused = || Box::new(bad_body("version must be a version"));
+        text.map(Some).ok_or_else(refused)
+    })
+}
+
+/// Changes what is kept, off the async threads; the answer when that fails.
+async fn change(
+    node: &Arc<Node>,
+    change: impl FnOnce(&mut Kept) + Send + 'static,
+) -> Result<(), api::Refusal> {
+    let work = Arc::clone(node);
+    let changed = tokio::task::spawn_blocking(move || work.updates.kept.change(change)).await;
+    let why = match changed {
+        Ok(Ok(())) => {
+            node.updates.wake.notify_one();
+            return Ok(());
+        }
+        Ok(Err(why)) => format!("updates.json can't be written: {why}"),
+        Err(_) => "updates.json can't be written".to_owned(),
+    };
+    log::error!("{why}");
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    Err(Box::new(error(status, "internal", &why)))
+}
+
+/// Approves the updates of `rows`, which may be approved.
+async fn approve_all(node: &Arc<Node>, who: &str, rows: &[Row]) -> Result<(), api::Refusal> {
+    let of = |row: &Row| (row.node.clone(), row.version());
+    let approved: Vec<_> = rows.iter().map(of).collect();
+    let lines = approved.clone();
+    change(node, move |kept| {
+        for (id, version) in approved {
+            kept.skipped.remove(&id);
+            kept.failed.remove(&id);
+            kept.approved.insert(id, version);
+        }
+    })
+    .await?;
+    for (id, version) in lines {
+        node.access
+            .audit(&format!("{who} approved FOLO {version} for {id}"));
+    }
+    Ok(())
+}
+
+pub async fn list(State(node): Shared) -> Json<Value> {
+    Json(node.updates.table(&node))
+}
+
+pub async fn check(State(node): Shared, body: api::Body) -> Response {
+    if let Err(refused) = members(body, &[]) {
+        return *refused;
+    }
+    node.updates.check_all();
+    StatusCode::ACCEPTED.into_response()
+}
+
+/// An answer, or the one refusing the request.
+fn answered(outcome: Result<Response, api::Refusal>) -> Response {
+    outcome.unwrap_or_else(|refused| *refused)
+}
+
+/// Only a controller decides on updates.
+fn controller_only(node: &Node) -> Result<(), api::Refusal> {
+    if node.role == "controller" {
+        return Ok(());
+    }
+    Err(Box::new(not_a_controller(StatusCode::CONFLICT)))
+}
+
+pub async fn approve(
+    State(node): Shared,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    body: api::Body,
+) -> Response {
+    answered(approve_one(&node, &caller, &id, body).await)
+}
+
+async fn approve_one(
+    node: &Arc<Node>,
+    caller: &Caller,
+    id: &str,
+    body: api::Body,
+) -> Result<Response, api::Refusal> {
+    controller_only(node)?;
+    let members = members(body, &["version"])?;
+    let version = shown(&members)?;
+    let row = node.updates.row(node, id).ok_or(Refusal::NotFound);
+    let row = row.and_then(|row| row.may_approve(version).map(|()| row));
+    let row = row.map_err(|refusal| Box::new(refusal.response()))?;
+    approve_all(node, caller.name(), &[row]).await?;
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+/// The node ids of a request for several.
+fn nodes(members: &Map<String, Value>) -> Result<Option<Vec<String>>, api::Refusal> {
+    let Some(nodes) = members.get("nodes") else {
+        return Ok(None);
+    };
+    let ids = nodes.as_array().filter(|ids| ids.len() <= 256);
+    let id = |id: &Value| {
+        let id = id.as_str().filter(|id| id.chars().count() <= 64)?;
+        Some(id.to_owned())
+    };
+    ids.and_then(|ids| ids.iter().map(id).collect::<Option<Vec<_>>>())
+        .map(Some)
+        .ok_or_else(|| Box::new(bad_body("nodes must be a list of at most 256 node ids")))
+}
+
+pub async fn approve_several(
+    State(node): Shared,
+    Extension(caller): Extension<Caller>,
+    body: api::Body,
+) -> Response {
+    answered(approve_listed(&node, &caller, body).await)
+}
+
+async fn approve_listed(
+    node: &Arc<Node>,
+    caller: &Caller,
+    body: api::Body,
+) -> Result<Response, api::Refusal> {
+    controller_only(node)?;
+    let members = members(body, &["nodes", "version"])?;
+    let version = shown(&members)?;
+    let rows = node.updates.rows(node);
+    let (mut approved, mut refused) = (Vec::<Row>::new(), Vec::new());
+    if let Some(mut ids) = nodes(&members)? {
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(id.clone()));
+        for id in ids {
+            let row = rows.iter().find(|row| row.node == id);
+            let row = row.ok_or(Refusal::NotFound);
+            match row.and_then(|row| row.may_approve(version).map(|()| row)) {
+                Ok(row) => approved.push(row.clone()),
+                Err(why) => refused.push(json!({"node": id, "code": why.code()})),
+            }
+        }
+    } else {
+        approved.extend(
+            rows.into_iter()
+                .filter(|row| row.may_approve(version).is_ok()),
+        );
+    }
+    approve_all(node, caller.name(), &approved).await?;
+    let approved: Vec<_> = approved.into_iter().map(|row| row.node).collect();
+    let done = json!({"approved": approved, "refused": refused});
+    Ok((StatusCode::ACCEPTED, Json(done)).into_response())
+}
+
+pub async fn skip(
+    State(node): Shared,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    body: api::Body,
+) -> Response {
+    answered(skip_one(&node, &caller, &id, body).await)
+}
+
+async fn skip_one(
+    node: &Arc<Node>,
+    caller: &Caller,
+    id: &str,
+    body: api::Body,
+) -> Result<Response, api::Refusal> {
+    controller_only(node)?;
+    members(body, &[])?;
+    let row = node.updates.row(node, id).ok_or(Refusal::NotFound);
+    let row = row.and_then(|row| row.may_skip().map(|()| row));
+    let row = row.map_err(|refusal| Box::new(refusal.response()))?;
+    let version = row.version();
+    let line = format!("{} skipped FOLO {version} for {id}", caller.name());
+    change(node, move |kept| {
+        kept.approved.remove(&row.node);
+        kept.skipped.insert(row.node, version);
+    })
+    .await?;
+    node.access.audit(&line);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
