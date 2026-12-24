@@ -37,10 +37,11 @@
   // svelte-ignore state_referenced_locally
   const zones = session.zones;
   const surfaces = $derived(rankedSurfaces($zones.doc?.zones ?? []));
-  const open = $derived(unlimited($zones.doc?.zones ?? [], places(surfaces, chosen)));
 
   let name = $state("");
   let chosen = $state<string[]>([]);
+  const open = $derived(unlimited($zones.doc?.zones ?? [], places(surfaces, chosen)));
+  const mixed = $derived(surfaces.filter((s) => s.blend && chosen.includes(s.key)));
   let failed = $state("");
   let unread = $state("");
   let busy = $state(false);
@@ -147,6 +148,12 @@
           <p class="note">There is no zone yet.</p>
         {/each}
       </fieldset>
+    {/if}
+    {#if mixed.length}
+      <p class="note">
+        {mixed.map((s) => s.title).join(", ")} blends every active source, so the program shows there as soon as it sends,
+        over your scene, whatever its place.
+      </p>
     {/if}
     <p class="warning">
       A program can flash the lights quickly, and flashing lights can trigger seizures in some people.

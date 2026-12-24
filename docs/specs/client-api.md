@@ -324,7 +324,7 @@ Decided in [ADR-0050](../decisions/ADR-0050-external-surface-ingest.md).
 
 **Tokens** (`admin`):
 - **`POST /ingest/tokens`** answers 201 with `{info, token}`. The token (`folo_i_...`) is shown this once.
-  - On a controller the body is `{name, surfaces}`, with 1 to 16 surfaces as `{zone, surface}` ids. A surface of the same id in another zone isn't meant. The token's id is added at the end of each surface's `sources`: it is the source id to move in the priority list. Errors: 400 `bad_body`; 404 `not_found` with `details.what` `surface`; 409 `list_full` with 64 tokens, or 32 sources on a surface.
+  - On a controller the body is `{name, surfaces}`, with 1 to 16 surfaces as `{zone, surface}` ids. A surface of the same id in another zone isn't meant. The token's id is added at the end of each surface's `sources`: it is the source id to move in the priority list. On a surface with `blend_sources` every active source shows, whatever its place. Errors: 400 `bad_body`; 404 `not_found` with `details.what` `surface`; 409 `list_full` with 64 tokens, or 32 sources on a surface.
   - On a source the body is `{name}`, for [local ingest](source-link.md#local-ingest).
 - **`GET /ingest/tokens`** lists them: `{id, name, kind, surfaces, created, last_used, connected}`. `kind` is `surfaces` or `local`. Each of the `surfaces` is `{zone, surface, exists}`: one that was renamed, moved or deleted has `exists` false, and the token reaches nothing there.
 - **`DELETE /ingest/tokens/{id}`** revokes one (204): its connection ends at once, and its id leaves the surfaces' `sources`. 404 `not_found` when there is none.
