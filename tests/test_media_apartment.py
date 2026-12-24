@@ -176,10 +176,48 @@ def test_no_apartment_is_released_that_was_not_taken(monkeypatch: pytest.MonkeyP
     note_apartment(monkeypatch, calls, [], set())
     monkeypatch.setattr(windows, 'init_apartment', refuse, raising=False)
     playing = windows.NowPlaying(lambda: True, audio)
-    run_until(playing, lambda: False)
+    run_until(playing, lambda: playing.state == 'error')
     assert calls == []
-    assert playing.state == 'error'
     assert playing.message == 'Windows Runtime did not start: changed mode'
+
+
+def test_a_refused_apartment_is_asked_for_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    fake_winrt(monkeypatch, lambda: Manager(calls))
+    note_apartment(monkeypatch, calls, [], set())
+    granted = windows.init_apartment
+
+    def refuse_once(kind: str) -> None:
+        calls.append('refused')
+        monkeypatch.setattr(windows, 'init_apartment', granted)
+        raise OSError('not yet')
+
+    monkeypatch.setattr(windows, 'init_apartment', refuse_once)
+    playing = windows.NowPlaying(lambda: True, audio)
+    run_until(playing, lambda: playing.state == 'none')
+    assert calls[:2] == ['refused', 'init MTA']
+    assert calls.count('uninit') == 1
+
+
+def test_a_control_has_an_apartment_on_its_callers_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    class Session:
+        def __getattr__(self, name: str) -> Callable[[], Any]:
+            def ask() -> Any:
+                calls.append(name)
+                raise OSError('the player went away')
+
+            return ask
+
+    fake_winrt(monkeypatch, lambda: Manager(calls))
+    note_apartment(monkeypatch, calls, [], set())
+    playing = windows.NowPlaying(lambda: True, audio)
+    assert not playing.control('next')
+    assert calls == [], 'nothing to ask without a session'
+    monkeypatch.setattr(playing, '_session', Session())
+    assert not playing.control('next')
+    assert calls == ['init MTA', 'try_skip_next_async', 'uninit']
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='needs Windows')

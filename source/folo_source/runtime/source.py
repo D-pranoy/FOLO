@@ -121,15 +121,15 @@ class SourceEngine:
     def stop(self, timeout: float = lifecycle.JOIN_TIMEOUT) -> None:
         """
         Stops every thread of the engine, waiting at most `timeout` seconds for them all.
-        No input starts once this has begun: it first waits, within the same `timeout`,
-        for one that `config.apply` is starting on the link's thread. One that takes
-        longer is stopped by _start_inputs() as soon as its start() returns.
+        No input starts once this has begun: it first waits, for at most half of
+        `timeout`, for one that `config.apply` is starting on the link's thread. One that
+        takes longer is stopped by _start_inputs() as soon as its start() returns.
         The media thread ends before the audio is told to stop, unless it takes more
         than half of the time that is left.
         """
         deadline = time.monotonic() + timeout
         self._stopping.set()
-        if self._starting.acquire(timeout=timeout):
+        if self._starting.acquire(timeout=timeout / 2.0):
             self._starting.release()
         self.state = 'stopping'
         self._send_status()
@@ -145,6 +145,7 @@ class SourceEngine:
         lifecycle.join(
             [media, self.audio.thread, self.thread, self.link.thread],
             max(0.0, deadline - time.monotonic()),
+            limit=timeout,
         )
 
     def submit(self, packet: AudioPacket) -> None:
