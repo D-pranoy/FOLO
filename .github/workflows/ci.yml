@@ -405,8 +405,13 @@ jobs:
           uv sync --locked --no-dev
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           cargo build --locked -p folo-node
-      - name: Smoke test (health, the keys, and a source that joins and is managed)
-        run: python scripts/smoke_container.py --image folo:ci --source target/debug/folo
+      - name: Smoke test with each compose file (health, the LAN filter, the keys, a managed source)
+        run: |
+          for file in docker/compose.yaml docker/compose.bridge.yaml; do
+            echo "== $file"
+            python scripts/smoke_container.py --image folo:ci --compose "$file" \
+              --source target/debug/folo --require-engine
+          done
 
   package-node:
     name: folo binary (${{ matrix.os }})

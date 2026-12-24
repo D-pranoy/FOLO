@@ -1,27 +1,37 @@
 """
 Smoke test of the controller image (docker/Dockerfile, RB-22 step 5):
 
-    python scripts/smoke_container.py --image folo:ci --source target/debug/folo
+    python scripts/smoke_container.py --image folo:ci --compose docker/compose.yaml \\
+        --source target/debug/folo --require-engine
 
-It starts the image as docker/compose.bridge.yaml does, on a free port of this
-computer's loopback address, and removes the container and its volume
-afterwards. It checks that:
+It starts the image with the given compose file, compose.yaml or
+compose.bridge.yaml, in a project of its own, and removes it afterwards. It
+needs Linux and Docker Engine: it adds a Docker network with a public address
+range for a moment. It checks that:
 
 - the container gets healthy by its own health check, doesn't run as root and
   serves the UI
-- a request without a key or with a wrong one is refused, `folo token show`
-  gives a key that works, a `control` key can't make invites, and a rotated key
-  stops working
+- the LAN filter refuses a client whose address isn't private, and nothing
+  answers on IPv6
+- a request without a key or with a wrong one is refused, from this machine too,
+  `folo token show` gives a key that works, a `control` key can't make invites,
+  a rotated key stops working, and `folo status` finds its key by itself
+- somebody who guesses keys shuts out neither a key that worked before from the
+  same address nor `folo status`
 - the log says how to get the key and doesn't hold it
 - the source node `--source` (a full `folo`) joins with an invite, takes a
-  request through the controller, and links again after the container restarts,
-  with its settings kept. With `folo-source` on the PATH the request has to
-  reach the source's effect engine.
-- the container stops cleanly
+  request through the controller, is named by a new zone, and links again after
+  the container restarts, with its settings kept
+- the container stops cleanly. No light is attached, so this says nothing about
+  releasing one.
+
+With `folo-source` on the PATH the request has to reach the source's effect
+engine. Without it the source itself answers, and the test says that it checked
+less; `--require-engine` makes that a failure.
 
 `--node <folo>` in place of `--image` runs a controller-only `folo` directly
-instead, to try this script without Docker. Everything is on loopback then, where
-no key is asked for, so the checks of the keys are left out.
+instead, to try this script without Docker. Everything is on loopback then, so
+the LAN filter isn't checked, and the test says so.
 """
 
 from __future__ import annotations
@@ -47,6 +57,9 @@ from typing import Any, Protocol
 START_TIMEOUT = 60.0  # a first start on a CI runner can be slow
 STOP_TIMEOUT = 20  # seconds, as in the compose files
 NAME = 'Smoke test source'
+# TEST-NET-3 (RFC 5737): a public range that nobody has. Docker gives this
+# computer its first address.
+PUBLIC_NETWORK, PUBLIC_HOST = '203.0.113.0/24', '203.0.113.1'
 
 
 def check(condition: bool, message: str) -> None:
@@ -67,14 +80,16 @@ def free_port() -> int:
         return listener.getsockname()[1]
 
 
-def run(*command: str | Path, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+def run(
+    *command: str | Path, stdin: str | None = None, settings: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     """Runs a command, and keeps its output: it may hold a key."""
     return subprocess.run(
         command,
         input=stdin,
         capture_output=True,
         encoding='utf-8',
-        env=clean_environment(),
+        env=clean_environment() | (settings or {}),
         timeout=120,
         check=False,
     )
@@ -95,9 +110,9 @@ class Controller(Protocol):
     """The controller under test: a container, or a node without Docker."""
 
     port: int
-    asks_for_keys: bool
 
     def start(self) -> None: ...
+    def check_filter(self) -> bool: ...
     def folo(self, *arguments: str) -> str: ...
     def log(self) -> str: ...
     def restart(self) -> None: ...
@@ -106,31 +121,30 @@ class Controller(Protocol):
 
 
 class Container:
-    asks_for_keys = True  # a published port is no loopback client
+    """The image as a compose file runs it."""
 
-    def __init__(self, image: str) -> None:
-        self.image = image
+    def __init__(self, image: str, file: Path) -> None:
         self.port = free_port()
         self.name = f'folo-smoke-{secrets.token_hex(4)}'
+        self.bridge = 'network_mode: host' not in file.read_text(encoding='utf-8')
+        self.command = ['docker', 'compose', '--project-name', self.name, '--file', str(file)]
+        # What docker/.env gives. The invite holds FOLO_HOST; FOLO_BIND stays the file's own
+        self.settings = {'FOLO_IMAGE': image, 'FOLO_PORT': str(self.port), 'FOLO_HOST': '127.0.0.1'}
+        self.id = ''
+
+    def compose(self, *arguments: str) -> str:
+        done = run(*self.command, *arguments, settings=self.settings)
+        check(done.returncode == 0, f'docker compose {arguments[0]}: {done.stderr.strip()}')
+        return done.stdout.strip()
 
     def start(self) -> None:
-        settings = {
-            'FOLO_LISTEN_PORT': str(self.port),
-            'FOLO_REMOTE_ACCESS_ENABLED': 'on',
-            'FOLO_REMOTE_ACCESS_ALLOWED_HOSTS': '127.0.0.1',  # what the invite holds
-        }
-        command = ['docker', 'run', '--detach', '--name', self.name, '--read-only']
-        command += ['--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true']
-        command += ['--publish', f'127.0.0.1:{self.port}:{self.port}']
-        command += ['--volume', f'{self.name}:/data']
-        for name, value in settings.items():
-            command += ['--env', f'{name}={value}']
-        output(*command, self.image)
+        self.compose('up', '--detach', '--no-build', '--pull', 'never')
+        self.id = self.compose('ps', '--quiet', 'folo')
         self.wait_until_healthy()
         self.check_image()
 
     def inspect(self, template: str) -> str:
-        return output('docker', 'inspect', '--format', template, self.name)
+        return output('docker', 'inspect', '--format', template, self.id)
 
     def wait_until_healthy(self) -> None:
         def healthy() -> bool:
@@ -146,36 +160,67 @@ class Container:
         check(user.split(':')[0] not in ('', '0', 'root'), f'the image runs as {user!r}')
         with tempfile.TemporaryDirectory() as folder:
             marker = Path(folder) / 'install-type'
-            output('docker', 'cp', f'{self.name}:/opt/folo/install-type', marker)
+            output('docker', 'cp', f'{self.id}:/opt/folo/install-type', marker)
             check(marker.read_text(encoding='utf-8').strip() == 'docker', 'the install-type marker')
         with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/', timeout=30) as page:
             check(b'assets/' in page.read(), 'the image was built without the UI')
 
+    def check_filter(self) -> bool:
+        """A client with a public address gets nothing (ADR-0009 D1), and IPv6 is closed (D9)."""
+        network = f'{self.name}-public'
+        output('docker', 'network', 'create', '--subnet', PUBLIC_NETWORK, network)
+        try:
+            address = PUBLIC_HOST  # with host networking the node listens there too
+            if self.bridge:
+                output('docker', 'network', 'connect', network, self.id)
+                address = self.inspect(
+                    f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}'
+                )
+            # This computer has an address in that network, so it comes from there
+            for path in ('/health', '/state', '/auth/requests'):
+                status, answer = call(self.port, 'GET', path, address=address)
+                refused = status == 403 and answer['error']['code'] == 'client_not_allowed'
+                check(refused, f'a client with a public address got {status} for {path}: {answer}')
+            if self.bridge:
+                output('docker', 'network', 'disconnect', network, self.id)
+        finally:
+            if self.bridge:
+                run('docker', 'network', 'disconnect', '--force', network, self.id)
+            run('docker', 'network', 'rm', network)
+
+        try:
+            socket.create_connection(('::1', self.port), timeout=5).close()
+        except OSError:
+            pass
+        else:
+            check(False, 'the port answers on IPv6, where the LAN filter may see no client address')
+        published = json.loads(self.inspect('{{json .NetworkSettings.Ports}}')) or {}
+        hosts = {at['HostIp'] for bound in published.values() for at in bound or []}
+        check(hosts == ({'0.0.0.0'} if self.bridge else set()), f'the port is published on {hosts}')
+        return True
+
     def folo(self, *arguments: str) -> str:
-        return output('docker', 'exec', self.name, 'folo', *arguments)
+        return self.compose('exec', '--no-TTY', 'folo', 'folo', *arguments)
 
     def log(self) -> str:
-        done = run('docker', 'logs', self.name)
+        done = run('docker', 'logs', self.id)
         return done.stdout + done.stderr
 
     def restart(self) -> None:
-        output('docker', 'restart', '-t', str(STOP_TIMEOUT), self.name)
+        self.compose('restart', '--timeout', str(STOP_TIMEOUT))
         self.wait_until_healthy()
 
     def stop(self) -> None:
-        output('docker', 'stop', '-t', str(STOP_TIMEOUT), self.name)
+        self.compose('stop', '--timeout', str(STOP_TIMEOUT))
         status = self.inspect('{{.State.ExitCode}}')
         check(status == '0', f'the container stopped with {status}')
 
     def remove(self) -> None:
-        run('docker', 'rm', '--force', self.name)
-        run('docker', 'volume', 'rm', self.name)
+        run(*self.command, 'down', '--volumes', '--timeout', '0', settings=self.settings)
 
 
 class Node:
     """A `folo` on this computer, on loopback, with a home of its own."""
-
-    asks_for_keys = False
 
     def __init__(self, program: Path, home: Path, role: str) -> None:
         self.program = program
@@ -197,6 +242,9 @@ class Node:
             creationflags=group,
         )
         wait_for(f'the {self.role} node starts', self.healthy)
+
+    def check_filter(self) -> bool:
+        return False  # only loopback reaches it
 
     def healthy(self) -> bool:
         runs = self.process is not None and self.process.poll() is None
@@ -241,10 +289,17 @@ class Node:
 
 
 def call(
-    port: int, method: str, path: str, key: str | None = None, body: object = None
+    port: int,
+    method: str,
+    path: str,
+    key: str | None = None,
+    body: object = None,
+    address: str = '127.0.0.1',
 ) -> tuple[int, Any]:
     """A client API request; the status and the JSON answer."""
-    request = urllib.request.Request(f'http://127.0.0.1:{port}/api/v1{path}', method=method)
+    request = urllib.request.Request(f'http://{address}:{port}/api/v1{path}', method=method)
+    # The name every node takes, whatever address it is asked at: anybody can send it
+    request.add_header('Host', f'127.0.0.1:{port}')
     if key is not None:
         request.add_header('Authorization', f'Bearer {key}')
     if body is not None:
@@ -273,9 +328,6 @@ def check_keys(controller: Controller) -> str:
     log = controller.log()
     check('folo token show' in log, "the log doesn't say how to get the key")
     check('folo_c_' not in log, 'the log holds a key')
-    if not controller.asks_for_keys:
-        return key
-
     expect(call(port, 'GET', '/state'), 401, 'without a key')
     expect(call(port, 'GET', '/state', f'folo_c_{"x" * 43}'), 401, 'with a wrong key')
     expect(call(port, 'GET', '/state', key), 200, 'with the admin key')
@@ -288,6 +340,15 @@ def check_keys(controller: Controller) -> str:
     rotated = controller.folo('token', 'rotate')
     expect(call(port, 'GET', '/state', key), 401, 'with the key from before the rotation')
     expect(call(port, 'GET', '/state', rotated), 200, 'with the rotated key')
+    status = json.loads(controller.folo('status', '--json'))
+    check(status['running'] is True, "`folo status` doesn't reach the node")
+
+    # Somebody at the same address guesses (ADR-0055 D11)
+    for guess in range(8):
+        call(port, 'GET', '/state', f'folo_c_{guess:043}')
+    expect(call(port, 'GET', '/state', f'folo_c_{"y" * 43}'), 429, 'one more guess')
+    expect(call(port, 'GET', '/state', rotated), 200, 'with a known key beside the guesses')
+    controller.folo('status')
     return rotated
 
 
@@ -315,6 +376,10 @@ def check_source(controller: Controller, key: str, source: Node, has_engine: boo
         return not has_engine and answer['error']['code'] == 'not_available'
 
     wait_for("the source can't be reached through the controller", reached)
+    # A new zone waits for this source, not for one that the image can't have
+    zone = expect(call(port, 'POST', '/zones', key, {'name': NAME}), 201, 'a new zone')
+    named = [surface['sources'] for surface in zone['surfaces']]
+    check(named == [[paired()[0]['id']]], f'the new zone names the sources {named}')
     settings = expect(call(port, 'GET', path, key), 200, "the source's settings")
     changed = {**settings, 'name': NAME}
     expect(call(port, 'PUT', path, key, changed), 200, "a change of the source's settings")
@@ -322,8 +387,7 @@ def check_source(controller: Controller, key: str, source: Node, has_engine: boo
     controller.restart()
     wait_for("the source doesn't link again after a restart", reached, 90)
     check(paired()[0]['name'] == NAME, "the source's settings weren't kept")
-    if controller.asks_for_keys:
-        expect(call(port, 'GET', '/state', key), 200, 'with the admin key after a restart')
+    expect(call(port, 'GET', '/state', key), 200, 'with the admin key after a restart')
 
 
 def main() -> None:
@@ -331,20 +395,28 @@ def main() -> None:
     under_test = parser.add_mutually_exclusive_group(required=True)
     under_test.add_argument('--image', help='the image to test')
     under_test.add_argument('--node', type=Path, help='a controller-only folo, without Docker')
+    parser.add_argument('--compose', type=Path, help='the compose file that runs the image')
     parser.add_argument('--source', type=Path, required=True, help='a full folo, for the source')
+    parser.add_argument(
+        '--require-engine', action='store_true', help='fail without folo-source on the PATH'
+    )
     arguments = parser.parse_args()
+    if (arguments.image is None) != (arguments.compose is None):
+        parser.error('--image and --compose go together')
     has_engine = shutil.which('folo-source') is not None
+    check(has_engine or not arguments.require_engine, 'no folo-source on the PATH')
 
     with tempfile.TemporaryDirectory(prefix='folo-smoke-') as folder:
         work = Path(folder)
         controller: Controller
         if arguments.image:
-            controller = Container(arguments.image)
+            controller = Container(arguments.image, arguments.compose.resolve())
         else:
             controller = Node(arguments.node.resolve(), work / 'controller', 'controller')
         source = Node(arguments.source.resolve(), work / 'source', 'source')
         try:
             controller.start()
+            filtered = controller.check_filter()
             key = check_keys(controller)
             source.start()
             check_source(controller, key, source, has_engine)
@@ -362,8 +434,11 @@ def main() -> None:
         finally:
             source.remove()
             controller.remove()
-    engine = 'with' if has_engine else 'without'
-    print(f'smoke test passed ({engine} an effect engine at the source)')
+    if not filtered:
+        print('NOT CHECKED: the LAN filter (no container)')
+    if not has_engine:
+        print("NOT CHECKED: that requests reach the source's effect engine (no folo-source)")
+    print('smoke test passed' + ('' if filtered and has_engine else ', as far as it was checked'))
 
 
 if __name__ == '__main__':

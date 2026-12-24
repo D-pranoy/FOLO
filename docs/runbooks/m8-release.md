@@ -99,7 +99,7 @@ The decisions are in [ADR-0055](../decisions/ADR-0055-controller-image.md).
    - base images pinned by digest
 3. **`docker/compose.yaml`:** host networking recommended, with a bridge-network variant using manual addresses (`docker/compose.bridge.yaml`).
 4. **First start** logs how to read the admin key (`docker exec <container> folo token show`) and how to create invites. The key itself is never logged ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D2).
-5. **CI:** build amd64 and arm64 on native runners without pushing; run a container smoke test (`scripts/smoke_container.py`: health, key flow, a source that joins and is managed); scan the image. **Open:** which scanner, since a new action or tool needs the maintainers' approval ([allowed actions](../process/governance.md#allowed-actions)).
+5. **CI:** build amd64 and arm64 on native runners without pushing; run a container smoke test (`scripts/smoke_container.py`: with both compose files: health, the LAN-only filter, key flow, a source that joins and is managed); scan the image. **Open:** which scanner, since a new action or tool needs the maintainers' approval ([allowed actions](../process/governance.md#allowed-actions)).
 6. **Guide:** [`docs/guides/docker.md`](../guides/docker.md).
 
 **Done when:** both architectures pass the smoke test and the image manages a source in the integration test.
