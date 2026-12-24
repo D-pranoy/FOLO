@@ -8,6 +8,7 @@
   import { fingerprint, isAddress } from "../codes/link";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
+  import Release from "./Release.svelte";
   import { followAsked, isKey, isOpen, repeat, timeLeft, type AskedHere, type Controller } from "./requests";
   import Fingerprint from "./Fingerprint.svelte";
   import { findControllers, whyNotFound, type Search } from "./found";
@@ -29,6 +30,10 @@
   let asking = $state(false);
   /** The person here said that the codes differ. */
   let differed = $state(false);
+  /** A cancel came too late: both sides had said yes. */
+  let late = $state(false);
+  /** Some of the asked controller's claimed addresses were left out of the search's answer. */
+  let cut = $state(false);
   let now = $state(Date.now());
   let manual = $state({ address: "", public_key: "" });
   let found = $state.raw<Search | null>(null);
@@ -80,6 +85,8 @@
   async function look(): Promise<void> {
     searching = true;
     failed = "";
+    // The new rows come in another order: none may take an old one's place under a pointer
+    found = null;
     try {
       found = await findControllers(session.client);
     } catch (cause) {
@@ -89,10 +96,11 @@
     searching = false;
   }
 
-  async function ask(controller: Controller): Promise<void> {
+  async function ask(controller: Controller, more = false): Promise<void> {
     asking = true;
     failed = "";
-    differed = false;
+    differed = late = false;
+    cut = more;
     // The answer takes up to 10 s, and until then it can be cancelled
     const early = setTimeout(() => void read(), 500);
     const { address, addresses, public_key, name } = controller;
@@ -118,7 +126,8 @@
     asked = null;
     await read();
     const current = asked as AskedHere | null;
-    if (current && !isOpen(current)) await cancel();
+    // One that was paired after all is what there is to see
+    if (current && !isOpen(current) && current.state !== "connected") await cancel();
   }
 
   async function confirm(code: string): Promise<void> {
@@ -139,6 +148,14 @@
     try {
       await session.client.delete("/system/join-request");
     } catch (cause) {
+      if (cause instanceof ApiError && cause.code === "already_paired") {
+        // The controller is this source's owner, or is being stored as it
+        late = true;
+        differed = differ;
+        await read();
+        busy = false;
+        return;
+      }
       // Gone already is what was wanted
       if (!(cause instanceof ApiError && cause.status === 404)) {
         failed = `Couldn't cancel it: ${told(cause)}`;
@@ -171,10 +188,20 @@
     {:else if asked.state === "confirmed"}
       <p class="mono" role="status">
         {asked.verification_code?.slice(0, 3)}
-        {asked.verification_code?.slice(3)}: confirmed here. Now approve it on the controller.
+        {asked.verification_code?.slice(3)}: confirmed here. {late
+          ? "It is too late to cancel: the controller has approved it too."
+          : "Now approve it on the controller."}
       </p>
     {:else if asked.state === "connected"}
-      <p role="status">Paired. This computer now belongs to that controller.</p>
+      {#if late}
+        <p class="warning" role="alert">
+          Too late to cancel: that controller owns this computer now.
+          {#if differed}You said that the codes differ, so someone may be between the two computers. Release it.{/if}
+        </p>
+      {:else}
+        <p role="status">Paired. This computer now belongs to that controller.</p>
+      {/if}
+      <Release />
     {:else if asked.state === "rejected"}
       <p role="status">
         The controller rejected the request: someone there said no, or it takes no more requests for now. An invite
@@ -185,6 +212,12 @@
         The request ended: {asked.message ?? "no reason given"}.
         {asked.unknown ? "Press Ask again to see what became of it." : "This computer isn't paired."}
       </p>
+      {#if cut}
+        <p>
+          More addresses were claimed for it than this list holds, so the right one may be missing. Type its address and
+          public key, or use an invite.
+        </p>
+      {/if}
     {/if}
     <Stranger name={asked.controller.name} />
     {#if open}
@@ -219,13 +252,16 @@
       <div class="who">
         <Fingerprint id={controller.id} />
         <Stranger name={controller.ask.name ?? ""} />
+        {#if controller.more}
+          <p class="note">Too many addresses were claimed for it: some are left out, so asking it may fail.</p>
+        {/if}
       </div>
       <button
         type="button"
         class="btn"
         aria-label={`Ask ${fingerprint(controller.id)} to join`}
         disabled={asking}
-        onclick={() => void ask(controller.ask)}
+        onclick={() => void ask(controller.ask, controller.more)}
       >
         Ask to join
       </button>

@@ -33,7 +33,7 @@
     <dt>Fingerprint</dt>
     <dd class="mono">{identity.fingerprint}</dd>
     <dt>Name</dt>
-    <dd><bdi>{identity.name}</bdi></dd>
+    <dd><bdi>{identity.name || "No name"}</bdi></dd>
     <dt>Address</dt>
     {#each identity.addresses as address (address)}
       <dd class="mono">{address}</dd>
