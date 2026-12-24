@@ -311,9 +311,58 @@
         "id": {"type": "string", "maxLength": 64},
         "node": {"$ref": "#/$defs/NodeSummary"},
         "verification_code": {"description": "6 digits, also shown on the source.", "type": "string", "pattern": "^[0-9]{6}$"},
-        "expires": {"type": "integer", "minimum": 0}
+        "expires": {"description": "Unix seconds.", "type": "integer", "minimum": 0},
+        "confirmed": {"description": "The person at the source has confirmed the code.", "type": "boolean"},
+        "approved": {"description": "An admin has approved it here.", "type": "boolean"}
       },
-      "required": ["id", "node", "verification_code", "expires"],
+      "required": ["id", "node", "verification_code", "expires", "confirmed", "approved"],
+      "additionalProperties": false
+    },
+    "JoinRequests": {
+      "type": "object",
+      "properties": {
+        "requests": {"type": "array", "items": {"$ref": "#/$defs/JoinRequest"}, "maxItems": 8},
+        "limited_until": {"description": "Unix seconds: no new request is taken before. Absent while one may come; invites always work.", "type": "integer", "minimum": 0}
+      },
+      "required": ["requests"],
+      "additionalProperties": false
+    },
+    "ComparedCode": {
+      "type": "object",
+      "properties": {"verification_code": {"description": "The code a person has compared on both screens.", "type": "string", "pattern": "^[0-9]{6}$"}},
+      "required": ["verification_code"],
+      "additionalProperties": false
+    },
+    "AskController": {
+      "description": "A controller to ask, as it advertises itself.",
+      "type": "object",
+      "properties": {
+        "address": {"description": "host:port, or [IPv6]:port.", "type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"},
+        "public_key": {"description": "Its static X25519 key: 32 bytes, base64url.", "type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+        "name": {"type": "string", "maxLength": 64}
+      },
+      "required": ["address", "public_key"],
+      "additionalProperties": false
+    },
+    "AskedController": {
+      "description": "This source's join request.",
+      "type": "object",
+      "properties": {
+        "controller": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "maxLength": 64},
+            "name": {"type": "string", "maxLength": 64}
+          },
+          "required": ["id", "name"],
+          "additionalProperties": false
+        },
+        "state": {"description": "pending: compare the codes. confirmed: confirmed here, waiting for the controller.", "enum": ["connecting", "pending", "confirmed", "connected", "rejected", "failed"]},
+        "verification_code": {"description": "While pending or confirmed: 6 digits, also shown on the controller.", "type": "string", "pattern": "^[0-9]{6}$"},
+        "expires": {"description": "Unix seconds, with the code.", "type": "integer", "minimum": 0},
+        "message": {"description": "Why it failed.", "type": "string", "maxLength": 500}
+      },
+      "required": ["controller", "state"],
       "additionalProperties": false
     },
     "ClientRequest": {

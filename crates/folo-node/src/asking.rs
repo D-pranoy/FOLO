@@ -1,0 +1,474 @@
+//! The source's side of join requests (RB-16 step 4, ADR-0045): asking a
+//! controller to let this node in without an invite. It shows the code once
+//! both sides are bound to it, and pins the controller's key only after the
+//! person here has confirmed the code and the controller has said `ok`.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use axum::extract::{ConnectInfo, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use folo_identity::{fingerprint, node_id};
+use folo_pairing::invite::{MAX_NAME, is_address};
+use folo_pairing::noise::Channel;
+use folo_pairing::request::{Nonce, REQUEST_TTL, code, decode};
+use folo_supervisor::link::{REMOTE_HEARTBEAT, REMOTE_TIMEOUT, REMOTE_VERSIONS};
+use futures_util::StreamExt as _;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::api;
+use crate::join::{Socket, Target, exchange, send};
+use crate::join_requests::{compared, other_code};
+use crate::node::Node;
+use crate::server::error;
+use crate::source_links::unix_now;
+
+/// How long `POST /system/join-request` waits for the code.
+const CODE_WAIT: Duration = Duration::from_secs(10);
+
+/// How a request is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    Connecting,
+    /// The code is on both screens.
+    Pending {
+        code: String,
+        expires: u64,
+    },
+    /// The person here has confirmed it; the controller's admin hasn't yet.
+    Confirmed {
+        code: String,
+        expires: u64,
+    },
+    Connected,
+    Rejected,
+    Failed(String),
+}
+
+impl Asked {
+    fn open(&self) -> bool {
+        matches!(
+            self,
+            Self::Connecting | Self::Pending { .. } | Self::Confirmed { .. }
+        )
+    }
+}
+
+/// What the person here does.
+enum Act {
+    Confirm,
+    Cancel,
+}
+
+struct Request {
+    controller: Value,
+    state: watch::Sender<Asked>,
+    act: mpsc::UnboundedSender<Act>,
+}
+
+/// The request this source has made, if any: one at a time, and the last one
+/// stays to be looked at until the next.
+#[derive(Default)]
+pub struct Asking(Mutex<Option<Arc<Request>>>);
+
+impl Asking {
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Request>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+// ---------------------------------------------------------------- the link
+
+/// Asks once, and never again by itself (D4).
+async fn ask(
+    node: &Arc<Node>,
+    target: &Target,
+    request: &Request,
+    acts: mpsc::UnboundedReceiver<Act>,
+) {
+    let who = fingerprint(&target.id());
+    let ended = match exchange_codes(node, target, request, acts).await {
+        Ok(ended) => ended,
+        Err(why) => Asked::Failed(why),
+    };
+    match &ended {
+        Asked::Connected => log::info!("controller {who} let this source in"),
+        Asked::Failed(why) => log::warn!("asking controller {who} ended: {why}"),
+        _ => log::warn!("controller {who} rejected the request to join"),
+    }
+    request.state.send_replace(ended);
+}
+
+/// The next message, decrypted.
+async fn next(socket: &mut Socket, channel: &mut Channel) -> Result<Vec<u8>, String> {
+    loop {
+        match socket.next().await {
+            Some(Ok(Message::Binary(bytes))) => {
+                return channel.open(&bytes).map_err(|e| e.to_string());
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            _ => return Err("the connection ended".into()),
+        }
+    }
+}
+
+async fn say(socket: &mut Socket, channel: &mut Channel, what: &[u8]) -> Result<(), String> {
+    let sealed = channel.seal(what).map_err(|e| e.to_string())?;
+    send(socket, sealed).await
+}
+
+/// Whether a payload is `{version, result}` of this version, and no more.
+fn says(payload: &Value, result: &str) -> bool {
+    let fields = payload.as_object().map_or(0, serde_json::Map::len);
+    fields == 2 && payload["result"] == result && payload["version"] == REMOTE_VERSIONS[0]
+}
+
+/// The controller's nonce from its first answer: `pending` with a nonce of the
+/// right length and nothing else, such as a code of its own (D8).
+fn nonce_of(payload: &Value) -> Option<Nonce> {
+    let fields = payload.as_object().filter(|fields| fields.len() == 3)?;
+    let right = payload["result"] == "pending" && payload["version"] == REMOTE_VERSIONS[0];
+    Nonce::parse(fields.get("nonce")?.as_str()?).filter(|_| right)
+}
+
+/// The exchange of ADR-0045 D1 to D8; an error is why it ended without an
+/// answer of the controller's admin.
+async fn exchange_codes(
+    node: &Arc<Node>,
+    target: &Target,
+    request: &Request,
+    mut acts: mpsc::UnboundedReceiver<Act>,
+) -> Result<Asked, String> {
+    let (mut socket, mut channel) = tokio::select! {
+        connected = node.joiner.connect(target, &target.addresses[0]) => connected?,
+        // Only a cancel can come before there is a code
+        _ = acts.recv() => return Err("it was cancelled".into()),
+    };
+    let hash = *channel.handshake_hash();
+    let nonce = Nonce::generate().map_err(|e| format!("no random bytes: {e}"))?;
+    let purpose = json!({"kind": "join_request", "commitment": nonce.commitment(&hash)});
+    let hello = node.joiner.hello(&purpose);
+    let answer = exchange(&mut socket, &mut channel, &hello).await?;
+    if says(&answer, "rejected") {
+        return Ok(Asked::Rejected);
+    }
+    let theirs = nonce_of(&answer).ok_or("its answer isn't in order")?;
+    // The controller is bound now: this side may show what it was bound to
+    let reveal = json!({"nonce": nonce.text()}).to_string();
+    say(&mut socket, &mut channel, reveal.as_bytes()).await?;
+    let code = code(&hash, &nonce, &theirs);
+    let expires = unix_now() + REQUEST_TTL.as_secs();
+    request.state.send_replace(Asked::Pending {
+        code: code.clone(),
+        expires,
+    });
+
+    let deadline = Instant::now() + REQUEST_TTL;
+    let mut confirmed = false;
+    let mut last_seen = Instant::now();
+    let mut heartbeat = tokio::time::interval(REMOTE_HEARTBEAT);
+    loop {
+        tokio::select! {
+            message = next(&mut socket, &mut channel) => {
+                let message = message?;
+                last_seen = Instant::now();
+                if message.is_empty() {
+                    continue;
+                }
+                let answer: Value = serde_json::from_slice(&message).unwrap_or_default();
+                if says(&answer, "rejected") {
+                    return Ok(Asked::Rejected);
+                }
+                // An `ok` before the person here has confirmed is no answer of
+                // an honest controller (D6, D8)
+                if !confirmed || !says(&answer, "ok") {
+                    return Err("a message out of order".into());
+                }
+                // A cancel that came first wins
+                if matches!(acts.try_recv(), Ok(Act::Cancel)) {
+                    return Err("it was cancelled".into());
+                }
+                own(node, target).await?;
+                return Ok(Asked::Connected);
+            }
+            act = acts.recv() => match act {
+                Some(Act::Confirm) if !confirmed => {
+                    confirmed = true;
+                    say(&mut socket, &mut channel, b"{\"confirmed\":true}").await?;
+                }
+                Some(Act::Confirm) => {}
+                Some(Act::Cancel) | None => return Err("it was cancelled".into()),
+            },
+            _ = heartbeat.tick() => say(&mut socket, &mut channel, &[]).await?,
+            () = sleep_until(deadline) => return Err("nobody approved it in time".into()),
+            () = sleep_until(last_seen + REMOTE_TIMEOUT) => {
+                return Err("the controller sent nothing for too long".into());
+            }
+        }
+    }
+}
+
+/// Whether this source has a controller, or an invite it is still trying.
+fn taken(secrets: &Value) -> bool {
+    let pairing = &secrets["pairing"];
+    let owner = pairing["owner"]["id"].as_str().unwrap_or_default();
+    !owner.is_empty() || pairing["invite"].is_string()
+}
+
+/// Pins the controller as this source's owner, on disk, and links to it.
+async fn own(node: &Arc<Node>, target: &Target) -> Result<(), String> {
+    let (secrets, owner) = (Arc::clone(&node.secrets), target.as_owner());
+    let stored = tokio::task::spawn_blocking(move || {
+        let mut late = false;
+        let stored = secrets.update(|secrets| {
+            late = taken(secrets);
+            if !late {
+                secrets["pairing"] = json!({"owner": owner});
+            }
+        });
+        stored.map(|()| late)
+    });
+    match stored.await {
+        Ok(Ok(false)) => {}
+        Ok(Ok(true)) => return Err("this source got another controller meanwhile".into()),
+        Ok(Err(why)) => return Err(format!("the pairing can't be saved: {why}")),
+        Err(_) => return Err("the pairing can't be saved".into()),
+    }
+    node.joiner.start_over();
+    Ok(())
+}
+
+// ---------------------------------------------------------------- the API
+
+fn shown(request: &Request) -> Value {
+    let state = request.state.borrow();
+    let name = match &*state {
+        Asked::Connecting => "connecting",
+        Asked::Pending { .. } => "pending",
+        Asked::Confirmed { .. } => "confirmed",
+        Asked::Connected => "connected",
+        Asked::Rejected => "rejected",
+        Asked::Failed(_) => "failed",
+    };
+    let mut out = json!({"controller": request.controller, "state": name});
+    match &*state {
+        Asked::Pending { code, expires } | Asked::Confirmed { code, expires } => {
+            out["verification_code"] = json!(code);
+            out["expires"] = json!(expires);
+        }
+        Asked::Failed(why) => out["message"] = json!(why.chars().take(500).collect::<String>()),
+        _ => {}
+    }
+    out
+}
+
+/// The controller a request names: `{address, public_key, name?}`.
+fn target_of(body: &Value) -> Option<Target> {
+    let fields = body.as_object()?;
+    let known = ["address", "public_key", "name"];
+    let text = |key: &str| fields.get(key).map(|value| value.as_str());
+    let name = text("name").unwrap_or(Some(""))?;
+    let address = text("address")??;
+    let fits = is_address(address) && name.chars().count() <= MAX_NAME;
+    if !fits || !fields.keys().all(|key| known.contains(&key.as_str())) {
+        return None;
+    }
+    Some(Target {
+        key: decode(text("public_key")??)?,
+        name: name.to_owned(),
+        addresses: vec![address.to_owned()],
+        invite: None,
+    })
+}
+
+type Peer = ConnectInfo<std::net::SocketAddr>;
+
+fn conflict(code: &str, why: &str) -> Response {
+    error(StatusCode::CONFLICT, code, why)
+}
+
+/// `POST /system/join-request`: asks a controller, and answers with the code.
+pub async fn start(
+    State(node): State<Arc<Node>>,
+    ConnectInfo(peer): Peer,
+    body: api::Body,
+) -> Response {
+    if let Some(refused) = api::loopback_only(peer) {
+        return refused;
+    }
+    let body = match api::read_json(body) {
+        Ok(body) => body,
+        Err(refused) => return *refused,
+    };
+    let Some(target) = target_of(&body) else {
+        let why =
+            "the body must be {address, public_key, name?}, as the controller advertises them";
+        return error(StatusCode::BAD_REQUEST, "bad_body", why);
+    };
+    if node.role != "source" {
+        return conflict("not_a_source", "this node is a controller");
+    }
+    let secrets = Arc::clone(&node.secrets);
+    match tokio::task::spawn_blocking(move || secrets.try_read()).await {
+        Ok(Ok(secrets)) if !taken(&secrets) => {}
+        Ok(Ok(_)) => {
+            let why = "this source has a controller, or an invite it is trying";
+            return conflict("already_paired", why);
+        }
+        _ => {
+            let why = "the pairing can't be read";
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why);
+        }
+    }
+    let (act, acts) = mpsc::unbounded_channel();
+    let request = Arc::new(Request {
+        controller: json!({"id": node_id(&target.key), "name": target.name}),
+        state: watch::Sender::new(Asked::Connecting),
+        act,
+    });
+    {
+        let mut current = node.joiner.asking.lock();
+        // One on screen is never replaced (D7)
+        if current.as_ref().is_some_and(|r| r.state.borrow().open()) {
+            return conflict("request_open", "a request is open: cancel it first");
+        }
+        *current = Some(Arc::clone(&request));
+    }
+    let (asking, own) = (Arc::clone(&node), Arc::clone(&request));
+    tokio::spawn(async move { ask(&asking, &target, &own, acts).await });
+    let mut state = request.state.subscribe();
+    let settled = state.wait_for(|state| *state != Asked::Connecting);
+    let _ = timeout(CODE_WAIT, settled).await;
+    Json(shown(&request)).into_response()
+}
+
+fn current(node: &Node) -> Result<Arc<Request>, api::Refusal> {
+    let request = node.joiner.asking.lock().clone();
+    request.ok_or_else(|| Box::new(api::Refused::NotFound.response()))
+}
+
+/// `GET /system/join-request`.
+pub async fn state(State(node): State<Arc<Node>>, ConnectInfo(peer): Peer) -> Response {
+    if let Some(refused) = api::loopback_only(peer) {
+        return refused;
+    }
+    current(&node).map_or_else(|gone| *gone, |r| Json(shown(&r)).into_response())
+}
+
+/// `POST /system/join-request/confirm`: the person here says that both screens
+/// show this code.
+pub async fn confirm(
+    State(node): State<Arc<Node>>,
+    ConnectInfo(peer): Peer,
+    body: api::Body,
+) -> Response {
+    if let Some(refused) = api::loopback_only(peer) {
+        return refused;
+    }
+    let compared = match compared(body) {
+        Ok(code) => code,
+        Err(refused) => return *refused,
+    };
+    let request = match current(&node) {
+        Ok(request) => request,
+        Err(gone) => return *gone,
+    };
+    let mut answer = conflict(
+        "not_pending",
+        "the request isn't waiting for a confirmation",
+    );
+    request.state.send_if_modified(|state| {
+        let (Asked::Pending { code, expires } | Asked::Confirmed { code, expires }) = &*state
+        else {
+            return false;
+        };
+        if *code != compared {
+            answer = other_code();
+            return false;
+        }
+        answer = StatusCode::NO_CONTENT.into_response();
+        let confirmed = Asked::Confirmed {
+            code: code.clone(),
+            expires: *expires,
+        };
+        let changed = *state != confirmed;
+        *state = confirmed;
+        if changed {
+            let _ = request.act.send(Act::Confirm);
+        }
+        changed
+    });
+    answer
+}
+
+/// `DELETE /system/join-request`: the codes differ, or nobody wants it any
+/// more. A finished one is only cleared away.
+pub async fn cancel(State(node): State<Arc<Node>>, ConnectInfo(peer): Peer) -> Response {
+    if let Some(refused) = api::loopback_only(peer) {
+        return refused;
+    }
+    let Some(request) = node.joiner.asking.lock().take() else {
+        return api::Refused::NotFound.response();
+    };
+    let _ = request.act.send(Act::Cancel);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    use super::*;
+
+    #[test]
+    fn answers_are_taken_only_exactly_as_specified() {
+        let version = REMOTE_VERSIONS[0];
+        let nonce = URL_SAFE_NO_PAD.encode([7; 32]);
+        let good = json!({"version": version, "result": "pending", "nonce": nonce});
+        assert!(nonce_of(&good).is_some());
+        let with = |key: &str, value: Value| {
+            let mut other = good.clone();
+            other[key] = value;
+            other
+        };
+        for bad in [
+            with("verification_code", json!("123456")),
+            with("nonce", json!(URL_SAFE_NO_PAD.encode([7; 31]))),
+            with("nonce", json!(URL_SAFE_NO_PAD.encode([7; 33]))),
+            with("result", json!("ok")),
+            with("version", json!("1.5")),
+            json!({"version": version, "result": "pending", "verification_code": "123456"}),
+            json!({"version": version, "result": "pending"}),
+        ] {
+            assert!(nonce_of(&bad).is_none(), "{bad}");
+        }
+        assert!(says(&json!({"version": version, "result": "ok"}), "ok"));
+        assert!(!says(
+            &json!({"version": version, "result": "ok", "more": 1}),
+            "ok"
+        ));
+        assert!(!says(&json!({"version": "1.5", "result": "ok"}), "ok"));
+    }
+
+    #[test]
+    fn requests_name_a_controller_and_nothing_else() {
+        let key = URL_SAFE_NO_PAD.encode([7; 32]);
+        let good = json!({"address": "tv.local:8777", "public_key": key, "name": "TV"});
+        assert_eq!(target_of(&good).unwrap().key, [7; 32]);
+        for bad in [
+            json!({"address": "tv.local:8777"}),
+            json!({"address": "tv.local/x:8777", "public_key": key}),
+            json!({"address": "tv.local:8777", "public_key": "AAAA"}),
+            json!({"address": "tv.local:8777", "public_key": key, "name": 5}),
+            json!({"address": "tv.local:8777", "public_key": key, "more": 1}),
+            json!(null),
+        ] {
+            assert!(target_of(&bad).is_none(), "{bad}");
+        }
+    }
+}

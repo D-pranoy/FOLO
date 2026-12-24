@@ -33,8 +33,9 @@ pub const REMOTE_HEARTBEAT: Duration = Duration::from_secs(5);
 /// How long another machine has to take a whole message, which may be a large
 /// one. Its writer gives each part of it less.
 const REMOTE_SEND: Duration = Duration::from_secs(60);
-/// The source-link versions nodes speak with each other (ADR-0043).
-pub const REMOTE_VERSIONS: [&str; 1] = ["1.5"];
+/// The source-link versions nodes speak with each other, newest first
+/// (ADR-0043). Join requests need the newest (ADR-0045).
+pub const REMOTE_VERSIONS: [&str; 2] = ["1.6", "1.5"];
 
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const TYPE_RPC: u8 = 0x01;

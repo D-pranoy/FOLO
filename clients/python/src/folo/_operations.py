@@ -624,7 +624,7 @@ class Operations(Transport):
         self,
         *,
         timeout: float = DEFAULT_TIMEOUT,
-    ) -> list[models.JoinRequest]:
+    ) -> models.JoinRequests:
         """Get join requests."""
         return await self._fetch_json(
             'GET',
@@ -638,10 +638,13 @@ class Operations(Transport):
     async def approve_join_request(
         self,
         id: str,
+        body: models.ComparedCode,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        """Approve join request."""
+        """
+        Approve a join request whose code matches (admin); paired once its own person confirms.
+        """
         await self._send(
             'POST',
             (
@@ -651,6 +654,7 @@ class Operations(Transport):
                 'approve',
             ),
             timeout=timeout,
+            body=body,
         )
 
     async def reject_join_request(
@@ -1068,6 +1072,71 @@ class Operations(Transport):
             (
                 'system',
                 'join',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def get_asked_controller(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.AskedController:
+        """This source's join request; loopback only."""
+        return await self._fetch_json(
+            'GET',
+            (
+                'system',
+                'join-request',
+            ),
+            timeout=timeout,
+        )
+
+    async def ask_controller(
+        self,
+        body: models.AskController,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.AskedController:
+        """Ask a controller to let this source in without an invite; loopback only."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'system',
+                'join-request',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def cancel_asked_controller(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Cancel the request, as when the codes differ; loopback only."""
+        await self._send(
+            'DELETE',
+            (
+                'system',
+                'join-request',
+            ),
+            timeout=timeout,
+        )
+
+    async def confirm_asked_controller(
+        self,
+        body: models.ComparedCode,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Confirm that both screens show this code; loopback only."""
+        await self._send(
+            'POST',
+            (
+                'system',
+                'join-request',
+                'confirm',
             ),
             timeout=timeout,
             body=body,

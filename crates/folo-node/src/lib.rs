@@ -8,6 +8,7 @@ pub mod access;
 mod access_tests;
 pub mod api;
 pub mod apply_api;
+pub mod asking;
 pub mod auth_api;
 #[cfg(test)]
 mod auth_tests;
@@ -21,6 +22,7 @@ mod discovery;
 pub mod hue_sync;
 pub mod import;
 pub mod join;
+pub mod join_requests;
 pub mod library_api;
 pub mod live;
 pub mod lock;
