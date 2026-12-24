@@ -1,0 +1,269 @@
+import { readFileSync } from "node:fs";
+
+import { expect, type Page, test } from "@playwright/test";
+
+interface Surface {
+  id: string;
+  kind: string;
+  role: string;
+  sources: string[];
+}
+interface Zone {
+  id: string;
+  name: string;
+  active: boolean;
+  surfaces: Surface[];
+}
+interface Layer {
+  effect: { id: string };
+}
+interface State {
+  zones: { revision: number; zones: Zone[] };
+  show: {
+    revision: number;
+    active: Record<string, string>;
+    scenes: { id: string; name: string; layers_by_role: Record<string, Layer[]> }[];
+  };
+  sources: { revision: number; sources: Source[] };
+}
+interface Source {
+  id: string;
+  surfaces: string[];
+  inputs: { screens: { id: string; enabled: boolean; black_bars: { preset: string } }[] };
+}
+
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
+
+const SETTING = "ms-settings:privacy-graphicscaptureprogrammatic";
+const NO_BARS = { top: 0, bottom: 0, left: 0, right: 0 };
+
+/** A node with a music zone and a TV zone that is off; `report` is what its capture agent says. */
+async function node(page: Page) {
+  const state = structuredClone(fixture);
+  const [music] = state.zones.zones;
+  if (!music) throw new Error("the fixture has no zone");
+  state.zones.zones.push({
+    ...structuredClone(music),
+    id: "tv",
+    name: "TV",
+    active: false,
+    ...{
+      type: "screen",
+      targets: [],
+      mappings: [{ id: "m1", surface: "panel", target: "lamp", method: "plane" }],
+    },
+    surfaces: [
+      {
+        ...(music.surfaces[0] as Surface),
+        id: "panel",
+        kind: "canvas",
+        role: "canvas.screen",
+        sources: ["local"],
+        ...{ resolution: { width: 64, height: 36 } },
+      },
+    ],
+  });
+  const local = {
+    id: "local",
+    name: "Source",
+    role: "owner",
+    public_key: "",
+    surfaces: ["s1"],
+    inputs: {
+      audio: { device: "default", app: "", app_mode: "only", gain: 0, auto_level: false },
+      media: { enabled: true },
+      screens: [],
+    },
+  };
+  state.sources.sources = [];
+
+  let agent: Record<string, unknown> = { state: "waiting_consent" };
+  const sockets = new Set<() => void>();
+  const topics = new Set<string>();
+  const activations: unknown[] = [];
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+
+  const tv = (): Zone => state.zones.zones.find((z) => z.id === "tv") as Zone;
+  const scene = () => state.show.scenes.find((s) => s.id === state.show.active.tv);
+  const source = (): Source | undefined => state.sources.sources.find((s) => s.id === "local");
+  /** The node's rule for when capture is wanted (ADR-0037 D3). */
+  const wanted = (): string | undefined => {
+    const shown =
+      tv().active &&
+      source()?.surfaces.includes("panel") &&
+      scene()?.layers_by_role["canvas.screen"]?.some((l) => l.effect.id === "screen");
+    return shown ? source()?.inputs.screens.find((s) => s.enabled)?.id : undefined;
+  };
+  const screen = (): object => {
+    const id = wanted();
+    const off = { state: "off", backend: "", screen: "", fps: 0, hdr: false, protected: false, bars: NO_BARS };
+    return id ? { ...off, backend: "dda", screen: id, ...agent } : off;
+  };
+  const changed = (): void => sockets.forEach((send) => send());
+
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "");
+    const put = request.method() === "PUT";
+    if (path === "/state") return route.fulfill({ json: state });
+    if (path === "/library/items") return route.fulfill({ json: [] });
+    if (path === "/sources/local/inputs") {
+      const screens = [
+        { id: "one", name: "Desk display", width: 2560, height: 1440, primary: true },
+        { id: "two", name: "TV", width: 3840, height: 2160, primary: false },
+      ];
+      return route.fulfill({
+        json: { default_output: "Speakers", outputs: [], inputs: [], apps: [], screens, media: true },
+      });
+    }
+    if (path === "/sources/local" && put) {
+      state.sources.sources = [request.postDataJSON() as Source];
+      state.sources.revision++;
+      changed();
+      return route.fulfill({ json: state.sources.sources[0] });
+    }
+    if (path === "/sources/local") return route.fulfill({ json: source() ?? local });
+    if (path === "/sources") return route.fulfill({ json: state.sources });
+    if (path === "/zones/tv/activate") {
+      const body = request.postDataJSON() as { take_over: boolean };
+      activations.push(body);
+      if (!body.take_over) return route.fulfill({ json: { active: false, conflicts: [music.id] } });
+      tv().active = true;
+      state.zones.revision++;
+      changed();
+      return route.fulfill({ json: { active: true, conflicts: [] } });
+    }
+    if (path.startsWith("/zones/") && put) {
+      const item = request.postDataJSON() as Zone;
+      state.zones.zones = state.zones.zones.map((z) => (z.id === item.id ? item : z));
+      state.zones.revision++;
+      return route.fulfill({ json: item });
+    }
+    if (path === "/zones") return route.fulfill({ json: state.zones });
+    if (path === "/show") {
+      if (put) {
+        state.show = { ...(request.postDataJSON() as State["show"]), revision: state.show.revision + 1 };
+        changed();
+      }
+      return route.fulfill({ json: state.show });
+    }
+    return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
+  });
+  // Like the node, the capture's state rides with the source's input topic
+  await page.routeWebSocket("**/api/v1/live", (ws) => {
+    const asked = new Set<string>();
+    const send = (): void => {
+      const own = { state: "connected", ...(asked.has("input:local") ? { screen: screen() } : {}) };
+      ws.send(JSON.stringify({ type: "status", data: { sources: { local: own }, zones: {}, providers: {} } }));
+    };
+    sockets.add(send);
+    ws.onClose(() => sockets.delete(send));
+    ws.onMessage((message) => {
+      const sent = JSON.parse(String(message)) as { subscribe?: string[]; unsubscribe?: string[] };
+      for (const topic of sent.subscribe ?? []) {
+        asked.add(topic);
+        topics.add(topic);
+      }
+      for (const topic of sent.unsubscribe ?? []) asked.delete(topic);
+      send();
+    });
+  });
+  return {
+    source,
+    tv,
+    scene,
+    topics,
+    activations,
+    problems,
+    report(next: Record<string, unknown>) {
+      agent = next;
+      changed();
+    },
+  };
+}
+
+const step = (page: Page, name: string) => expect(page.getByRole("heading", { name })).toBeVisible();
+
+test("screen sync is set up, from the screen to its black bars", async ({ page }, info) => {
+  const server = await node(page);
+  await page.goto("/#/sources");
+  await page.getByRole("link", { name: "Set up screen sync" }).click();
+
+  await step(page, "Which screen?");
+  await expect(page.getByRole("button", { name: /^Desk display/ })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /^TV \(3840/ }).click();
+  await page.getByRole("button", { name: "Use this screen" }).click();
+
+  // Lights another zone drives are taken only once that is confirmed
+  await step(page, "Which zone shows it?");
+  await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("Music drives some of these lights");
+  expect(server.scene()).toBeUndefined();
+  await page.getByRole("button", { name: "Take over" }).click();
+
+  await step(page, "Permission to capture");
+  expect(server.activations).toEqual([{ take_over: false }, { take_over: true }]);
+  expect(
+    server
+      .source()
+      ?.inputs.screens.filter((s) => s.enabled)
+      .map((s) => s.id),
+  ).toEqual(["two"]);
+  expect(server.source()?.surfaces).toEqual(["s1", "panel"]);
+  expect(server.scene()?.layers_by_role["canvas.screen"]?.map((l) => l.effect.id)).toEqual(["screen"]);
+  const next = page.getByRole("button", { name: "Continue" });
+  await expect(page.getByText("Waiting for permission")).toBeVisible();
+  await expect(next).toBeDisabled();
+
+  // Left in the middle, it goes on from there
+  await page.reload();
+  await step(page, "Permission to capture");
+  const bars = { top: 0.125, bottom: 0.125, left: 0, right: 0 };
+  server.report({ state: "capturing", fps: 60, bars });
+  await expect(page.getByText("Capturing", { exact: true })).toBeVisible();
+  await next.click();
+
+  await step(page, "Black bars");
+  await expect(page.getByRole("img", { name: "Black bars: 13% at the top and bottom" })).toBeVisible();
+  await page.screenshot({ path: `screenshots/${info.project.name}-screen-bars.png`, fullPage: true });
+  await page.getByRole("button", { name: "21:9" }).click();
+  await expect.poll(() => server.source()?.inputs.screens[0]?.black_bars.preset).toBe("21:9");
+  await next.click();
+
+  await step(page, "Screen sync is set up");
+  await expect(page.getByText("TV follows the screen of This computer.")).toBeVisible();
+  await page.getByRole("button", { name: "Finish" }).click();
+  await expect(page).toHaveURL(/#\/sources$/);
+
+  // Neither the screen nor the canvas made of it is ever asked for (ADR-0037 D9)
+  expect([...server.topics].filter((topic) => /^(surface|target):/.test(topic))).toEqual([]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a zone says when protected content or the privacy setting stops it", async ({ page }) => {
+  const server = await node(page);
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: "Use this screen" }).click();
+  await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  await page.getByRole("button", { name: "Take over" }).click();
+  await step(page, "Permission to capture");
+
+  server.report({ state: "paused", message: "denied", settings_uri: SETTING });
+  await expect(page.getByText("Not allowed")).toBeVisible();
+  // The link does something only on Windows
+  const windows = await page.evaluate(() => navigator.userAgent.includes("Windows NT"));
+  const link = page.getByRole("link", { name: "Open the Windows setting" });
+  await expect(link).toHaveCount(windows ? 1 : 0);
+  if (windows) await expect(link).toHaveAttribute("href", SETTING);
+  await page.getByRole("button", { name: "Skip setup" }).click();
+
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Zones" }).click();
+  await expect(page.getByText("Screen capture isn't allowed.")).toBeVisible();
+  server.report({ state: "capturing", fps: 60, protected: true });
+  await expect(page.getByText("Protected content.")).toBeVisible();
+  await expect(page.getByText("Screen capture isn't allowed.")).toHaveCount(0);
+  server.report({ state: "capturing", fps: 60 });
+  await expect(page.getByText("Protected content.")).toHaveCount(0);
+  expect(server.problems).toEqual([]);
+});
