@@ -96,7 +96,7 @@ The flash limiter is off by default ([ADR-0033](../decisions/ADR-0033-flash-limi
 - **First run:** the full warning, before any light is driven, with a primary button "Turn on the flash limiter for all zones" and a secondary "Continue without it". On a controller either one answers the warning on the node, which holds the light output until then ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md), proposed):
   - While it is unanswered, the interface opens at the warning, whatever the browser remembers. Once it is answered, no other browser asks.
   - **Output held:** while the node holds its output, every page says "Light output is off until the photosensitivity warning is answered."
-  - Someone without an admin key can't answer. They are told so, and can leave it to an admin; the note stays, with a button that opens the warning again.
+  - Someone without an admin key can't answer. They are told so, and can leave it to an admin. That answers nothing: the note stays, with a button that opens the warning again, no section opens, and the next one to open the page gets the warning. Once an admin has answered, in any browser, the page goes on by itself.
 - **Switching a limiter off** sends the revision this page has. When the zones changed elsewhere, the limiter stays on and the interface says so; no other edit of a zone sends the limiter at all (ADR-0049 D22).
 - **Zone settings:** the flash limiter switch, with a short warning and a link to the full text beside it while it's off.
 - **Settings:** the full warning and a switch that turns the limiter on or off for all zones.

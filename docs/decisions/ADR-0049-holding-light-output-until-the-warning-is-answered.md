@@ -65,7 +65,7 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 - **D17.** **Backups don't hold the answer, and a restore doesn't change it.** A backup restored on another machine may be another home, so that node asks. The same node keeps its answer.
 - **D18.** **A source drives no lights,** so it holds nothing, and its answer is `409 not_a_controller`. Its first run still shows the warning. A source that becomes a controller is held until it is answered there.
 - **D19.** **The demo isn't held,** because it reaches simulated devices only. The warning is unanswered in it, so the interface shows it.
-- **D20.** **The interface uses the node's answer.** While the warning is unanswered it opens at the warning, whatever the browser remembers, and once it is answered no other browser asks. The browser no longer keeps the limiter choice. A choice kept by an earlier build isn't taken over: that node is held and asks (D7). A zone added there before the answer has no limiter until the answer turns it on.
+- **D20.** **The interface uses the node's answer.** While the warning is unanswered it opens at the warning, whatever the browser remembers, and once it is answered no other browser asks. Someone who can't answer may leave it to an admin, which counts as unanswered: nothing is stored, and no section opens until there is an answer. The browser no longer keeps the limiter choice. A choice kept by an earlier build isn't taken over: that node is held and asks (D7). A zone added there before the answer has no limiter until the answer turns it on.
 
 ## Alternatives considered
 

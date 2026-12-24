@@ -10,6 +10,7 @@
   import CodeCard from "../codes/CodeCard.svelte";
   import CodePaste from "../codes/CodePaste.svelte";
   import type { ConnectCode } from "../codes/link";
+  import Panel from "../components/Panel.svelte";
   import { ApiError } from "../api/client";
   import type { Session } from "../stores/session";
   import { FLOWS, type Flow, type StepId } from "./flows";
@@ -27,11 +28,21 @@
     onhost?: (code: ConnectCode) => void;
     /** Finished, or left for later. */
     onclose?: () => void;
-    /** Whether it is showing, for the page to make room. */
+    /** Whether it has the page to itself: while it is showing, and while a controller's warning isn't answered. */
     open?: boolean;
+    /** The unanswered warning was left to an admin; `review()` shows it again. */
+    left?: boolean;
   }
 
-  let { session, flow, pages = {}, onhost, onclose, open = $bindable(false) }: Props = $props();
+  let {
+    session,
+    flow,
+    pages = {},
+    onhost,
+    onclose,
+    open = $bindable(false),
+    left = $bindable(false),
+  }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const { app } = session;
@@ -48,14 +59,16 @@
     // Only a controller drives lights, so only its warning is the node's to keep
     return which === "controller" ? withAnswer(kept, answered) : kept;
   });
-  // Left to an admin: the note in App.svelte stays, and `review()` comes back
-  let left = $state(false);
-  const step = $derived(progress && !progress.closed && !left ? wizard.current(steps, progress) : undefined);
+  // Leaving the warning answers nothing: it lasts until someone has answered, or
+  // the page is loaded again, and nothing else opens meanwhile
+  const owing = $derived(which === "controller" && !answered);
+  const waiting = $derived(left && owing);
+  const step = $derived(progress && !progress.closed && !waiting ? wizard.current(steps, progress) : undefined);
   const position = $derived(step ? steps.indexOf(step) : 0);
   const page = $derived(step ? pages[step.id] : undefined);
 
   $effect(() => {
-    open = !!step;
+    open = !!step || owing;
   });
 
   function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress, from = progress): void {
@@ -169,7 +182,14 @@
   const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
 </script>
 
-{#if step}
+{#if waiting}
+  <Panel title="Waiting for an admin">
+    <p>
+      Someone with an admin key has to answer the warning, here or in their own browser. This page goes on by itself
+      once they have.
+    </p>
+  </Panel>
+{:else if step}
   <Wizard
     title={step.title}
     step={position + 1}

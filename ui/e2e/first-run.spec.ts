@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 interface State {
   zones: { revision: number; zones: { id: string; flash_limiter: { enabled: boolean } }[] };
@@ -113,15 +113,36 @@ test("a new browser isn't asked what the node knows, and can change the choice",
 
 test("someone who can't answer is told, and the lights stay off", async ({ page }, info) => {
   const state = await node(page, { admin: false });
+  let live!: WebSocketRoute;
+  await page.routeWebSocket("**/api/v1/live", (socket) => void (live = socket));
   await finishedBefore(page);
   await page.goto("/");
   await button(page, "Continue without it").click();
   await expect(page.getByRole("alert")).toHaveText("Only someone with an admin key can answer this.");
-  await button(page, "Leave it to an admin").click();
-  await expect(page.getByRole("navigation", { name: "Sections" })).toBeVisible();
-  await expect(page.getByText(HELD_TEXT)).toBeVisible();
+  const left = async (): Promise<void> => {
+    await button(page, "Leave it to an admin").click();
+    await expect(page.getByRole("heading", { name: "Waiting for an admin" })).toBeVisible();
+    await expect(page.getByText(HELD_TEXT)).toBeVisible();
+    // It is no answer: nothing else opens
+    await expect(page.getByRole("navigation", { name: "Sections" })).toBeHidden();
+    await expect(button(page, "Open setup")).toHaveCount(0);
+  };
+  await left();
   await page.screenshot({ path: `screenshots/${info.project.name}-output-held.png` });
   await button(page, "Read the warning").click();
   await expect(page.getByRole("heading", { name: "Flashing lights" })).toBeVisible();
+  await button(page, "Leave it to an admin").click();
+  // The next one to open the page gets the warning too, at any address
+  await page.goto("/#/zones");
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Flashing lights" })).toBeVisible();
   expect(state.flash_warning.held).toBe(true);
+
+  // An admin answers in another browser
+  await button(page, "Continue without it").click();
+  await left();
+  state.flash_warning = { answered: true, held: false, limiter: false, answered_at: 1766600000 };
+  live.send(JSON.stringify({ type: "config_changed", data: { document: "system", revision: 1 } }));
+  await expect(page.getByRole("navigation", { name: "Sections" })).toBeVisible();
+  await expect(page.getByText(HELD_TEXT)).toHaveCount(0);
 });

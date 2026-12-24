@@ -1,6 +1,6 @@
 <!--
   Says that the lights are off until the photosensitivity warning is answered
-  (ADR-0049 D8). `onreview` opens the warning, where it isn't open already.
+  (ADR-0049 D8). `onreview` opens the warning again for someone who left it.
 -->
 <script lang="ts">
   import type { FlashWarning } from "../api/types";
@@ -13,7 +13,7 @@
   let { warning, onreview }: Props = $props();
 </script>
 
-{#if !warning.answered && (warning.held || onreview)}
+{#if !warning.answered}
   <div class="held" role="status">
     <span>
       {warning.held

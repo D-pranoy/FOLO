@@ -32,6 +32,7 @@
   let subroute = $state(subrouteOf(location.hash));
   let firstRun = $state<FirstRun>();
   let settingUp = $state(false);
+  let leftWarning = $state(false);
   // The zone Home and Scenes show, kept while another section is open
   let picked = $state("");
 
@@ -94,11 +95,11 @@
   </header>
 
   {#if $app.info?.role === "controller" && $app.flashWarning}
-    <HeldOutput warning={$app.flashWarning} {...settingUp ? {} : { onreview: () => firstRun?.review() }} />
+    <HeldOutput warning={$app.flashWarning} {...leftWarning ? { onreview: () => firstRun?.review() } : {}} />
   {/if}
 
   {#if $app.loaded}
-    <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
+    <FirstRun bind:this={firstRun} bind:open={settingUp} bind:left={leftWarning} {session} />
   {/if}
 
   <!-- The first run has the page to itself -->
