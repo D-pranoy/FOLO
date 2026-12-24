@@ -1,0 +1,275 @@
+//! The `AppImage`: one file, replaced by a rename (ADR-0053 D8).
+
+use std::fs::{self, File};
+use std::io::{Read, Seek as _, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use folo_store::files::sync_dir;
+use folo_update::ReleaseVersion;
+
+use crate::folders::may_apply;
+use crate::health::{begin_trial, undo_trial};
+use crate::state::{State, record, retry};
+use crate::{ApplyError, Installed, Next, Plan, Strategy, Verified};
+
+/// The old file, in the updates folder until the new one is healthy.
+pub(crate) const PREVIOUS: &str = "previous.AppImage";
+
+pub(crate) struct AppImage {
+    /// The file itself, not a link to it.
+    file: PathBuf,
+    updates: PathBuf,
+    running: ReleaseVersion,
+}
+
+impl AppImage {
+    pub(crate) fn new(installed: &Installed) -> Result<Self, ApplyError> {
+        let file = installed.appimage.as_ref().ok_or_else(|| {
+            ApplyError::BadInstall("the AppImage's file is unknown ($APPIMAGE)".to_owned())
+        })?;
+        // A link stays, and what it points to is replaced
+        let file = fs::canonicalize(file)?;
+        if !file.is_file() {
+            return Err(ApplyError::BadInstall(format!(
+                "{} isn't a file",
+                file.display()
+            )));
+        }
+        Ok(Self {
+            file,
+            updates: installed.updates.clone(),
+            running: installed.running.clone(),
+        })
+    }
+
+    fn check(&self, version: &ReleaseVersion) -> Result<(), ApplyError> {
+        let state = State::load(&record(&self.updates))?;
+        if state.as_ref().is_some_and(|state| state.trial.is_some()) {
+            return Err(ApplyError::Unfinished);
+        }
+        may_apply(version, &self.running, state.as_ref())
+    }
+
+    /// Where the new file is written: the same folder, so that the rename
+    /// stays on one file system.
+    fn staging(&self) -> PathBuf {
+        let name = self.file.file_name().unwrap_or_default().to_string_lossy();
+        self.file.with_file_name(format!(".{name}.update"))
+    }
+
+    fn replace(&self, package: &Verified, staging: &Path) -> Result<(), ApplyError> {
+        // From an interrupted update
+        if fs::symlink_metadata(staging).is_ok() {
+            fs::remove_file(staging)?;
+        }
+        let mut new = File::create_new(staging)?;
+        let mut from = package.file();
+        from.seek(SeekFrom::Start(0))?;
+        // Checked again as it is copied: what is written is what was signed
+        package.artifact().verify(Copying { from, to: &mut new })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&self.file)?.permissions().mode() & 0o777;
+            new.set_permissions(fs::Permissions::from_mode(mode | 0o100))?;
+        }
+        new.sync_all()?;
+        drop(new);
+        fs::copy(&self.file, self.updates.join(PREVIOUS))?;
+        retry(|| fs::rename(staging, &self.file))?;
+        if let Some(folder) = self.file.parent() {
+            sync_dir(folder);
+        }
+        Ok(())
+    }
+}
+
+impl Strategy for AppImage {
+    fn plan(&self, version: &ReleaseVersion) -> Result<Plan, ApplyError> {
+        self.check(version)?;
+        Ok(Plan::ReplaceFile {
+            file: self.file.clone(),
+        })
+    }
+
+    fn apply(&self, package: &Verified) -> Result<Next, ApplyError> {
+        self.check(package.version())?;
+        // Noted before the file changes: after a power loss in between, the
+        // old version starts and sees that the update didn't happen
+        let before = begin_trial(&self.updates, &self.running, package.version())?;
+        let staging = self.staging();
+        if let Err(why) = self.replace(package, &staging) {
+            let _ = fs::remove_file(&staging);
+            undo_trial(&self.updates, before.as_ref())?;
+            return Err(why);
+        }
+        Ok(Next::Relaunch(self.file.clone()))
+    }
+}
+
+/// Reads `from` and writes every byte to `to` on the way.
+struct Copying<'a, R> {
+    from: R,
+    to: &'a mut File,
+}
+
+impl<R: Read> Read for Copying<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.from.read(buffer)?;
+        std::io::Write::write_all(self.to, &buffer[..got])?;
+        Ok(got)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use folo_update::InstallType;
+
+    use super::*;
+    use crate::download::verified;
+    use crate::testing::{Folder, noise, update, v};
+    use crate::{Startup, forget_failure, startup};
+
+    const KIND: InstallType = InstallType::AppImage;
+
+    fn installed(folder: &Path, running: &str) -> Installed {
+        let file = folder.join("FOLO.AppImage");
+        if !file.exists() {
+            fs::write(&file, "the old app").unwrap();
+        }
+        Installed {
+            install_type: KIND,
+            executable: folder.join("mounted/folo"),
+            appimage: Some(file),
+            updates: folder.join("data"),
+            running: v(running),
+            launched: false,
+            service: false,
+        }
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn apply(folder: &Path, bytes: &[u8]) -> Next {
+        let installed = installed(folder, "1.1.0");
+        // From an update that was interrupted
+        fs::write(folder.join(".FOLO.AppImage.update"), "half").unwrap();
+        let package = verified(&update(KIND, "1.2.0", bytes), &installed.updates, bytes);
+        installed.strategy().unwrap().apply(&package).unwrap()
+    }
+
+    #[test]
+    fn the_file_is_replaced_and_the_old_one_kept_until_the_new_one_is_healthy() {
+        let (folder, bytes) = (Folder::new(), noise(200_000));
+        let Next::Relaunch(file) = apply(&folder, &bytes) else {
+            panic!("the app must start again");
+        };
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(names(&folder), ["FOLO.AppImage", "data"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o100, 0o100);
+        }
+        let previous = folder.join("data").join(PREVIOUS);
+        assert_eq!(fs::read(&previous).unwrap(), b"the old app");
+
+        let new = installed(&folder, "1.2.0");
+        let Startup::Trial(trial) = startup(&new).unwrap() else {
+            panic!("1.2.0 must be on trial");
+        };
+        trial.healthy().unwrap();
+        assert!(!previous.exists());
+        assert!(matches!(startup(&new).unwrap(), Startup::Normal));
+    }
+
+    #[test]
+    fn a_new_version_that_never_gets_healthy_is_reported() {
+        let folder = Folder::new();
+        apply(&folder, b"the new app");
+        let new = installed(&folder, "1.2.0");
+        assert!(matches!(startup(&new).unwrap(), Startup::Trial(_)));
+        // It crashed, and starts again
+        for _ in 0..2 {
+            let Startup::Failed(failed) = startup(&new).unwrap() else {
+                panic!("the trial is over");
+            };
+            assert!(!failed.rolled_back);
+            assert_eq!(failed.version, v("1.2.0"));
+            let previous = failed.previous_file.unwrap();
+            assert_eq!(fs::read(previous).unwrap(), b"the old app");
+        }
+        // Back by hand: the same version isn't taken again until an admin says so
+        let old = installed(&folder, "1.1.0");
+        let strategy = old.strategy().unwrap();
+        assert!(matches!(
+            strategy.plan(&v("1.2.0")),
+            Err(ApplyError::FailedBefore(_))
+        ));
+        forget_failure(&old).unwrap();
+        assert!(strategy.plan(&v("1.2.0")).is_ok());
+    }
+
+    /// A power loss after the note and before the rename.
+    #[test]
+    fn a_replacement_that_never_happened_is_reported() {
+        let folder = Folder::new();
+        let old = installed(&folder, "1.1.0");
+        begin_trial(&old.updates, &v("1.1.0"), &v("1.2.0")).unwrap();
+        let Startup::Failed(failed) = startup(&old).unwrap() else {
+            panic!("the update didn't happen");
+        };
+        assert!(failed.rolled_back);
+        assert_eq!(failed.previous_file, None);
+    }
+
+    /// Changed after it was checked: possible where a file can't be locked.
+    #[cfg(unix)]
+    #[test]
+    fn a_download_changed_after_its_check_is_noticed() {
+        let folder = Folder::new();
+        let installed = installed(&folder, "1.1.0");
+        let bytes = noise(1000);
+        let package = verified(&update(KIND, "1.2.0", &bytes), &installed.updates, &bytes);
+        fs::write(package.path(), noise(999)).unwrap();
+        let result = installed.strategy().unwrap().apply(&package);
+        assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
+        let file = fs::read(folder.join("FOLO.AppImage")).unwrap();
+        assert_eq!(file, b"the old app");
+        assert_eq!(names(&folder), ["FOLO.AppImage", "data"]);
+        assert!(!record(&installed.updates).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_file_stays_a_link() {
+        let folder = Folder::new();
+        let mut installed = installed(&folder, "1.1.0");
+        let link = folder.join("link");
+        std::os::unix::fs::symlink(folder.join("FOLO.AppImage"), &link).unwrap();
+        installed.appimage = Some(link.clone());
+        let package = verified(&update(KIND, "1.2.0", b"new"), &installed.updates, b"new");
+        installed.strategy().unwrap().apply(&package).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&link).unwrap(), b"new");
+    }
+
+    #[test]
+    fn it_needs_to_know_its_file() {
+        let folder = Folder::new();
+        let mut installed = installed(&folder, "1.1.0");
+        installed.appimage = None;
+        assert!(matches!(
+            installed.strategy(),
+            Err(ApplyError::BadInstall(_))
+        ));
+    }
+}
