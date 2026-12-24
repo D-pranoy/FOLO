@@ -1,6 +1,6 @@
 # Security
 
-Status: Accepted · Implementation: Partial (owner-only secrets, the local link's launch token, the Host, Origin and client-address checks, the UI's Content Security Policy, source pairing by invite with pinned keys, client keys with scopes, the master admin key, browser sessions, the backoff and the audit log)
+Status: Accepted · Implementation: Partial (owner-only secrets, the local links' launch tokens, the Host, Origin and client-address checks, the UI's Content Security Policy, source pairing by invite and by join request with pinned keys, client keys with scopes, the master admin key, browser sessions, the backoff, the audit log, the checks on packs and backups, and the update checks as a library; no updates run yet)
 
 ## Assets
 

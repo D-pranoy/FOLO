@@ -1,11 +1,19 @@
 # M4 Interface
 
-Status: Accepted · Implementation: Partial (RB-11 steps 1 to 7; of step 8, the navigation shell, Home and Scenes without macros)
+Status: Accepted · Implementation: Partial (RB-11 as noted there)
 
 ## RB-11: User interface
 
 **Goal:** the new UI with full parity, the glass visual design, Hue-style zone setup, wizards and touch-first layouts.
 **Depends on:** RB-07, RB-08, RB-09.
+**Status:**
+- **Steps 1 to 7** are done.
+- **Step 8:** every section has its page. Missing: macros (Scenes); join requests and ingest tokens (Sources); Hue pairing and administration, and a WLED PIN (Devices); clients, remote access, start at sign-in and updates (System); Hue sync and the flash limiter of one zone (Zones). Home and Scenes list only zones with a strip. A zone made here isn't given to a source, so no scene shows on it.
+- **Step 9:** type, lights with badges, dragging on the map, heights, grid wiring, the test patterns and the quick fixes are done. Missing: drawing a line, placing a strip along a path, and Hyperion's positions.
+- **Step 10:** the wizard frame and the first runs with the flash warning are done. Missing: the task wizards, and screen sync's.
+- **Step 14:** demo mode is done (`folo run --demo`). The browser tests run against a mocked node so far.
+- **Step 11** has begun: larger targets and hit areas for touch. The phone and tablet layouts, gestures and steppers are missing.
+- **Steps 12, 13 and 15** remain.
 
 1. **Scaffold `ui/`:** Vite, Svelte 5, TypeScript strict, ESLint (flat config) and Prettier, vitest, Playwright; no CDN; system fonts. The build output is served by the controller.
 2. **Visual design foundation** per the [visual design specification](../specs/visual-design.md):

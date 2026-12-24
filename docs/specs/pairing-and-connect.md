@@ -1,6 +1,6 @@
 # Pairing and connect codes
 
-Status: Draft · Implementation: Partial (the node's identity; source invites, join requests, client connect codes and approval requests, without the UI and discovery)
+Status: Draft · Implementation: Partial (the node's identity; source invites, join requests, client connect codes and approval requests in the node; the UI makes, lists, cancels and takes source invites. Not built: finding controllers over mDNS, scanning a QR code, and the UI for join requests, clients and approvals)
 
 Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md) and [ADR-0009](../decisions/ADR-0009-client-access.md). Every code here works as a link, as a QR code, or as pasted text.
 

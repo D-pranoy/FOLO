@@ -1,6 +1,6 @@
 # Client API
 
-Status: Draft · Implementation: Partial (the OpenAPI contract, generated TypeScript types and the conformance harness; the node serves the API, the live channel and the UI's files, and the library's routes; the other endpoints [before their run books](#before-their-run-books) answer `501`)
+Status: Draft · Implementation: Partial (the OpenAPI contract, generated TypeScript types and the conformance harness; the node serves every resource, the live channel and the UI's files, but for updates and ingest, which [answer `501`](#before-their-run-books))
 
 The controller's API for clients: the UI, the desktop app, the Android app later, the Home Assistant client library, and scripts. It is served on the controller's single port (default 8777). The machine-readable form is `specs/openapi.yaml` ([specifications](README.md)). How it is served before its later run books land is decided in [ADR-0035](../decisions/ADR-0035-serving-the-client-api.md).
 
@@ -193,7 +193,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D1 to D10; the f
 - **Other answers:** an item type in a path that isn't one of `palettes`, `reactions`, `looks`, `scenes`, `zone-templates` is 404 `not_found`; `type` in a query that isn't one, or `replace` that isn't `true` or `false`, is 400 `bad_query`; an install over 10 MB or an item over 1 MB is 413 `body_too_large`; an install that isn't `application/zip` is 415 `zip_required`.
 - **Export** is sent as `attachment; filename="<author>-<name>.folopack"`.
 - **The order of an install's checks:** the archive and the pack's structure (422 `structural_error`), then 409 `reserved_id`, 422 `incompatible`, 422 `missing_dependency`, 409 `already_installed` and 409 `library_full`.
-- Scopes, from RB-15: installing, replacing and removing packs need `admin`; the rest need `control`.
+- Scopes: installing, replacing and removing packs need `admin`; the rest need `control`.
 
 ### Applying scenes and Reset all
 
@@ -211,7 +211,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D21.
 
 ### Backup and restore
 
-Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both need `admin` from RB-15.
+Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both need `admin`.
 - **Sources in a backup:** a restore brings their settings back, not their access. A source keeps its key only when the same key is paired at that moment; any other comes back unpaired, with an empty `public_key`, until it gets a new invite. Sources paired since the backup was made aren't in it, and are unpaired. A restore whose files couldn't all be moved is finished at the node's next start; documents changed in between stay as they are, so an unpairing lasts, and with them the LED counts and the bases of scenes applied in between. Packs become the backup's. The node doesn't start while one of them can't be read.
 - **`GET /system/backup`** answers a zip archive (`folo-backup-<UTC date and time>.zip`): `folo-backup.json` (a `BackupManifest`), `zones.json`, `show.json`, `providers.json`, `sources.json`, the installed and local packs under `library/` in their canonical form, the bases of applied scenes under `applied/`, and `led-counts.json` when the node has one ([ADR-0039](../decisions/ADR-0039-following-a-changed-led-count.md) D5). `secrets.json`, `clients.json`, `node.toml` and the built-in packs are never in it.
 - **`POST /system/restore`** (`application/zip`, at most 256 MB) checks the whole archive first: at most 10,000 entries and 512 MB uncompressed, only the paths a backup holds, the manifest and its hashes, every document, and every pack as an install checks it, in the folder its `id` names ([ADR-0038](../decisions/ADR-0038-content-library.md) D27). A failure gets 422 `structural_error` (`details`: `path`, `reason`), or 422 `incompatible` for a newer `format` or `schema_version`, and changes nothing. Then the four documents, the installed and local packs, the bases and the LED counts (empty when the backup has none) become exactly the backup's, each document with its next revision and this node's `server_id`; secrets, clients and `node.toml` stay. The answer is 204, after `config_changed` for each document and `event {kind: library, state: restored}`.

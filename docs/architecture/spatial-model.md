@@ -1,6 +1,6 @@
 # Spatial model, zones and projection
 
-Status: Accepted · Implementation: Partial (activation, defaults on creation, element positions, kernels, gather plans and mappings, run per zone by the node's output; not yet the Hue conversion)
+Status: Accepted · Implementation: Partial (activation, defaults on creation, element positions, kernels, gather plans and mappings, run per zone by the node's output, and the Hue conversion in the Hue provider's zone sync. Not built: assigning a new zone's surfaces to a source, so the source `local` that a new surface lists doesn't draw it until its `surfaces` in `sources.json` name it)
 
 Decided in [ADR-0006](../decisions/ADR-0006-spatial-model-zones-and-projection.md) and, for activation, defaults and the details of projection, [ADR-0036](../decisions/ADR-0036-controller-output.md).
 

@@ -1,6 +1,6 @@
 # Pipeline
 
-Status: Accepted · Implementation: Partial (the effect engine's core types, inputs on Windows and Linux, the beat signal, the audio-visualizer and post-processing effects, surfaces, the publisher with the spectrum signal and layer levels, the local link and the executor; the controller's stages: intake, the compositor, the ambient light, projection, the adapters and the provider senders, stepped by the node's output task)
+Status: Accepted · Implementation: Partial (the effect engine's core types, inputs on Windows and Linux, the beat signal, the audio-visualizer, post-processing and Screen effects, surfaces, the publisher with the spectrum signal and layer levels, the local link and the executor; the controller's stages: intake, the compositor, the ambient light, projection, the adapters and the provider senders, stepped by the node's output task; no ingest)
 
 `inputs → effects → surfaces ⟶ compositor → projection → adapters → providers`
 

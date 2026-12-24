@@ -1,6 +1,6 @@
 # Providers
 
-Status: Accepted · Implementation: Partial (the interface, the registry, the sender and the recording provider; the node runs a sender per enabled instance of a registered kind, with discovery, administration and the states on the live channel; the node registers Hyperion, WLED and Hue)
+Status: Accepted · Implementation: Partial (the interface, the registry, the sender and the recording provider; the node runs a sender per enabled instance of a registered kind, with discovery, administration and the states on the live channel; the node registers Hyperion, WLED and Hue. A new Hue instance still gets 40 Hz, not 50)
 
 A provider is the controller's output backend for one kind of device: Hyperion, WLED or Philips Hue ([glossary](../glossary.md)). This page is the interface every provider implements, its lifecycle, the sender that drives it, and how discovery, description and administration work. The stages before it are in [pipeline](pipeline.md#controller-stages) and [capabilities](capabilities.md), decided in [ADR-0036](../decisions/ADR-0036-controller-output.md). What each device speaks is in its integration document: [Hyperion](../integrations/hyperion.md), [WLED](../integrations/wled.md) and [Hue](../integrations/hue.md).
 
