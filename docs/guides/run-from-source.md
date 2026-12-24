@@ -38,7 +38,7 @@ On Linux, `folo-capture` needs its `portal` feature to capture the screen ([disp
 
 ## Run
 
-> **Before the first run, read [Move from `studio.json`](#move-from-studiojson).** A first run imports the first `studio.json` it finds, in the node's home and then in the folder you start it from. Started from the root of a studio checkout, as below, that is your live file, and with Hyperion on in it the node drives your strip at once.
+> **Before the first run, read [Move from `studio.json`](#move-from-studiojson).** A first run imports the first `studio.json` it finds, in the node's home and then in the folder you start it from. Started from the root of a studio checkout, as below, that is your live file, and with Hyperion on in it the node drives your strip as soon as the photosensitivity warning is answered.
 
 `uv run` puts the effect engine (`folo-source`) on the `PATH`, where the node looks for it. Give the node a home folder of its own, outside the checkout:
 
@@ -46,7 +46,7 @@ On Linux, `folo-capture` needs its `portal` feature to capture the screen ([disp
 uv run cargo run -p folo-node -- --home <folder> --port 8778
 ```
 
-Open http://127.0.0.1:8778/. The node listens on loopback only. Stop it with Ctrl+C: it releases the lights it was driving.
+Open http://127.0.0.1:8778/. A new node drives no light until you answer the photosensitivity warning there, or with `folo flash-warning --limiter on` (or `off`). The node listens on loopback only. Stop it with Ctrl+C: it releases the lights it was driving.
 
 `--port 8778` keeps it clear of the studio, which uses 8777. Without `--home` the node uses your user folders ([control plane](../architecture/control-plane.md)).
 

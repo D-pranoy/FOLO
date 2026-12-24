@@ -25,6 +25,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `led-counts.json` | The last LED count of each Hyperion instance, and the targets that are deliberately partial (ADR-0039 D4); in a backup when the node has one | `zones.json` |
 | `hue-areas.json` | The id of the entertainment configuration FOLO created on each Hue bridge, by lowercase bridge id ([Hue](../integrations/hue.md#implementation-notes)). Node state, not a configuration document: no schema, and not in backups. | none |
 | `hue-sync.json` | What each linked zone last synced with its Hue area: the two-way merge's `base`, and the note of an area being made ([Hue](../integrations/hue.md#implementation-notes)). Node state, like `hue-areas.json`: no schema, not in backups, and removed by a restore. | none |
+| `flash-warning.json` | The answer to the photosensitivity warning: `state` (`held`, `due` or `answered`), `limiter` and `answered_at` ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D1). Node state: no schema, not in backups, and unchanged by a restore. One that can't be read holds the light output. | none |
 | `secrets.json` | Provider credentials, identity keys. Owner-only permissions; never exported or returned. | `secrets.json` |
 
 ## Entities (summary)

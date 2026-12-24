@@ -27,6 +27,8 @@ Decided in [ADR-0024](../decisions/ADR-0024-testing-strategy-and-device-safety.m
 - Discovery finds the fakes and sends nothing to the network. A provider at any other address is refused, also one on this computer.
 - It listens on `127.0.0.1` only, on port 8778 unless `--port` says otherwise. `--log-level` is the only other flag it takes; `--home` and the rest are usage errors, and the `FOLO_*` variables are ignored.
 
+**The photosensitivity warning** is unanswered in the demo, but holds nothing back: only simulated devices are driven ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D19).
+
 **The effect engine's half** is `folo-source --demo`, which the node passes on. A synthetic player stands in for the audio capture and the media sessions, so nothing of the computer's own sound, apps or players is read, listed or controlled, and no sound plays:
 - three songs with known tempos (120, 92 and 140 BPM), one after another, with the same samples and packets on every run
 - each song has a title, an artist, an album and a cover with its own colours
