@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 
 import type { Page, WebSocketRoute } from "@playwright/test";
 
+import { settled } from "../src/lib/logic/node-rules";
+
 /* eslint-disable @typescript-eslint/no-explicit-any -- documents as JSON; the page checks their types */
 
 const read = (path: string): any => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -51,6 +53,13 @@ export async function parityNode(page: Page, { tweak, answer }: Options = {}) {
     if (own) return route.fulfill({ status: own.status ?? 200, json: own.json ?? {} });
     if (path === "/state") return route.fulfill({ json: now });
     if (path === "/show" && method === "PUT") {
+      // The numbers as the node keeps them (its rules, held to its corpus by the unit tests)
+      for (const scene of body.scenes as any[]) {
+        for (const layer of Object.values(scene.layers_by_role).flat() as any[]) {
+          const effect = now.effects.find((e: any) => e.id === layer.effect.id);
+          layer.params = settled(effect?.params_schema, layer.params);
+        }
+      }
       now.show = { ...body, revision: now.show.revision + 1 };
       return route.fulfill({ json: now.show });
     }

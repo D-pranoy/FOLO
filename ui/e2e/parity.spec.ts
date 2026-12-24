@@ -121,6 +121,31 @@ test("a knob drives every segment, and leaves what was set by hand", async ({ pa
   expect(problems).toEqual([]);
 });
 
+test("a knob stops at the band's other end, and brings back what was there", async ({ page }) => {
+  const problems = problemsOf(page);
+  const node = await parityNode(page);
+  const band = () => node.layers().map((l) => [l.params.freq_lo, l.params.freq_hi] as number[]);
+  const was = band();
+  await page.goto("/#/scenes/edit");
+  await page.getByLabel("What a new knob sets").selectOption({ label: "Low" });
+  await page.getByRole("button", { name: "Add a knob" }).click();
+  const knob = page.getByRole("region", { name: "Low", exact: true }).getByLabel("Low, %");
+  await knob.fill("100");
+  await knob.press("Enter");
+  await expect.poll(band).toEqual([
+    [40, 160],
+    [310, 2000],
+    [3990, 16000],
+  ]);
+  for (const percent of ["0", "50"]) {
+    await knob.fill(percent);
+    await knob.press("Enter");
+  }
+  await expect.poll(band).toEqual(was);
+  await expect(page.getByText("was set by hand")).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
 test("a strip takes layers of other effects, with controls from their schema", async ({ page }, info) => {
   const problems = problemsOf(page);
   const node = await parityNode(page);

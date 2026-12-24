@@ -222,6 +222,67 @@ EXTRA_CASES: list[tuple[str, Json]] = [
     ),
     # Ids HTTP clients remove from a path get new ones; other ids with dots stay
     ('ZonesDocument', {'zones': [{'id': '.'}, {'id': '..'}, {'id': '...'}, {'id': '.a'}]}),
+    # ADR-0038 D16: a scene's knobs. What one would write without looking at the number it is
+    # paired with, and where the UI stops it instead, which must come back as it was sent
+    # (ui/src/lib/logic/node-rules.ts)
+    (
+        'ShowDocument',
+        {
+            'scenes': [
+                {
+                    'id': 'knob-raw',
+                    'layers_by_role': {
+                        'strip.main': [
+                            {'id': str(n), 'params': params}
+                            for n, params in enumerate(
+                                [
+                                    {'freq_lo': 7990, 'freq_hi': 6000},
+                                    {'freq_lo': 5990, 'freq_hi': 6000},
+                                    {'freq_lo': 10, 'freq_hi': 10},
+                                    {'freq_lo': 123.456, 'freq_hi': 5000.005},
+                                    {'freq_lo': 100.125, 'freq_hi': 200.375},
+                                    {'threshold': -1, 'ceiling': -25},
+                                    {'threshold': -44.25, 'ceiling': -20.35},
+                                    {'trigger': 'hits', 'threshold': 4, 'ceiling': 1},
+                                    {'trigger': 'hits', 'threshold': 39, 'ceiling': 5},
+                                    {'trigger': 'beat', 'threshold': 5, 'ceiling': 7},
+                                    {'gain': 1.23456, 'curve': 9, 'attack': -1, 'width': 0.5},
+                                ]
+                            )
+                        ]
+                    },
+                },
+                {
+                    'id': 'knob-stops',
+                    'layers_by_role': {
+                        'strip.main': [
+                            {'id': str(n), 'params': params}
+                            for n, params in enumerate(
+                                [
+                                    {'freq_lo': 5882.35, 'freq_hi': 6000},
+                                    {'freq_lo': 4000, 'freq_hi': 4080},
+                                    {'freq_lo': 23529.41, 'freq_hi': 24000},
+                                    {'threshold': -26, 'ceiling': -25},
+                                    {'threshold': -60, 'ceiling': -59},
+                                    {'trigger': 'hits', 'threshold': 11, 'ceiling': 12},
+                                    {'trigger': 'hits', 'threshold': 4, 'ceiling': 5},
+                                ]
+                            )
+                        ]
+                    },
+                },
+                {
+                    'id': 'knob-whole',
+                    'layers_by_role': {
+                        'strip.main': [
+                            {'id': str(n), 'effect': {'id': 'blur'}, 'params': {'radius': radius}}
+                            for n, radius in enumerate([0.2, 2.5, 3.5, 7.6, 99])
+                        ]
+                    },
+                },
+            ]
+        },
+    ),
 ]
 
 

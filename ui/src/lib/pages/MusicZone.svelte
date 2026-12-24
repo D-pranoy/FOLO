@@ -17,6 +17,7 @@
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
   import Brightness from "../panels/Brightness.svelte";
+  import { undoOf } from "../logic/macros";
   import Music from "../panels/Music.svelte";
   import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
@@ -200,14 +201,16 @@
   /** The scene with its knobs and what they set, on every surface it plays on. */
   function writeScene(next: Scene, said?: string): void {
     const id = next.id;
-    const { macros, layers_by_role } = structuredClone($state.snapshot(scene)) as Scene;
-    const put = (made: Pick<Scene, "macros" | "layers_by_role">): void =>
+    const back = undoOf(structuredClone($state.snapshot(scene)) as Scene, next);
+    const put = (make: (now: Scene) => Scene): void =>
       show.edit(id, (doc) => {
         const target = doc.scenes.find((s) => s.id === id);
-        if (target) Object.assign(target, { macros: made.macros, layers_by_role: made.layers_by_role });
+        if (!target) return;
+        const { macros, layers_by_role } = make(target);
+        Object.assign(target, { macros, layers_by_role });
       });
-    put(next);
-    if (said) undoToast(said, () => put({ macros, layers_by_role }));
+    put(() => next);
+    if (said) undoToast(said, () => put(back));
   }
 
   const write = (next: readonly Segment[]): void => writeLayers((old) => withSegments(old, next, ledCount));

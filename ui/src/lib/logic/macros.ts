@@ -2,11 +2,12 @@
 // parameters they drive with the scene. A parameter someone set by hand leaves
 // its knob, alone, and the UI says so (docs/architecture/content.md).
 import type { State } from "../api/types";
-import { fieldsOf, withValue, type FieldSchema, type Params } from "./fields";
+import { fieldsOf, withValue, type Params } from "./fields";
 import { HINTS } from "./hints";
 import type { Layer } from "./layers";
 import type { Scene } from "./library";
-import { rangeOf, type ParamsSchema } from "./params";
+import { ownRange, pairOf, roomOf, rounded } from "./node-rules";
+import type { ParamsSchema } from "./params";
 import { clamp } from "./segment";
 
 export type Macro = Scene["macros"][number];
@@ -22,42 +23,103 @@ const schemaOf = (effects: Effects, layer: Layer): ParamsSchema | undefined =>
   effects.find((e) => e.id === layer.effect.id)?.params_schema as ParamsSchema | undefined;
 export const targetKey = (target: Pick<MacroTarget, "layer" | "param">): string => `${target.layer}/${target.param}`;
 
-/** What a knob at `value` writes: within the effect's limits, and rounded as the node keeps it. */
-export function driven(target: MacroTarget, value: number, layer: Layer, effects: Effects): number {
+const layerOf = (scene: Scene, id: string): Layer | undefined => layersOf(scene).find((layer) => layer.id === id);
+const keyOf = (macro: Macro, target: Pick<MacroTarget, "layer" | "param">): string =>
+  `${macro.id}/${targetKey(target)}`;
+
+/** What a knob says by itself: `min` + `value` x (`max` - `min`), ends included exactly. */
+const said = ({ min, max }: MacroTarget, value: number): number => (value === 1 ? max : min + value * (max - min));
+
+/**
+ * What a knob at `value` writes to a layer, by parameter. It stops where the
+ * node would change the value, or the one it is paired with (a band's other
+ * end, a threshold's ceiling): `targets` are those that follow the knob, and a
+ * pair of which both do moves together.
+ */
+export function written(
+  targets: readonly MacroTarget[],
+  value: number,
+  layer: Layer,
+  effects: Effects,
+): Map<string, number> {
   const schema = schemaOf(effects, layer);
-  const rule = schema?.properties?.[target.param] as FieldSchema | undefined;
-  const raw = target.min + value * (target.max - target.min);
-  const trigger = paramsOf(layer).trigger;
-  const range = rangeOf(
-    schema,
-    target.param,
-    { min: -Infinity, max: Infinity },
-    typeof trigger === "string" ? trigger : undefined,
-  );
-  const scale = 10 ** (rule?.type === "integer" ? 0 : (rule?.["x-folo-decimals"] ?? 4));
-  return clamp(Math.round(raw * scale) / scale, range.min, range.max);
+  const params = paramsOf(layer);
+  const out = new Map<string, number>();
+  for (const target of targets) {
+    const { min, max } = ownRange(schema, params, target.param);
+    out.set(target.param, clamp(rounded(schema, target.param, said(target, value)), min, max));
+  }
+  for (const param of [...out.keys()]) {
+    const now = out.get(param) ?? 0;
+    const pair = pairOf(schema, param);
+    const both = pair && out.has(pair.low) && out.has(pair.high);
+    if (!both) {
+      const { min, max } = roomOf(schema, params, param);
+      out.set(param, clamp(now, min, max));
+    } else if (param === pair.high) {
+      // The high end gives way first, then the low one where there is no more room
+      const high = roomOf(schema, { ...params, [pair.low]: out.get(pair.low) }, pair.high);
+      out.set(pair.high, clamp(now, high.min, high.max));
+      const low = roomOf(schema, { ...params, [pair.high]: out.get(pair.high) }, pair.low);
+      out.set(pair.low, clamp(out.get(pair.low) ?? 0, low.min, low.max));
+    }
+  }
+  return out;
+}
+
+/** What was last seen of a parameter that a knob drives. */
+export interface Seen {
+  now: unknown;
+  /** Where its knob was. */
+  knob: number;
+  /** It was set by hand, and the knob leaves it. */
+  out: boolean;
 }
 
 /**
- * The parameters that left the scene's knobs, each with its value. One that a
- * knob passes on its way stays out while it keeps its value: `before` is the
- * answer for the scene as it was.
+ * The parameters the scene's knobs drive, and which of them left their knob. One
+ * is out when its value isn't what the knob writes. While its value stays, so
+ * does that: a knob that passes the value doesn't pick it up, and a limit that
+ * moved under a knob doesn't look like a hand. `before` is the last answer.
  */
-export function detached(scene: Scene, effects: Effects, before: ReadonlyMap<string, unknown> = new Map()) {
+export function detached(
+  scene: Scene,
+  effects: Effects,
+  before: ReadonlyMap<string, Seen> = new Map(),
+): Map<string, Seen> {
   const layers = new Map(layersOf(scene).map((layer) => [layer.id, layer]));
-  const out = new Map<string, unknown>();
+  const seen = new Map<string, Seen>();
   for (const macro of scene.macros) {
     for (const target of macro.targets) {
       const layer = layers.get(target.layer);
       if (!layer) continue;
       const now = paramsOf(layer)[target.param];
-      const key = `${macro.id}/${targetKey(target)}`;
-      const follows = typeof now === "number" && Math.abs(now - driven(target, macro.value, layer, effects)) < 1e-6;
-      if (!follows || (before.has(key) && before.get(key) === now)) out.set(key, now);
+      const key = keyOf(macro, target);
+      const was = before.get(key);
+      const same = was !== undefined && was.now === now;
+      if (same && (was.out || was.knob === macro.value)) {
+        seen.set(key, { ...was, knob: macro.value });
+        continue;
+      }
+      // Alone, or with the parameter it is paired with on the same knob
+      const mine = macro.targets.filter((t) => t.layer === target.layer);
+      const follows = [[target], mine].some((targets) => {
+        const value = written(targets, macro.value, layer, effects).get(target.param);
+        return typeof now === "number" && value !== undefined && Math.abs(now - value) < 1e-6;
+      });
+      seen.set(key, { now, knob: macro.value, out: !follows });
     }
   }
-  return out;
+  return seen;
 }
+
+/** Whether a parameter left its knob. */
+export const isOut = (seen: ReadonlyMap<string, Seen>, macro: Macro, target: MacroTarget): boolean =>
+  seen.get(keyOf(macro, target))?.out === true;
+
+/** `seen` without a parameter, so that the knob takes it back. */
+export const released = (seen: ReadonlyMap<string, Seen>, macro: Macro, target: MacroTarget): Map<string, Seen> =>
+  new Map([...seen].filter(([key]) => key !== keyOf(macro, target)));
 
 /** The scene with values written to layers, by layer id. */
 function writeParams(scene: Scene, values: readonly { layer: string; param: string; value: number }[]): Scene {
@@ -80,28 +142,48 @@ function writeParams(scene: Scene, values: readonly { layer: string; param: stri
   return { ...scene, layers_by_role };
 }
 
-/** The scene with a knob turned to `value`. Parameters in `out` stay as they are. */
-export function turn(scene: Scene, id: string, value: number, effects: Effects, out: ReadonlyMap<string, unknown>) {
+/** The scene with a knob turned to `value`. What left the knob stays as it is, and so does everything it doesn't drive. */
+export function turn(
+  scene: Scene,
+  id: string,
+  value: number,
+  effects: Effects,
+  seen: ReadonlyMap<string, Seen> = new Map(),
+): Scene {
   const macro = scene.macros.find((m) => m.id === id);
   if (!macro) return scene;
-  const layers = new Map(layersOf(scene).map((layer) => [layer.id, layer]));
   const to = clamp(value, 0, 1);
-  const written = macro.targets.flatMap((target) => {
-    const layer = layers.get(target.layer);
-    if (!layer || out.has(`${id}/${targetKey(target)}`)) return [];
-    return [{ layer: target.layer, param: target.param, value: driven(target, to, layer, effects) }];
+  const following = macro.targets.filter((target) => !isOut(seen, macro, target));
+  const values = [...new Set(following.map((t) => t.layer))].flatMap((of) => {
+    const layer = layerOf(scene, of);
+    const targets = following.filter((t) => t.layer === of);
+    return layer ? [...written(targets, to, layer, effects)].map(([param, v]) => ({ layer: of, param, value: v })) : [];
   });
-  const next = writeParams(scene, written);
+  const next = writeParams(scene, values);
   return { ...next, macros: scene.macros.map((m) => (m.id === id ? { ...m, value: to } : m)) };
 }
 
 /** The scene with a parameter back at what its knob says. */
 export function follow(scene: Scene, id: string, target: MacroTarget, effects: Effects): Scene {
   const macro = scene.macros.find((m) => m.id === id);
-  const layer = layersOf(scene).find((l) => l.id === target.layer);
-  if (!macro || !layer) return scene;
-  const value = driven(target, macro.value, layer, effects);
-  return writeParams(scene, [{ layer: target.layer, param: target.param, value }]);
+  const layer = layerOf(scene, target.layer);
+  const value = macro && layer && written([target], macro.value, layer, effects).get(target.param);
+  return value === undefined ? scene : writeParams(scene, [{ layer: target.layer, param: target.param, value }]);
+}
+
+/**
+ * How to take a change of the knobs back: the knobs as they were, and only the
+ * parameters that changed with them. What was edited since stays.
+ */
+export function undoOf(before: Scene, after: Scene): (now: Scene) => Scene {
+  const values = layersOf(after).flatMap((layer) => {
+    const was = layerOf(before, layer.id);
+    if (!was) return [];
+    return Object.entries(paramsOf(was)).flatMap(([param, value]) =>
+      typeof value === "number" && paramsOf(layer)[param] !== value ? [{ layer: layer.id, param, value }] : [],
+    );
+  });
+  return (now) => ({ ...writeParams(now, values), macros: before.macros });
 }
 
 export interface Drivable {
@@ -136,22 +218,30 @@ export function newMacro(
   const able = layers.flatMap((layer) => {
     const params = paramsOf(layer);
     const now = params[param];
-    if (typeof now !== "number") return [];
-    const trigger = typeof params.trigger === "string" ? params.trigger : undefined;
-    return [{ layer: layer.id, now, ...rangeOf(schemaOf(effects, layer), param, { min: 0, max: 1 }, trigger) }];
+    const { min, max } = roomOf(schemaOf(effects, layer), params, param);
+    // One that is nearer to its pair than the editor allows would jump
+    return typeof now === "number" && now >= min && now <= max ? [{ layer, now, min, max }] : [];
   });
   if (!able.length) return null;
-  const middle = able.filter((a) => a.now > a.min && a.now < a.max);
   const name = label.slice(0, 24);
-  if (middle.length) {
-    const targets = middle.slice(0, MAX_TARGETS).map(({ layer, now, min, max }) => {
-      const room = Math.min(now - min, max - now);
-      return { layer, param, min: now - room, max: now + room };
-    });
-    return { id, name, value: 0.5, targets };
-  }
-  const low = able.filter((a) => a.now <= a.min);
-  const ends = low.length ? low : able;
-  const targets = ends.slice(0, MAX_TARGETS).map(({ layer, min, max }) => ({ layer, param, min, max }));
+  const middle = able.flatMap(({ layer, now, min, max }) => {
+    const target = centred(layer, param, now, Math.min(now - min, max - now), effects);
+    return target ? [target] : [];
+  });
+  if (middle.length) return { id, name, value: 0.5, targets: middle.slice(0, MAX_TARGETS) };
+  const low = able.filter((a) => a.now === a.min);
+  const targets = (low.length ? low : able)
+    .slice(0, MAX_TARGETS)
+    .map(({ layer, min, max }) => ({ layer: layer.id, param, min, max }));
   return { id, name, value: low.length ? 0 : 1, targets };
+}
+
+/** A target with `now` in its middle to the last bit, so that a knob brought back there restores it. */
+function centred(layer: Layer, param: string, now: number, room: number, effects: Effects): MacroTarget | null {
+  for (let i = 0; i < 60 && room > 0; i++) {
+    const reach = room * (1 - i / 64);
+    const target = { layer: layer.id, param, min: now - reach, max: now + reach };
+    if (written([target], 0.5, layer, effects).get(param) === now) return target;
+  }
+  return null;
 }

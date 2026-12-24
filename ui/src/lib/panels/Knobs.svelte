@@ -1,7 +1,7 @@
 <!-- The scene's knobs (macros): turned in the gallery and the editor, made in the editor. -->
 <script lang="ts" module>
-  // What left its knob, by scene, while the page is open: the gallery and the editor share it
-  const memory: Record<string, ReadonlyMap<string, unknown>> = {};
+  // What is known of the knobs' parameters, by scene, while the page is open: the gallery and the editor share it
+  const memory: Record<string, ReadonlyMap<string, Seen>> = {};
 </script>
 
 <script lang="ts">
@@ -15,13 +15,17 @@
     detached,
     drivable,
     follow,
+    isOut,
     MAX_MACROS,
     newMacro,
+    released,
     targetKey,
     turn,
     type Macro,
     type MacroTarget,
+    type Seen,
   } from "../logic/macros";
+  import { toast } from "../stores/toasts";
 
   interface Props {
     scene: Scene;
@@ -38,7 +42,9 @@
 
   let { scene, effects, layers, editing = false, startDrag, newId, onchange }: Props = $props();
 
-  const out = $derived.by(() => {
+  let changes = $state(0);
+  const seen = $derived.by(() => {
+    void changes;
     const now = detached(scene, effects, memory[scene.id]);
     memory[scene.id] = now;
     return now;
@@ -57,13 +63,20 @@
     params.find((p) => p.param === chosen) ?? params.find((p) => p.param === "gain") ?? params[0],
   );
 
-  const isOut = (macro: Macro, target: MacroTarget): boolean => out.has(`${macro.id}/${targetKey(target)}`);
+  /** Lets a knob set a parameter again. */
+  function again(macro: Macro, target: MacroTarget): void {
+    memory[scene.id] = released(seen, macro, target);
+    changes++;
+    onchange(follow(scene, macro.id, target, effects), `${macro.name} sets it again`);
+  }
+
   const write = (id: string, change: Partial<Macro>, said?: string): void =>
     onchange({ ...scene, macros: scene.macros.map((m) => (m.id === id ? { ...m, ...change } : m)) }, said);
 
   function add(): void {
     const made = picked && newMacro(newId(), picked, layers, effects);
-    if (made) onchange({ ...scene, macros: [...scene.macros, made] }, `Added the knob ${made.name}`);
+    if (!made) toast("No segment leaves this room to move");
+    else onchange({ ...scene, macros: [...scene.macros, made] }, `Added the knob ${made.name}`);
   }
 
   function limit(macro: Macro, target: MacroTarget, change: Partial<MacroTarget>): void {
@@ -71,7 +84,7 @@
     const targets = macro.targets.map((t) => (t === target ? next : t));
     const changed = { ...scene, macros: scene.macros.map((m) => (m.id === macro.id ? { ...m, targets } : m)) };
     // What followed the knob still does
-    onchange(isOut(macro, target) ? changed : follow(changed, macro.id, next, effects));
+    onchange(isOut(seen, macro, target) ? changed : follow(changed, macro.id, next, effects));
   }
 </script>
 
@@ -86,16 +99,16 @@
       scale={100}
       value={macro.value}
       {startDrag}
-      onchange={(value) => onchange(turn(scene, macro.id, value, effects, out))}
+      onchange={(value) => onchange(turn(scene, macro.id, value, effects, seen))}
     />
-    {#each macro.targets.filter((t) => names.has(t.layer) && isOut(macro, t)) as target (targetKey(target))}
+    {#each macro.targets.filter((t) => names.has(t.layer) && isOut(seen, macro, t)) as target (targetKey(target))}
       <p class="row note">
         {names.get(target.layer)}: {labelOf(target.param)} was set by hand, so the knob leaves it.
         <button
           type="button"
           class="btn"
           aria-label={`Let ${macro.name} set ${labelOf(target.param)} of ${names.get(target.layer)} again`}
-          onclick={() => onchange(follow(scene, macro.id, target, effects), `${macro.name} sets it again`)}
+          onclick={() => again(macro, target)}
         >
           Follow the knob
         </button>

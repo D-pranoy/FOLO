@@ -12,7 +12,9 @@ interface NumberSchema {
 
 export interface ParamsSchema {
   properties?: Record<string, NumberSchema>;
+  "x-folo-band"?: { low: string; high: string; ratio: number };
   "x-folo-thresholds"?: {
+    gap?: number;
     by_trigger?: Record<string, Record<string, NumberSchema>>;
     otherwise?: Record<string, NumberSchema>;
   };

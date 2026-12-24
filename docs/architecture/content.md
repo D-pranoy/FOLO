@@ -44,6 +44,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D16.
 - **Mix and match:** swap the palette, reaction or effect of one role or layer.
 - **Full control:** every parameter of every layer, through the schema-driven inspector.
 - **No data is lost moving between levels.** Editing a parameter that a macro drives detaches that parameter only, and the UI marks it as overridden. No field stores this: a parameter whose value isn't what its knob writes is detached, and one that a knob passes on its way stays detached while the page is open. "Follow the knob" puts the knob's value back.
+- **A knob writes only what the node keeps.** It stops at the effect's limits and at the number a parameter is paired with (the other end of a band, a threshold's ceiling), which it leaves as it is, so turning a knob back restores what was there.
 - **New knobs** are made in the editor, over one parameter of a strip's layers. A new knob changes nothing until it is turned.
 
 **Applying copies and records provenance** (pack, version, item id). When a pack updates, the UI offers "re-apply, keeping my changes".
