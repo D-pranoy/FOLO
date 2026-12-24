@@ -24,8 +24,9 @@
   import { enforce } from "../logic/limits";
   import type { Reaction } from "../logic/reactions";
   import ColourRanges from "../panels/ColourRanges.svelte";
-  import { entrySegments, type Entry } from "../logic/library";
+  import { entrySegments, type Entry, type Scene } from "../logic/library";
   import Inspector from "../panels/Inspector.svelte";
+  import Knobs from "../panels/Knobs.svelte";
   import Library from "../panels/Library.svelte";
   import OtherLayers from "../panels/OtherLayers.svelte";
   import Reactive, { type Scope } from "../panels/Reactive.svelte";
@@ -196,6 +197,19 @@
     });
   }
 
+  /** The scene with its knobs and what they set, on every surface it plays on. */
+  function writeScene(next: Scene, said?: string): void {
+    const id = next.id;
+    const { macros, layers_by_role } = structuredClone($state.snapshot(scene)) as Scene;
+    const put = (made: Pick<Scene, "macros" | "layers_by_role">): void =>
+      show.edit(id, (doc) => {
+        const target = doc.scenes.find((s) => s.id === id);
+        if (target) Object.assign(target, { macros: made.macros, layers_by_role: made.layers_by_role });
+      });
+    put(next);
+    if (said) undoToast(said, () => put({ macros, layers_by_role }));
+  }
+
   const write = (next: readonly Segment[]): void => writeLayers((old) => withSegments(old, next, ledCount));
   const change = (next: Segment): void => write(segments.map((s) => (s.id === next.id ? next : s)));
 
@@ -330,12 +344,20 @@
   />
 {/if}
 
+{#snippet knobs(of: Scene, editing: boolean)}
+  <Card title="Knobs" key="macros">
+    <Knobs scene={of} effects={$app.effects} {layers} {editing} {startDrag} {newId} onchange={writeScene} />
+  </Card>
+{/snippet}
+
 {#if view === "gallery"}
+  {#if scene}{@render knobs(scene, false)}{/if}
   <Card title="Effects" key="effects">
     <Library
       {session}
       {segments}
       {layers}
+      macros={scene?.macros ?? []}
       {ledCount}
       {reactions}
       {newId}
@@ -411,6 +433,7 @@
   <Card title="Reactive presets" key="reactive">
     <Reactive segment={current} {reactions} onapply={react} />
   </Card>
+  {@render knobs(scene, true)}
   <Card title="More layers" key="layers">
     <OtherLayers
       {layers}

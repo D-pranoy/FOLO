@@ -66,6 +66,15 @@ describe("the effects menu", () => {
     expect(entrySegments(saved, 60).at(-1)?.end).toBeGreaterThanOrEqual(58);
   });
 
+  it("saves the knobs with what they set, and none of what isn't saved", () => {
+    const layers = entries[0]?.scene.layers_by_role["strip.main"] ?? [];
+    const target = (layer: string) => ({ layer, param: "gain", min: 0, max: 2 });
+    const knob = { id: "k", name: "Gain", value: 0.5, targets: [target(layers[0]?.id ?? ""), target("elsewhere")] };
+    const other = { ...knob, id: "o", targets: [target("elsewhere")] };
+    const { macros } = savedItem("ab12", "Mine", [], layers, 30, [knob, other]).scene;
+    expect(macros).toEqual([{ ...knob, targets: [target(layers[0]?.id ?? "")] }]);
+  });
+
   it("reads old ids and cleans tags", () => {
     expect(fullRef("fx:beat-sync")).toBe("folo/effects:beat-sync");
     expect(fullRef("p1")).toBe("local/my-presets:p1");
