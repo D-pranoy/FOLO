@@ -4,7 +4,7 @@ import { get, writable, type Readable } from "svelte/store";
 
 type Key = Pick<
   KeyboardEvent,
-  "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "defaultPrevented" | "isComposing" | "target"
+  "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat" | "defaultPrevented" | "isComposing" | "target"
 > & { getModifierState?: (key: string) => boolean };
 
 /** Inputs that take no text: a key pressed on one is still the page's. */
@@ -66,10 +66,11 @@ export function brightnessKey(event: Key): -1 | 0 | 1 {
   return event.key === "]" ? 1 : -1;
 }
 
-/** Ctrl+Z or ⌘+Z outside a field. */
+/** Ctrl+Z or ⌘+Z outside a field; held down, it takes one Undo, not all that are waiting. */
 export const undoKey = (event: Key): boolean =>
   event.key.toLowerCase() === "z" &&
   (event.ctrlKey || event.metaKey) &&
   !event.shiftKey &&
   !event.altKey &&
+  !event.repeat &&
   !taken(event);

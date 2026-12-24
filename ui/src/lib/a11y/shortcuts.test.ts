@@ -9,6 +9,7 @@ const press = (key: string, change: object = {}, field = false) => ({
   metaKey: false,
   altKey: false,
   shiftKey: false,
+  repeat: false,
   defaultPrevented: false,
   isComposing: false,
   target: { closest: () => (field ? {} : null) } as unknown as EventTarget,
@@ -64,6 +65,7 @@ describe("the page's shortcuts", () => {
     expect(undoKey(press("z", { metaKey: true }))).toBe(true);
     expect(undoKey(press("Z", { ctrlKey: true, shiftKey: true }))).toBe(false);
     expect(undoKey(press("z"))).toBe(false);
+    expect(undoKey(press("z", { ctrlKey: true, repeat: true }))).toBe(false);
     expect(undoKey(press("z", { ctrlKey: true }, true))).toBe(false);
   });
 });
