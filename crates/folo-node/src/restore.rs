@@ -174,6 +174,7 @@ pub fn restore(node: &Node, bytes: &[u8]) -> Result<(), LibraryError> {
         }
     }
     result?;
+    node.check_zones();
     node.refresh_engine();
     log::info!("restore: the documents, the library and the bases are the backup's");
     Ok(())

@@ -46,23 +46,16 @@ pub fn source_config(
     id: &str,
     wanted: Wanted,
 ) -> Value {
-    let source = sources["sources"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|s| s["id"] == id);
-    let inputs = source.map_or_else(default_inputs, |s| s["inputs"].clone());
-    let listed = source
-        .and_then(|s| s["surfaces"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
+    let inputs = find_source(sources, id).map_or_else(default_inputs, |s| s["inputs"].clone());
 
     let mut assigned = Vec::new();
     let mut publish = Vec::new();
     let mut scene_ids: Vec<String> = Vec::new();
     let mut stretched = Vec::new();
-    for (zone, surface) in assigned_surfaces(zones, listed, id) {
+    for (zone, surface) in wanted_surfaces(zones, sources, id)
+        .into_iter()
+        .take(MAX_SURFACES)
+    {
         let index = assigned.len();
         let mut scene = show["active"][zone["id"].as_str().unwrap_or_default()]
             .as_str()
@@ -231,14 +224,28 @@ fn default_inputs() -> Value {
         .expect("an empty object clamps to the defaults")
 }
 
-/// The surfaces the source `source` renders, each with its zone: the `listed`
-/// ones in their order, then the others that name the source in their
+/// How many surfaces of the source `id` don't fit in its configuration and
+/// get no frames from it (ADR-0057 D4).
+#[must_use]
+pub fn surfaces_left_out(zones: &Value, sources: &Value, id: &str) -> usize {
+    wanted_surfaces(zones, sources, id)
+        .len()
+        .saturating_sub(MAX_SURFACES)
+}
+
+fn find_source<'a>(sources: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut all = sources["sources"].as_array().into_iter().flatten();
+    all.find(|s| s["id"] == id)
+}
+
+/// The surfaces the source `source` should render, each with its zone: the
+/// ones it lists in their order, then the others that name it in their
 /// `sources`, in the documents' order (ADR-0057). Only active zones have
 /// surfaces to assign (ADR-0036 D6): `zones` holds the **effective** `active`
 /// flags, which the node works out (`folo-node`'s `zones` module).
-fn assigned_surfaces<'a>(
+fn wanted_surfaces<'a>(
     zones: &'a Value,
-    listed: impl Iterator<Item = &'a str>,
+    sources: &'a Value,
     source: &str,
 ) -> Vec<(&'a Value, &'a Value)> {
     let items = |list: &'a Value| list.as_array().into_iter().flatten();
@@ -246,18 +253,20 @@ fn assigned_surfaces<'a>(
         .filter(|zone| zone["active"] != false)
         .flat_map(|zone| items(&zone["surfaces"]).map(move |surface| (zone, surface)))
         .collect();
-    let listed = listed.filter_map(|id| all.iter().find(|(_, s)| s["id"] == id));
+    let listed = find_source(sources, source)
+        .into_iter()
+        .flat_map(|s| items(&s["surfaces"]))
+        .filter_map(|id| all.iter().find(|(_, s)| s["id"] == *id));
     let naming = all
         .iter()
         .filter(|(_, s)| items(&s["sources"]).any(|id| id == source));
-    let mut assigned: Vec<(&Value, &Value)> = Vec::new();
+    let mut wanted: Vec<(&Value, &Value)> = Vec::new();
     for &(zone, surface) in listed.chain(naming) {
-        if assigned.len() < MAX_SURFACES && !assigned.iter().any(|(_, s)| s["id"] == surface["id"])
-        {
-            assigned.push((zone, surface));
+        if !wanted.iter().any(|(_, s)| s["id"] == surface["id"]) {
+            wanted.push((zone, surface));
         }
     }
-    assigned
+    wanted
 }
 
 fn published_size(surface: &Value) -> (u64, u64) {
@@ -438,6 +447,8 @@ mod tests {
         let assigned = ids(&zones, &sources, "local");
         assert_eq!(assigned.len(), 64);
         assert_eq!((&*assigned[0], &*assigned[63]), ("s69", "s62"));
+        assert_eq!(surfaces_left_out(&zones, &sources, "local"), 6);
+        assert_eq!(surfaces_left_out(&zones, &sources, "attic"), 0);
     }
 
     #[test]

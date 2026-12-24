@@ -14,7 +14,9 @@ use folo_provider::Registry;
 use folo_settings::{Launch, Layered, changes};
 use folo_store::{Doc, Store};
 use folo_supervisor::capture::{CaptureCommand, CaptureSink, CaptureSupervisor};
-use folo_supervisor::config::{LOCAL_SOURCE, capture_of, capture_request, local_config};
+use folo_supervisor::config::{
+    LOCAL_SOURCE, capture_of, capture_request, local_config, surfaces_left_out,
+};
 use folo_supervisor::{EngineCommand, LogSink, SourceLink, Supervisor};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -135,6 +137,28 @@ impl Node {
     pub fn check_zones(&self) {
         for (zone, holder) in zones::check(&self.store.get(Doc::Zones)).suppressed {
             log::warn!("zone {zone} is inactive: zone {holder} drives a target it shares");
+        }
+        self.check_surfaces();
+    }
+
+    /// Logs the sources with more surfaces than their configuration holds:
+    /// the ones past it get no frames from them (ADR-0057 D4).
+    pub fn check_surfaces(&self) {
+        if self.role != "controller" {
+            return;
+        }
+        let zones = zones::with_effective(&self.store.get(Doc::Zones));
+        let sources = self.store.get(Doc::Sources);
+        let listed = sources["sources"].as_array().into_iter().flatten();
+        let mut ids: Vec<&str> = listed.filter_map(|s| s["id"].as_str()).collect();
+        if !ids.contains(&LOCAL_SOURCE) {
+            ids.push(LOCAL_SOURCE);
+        }
+        for id in ids {
+            let left_out = surfaces_left_out(&zones, &sources, id);
+            if left_out > 0 {
+                log::warn!("source {id} has too many surfaces: {left_out} get no frames from it");
+            }
         }
     }
 
