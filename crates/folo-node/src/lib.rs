@@ -30,7 +30,7 @@ pub mod join_requests;
 pub mod library_api;
 pub mod live;
 pub mod lock;
-pub mod local_ingest;
+mod local_ingest;
 pub mod logs;
 pub mod node;
 pub mod output;

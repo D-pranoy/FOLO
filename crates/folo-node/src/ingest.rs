@@ -41,6 +41,9 @@ pub(crate) const STALE: Duration = Duration::from_micros(STALE_US);
 const MAX_FPS: u32 = 60;
 /// The largest frame: a published canvas of 128 × 72 cells in `rgbf32` (ADR-0050 D14).
 const MAX_FRAME: usize = SURFACE_HEADER_LEN + 128 * 72 * 3 * 4;
+/// What is read of a message at most. One a little too large is read, so that
+/// the program hears why its connection ends; one past this breaks it off.
+const MAX_READ: usize = 4 * MAX_FRAME;
 /// Messages a second for each surface of a connection, and how many seconds'
 /// worth it may save up.
 const MESSAGES_PER_SURFACE: f64 = 120.0;
@@ -282,8 +285,8 @@ fn admit(
         return not_a_websocket();
     };
     upgrade
-        .max_message_size(MAX_FRAME)
-        .max_frame_size(MAX_FRAME)
+        .max_message_size(MAX_READ)
+        .max_frame_size(MAX_READ)
         .on_upgrade(move |socket| connection(node, socket, token))
 }
 
@@ -425,12 +428,11 @@ impl View {
 
     /// What becomes of a message (ADR-0050 D11).
     fn judge(&self, bytes: &[u8]) -> Verdict<'_> {
-        const REFUSED: Verdict<'static> = Verdict::Refused;
         let Ok(header) = surface_header(bytes) else {
-            return REFUSED;
+            return Verdict::Refused;
         };
         if header.flags != FLAG_KEY_FRAME || !header.reserved_zero {
-            return REFUSED;
+            return Verdict::Refused;
         }
         let index = usize::from(header.index);
         let (Some(id), Some(slot)) = (self.ids.get(index), self.slots.get(index)) else {
@@ -577,6 +579,9 @@ async fn run(
                     None | Some(Ok(Message::Close(_))) => return GONE,
                     Some(Err(_)) => {
                         return End(Some(CLOSE_TOO_LARGE), "a message was too large, or broken");
+                    }
+                    Some(Ok(Message::Binary(bytes))) if bytes.len() > MAX_FRAME => {
+                        return End(Some(CLOSE_TOO_LARGE), "a message was too large");
                     }
                     Some(Ok(message)) => {
                         if !allowance.take(now, view.ids.len()) {
