@@ -235,9 +235,9 @@ describe("captureView", () => {
     expect(outcome(view(status({ state: "error", message: "declined" })), at)).toMatch(
       /is set up to follow.* declined$/,
     );
-    expect(outcome(view(status()), { ...at, screen: "" })).toMatch(/^No screen is chosen/);
+    expect(outcome(view(status()), { ...at, screen: "" })).toMatch(/^No screen is switched on/);
     expect(outcome(view(status()), { ...at, zone: undefined })).toMatch(/^No zone shows/);
-    expect(captureView(live(status({ state: "off" })), LOCAL, "").text).toMatch(/^No screen is chosen/);
+    expect(captureView(live(status({ state: "off" })), LOCAL, "").text).toMatch(/^No screen is switched on/);
   });
 
   it("passes the reason on", () => {

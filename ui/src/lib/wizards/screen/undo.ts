@@ -6,13 +6,7 @@
 import type { ShowDocument, SourcesDocument, ZonesDocument } from "../../api/types";
 import type { Session } from "../../stores/session";
 import { activate } from "../../zones/draft";
-
-/** The screens of a source that were on before the wizard chose `now`. */
-export interface ScreenChange {
-  source: string;
-  was: string[];
-  now: string;
-}
+import { inTurn, stopAsking } from "./turns";
 
 /** Each zone's stored switch and lights, in the document's order: what decides which of them is on. */
 export type Arrangement = readonly { id: string; active: boolean; targets: string }[];
@@ -25,11 +19,17 @@ export interface Activation {
   waiting: readonly string[];
 }
 
+/**
+ * What one save changed. Each part is noted in the same step that changes it,
+ * and lives only as long as the Undo of that save: a note of an earlier or an
+ * abandoned run could switch on a screen that someone has switched off since.
+ */
 export interface Change {
   zone: { id: string; name: string };
   source: string;
   surface: string;
-  screens: readonly ScreenChange[];
+  /** The source's screens that were on, and the one the save switched on in their place. */
+  screens?: { was: string[]; now: string };
   /** The zone was turned on. */
   on?: Activation;
   /** The surface was added to the source's own list. */
@@ -55,13 +55,20 @@ export const arrangement = (doc: ZonesDocument): Arrangement =>
 
 const nameIn = (doc: ZonesDocument, id: string): string => doc.zones.find((z) => z.id === id)?.name ?? id;
 
-/** Whether the zone, or what shows on it, was changed. */
-export const changedZone = (change: Change): boolean =>
-  !!(change.on || change.assigned || change.order || change.scene);
+/** Whether there is anything to take back. */
+export const changed = (change: Change): boolean =>
+  !!(change.screens || change.on || change.assigned || change.order || change.scene);
 
-/** The screens that aren't on as they were. */
-export const swapped = (screens: readonly ScreenChange[]): ScreenChange[] =>
-  screens.filter((s) => !sameSet(s.was, [s.now]));
+/**
+ * Notes that `now` is switched on in place of `on`. After a failed save the
+ * second try finds what the first one wrote, and keeps its note; anything else
+ * it finds is someone's choice since, and is what Undo goes back to.
+ */
+export function noteScreens(change: Change, on: readonly string[], now: string): void {
+  const first = change.screens && sameSet(on, [change.screens.now]) ? change.screens.was : [...on];
+  if (sameSet(first, [now])) delete change.screens;
+  else change.screens = { was: first, now };
+}
 
 /** Each of these changes `doc` where it can, and answers what it had to leave. */
 export function undoShow(doc: ShowDocument, change: Change): string[] {
@@ -95,23 +102,30 @@ export function undoShow(doc: ShowDocument, change: Change): string[] {
   return left;
 }
 
+/**
+ * Puts the screens that were on back only while exactly the wizard's is on.
+ * Otherwise someone has switched since, and it switches none on: the wizard's
+ * goes off, and the rest stays as it is.
+ */
 export function undoSources(doc: SourcesDocument, change: Change): string[] {
-  const left: string[] = [];
-  const own = doc.sources.find((s) => s.id === change.source);
-  if (own && change.assigned) own.surfaces = own.surfaces.filter((id) => id !== change.surface);
-  for (const { source: id, was, now } of change.screens) {
-    const source = doc.sources.find((s) => s.id === id);
-    if (!source) continue;
-    const on = source.inputs.screens.filter((s) => s.enabled).map((s) => s.id);
-    if (sameSet(on, was)) continue;
-    if (!sameSet(on, [now])) {
-      left.push(`another screen was chosen for ${id === "local" ? "this computer" : source.name} since`);
-      continue;
-    }
-    // Only the switches: what was set about the bars meanwhile stays
-    for (const screen of source.inputs.screens) screen.enabled = was.includes(screen.id);
+  const source = doc.sources.find((s) => s.id === change.source);
+  if (!source) return [];
+  if (change.assigned) source.surfaces = source.surfaces.filter((id) => id !== change.surface);
+  if (!change.screens) return [];
+  const { was, now } = change.screens;
+  const { screens } = source.inputs;
+  const on = screens.filter((s) => s.enabled).map((s) => s.id);
+  if (sameSet(on, was)) return [];
+  // Only the switches: what was set about the bars meanwhile stays
+  if (sameSet(on, [now])) {
+    for (const screen of screens) screen.enabled = was.includes(screen.id);
+    return [];
   }
-  return left;
+  for (const screen of screens) if (screen.id === now) screen.enabled = false;
+  const whose = change.source === "local" ? "this computer" : source.name;
+  return on.some((id) => id !== now)
+    ? [`another screen of ${whose} was switched on since, and stays on`]
+    : [`the screen of ${whose} was switched off since, so none is on now`];
 }
 
 export function undoOrder(doc: ZonesDocument, change: Change): string[] {
@@ -146,7 +160,8 @@ export function activation(
   zone: string,
   lit: readonly string[],
 ): Activation {
-  const off = (id: string): boolean => after.zones.some((z) => z.id === id && !z.active);
+  const off = (id: string): boolean =>
+    before.some((z) => z.id === id && z.active) && after.zones.some((z) => z.id === id && !z.active);
   return {
     before,
     lit: lit.filter(off),
@@ -169,7 +184,12 @@ function apply<D>(store: Store<D>, key: string, change: (doc: D) => string[]): s
  * Puts back all of it, and answers what couldn't be. It can be run again after
  * a failure: what is back already is passed over.
  */
-export async function takeBack(session: Session, change: Change): Promise<string[]> {
+export function takeBack(session: Session, change: Change): Promise<string[]> {
+  stopAsking(session);
+  return inTurn(session, () => undoNow(session, change));
+}
+
+async function undoNow(session: Session, change: Change): Promise<string[]> {
   const { zones, show, sources } = session;
   const left: string[] = [];
   // Reads every document anew first, to compare with how things are now
@@ -179,15 +199,11 @@ export async function takeBack(session: Session, change: Change): Promise<string
     // Its save had failed, and went through just now
     change.scene.copy = canonical(show.value?.scenes.find((s) => s.id === change.scene?.now));
   }
-  // What captures the screen goes first
+  // What captures the screen goes first, and is saved before anything else can fail
+  left.push(...apply<SourcesDocument>(sources, change.source, (doc) => undoSources(doc, change)));
   left.push(...apply<ShowDocument>(show, change.zone.id, (doc) => undoShow(doc, change)));
-  for (const id of new Set([change.source, ...change.screens.map((s) => s.source)])) {
-    const only = {
-      ...change,
-      assigned: !!change.assigned && id === change.source,
-      screens: change.screens.filter((s) => s.source === id),
-    };
-    left.push(...apply<SourcesDocument>(sources, id, (doc) => undoSources(doc, only)));
+  for (const document of [sources, show]) {
+    if (!(await document.flush())) throw new Error("it couldn't be saved");
   }
   left.push(...apply<ZonesDocument>(zones, change.zone.id, (doc) => undoOrder(doc, change)));
 
@@ -218,8 +234,6 @@ export async function takeBack(session: Session, change: Change): Promise<string
       left.push(...waiting.left);
     }
   }
-  for (const document of [show, sources, zones]) {
-    if (!(await document.flush())) throw new Error("it couldn't be saved");
-  }
+  if (!(await zones.flush())) throw new Error("it couldn't be saved");
   return left;
 }

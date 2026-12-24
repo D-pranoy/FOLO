@@ -48,13 +48,13 @@
     activation,
     arrangement,
     canonical,
-    changedZone,
-    swapped,
+    changed,
+    noteScreens,
     takeBack,
     type Arrangement,
     type Change,
-    type ScreenChange,
   } from "./undo";
+  import { inTurn } from "./turns";
 
   interface Props {
     session: Session;
@@ -107,10 +107,13 @@
       return { progress: wizard.START, choices: { ...NOTHING, source: from } };
     }
     const at = wizard.load("screen", wizard.START);
-    // Which steps there are isn't known yet; a finished setup starts over
-    const over = at.closed && at.done.includes("done");
+    // A finished setup starts over, and its screen is no longer the choice
+    if (at.closed && at.done.includes("done")) {
+      return { progress: wizard.START, choices: { ...NOTHING, source: from || kept.source } };
+    }
     return {
-      progress: over ? wizard.START : at.closed ? wizard.resume(stepsFor(2), at) : at,
+      // Which steps there are isn't known yet
+      progress: at.closed ? wizard.resume(stepsFor(2), at) : at,
       choices: { ...kept, source: from || kept.source },
     };
   }
@@ -118,9 +121,8 @@
   const step = $derived(wizard.current(steps, progress));
   const position = $derived(steps.indexOf(step));
 
-  const source = $derived(sources.find((s) => s.id === choices.source) ?? sources[0]);
-  // The address can name one that was unpaired since; another isn't set up in its place
-  const gone = $derived(!!given && choices.source === given && source?.id !== given);
+  // The one chosen may be unpaired since; another isn't set up in its place
+  const source = $derived(choices.source ? sources.find((s) => s.id === choices.source) : sources[0]);
   const id = $derived(source?.id ?? "");
   const name = $derived(sourceName(sources, id));
 
@@ -129,18 +131,27 @@
     wizard.store("screen-choices", choices);
   }
 
+  function chooseSource(value: string): void {
+    if (value !== choices.source) choose({ ...NOTHING, source: value });
+    // So that a reload comes back to this one
+    history.replaceState(history.state, "", wizardHref(value));
+  }
+
   function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress): void {
     progress = change(steps, progress);
     wizard.store("screen", progress);
     problem = "";
     conflicts = [];
     offerUndo();
-    if (progress.closed) {
-      offerScreens();
-      onclose();
-    }
+    if (progress.closed) onclose();
   }
   const forward = (): void => move(wizard.complete);
+
+  function skip(): void {
+    // Undecided, so nothing is switched on for it
+    if (step.id === "screen") choose({ screen: "" });
+    move(wizard.skip);
+  }
 
   let problem = $state("");
   let busy = $state(false);
@@ -199,7 +210,8 @@
   });
 
   const screens = $derived(found?.source === id ? found.screens : null);
-  const rows = $derived(screenRows(source?.inputs.screens ?? [], screens).filter((row) => row.present));
+  const known = $derived(screenRows(source?.inputs.screens ?? [], screens));
+  const rows = $derived(known.filter((row) => row.present));
   const row = $derived(
     rows.find((r) => r.input.id === choices.screen) ??
       rows.find((r) => r.input.enabled) ??
@@ -209,17 +221,19 @@
   // What was saved, also while the list is being read
   const input = $derived(source?.inputs.screens.find((s) => s.enabled));
 
+  // Only a choice so far: it is saved with the zone, in one go that one Undo takes back
   function useScreen(): void {
     if (!source || !row) return;
-    const chosen = row.input;
-    void attempt(async () => {
-      choose({ source: source.id, screen: chosen.id });
-      noteScreens(source, chosen.id);
-      writeSource(session, source, (s) => (s.inputs.screens = onlyScreen(s.inputs.screens, chosen)));
-      await saveAll();
-      return true;
-    });
+    choose({ source: source.id, screen: row.input.id });
+    forward();
   }
+
+  /** What the zone's save switches on, and nothing when the choice was skipped. */
+  const picked = $derived((failed ? known : rows).find((r) => r.input.id === choices.screen));
+  /** The screen the zone will show, in words. */
+  const screenName = $derived(
+    picked?.name ?? (choices.screen ? "" : (known.find((r) => r.input.id === input?.id)?.name ?? input?.id ?? "")),
+  );
 
   // The zone
   const candidates = $derived(screenZones($zones.doc?.zones ?? []));
@@ -230,40 +244,30 @@
   );
   const surface = $derived(zone && $show.doc ? surfaceFor(zone, $show.doc) : undefined);
   const shows = $derived(!!zone && !!source && !!$show.doc && showsScreen(zone, $show.doc, source, $live.status));
+  /** The zone's save has nothing to change, as far as this page knows. */
+  const settled = $derived(shows && (!picked || picked.input.id === input?.id));
   let conflicts = $state.raw<string[]>([]);
   const nameOf = (zoneId: string): string => $zones.doc?.zones.find((z) => z.id === zoneId)?.name ?? zoneId;
 
   const newId = (): string =>
     Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
 
-  // What the zone step has changed and Undo wasn't offered for yet: also what a failed save left behind
+  // What the zone's save changed, until its Undo is offered: also what a failed one left behind
   let done: Change | undefined;
   let finished = false;
 
-  const NO_SCREENS: { screens: ScreenChange[] } = { screens: [] };
-  const chosenScreens = (): ScreenChange[] => swapped(wizard.load("screen-undo", NO_SCREENS).screens);
-
   function offerUndo(): void {
-    if (!done || !(finished || changedZone(done))) return;
     const change = done;
-    const text = finished ? `${change.zone.name} shows the screen` : `${change.zone.name} is only partly set up`;
+    const text = finished ? "shows the screen" : "is only partly set up";
     done = undefined;
     finished = false;
-    if (!changedZone(change) && !change.screens.length) return;
-    // The screens go with this one
-    wizard.store("screen-undo", NO_SCREENS);
-    offer(change, text);
+    if (change && changed(change)) offer(change, `${change.zone.name} ${text}`);
   }
 
-  /** At the end, for a screen that was chosen without a zone. */
-  function offerScreens(): void {
-    const screens = chosenScreens();
-    wizard.store("screen-undo", NO_SCREENS);
-    if (!screens.length) return;
-    offer({ zone: { id: "", name: "" }, source: "", surface: "", screens }, "Another screen is chosen");
-  }
   function offer(change: Change, message: string): void {
     undoToast(message, () => {
+      // Undo ends a retry for good
+      halfway = "";
       takeBack(session, change).then(
         (left) => {
           // With a button, as one of those stays long enough to be read
@@ -274,21 +278,24 @@
     });
   }
 
-  /** The screens that were on, for Undo; kept over a reload, as the zone may be chosen after one. */
-  function noteScreens(of: Source, now: string): void {
-    const { screens } = wizard.load("screen-undo", NO_SCREENS);
-    const known = screens.find((s) => s.source === of.id);
-    const was = known?.was ?? of.inputs.screens.filter((s) => s.enabled).map((s) => s.id);
-    wizard.store("screen-undo", {
-      screens: [...screens.filter((s) => s.source !== of.id), { source: of.id, was, now }],
-    });
-  }
-
-  /** Gives the zone's surface to the source, and its scene the Screen effect; notes what it changed. */
-  function give(change: Change, to: Zone, source: Source, surface: Zone["surfaces"][number]): void {
-    const [zoneId, surfaceId, role, sourceId] = [to.id, surface.id, surface.role, source.id];
-    if (!source.surfaces.includes(surfaceId)) {
-      writeSource(session, source, (s) => s.surfaces.push(surfaceId));
+  /**
+   * Switches the screen on, gives the zone's surface to the source, and the
+   * scene its Screen effect. It notes what each part was right before.
+   */
+  function give(change: Change, to: Zone, from: Source, surface: Zone["surfaces"][number], screen?: ScreenInput): void {
+    const [zoneId, surfaceId, role, sourceId] = [to.id, surface.id, surface.role, from.id];
+    if (screen) {
+      const inputs = from.inputs.screens;
+      noteScreens(
+        change,
+        inputs.filter((s) => s.enabled).map((s) => s.id),
+        screen.id,
+      );
+      const current = inputs.find((s) => s.id === screen.id) ?? screen;
+      writeSource(session, from, (s) => (s.inputs.screens = onlyScreen(s.inputs.screens, current)));
+    }
+    if (!from.surfaces.includes(surfaceId)) {
+      writeSource(session, from, (s) => s.surfaces.push(surfaceId));
       change.assigned = true;
     }
     const was = [...surface.sources];
@@ -298,15 +305,17 @@
         const at = doc.zones.find((z) => z.id === zoneId)?.surfaces.find((s) => s.id === surfaceId);
         if (at) at.sources = now;
       });
-      change.order = { was: change.order?.was ?? was, now };
+      change.order = { was, now };
     }
-    const before = $show.doc;
+    const before = show.value;
     const scene = before?.active[zoneId];
     show.edit(zoneId, (doc) => putScreen(doc, to, role, newId));
     const now = show.value?.active[zoneId];
     if (now && now !== scene) {
-      const isNew = !before?.scenes.some((s) => s.id === now);
-      change.scene = { was: scene, now, ...(isNew ? { copy: "" } : {}) };
+      const added = !before?.scenes.some((s) => s.id === now);
+      // A first try may have added it already
+      const mine = change.scene?.now === now && change.scene.copy !== undefined;
+      change.scene = { was: scene, now, ...(added || mine ? { copy: "" } : {}) };
     }
   }
 
@@ -319,45 +328,53 @@
   function showHere(takeOver: boolean): void {
     if (!zone || !source || !surface) return;
     const to = zone;
-    const holders = conflicts;
-    // After a failed save it goes on with what it had changed
-    if (done && (done.zone.id !== to.id || done.source !== source.id)) {
-      offerUndo();
-      done = undefined;
-    }
-    const change = (done ??= {
-      zone: { id: to.id, name: to.name },
-      source: source.id,
-      surface: surface.id,
-      screens: chosenScreens(),
-    });
-    void attempt(async (here) => {
-      choose({ zone: to.id });
-      conflicts = [];
-      // First, as it may be refused: the scene is changed only for a zone that is on. Only the
-      // node knows whether it is, and it changes nothing of one that is.
-      let before: Arrangement = [];
-      conflicts = await session.run((client) => {
-        if (zones.value) before = arrangement(zones.value);
-        return activate(client, to.id, takeOver);
-      });
-      if (conflicts.length) return false;
-      if (zones.value && canonical(arrangement(zones.value)) !== canonical(before)) {
-        change.on ??= activation(before, zones.value, to.id, holders);
-      }
-      if (!here()) {
-        if (left) return false;
-        throw new Error(`${to.name} was changed elsewhere meanwhile. Choose again.`);
-      }
-      // As they are now: the documents were read anew
-      if (!zone || !source || !surface) return false;
-      give(change, zone, source, surface);
-      // Also when this page has it all already: an earlier save may have failed
-      await saveAll();
-      noteCopy(change);
-      finished = true;
-      return true;
-    });
+    const sourceId = source.id;
+    const screen = picked?.input;
+    const agreed = conflicts;
+    void attempt((here) =>
+      inTurn(session, async () => {
+        choose({ zone: to.id });
+        conflicts = [];
+        let before: Arrangement = [];
+        let held: string[] = [];
+        // First, as it may be refused: the scene is changed only for a zone that is on. Only the
+        // node knows whether it is, and it changes nothing of one that is.
+        const blocked = await session.run(async (client) => {
+          before = arrangement(await client.get("/zones"));
+          held = await activate(client, to.id, false);
+          // Another zone may have taken the lights since the question
+          if (!held.length || !takeOver || held.some((z) => !agreed.includes(z))) return held;
+          return activate(client, to.id, true);
+        });
+        conflicts = blocked;
+        if (blocked.length) return false;
+
+        // What an earlier try for this zone changed, or else a new note
+        if (done && (done.zone.id !== to.id || done.source !== sourceId)) offerUndo();
+        const change = (done ??= { zone: { id: to.id, name: to.name }, source: sourceId, surface: "" });
+        if (zones.value && canonical(arrangement(zones.value)) !== canonical(before)) {
+          const on = activation(before, zones.value, to.id, held);
+          change.on = {
+            before,
+            lit: [...new Set([...(change.on?.lit ?? []), ...on.lit])],
+            waiting: [...new Set([...(change.on?.waiting ?? []), ...on.waiting])],
+          };
+        }
+        if (!here()) {
+          if (left) return false;
+          throw new Error(`${to.name} was changed elsewhere meanwhile. Choose again.`);
+        }
+        // As they are now: the documents were read anew
+        if (!zone || !source || !surface) return false;
+        change.surface = surface.id;
+        give(change, zone, source, surface, screen);
+        // Also when this page has it all already: an earlier save may have failed
+        await saveAll();
+        noteCopy(change);
+        finished = true;
+        return true;
+      }),
+    );
   }
 
   // The capture
@@ -365,17 +382,18 @@
   const view = $derived(captureView($live.status, { id, name, local: id === LOCAL }, input?.id ?? ""));
   let asking = $state(false);
   // After a failure half way the screen is off, and nothing would be asked
-  let halfway = $state(false);
+  let halfway = $state("");
 
   function again(): void {
-    const screen = input?.id ?? choices.screen;
-    if (!source || !screen) return;
+    if (!source) return;
     const from = source;
+    const off = halfway || undefined;
     void attempt(async () => {
-      asking = halfway = true;
+      asking = true;
+      halfway = off ?? input?.id ?? "";
       try {
-        await captureAgain(session, from, screen);
-        halfway = false;
+        await captureAgain(session, from, off);
+        halfway = "";
       } finally {
         asking = false;
       }
@@ -401,9 +419,7 @@
         return {
           label: "Continue",
           onclick: () => {
-            choose(id === choices.source ? {} : { ...NOTHING, source: id });
-            // So that a reload comes back to this one
-            history.replaceState(history.state, "", wizardHref(id));
+            chooseSource(id);
             forward();
           },
         };
@@ -412,13 +428,13 @@
       case "zone":
         if (!zone) return undefined;
         return {
-          label: shows
+          label: settled
             ? "Continue"
             : isOn(zone, $live.status)
               ? "Show the screen here"
               : "Turn it on and show the screen",
           onclick: () => showHere(false),
-          disabled: disabled || conflicts.length > 0,
+          disabled: disabled || conflicts.length > 0 || !screenName,
         };
       case "consent":
         return { label: "Continue", onclick: forward, disabled: !view.ready };
@@ -430,7 +446,10 @@
   });
 </script>
 
-{#if asked && gone}
+{#if asked && unread && !source}
+  <p role="alert">Couldn't read the sources.</p>
+  <button type="button" class="btn again" onclick={readLocal}>Try again</button>
+{:else if asked && choices.source && !source}
   <p>That source isn't here any more. <a href="#/sources">Back to the sources</a></p>
 {:else if asked && source}
   <!-- While it saves, nothing else can be pressed: not the choices, nor the ways out -->
@@ -441,7 +460,7 @@
       steps={steps.length}
       {...primary ? { primary } : {}}
       {...position > 0 ? { onback: () => move(wizard.back) } : {}}
-      {...step.id !== "done" ? { onskip: () => move(wizard.skip), onskipall: () => move(wizard.skipAll) } : {}}
+      {...step.id !== "done" ? { onskip: skip, onskipall: () => move(wizard.skipAll) } : {}}
     >
       {#if step.id === "source"}
         <p>The computer whose screen the lights follow.</p>
@@ -449,7 +468,7 @@
           label="Computer"
           options={sources.map((s) => [s.id, sourceName(sources, s.id)] as const)}
           value={id}
-          onchange={(value) => choose({ ...NOTHING, source: value })}
+          onchange={chooseSource}
         />
       {:else if step.id === "screen"}
         {#if rows.length && row}
@@ -474,7 +493,15 @@
         {/if}
       {:else if step.id === "zone"}
         {#if zone && surface}
-          <p>Nothing is captured until a zone that is on shows the screen.</p>
+          {#if screenName}
+            <p>{screenName} of {name} is captured only while a zone that is on shows it.</p>
+          {:else if choices.screen && !screens && !failed}
+            <p role="status">Looking for screens…</p>
+          {:else}
+            <p class="warning">
+              {choices.screen ? "The screen you chose can't be found." : "No screen is chosen."} Go back to choose one.
+            </p>
+          {/if}
           <Choice
             label="Zone"
             options={candidates.map((z) => [z.id, z.name] as const)}
@@ -484,7 +511,7 @@
               choose({ zone: value });
             }}
           />
-          {#if shows}
+          {#if settled}
             <p class="note">{zone.name} shows it already.</p>
           {:else}
             <p class="note">
@@ -532,6 +559,7 @@
         {#if input}
           <Choice label="Black bars" options={PRESETS} value={input.black_bars.preset} onchange={preset} />
         {/if}
+        <p class="note">This is a setting of the screen: Undo of the setup leaves it as it is.</p>
         {#if bars && surface}
           <BarsPreview {bars} resolution={surface.resolution} />
         {:else}
@@ -546,9 +574,6 @@
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     </Wizard>
   </fieldset>
-{:else if asked && unread}
-  <p role="alert">Couldn't read the sources.</p>
-  <button type="button" class="btn again" onclick={readLocal}>Try again</button>
 {:else if asked}
   <p>There is no source to capture a screen with.</p>
 {:else}

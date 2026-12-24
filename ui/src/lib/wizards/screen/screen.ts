@@ -259,7 +259,7 @@ export function captureView(
         status: "off",
         text: screen
           ? "Nothing is captured until a zone that is on shows the screen. Go back to choose one."
-          : "No screen is chosen. Go back to choose one.",
+          : "No screen is switched on. Go back to choose a screen and a zone.",
         ready: false,
       };
   }
@@ -271,7 +271,8 @@ export function outcome(
   view: CaptureView,
   { source, zone, screen }: { source: string; zone: string | undefined; screen: string },
 ): string {
-  if (!screen) return "No screen is chosen yet, so nothing is captured. Open this again to choose one.";
+  if (!screen)
+    return "No screen is switched on, so nothing is captured. Open this again to choose a screen and a zone.";
   if (!zone) return "No zone shows the screen yet, so nothing is captured. Open this again to choose one.";
   if (view.ready && view.status !== "off") return `${zone} follows the screen of ${source}.`;
   return `${zone} is set up to follow the screen of ${source}. ${view.text}`;

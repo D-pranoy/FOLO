@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createClient } from "../../api/client";
 import type { State } from "../../api/types";
 import { createSession, type Session } from "../../stores/session";
-import { activation, arrangement, canonical, takeBack, type Change } from "./undo";
+import { captureAgain } from "./again";
+import { activation, arrangement, canonical, noteScreens, takeBack, type Change } from "./undo";
 
 const screen = (id: string, enabled: boolean) => ({ id, enabled, profile: "video", black_bars: { preset: "auto" } });
 
@@ -65,7 +66,7 @@ function change(docs: Documents, over: Partial<Change> = {}): Change {
     zone: { id: "tv", name: "TV" },
     source: "local",
     surface: "panel",
-    screens: [{ source: "local", was: ["two"], now: "one" }],
+    screens: { was: ["two"], now: "one" },
     on: activation(before, zones, "tv", ["music"]),
     assigned: true,
     order: { was: ["desk", "local"], now: ["local", "desk"] },
@@ -161,16 +162,17 @@ describe("takeBack", () => {
     const { session } = await load(docs);
     const left = await takeBack(session, noted);
     expect(left).toEqual([
+      "another screen of this computer was switched on since, and stays on",
       "TV was given another scene since",
       "the scene Mine was changed since, so it is kept",
-      "another screen was chosen for this computer since",
       "the order of the sources of TV was changed since",
       "Music stays off, as Bar has its lights now",
     ]);
     expect(docs.show.active.tv).toBe("movie");
     expect(docs.show.scenes.map((s) => s.id)).toEqual(["calm", "copy", "movie"]);
     expect(zoneOf(docs, "tv")?.surfaces).toMatchObject([{ sources: ["desk"] }]);
-    expect(enabled(docs)).toEqual(["one", "three"]);
+    // The wizard's goes off, and none on
+    expect(enabled(docs)).toEqual(["three"]);
     expect([zoneOf(docs, "music")?.active, zoneOf(docs, "bar")?.active]).toEqual([false, true]);
     // What only the wizard had added goes all the same
     expect(docs.sources.sources[0]?.surfaces).toEqual(["s1"]);
@@ -217,6 +219,56 @@ describe("takeBack", () => {
     expect(zoneOf(docs, "music")?.active).toBe(true);
     session.stop();
   });
+});
+
+it("switches no screen on when the wizard's is off by now", async () => {
+  const docs = after();
+  const noted = change(docs);
+  for (const each of docs.sources.sources[0]?.inputs.screens ?? []) each.enabled = false;
+  const { session } = await load(docs);
+  expect(await takeBack(session, noted)).toEqual([
+    "the screen of this computer was switched off since, so none is on now",
+  ]);
+  expect(enabled(docs)).toEqual([]);
+  session.stop();
+});
+
+it("ends a retry that is waiting, which then switches nothing on", async () => {
+  const docs = after();
+  const { session } = await load(docs);
+  const own = session.sources.value?.sources[0];
+  if (!own) throw new Error("no source");
+  // Its live status never comes, so it would wait for 3 s
+  const retry = captureAgain(session, own);
+  await expect.poll(() => enabled(docs)).toEqual([]);
+  await takeBack(session, change(docs));
+  await retry;
+  expect(enabled(docs)).toEqual([]);
+  expect(docs.show.active.tv).toBe("calm");
+  session.stop();
+});
+
+it("notes the screens a save changes, and keeps the note only for its second try", () => {
+  const noted = change(after());
+  delete noted.screens;
+  noteScreens(noted, ["two"], "one");
+  expect(noted.screens).toEqual({ was: ["two"], now: "one" });
+  noteScreens(noted, ["one"], "one");
+  expect(noted.screens).toEqual({ was: ["two"], now: "one" });
+  // Switched off by someone in between: that is what it goes back to
+  noteScreens(noted, [], "one");
+  expect(noted.screens).toEqual({ was: [], now: "one" });
+  noteScreens(noted, ["three"], "three");
+  expect(noted.screens).toBeUndefined();
+});
+
+it("doesn't light a zone again that was off before the take-over", () => {
+  const before = [
+    { id: "a", active: false, targets: "" },
+    { id: "tv", active: false, targets: "" },
+  ];
+  const zones = before.map((z) => ({ ...z, active: z.id === "tv" }));
+  expect(activation(before, { zones } as unknown as State["zones"], "tv", ["a"]).lit).toEqual([]);
 });
 
 it("tells the zones that gave up lights from those that waited for them", () => {

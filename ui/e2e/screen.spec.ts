@@ -81,10 +81,11 @@ async function node(page: Page, paired: string[] = []) {
 
   let agent: Record<string, unknown> = { state: "waiting_consent" };
   const sockets = new Set<() => void>();
+  let tell: (document: string, revision: number) => void = () => undefined;
   const topics = new Set<string>();
   const activations: unknown[] = [];
   /** A path whose writes fail; one whose writes wait for `release`. */
-  const trouble = { fail: "", hold: "" };
+  const trouble = { fail: "", hold: "", unread: "", mute: false };
   let release: () => void = () => undefined;
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
@@ -122,6 +123,9 @@ async function node(page: Page, paired: string[] = []) {
     const put = request.method() === "PUT";
     if (path === "/state") return route.fulfill({ json: state });
     if (path === trouble.fail && put) {
+      return route.fulfill({ status: 500, json: { error: { code: "internal", message: "no" } } });
+    }
+    if (path === trouble.unread && !put) {
       return route.fulfill({ status: 500, json: { error: { code: "internal", message: "no" } } });
     }
     if (path === trouble.hold && request.method() !== "GET") await new Promise<void>((go) => (release = go));
@@ -187,9 +191,11 @@ async function node(page: Page, paired: string[] = []) {
       const zones = Object.fromEntries(
         state.zones.zones.map((z) => [z.id, { active: z.id === lit, ambient: 0, quiet_s: 0 }]),
       );
-      ws.send(JSON.stringify({ type: "status", data: { sources: { local: own }, zones, providers: {} } }));
+      if (!trouble.mute)
+        ws.send(JSON.stringify({ type: "status", data: { sources: { local: own }, zones, providers: {} } }));
     };
     sockets.add(send);
+    tell = (document, revision) => ws.send(JSON.stringify({ type: "config_changed", data: { document, revision } }));
     ws.onClose(() => sockets.delete(send));
     ws.onMessage((message) => {
       const sent = JSON.parse(String(message)) as { subscribe?: string[]; unsubscribe?: string[] };
@@ -211,6 +217,29 @@ async function node(page: Page, paired: string[] = []) {
     topics,
     activations,
     problems,
+    /** Someone switches the computer's screens elsewhere: these on, the others off. */
+    switchScreens(...on: string[]) {
+      const own = source() ?? (structuredClone(local) as Source);
+      own.inputs.screens = ["one", "two"].map((id) => ({
+        ...{ profile: "video" },
+        id,
+        enabled: on.includes(id),
+        black_bars: { preset: "auto", mode: "default", threshold: 0.05 },
+      }));
+      state.sources.sources = [...state.sources.sources.filter((s) => s.id !== "local"), own];
+      state.sources.revision++;
+      changed();
+      tell("sources", state.sources.revision);
+    },
+    unpair(id: string) {
+      state.sources.sources = state.sources.sources.filter((s) => s.id !== id);
+      state.sources.revision++;
+      tell("sources", state.sources.revision);
+    },
+    on: () =>
+      source()
+        ?.inputs.screens.filter((s) => s.enabled)
+        .map((s) => s.id) ?? [],
     report(next: Record<string, unknown>) {
       agent = next;
       changed();
@@ -238,7 +267,7 @@ test("screen sync is set up, from the screen to its black bars", async ({ page }
   await page.getByRole("button", { name: "Take over" }).click();
 
   await step(page, "Permission to capture");
-  expect(server.activations).toEqual([{ take_over: false }, { take_over: true }]);
+  expect(server.activations).toEqual([{ take_over: false }, { take_over: false }, { take_over: true }]);
   expect(
     server
       .source()
@@ -338,14 +367,97 @@ test("nothing else can be pressed during a save, and leaving stops what follows 
   // The sections stay open; the late answer pulls no one back
   await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "System" }).click();
   await expect(page).toHaveURL(/#\/system$/);
+  server.trouble.hold = "";
   server.release();
   await expect(page.getByText("TV is only partly set up")).toBeVisible();
   await expect(page).toHaveURL(/#\/system$/);
   expect(server.scene()).toBeUndefined();
-  server.trouble.hold = "";
   await page.getByRole("button", { name: "Undo" }).click();
   await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
   expect(server.problems).toEqual([]);
+});
+
+test("Undo goes back to the screen before a take-over that was cancelled", async ({ page }) => {
+  const server = await node(page);
+  server.switchScreens("one");
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: "Use this screen" }).click();
+  await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: /^TV \(3840/ }).click();
+  await showOnTv(page);
+  expect(server.on()).toEqual(["two"]);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  expect(server.on()).toEqual(["one"]);
+  expect(server.problems).toEqual([]);
+});
+
+test("Undo switches nothing on that was switched off after an abandoned run", async ({ page }) => {
+  const server = await node(page);
+  server.switchScreens("two");
+  const sections = page.getByRole("navigation", { name: "Sections" });
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: /^Desk display/ }).click();
+  await page.getByRole("button", { name: "Use this screen" }).click();
+  await step(page, "Which zone shows it?");
+  await sections.getByRole("link", { name: "Zones" }).click();
+  await expect(page.getByRole("button", { name: "Set up a new zone" })).toBeVisible();
+  server.switchScreens();
+
+  await page.goto("/#/sources/screen/local");
+  await step(page, "Which zone shows it?");
+  await page.getByRole("button", { name: "Back" }).click();
+  await showOnTv(page);
+  expect(server.on()).toEqual(["one"]);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  expect(server.on()).toEqual([]);
+  expect(server.problems).toEqual([]);
+});
+
+test("Undo leaves the screen off when it was switched off since, and says so", async ({ page }) => {
+  const server = await node(page);
+  server.switchScreens("two");
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: /^Desk display/ }).click();
+  await showOnTv(page);
+  server.switchScreens();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("was switched off since, so none is on now")).toBeVisible();
+  expect(server.on()).toEqual([]);
+  expect(server.problems).toEqual([]);
+});
+
+test("Undo ends a retry that is under way", async ({ page }) => {
+  const server = await node(page);
+  server.switchScreens("two");
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: /^Desk display/ }).click();
+  await showOnTv(page);
+  server.report({ state: "error", message: "declined" });
+  // The node's `off` doesn't come, so the retry waits its full 3 s
+  const again = page.getByRole("button", { name: "Try again" });
+  await expect(again).toBeVisible();
+  server.trouble.mute = true;
+  await again.click();
+  await expect.poll(server.on).toEqual([]);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  await page.waitForTimeout(4000);
+  expect(server.on()).toEqual([]);
+  expect(server.problems).toEqual([]);
+});
+
+test("the black-bar step says that Undo leaves its setting", async ({ page }) => {
+  await node(page);
+  await page.goto("/#/sources/screen/local");
+  for (const name of ["Which screen?", "Which zone shows it?", "Permission to capture"]) {
+    await step(page, name);
+    await page.getByRole("button", { name: "Skip this step" }).click();
+  }
+  await expect(page.getByText("Undo of the setup leaves it as it is")).toBeVisible();
 });
 
 test("a zone that is on without its lights asks to take them over", async ({ page }) => {
@@ -392,6 +504,42 @@ test("a reload comes back to the source that was picked, and one that is gone is
 
   await page.goto("/#/sources/screen/gone");
   await expect(page.getByText("That source isn't here any more.")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("a skipped source step keeps the source over a reload, until it is unpaired", async ({ page }) => {
+  const server = await node(page, ["desk"]);
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: "desk", exact: true }).click();
+  await page.getByRole("button", { name: "Skip this step" }).click();
+  await step(page, "Which screen?");
+  await page.reload();
+  await step(page, "Which screen?");
+  await expect(page.getByText("one screen of desk")).toBeVisible();
+  server.unpair("desk");
+  await expect(page.getByText("That source isn't here any more.")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("a source picked in the wizard and unpaired there isn't swapped for another", async ({ page }) => {
+  const server = await node(page, ["desk"]);
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: "desk", exact: true }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("one screen of desk")).toBeVisible();
+  server.unpair("desk");
+  await expect(page.getByText("That source isn't here any more.")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("a failed read of this computer's source can be tried again", async ({ page }) => {
+  const server = await node(page, ["desk"]);
+  server.trouble.unread = "/sources/local";
+  await page.goto("/#/sources/screen/local");
+  await expect(page.getByText("Couldn't read the sources.")).toBeVisible();
+  server.trouble.unread = "";
+  await page.getByRole("button", { name: "Try again" }).click();
+  await step(page, "Which computer?");
   expect(server.problems).toEqual([]);
 });
 
