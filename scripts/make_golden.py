@@ -142,7 +142,7 @@ def write_ambient() -> None:
         names.add(f'{case.name}.png')
         expected = golden_cases.ambient_expected_path(case)
         if case.name not in golden_cases.AMBIENT_NAMES:
-            # these have no PNG in renderer/: the legacy renderer's frames go beside the input
+            # these have no PNG in renderer/: the frames with the light go beside the input
             golden_cases.write_png(
                 golden_cases.GOLDEN_DIR / expected, golden_cases.render(case).frames
             )

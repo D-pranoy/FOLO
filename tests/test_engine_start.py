@@ -12,7 +12,15 @@ import pytest
 
 from folo_source.migration import v1
 from folo_source.runtime.engine import StudioEngine
-from tests.golden_cases import FakeStore
+
+
+class FakeStore:
+    """What StudioEngine reads of the ConfigStore."""
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.config = config
+        self.revision = 1
+        self.server_id = 'golden'
 
 
 def test_the_first_frame_is_there_before_anything_streams(monkeypatch: pytest.MonkeyPatch) -> None:

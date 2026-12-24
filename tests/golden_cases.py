@@ -1,13 +1,14 @@
 """
 Golden-frame cases for the current engine (RB-01 step 6): what is rendered,
 and the harness that renders it the way the engine does (AudioInput.analyse,
-then StudioEngine._on_packet).
+then the executor's surface renderer), with the ambient light, which the
+controller adds, from tests/ambient_light.py.
 
 Every case is a v1 config (sanitized like the studio's own), a signal from
 tests/synth.py and the audio settings. The spectra depend only on the
 signal and the audio settings, so they are analysed once per signal and
 shared by the cases; test_golden_renderer checks this against the real
-StudioEngine._on_packet path.
+AudioInput and Executor.
 
 Frames are stored as PNGs (time down, LEDs across), byte for byte the
 renderer's output, so they can also be looked at.
@@ -22,11 +23,12 @@ import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
 
+from folo_source.contracts import clamp
 from folo_source.effects.base import shown_levels
 from folo_source.inputs.audio.analyzer import (
     QUIET_DB,
@@ -36,14 +38,15 @@ from folo_source.inputs.audio.analyzer import (
     Spectrum,
     channel_peaks,
 )
-from folo_source.inputs.audio.input import IDLE_AFTER, IDLE_FPS, MAX_DT
-from folo_source.legacy.renderer import Renderer
+from folo_source.inputs.audio.input import IDLE_AFTER, IDLE_FPS, MAX_DT, AudioInput
 from folo_source.migration import v1 as studio_config
-from folo_source.runtime.engine import StudioEngine
-from folo_source.signals.beat import ONSET_DELAY, BeatTracker
-from folo_source.surfaces.renderer import strip_cells
+from folo_source.migration.layers import layers_from_v1, surface_from_v1
+from folo_source.runtime.executor import Executor, Step
+from folo_source.signals.beat import BeatSignal
+from folo_source.surfaces.renderer import SurfaceRenderer, strip_cells
 from scripts.rewritten_scenes import SCENES as REWRITTEN
 from tests import synth
+from tests.ambient_light import AmbientLight
 
 GOLDEN_DIR = Path(__file__).parent / 'golden'
 RENDERER_DIR = GOLDEN_DIR / 'renderer'
@@ -365,7 +368,7 @@ def analyse(key: tuple[str, float, bool]) -> list[Packet]:
 
 def idle_steps(seconds: float) -> list[float]:
     """
-    The dt of each idle render (StudioEngine._idle_loop): the first after
+    The dt of each idle render (runtime/source.py): the first after
     IDLE_AFTER, then IDLE_FPS a second.
     """
     if seconds <= 0:
@@ -384,16 +387,23 @@ def render(
     case: Case,
     config: Config | None = None,
     observe: Callable[[Spectrum, float], None] | None = None,
+    layers: list[dict[str, Any]] | None = None,
 ) -> Result:
     """
     Renders a case from the shared spectra, packet by packet like the engine.
     `config` replaces the case's config for the renderer (the spectra still
-    follow the case's), and `observe` sees every step's spectrum and dt.
+    follow the case's), `observe` sees every step's spectrum and dt, and
+    `layers` replaces the config's segments as v2 layers, with the same ids.
     """
     config = case.config if config is None else config
     analyzer = Analyzer()
-    renderer = Renderer(analyzer, rng=np.random.default_rng(SEED))
-    beat = BeatTracker(analyzer.freqs, SAMPLERATE)
+    surface = surface_from_v1(config)
+    stack = layers_from_v1(config) if layers is None else layers
+    renderer = SurfaceRenderer(analyzer, rng=np.random.default_rng(SEED))
+    light = AmbientLight(config)
+    beat = BeatSignal(analyzer.freqs, SAMPLERATE)
+    beat.keep({'zone': config['beat']['offset']})
+    tracker = beat.trackers['zone']
     tracking = uses_beat(config)
     order = [s['id'] for s in config['segments']]
     frames: list[bytes] = []
@@ -402,16 +412,15 @@ def render(
     def step(spectrum: Spectrum, count: int, dt: float) -> None:
         if observe is not None:
             observe(spectrum, dt)
-        # StudioEngine._track_beat, without a page watching
+        # Executor.step, without the beat signal published
         if tracking:
-            beat.lead = ONSET_DELAY + config['beat']['offset'] / 1000.0
             beat.push(spectrum, count)
         else:
             beat.skip()
-        frame, seg_levels = renderer.render(
-            config, spectrum, dt, beat=beat, colors=case.colors, paused=case.paused
-        )
-        frames.append(frame)
+        out, seg_levels = renderer.compose(surface, stack, spectrum, dt, tracker, case.colors)
+        out = light.blend(out, spectrum, dt, case.paused)
+        renderer.finish(out, config['master'])
+        frames.append(out.astype(np.uint8).tobytes())
         shown = shown_levels(seg_levels)
         levels.append([shown[i] for i in order])
 
@@ -427,32 +436,72 @@ def render(
 # ---------------------------------------------------------------- the real engine
 
 
-class FakeStore:
-    """What StudioEngine reads of the ConfigStore."""
+class Media:
+    """Now playing as the executor reads it: the album art's colors and the song's number."""
 
-    def __init__(self, config: Config) -> None:
-        self.config = config
-        self.revision = 1
-        self.server_id = 'golden'
+    def __init__(self, colors: tuple[str, ...] = ()) -> None:
+        self.colors = colors
+        self.track = 0
 
 
-def render_with_engine(case: Case) -> Frames:
+def apply_params(
+    config: dict[str, Any],
+    album_colors: bool = False,
+    signals: list[dict[str, Any]] | None = None,
+    revision: int = 1,
+    levels: list[int] | None = None,
+) -> dict[str, Any]:
+    """A v1 config as the clamped `config.apply` a node would send for it."""
+    params = {
+        'revision': revision,
+        'inputs': {},
+        'surfaces': [
+            {
+                'index': 0,
+                'surface': surface_from_v1(config),
+                'scene': 'scene',
+                'role': 'strip.main',
+                'beat_offset_ms': int(config['beat']['offset']),
+                'album_colors': album_colors,
+            }
+        ],
+        'scenes': [{'id': 'scene', 'layers_by_role': {'strip.main': layers_from_v1(config)}}],
+        'publish': {
+            'surfaces': [
+                {
+                    'index': 0,
+                    'width': config['led_count'],
+                    'height': 1,
+                    'rate_hz': 200,
+                    'pixel_format': 'rgb8',
+                    'lz4': True,
+                }
+            ],
+            'signals': signals or [],
+            'levels': levels or [],
+        },
+    }
+    return cast(dict[str, Any], clamp.clamp('ConfigApplyParams', params))
+
+
+def render_with_executor(case: Case) -> Frames:
     """
-    Renders a case through AudioInput.analyse and StudioEngine._on_packet (no threads, no
-    devices), to check that render() mirrors it. Not for idle or paused cases.
+    Renders a case through AudioInput.analyse and the Executor (no threads, no
+    devices), to check that render() mirrors them. Not for idle or ambient cases.
     """
-    if case.idle or case.paused or case.colors:
-        raise ValueError('render_with_engine only covers audio packets')
-    engine = StudioEngine(FakeStore(case.config))
-    engine.renderer.rng = np.random.default_rng(SEED)
-    engine._watched = float('-inf')  # pyright: ignore[reportPrivateUsage]  # no page is watching
-    frames: list[bytes] = []
-    for packet in synth.packets(signal(case.signal)):
-        analysed = engine.input.analyse(packet, channel_peaks(packet), False)
-        engine._on_packet(analysed)  # pyright: ignore[reportPrivateUsage]
-        frames.append(engine.frame)
-    count = case.config['led_count']
-    return np.frombuffer(b''.join(frames), dtype=np.uint8).reshape(len(frames), count, 3)
+    if case.idle or case.config['reactive'] != 'on':
+        raise ValueError('render_with_executor only covers audio packets and the reactive look')
+    audio = AudioInput(lambda: case.config['audio'], lambda packet: None)
+    executor = Executor(
+        audio.analyzer, np.random.default_rng(SEED), Media(case.colors), lambda data: None
+    )
+    executor.apply(apply_params(case.config, album_colors=bool(case.colors)))
+    frames: list[Frames] = []
+    for block in synth.packets(signal(case.signal)):
+        packet = audio.analyse(block, channel_peaks(block), False)
+        executor.step([Step(packet.spectrum, packet.frames, packet.dt)], packet.timestamp_us)
+        frames.append(executor.frames[0].pixels.astype(np.uint8))
+    return np.stack(frames)
 
 
 # ---------------------------------------------------------------- PNG
@@ -523,10 +572,10 @@ AMBIENT_NAMES = (
 @dataclass
 class AmbientInputs:
     """
-    What the controller's ambient light gets in place of the legacy renderer:
-    the reactive frames the engine would send (master applied, truncated to
-    bytes, no ambient light), and per step the seconds elapsed and whether the
-    audio was active (its loudest bin, without gain, at QUIET_DB or above).
+    What the controller's ambient light gets: the reactive frames the engine
+    would send (master applied, truncated to bytes, no ambient light), and per
+    step the seconds elapsed and whether the audio was active (its loudest bin,
+    without gain, at QUIET_DB or above).
     """
 
     frames: Frames
@@ -538,7 +587,7 @@ def ambient_inputs(case: Case) -> AmbientInputs:
     """
     Renders an ambient case with the ambient light left out (`reactive: on`
     never leaves the reactive look). The expected output is the case's own
-    PNG in tests/golden/renderer/, which the legacy renderer made with it.
+    PNG in tests/golden/renderer/, which has the light.
     """
     dts: list[float] = []
     active: list[bool] = []
@@ -554,7 +603,7 @@ def ambient_inputs(case: Case) -> AmbientInputs:
 def ambient_entry(case: Case, inputs: AmbientInputs, expected: str) -> dict[str, Any]:
     """
     One case of tests/golden/ambient/manifest.json. `expected`: the PNG of the
-    legacy renderer's frames, relative to tests/golden/.
+    frames with the light, relative to tests/golden/.
     """
     config = case.config
     return {
@@ -589,9 +638,9 @@ def ambient_expected_path(case: Case) -> str:
 def master_ambient_cases() -> list[Case]:
     """
     Ambient cases with master below 1, which the renderer's own do not have: the
-    light has to be scaled by master, the frames stay within 1 of the legacy ones,
+    light has to be scaled by master, the controller's frames stay within 1 of these,
     and a fade out from part way is checked ('gap' has silence in the middle).
-    Their expected frames are written beside their inputs, by the legacy renderer.
+    Their expected frames are written beside their inputs.
     """
     segs = [
         segment(0, 39, 'lows', 'hits', mode='pulse'),

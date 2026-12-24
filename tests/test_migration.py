@@ -24,7 +24,8 @@ from folo_source.publish import frames
 from folo_source.runtime.executor import Executor, Step
 from tests import golden_cases as g
 from tests import migration_cases
-from tests.test_executor import STEP_US, Media
+from tests.golden_cases import Media
+from tests.test_executor import STEP_US
 from tests.test_pipeline_parity import CASES, MANIFEST, ORDER
 
 DEFINITIONS = {
