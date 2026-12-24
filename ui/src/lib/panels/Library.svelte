@@ -456,21 +456,15 @@
     height: 100%;
   }
 
-  /* Nothing moves at rest: only under the pointer or focus, and on touch while pressed or active */
+  /* Nothing moves at rest: only under the pointer or focus, and on touch while pressed */
   .apply:is(:hover, :focus-visible, :active) .preview i {
     animation: slide 2s linear infinite alternate;
   }
 
   /* A finger leaves :hover behind on what it tapped last */
   @media (hover: none) {
-    li:not(.active) .apply:hover:not(:active, :focus-visible) .preview i {
+    .apply:hover:not(:active, :focus-visible) .preview i {
       animation: none;
-    }
-  }
-
-  @media (pointer: coarse) {
-    li.active > .row .preview i {
-      animation: slide 2s linear infinite alternate;
     }
   }
 

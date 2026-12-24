@@ -124,7 +124,7 @@ Each fades to transparent at 70%.
 
 - **Durations:** state transitions take 150–400 ms (collapse arrow rotation 150 ms; ambient indicator fade 400 ms). No easing longer than 400 ms in chrome.
 - **Live data** (meters, beat dots, LED previews) moves by `transform` or `opacity` only, never layout properties.
-- **Previews** (effect tiles, reactive tiles) are still at rest. They animate only while hovered or focused, or on touch devices while pressed or while the item is the active effect.
+- **Previews** (effect tiles, reactive tiles) are still at rest. They animate only while hovered or focused, or on touch devices while pressed. The active effect is marked by its ring, never by motion. (Provisional: [ADR-0029](../decisions/ADR-0029-visual-design-language.md) D6 also lets the active one move on touch, which its normative D3, no animation at rest, forbids. D3 is followed until that is decided.)
 - **`prefers-reduced-motion: reduce`** stops all preview animation and non-essential transitions.
 
 ## Focus and accessibility

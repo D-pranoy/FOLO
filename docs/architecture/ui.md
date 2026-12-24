@@ -79,7 +79,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 
 - Touch targets are at least 48 dp. On coarse pointers, canvas hit tolerance grows from 6 px to 16 px and handles get bigger.
 - **No hover-only controls.** Every hover affordance has a visible or long-press alternative:
-  - Previews animate while pressed, or when the item is active.
+  - Previews animate while pressed. The active item is marked by its ring, without motion.
   - Double-click resets (gain, beat timing) become reset buttons.
   - Tooltips open as an info sheet on a long press.
 - **Long-press menus** repeat actions that have a visible control elsewhere, and never hold one of their own. A right click and the keyboard's menu key open the same menu.
