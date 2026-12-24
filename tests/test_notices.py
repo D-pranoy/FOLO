@@ -17,6 +17,7 @@ import pytest
 from scripts import notices
 from scripts.notices import (
     ENGINE,
+    LICENCES,
     NATIVE,
     RUST,
     RUST_STD,
@@ -29,6 +30,7 @@ from scripts.notices import (
     NoticesError,
     Part,
     Rust,
+    Source,
     Sources,
     Wheel,
 )
@@ -243,12 +245,18 @@ def make_config(**changes: Any) -> Config:
         'accept': ('MIT',),
         'decisions': (),
         'gaps': (),
-        'natives': (Native('Lib', '', 'MIT', ('linux-x64',), ('file:lib.txt',), '', '', 'cffi'),),
+        'natives': (
+            Native('Lib', '', 'MIT', ('linux-x64',), ('file:lib.txt',), '', '', 'cffi 2.0'),
+        ),
         'not_frozen': ('pydantic',),
         'licences': {},
         'texts': {},
         'toolchain': '1.99.0',
         'std': (('cfg-if', '1.0.4', '', EVERYWHERE),),
+        'python': '3.13.16',
+        'python_files': ('_ssl.pyd',),
+        'image': 'base@sha256:1',
+        'sources': (),
     }
     return Config(**(settings | changes))
 
@@ -262,7 +270,8 @@ def sources(tmp_path: Path) -> Sources:
     svelte = tmp_path / 'ui' / 'node_modules' / 'svelte'
     svelte.mkdir(parents=True)
     (svelte / 'LICENSE.md').write_text(MIT + ' Else')
-    (tmp_path / 'lib.txt').write_text('Lib')
+    (tmp_path / LICENCES).mkdir(parents=True)
+    (tmp_path / LICENCES / 'lib.txt').write_text('Lib')
     wheels = {
         ('cffi', '2.0', 'windows-x64'): Wheel('MIT', {'LICENSE': 'cffi for Windows'}, False),
         ('cffi', '2.0', 'linux-x64'): Wheel('MIT', {'LICENSE': 'cffi for Linux'}, False),
@@ -302,7 +311,6 @@ def sources(tmp_path: Path) -> Sources:
         npm={'node_modules/svelte': {'version': '5.0.0', 'license': 'MIT'}},
         bundled={'svelte'},
         toolchain='1.99.0',
-        licences={},
         root=tmp_path,
     )
 
@@ -329,7 +337,7 @@ def test_every_part_gets_its_texts_and_systems(sources: Sources) -> None:
         ('Lib', 'linux-x64'): (('linux-x64',), ('Lib',)),
     }
     assert {part.section for part in result.notices.parts} == {RUST, RUST_STD, ENGINE, UI, NATIVE}
-    assert {part.version for part in result.notices.parts if part.name == 'Lib'} == {'in cffi 2.0'}
+    assert {part.version for part in result.notices.parts if part.name == 'Lib'} == {'cffi 2.0'}
 
 
 def test_a_part_without_a_text_fails_unless_it_is_a_known_gap(sources: Sources) -> None:
@@ -352,6 +360,9 @@ def test_a_text_that_is_not_here_is_kept_while_the_version_is_the_same(sources: 
     assert 'cffi 2.0 (linux-x64)' in after.uncompared
 
     sources.lock['package'][1]['version'] = '2.1'
+    with pytest.raises(NoticesError, match='Lib inside cffi'):
+        notices.assemble(sources, config, before, keep_gaps=True)
+    config = make_config(natives=())
     after = notices.assemble(sources, config, before, keep_gaps=True)
     assert rows(after.notices)['cffi', 'windows-x64'][1] == ()
     assert len(notices.problems(after.notices, config)) == 1
@@ -369,6 +380,52 @@ def test_a_known_gap_stays_in_a_check_and_is_filled_by_generate(sources: Sources
     assert 'cffi 2.0 (linux-x64)' in checked.readable
     generated = notices.assemble(sources, config, before, keep_gaps=False)
     assert rows(generated.notices)['cffi', 'linux-x64'][1] == ('cffi for Linux',)
+
+
+def test_a_named_text_is_for_one_version(sources: Sources) -> None:
+    sources.wheels = {}
+    config = make_config(texts={'cffi 2.0': ('file:lib.txt',), 'pure 0.9': ('file:lib.txt',)})
+    found = rows(notices.assemble(sources, config, Notices(), keep_gaps=False).notices)
+    assert found['cffi', 'windows-x64'] == (tuple(notices.ENGINES), ('Lib',))
+    assert found['pure', 'windows-x64'][1] == ()
+
+
+def test_the_stored_texts_and_the_wheels_have_their_source(tmp_path: Path) -> None:
+    folder = tmp_path / LICENCES
+    folder.mkdir(parents=True)
+    for name in ('a.txt', 'b.txt', 'c.txt'):
+        (folder / name).write_bytes(b'text')
+    digest = '982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1'
+    lock = {
+        'package': [
+            {'name': 'cffi', 'version': '2.0', 'wheels': [{'url': 'u', 'hash': 'sha256:1'}]},
+        ]
+    }
+    config = make_config(
+        sources=(
+            Source('a.txt', digest, '', 'u', 'x'),
+            Source('b.txt', 'other', '', 'u', 'x'),
+            Source('d.txt', digest, '', 'u', 'x'),
+            Source('', '', 'cffi 2.0', 'u', '1'),
+            Source('', '', 'cffi 2.0', 'u', '2'),
+        )
+    )
+    where = LICENCES.as_posix()
+    assert notices.source_problems(config, lock, tmp_path) == [
+        'cffi 2.0: uv.lock has other wheels than the one that was read',
+        f'{where}/b.txt: not the text that was read',
+        f'{where}/c.txt: no [[source]]',
+        f'{where}/d.txt: not there',
+    ]
+
+
+def test_the_image_has_the_base_whose_texts_were_read(tmp_path: Path) -> None:
+    dockerfile = tmp_path / 'Dockerfile'
+    assert notices.image_problems(make_config(), dockerfile) == []
+    dockerfile.write_text('FROM base@sha256:1\n')
+    assert notices.image_problems(make_config(), dockerfile) == []
+    dockerfile.write_text('FROM base@sha256:2\n')
+    assert len(notices.image_problems(make_config(), dockerfile)) == 1
 
 
 def test_a_changed_text_and_a_new_crate_are_drift(sources: Sources, tmp_path: Path) -> None:
@@ -438,6 +495,8 @@ def test_a_freeze_is_compared_with_the_notices(
                 ('werkzeug', str(packages / 'werkzeug.py'), 'PYMODULE'),
                 ('folo_source', str(own / 'folo_source' / '__init__.py'), 'PYMODULE'),
                 ('os', str(tmp_path / 'python' / 'lib' / 'os.py'), 'PYMODULE'),
+                ('_ssl', str(tmp_path / 'python' / '_ssl.pyd'), 'EXTENSION'),
+                ('_dbm', str(tmp_path / 'python' / '_dbm.cpython-313.so'), 'EXTENSION'),
                 ('winrt', '-', 'PYMODULE'),
             ],
         ),
@@ -448,15 +507,19 @@ def test_a_freeze_is_compared_with_the_notices(
     frozen = notices.read_freeze(build, [packages], [own])
     assert frozen.packages == {('cffi', '2.0'), ('werkzeug', '2.0')}
     assert frozen.others == {str(tmp_path / 'usr' / 'libz.so')}
+    assert frozen.python == {'_ssl.pyd', '_dbm.cpython-313.so'}
 
     texts = (notices.text_id('cffi'),)
     known = Notices([Part(ENGINE, 'cffi', '2.0', 'MIT', ('linux-x64',), texts)])
     wheels = notices.installed([packages])
-    problems, others = notices.engine_problems(frozen, 'linux-x64', known, wheels)
-    assert problems == ['werkzeug 2.0: in the frozen engine, but not in the notices']
+    problems, others = notices.engine_problems(frozen, 'linux-x64', known, wheels, ['_ssl.pyd'])
+    assert problems == [
+        'werkzeug 2.0: in the frozen engine, but not in the notices',
+        '_dbm.cpython-313.so: in the frozen engine, but not one of [python] files',
+    ]
     assert len(others) == 1
     known.parts[0] = Part(ENGINE, 'cffi', '2.0', 'MIT', ('linux-x64',), ('other',))
-    problems, _ = notices.engine_problems(frozen, 'linux-x64', known, wheels)
+    problems, _ = notices.engine_problems(frozen, 'linux-x64', known, wheels, [])
     assert problems[0] == 'cffi 2.0 (linux-x64): 1 of its texts are not in the notices'
 
     (build / 'PYZ-00.toc').unlink()
@@ -475,6 +538,8 @@ def test_the_committed_notices_have_no_problems() -> None:
     config = notices.load_config()
     found = committed()
     assert notices.problems(found, config) == []
+    lock = tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8'))
+    assert notices.source_problems(config, lock, ROOT) == []
     for part in found.parts:
         assert set(part.texts) <= set(found.texts), part
     for text, body in found.texts.items():

@@ -47,6 +47,7 @@ from typing import Any, cast
 ROOT = Path(__file__).resolve().parent.parent
 NOTICES = ROOT / 'THIRD_PARTY_NOTICES'
 CONFIG = ROOT / 'packaging' / 'notices.toml'
+LICENCES = Path('packaging', 'licences')  # texts that come with no package
 
 MARKER = '<!-- Written by scripts/notices.py from here on. Do not edit. -->'
 MISSING = 'missing'
@@ -298,7 +299,18 @@ class Native:
     texts: tuple[str, ...]  # where its texts are, see Sources.text
     built_by: str  # the crate that builds it in, which gives the version and the systems
     locked: str  # the package of uv.lock it is, which gives the version
-    inside: str  # the package of uv.lock it is inside of
+    inside: str  # the package of uv.lock it was found in, with the version looked at
+
+
+@dataclass(frozen=True)
+class Source:
+    """Where a text was read: a file under packaging/licences, or a wheel."""
+
+    file: str
+    sha256: str  # of the file
+    wheel: str  # name and version
+    url: str
+    download: str  # the SHA-256 of what is at the URL
 
 
 @dataclass(frozen=True)
@@ -309,9 +321,13 @@ class Config:
     natives: tuple[Native, ...]
     not_frozen: tuple[str, ...]
     licences: Mapping[str, str]  # of Python packages whose metadata has no expression
-    texts: Mapping[str, tuple[str, ...]]  # of packages that don't carry their own
+    texts: Mapping[str, tuple[str, ...]]  # of packages without their own, by name and version
     toolchain: str
     std: tuple[tuple[str, str, str, tuple[str, ...]], ...]  # name, version, licence, systems
+    python: str  # the version of the interpreter a release freezes
+    python_files: tuple[str, ...]  # its compiled files that the notices cover
+    image: str  # the base of the container image
+    sources: tuple[Source, ...]
 
 
 def matcher(entry: Mapping[str, Any]) -> Matcher:
@@ -357,6 +373,19 @@ def load_config(path: Path = CONFIG, deny: Path = ROOT / 'deny.toml') -> Config:
                 tuple(entry.get('ships', SYSTEMS)),
             )
             for entry in std['crates']
+        ),
+        python=raw['python']['version'],
+        python_files=tuple(raw['python']['files']),
+        image=raw['image']['base'],
+        sources=tuple(
+            Source(
+                entry.get('file', ''),
+                entry.get('sha256', ''),
+                entry.get('wheel', ''),
+                entry['from'],
+                entry['download_sha256'],
+            )
+            for entry in raw.get('source', ())
         ),
     )
 
@@ -566,17 +595,6 @@ def installed(folders: Iterable[Path]) -> dict[tuple[str, str, str], Wheel]:
     return found
 
 
-def interpreter_licence() -> Path | None:
-    """The licence file of the Python that runs this, which is the one a freeze takes."""
-    for path in (
-        Path(sys.base_prefix, 'LICENSE.txt'),
-        Path(sys.base_prefix, 'lib', f'python3.{sys.version_info.minor}', 'LICENSE.txt'),
-    ):
-        if path.is_file():
-            return path
-    return None
-
-
 def this_system() -> str:
     machine = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}
     system = 'windows' if sys.platform == 'win32' else sys.platform
@@ -615,7 +633,6 @@ class Sources:
     npm: Mapping[str, Any]  # package-lock.json's packages
     bundled: set[str] | None  # None: no source maps were given
     toolchain: str  # rust-toolchain.toml's
-    licences: Mapping[str, str]  # licence files of the interpreters, by system
     root: Path = ROOT
 
     def crate_texts(self, name: str, version: str) -> tuple[str, ...]:
@@ -630,14 +647,12 @@ class Sources:
 
     def text(self, where: str, system: str) -> tuple[str, ...]:
         """
-        The texts at a place notices.toml names: `file:` in the repository, `toolchain:` in
-        the Rust toolchain's documentation, `crate:<name>/<path>` in a crate, `interpreter:`
-        the Python's own, `package:<name>/<path>` in the metadata of this system's wheel of
-        a package, and `project:<name>/<path>` the same of any system's.
+        The texts at a place notices.toml names: `file:` under packaging/licences,
+        `toolchain:` in the Rust toolchain's documentation, `crate:<name>/<path>` in a crate,
+        `package:<name>/<path>` in the metadata of this system's wheel of a package, and
+        `project:<name>/<path>` the same of any system's.
         """
         kind, _, rest = where.partition(':')
-        if kind == 'interpreter':
-            return (self.licences[system],) if system in self.licences else ()
         if kind in ('package', 'project'):
             name, _, inside = rest.partition('/')
             for (package, _, found), wheel in self.wheels.items():
@@ -645,7 +660,7 @@ class Sources:
                     return (wheel.files[inside],) if inside in wheel.files else ()
             return ()
         if kind == 'file':
-            path = self.root / rest
+            path = self.root / LICENCES / rest
             if not path.is_file():
                 raise NoticesError(f'{CONFIG.name}: no such file: {rest}')
         elif kind == 'toolchain':
@@ -667,9 +682,9 @@ class Sources:
 def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[Part, list[str]]]:
     """Every part with the licence texts that can be read here."""
 
-    def own_or_named(name: str, texts: Sequence[str], system: str) -> list[str]:
+    def own_or_named(name: str, version: str, texts: Sequence[str], system: str) -> list[str]:
         found = list(texts)
-        for where in () if found else config.texts.get(name, ()):
+        for where in () if found else config.texts.get(f'{name} {version}', ()):
             found += sources.text(where, system)
         return found
 
@@ -689,7 +704,7 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
     rust = sources.rust
     for (name, version), ships in rust.crates.items():
         licence = rust.packages[name, version]['license'] or 'none stated'
-        texts = own_or_named(name, sources.crate_texts(name, version), ships[0])
+        texts = own_or_named(name, version, sources.crate_texts(name, version), ships[0])
         yield Part(RUST, name, version, licence, ships), texts
 
     if sources.toolchain != config.toolchain:
@@ -703,7 +718,7 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
         if not found and (package := rust.packages.get((name, version))) is not None:
             licence = package['license'] or ''
         licence = stated or licence
-        texts = own_or_named(name, found or sources.crate_texts(name, version), ships[0])
+        texts = own_or_named(name, version, found or sources.crate_texts(name, version), ships[0])
         for part in before.parts:
             if part.section == RUST_STD and (part.name, part.version) == (name, version):
                 licence = licence or part.licence
@@ -717,7 +732,7 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
             package = next(p for p in sources.lock['package'] if p['name'] == name)
             wheel = sources.wheels.get((name, version, system))
             licence = licence_of(name, version)
-            texts = own_or_named(name, list(wheel.files.values()) if wheel else (), system)
+            texts = own_or_named(name, version, list(wheel.files.values()) if wheel else (), system)
             if wheel and wheel.crates:
                 raise NoticesError(f'{name}: has Rust crates inside, which nothing here covers')
             if all(each['url'].endswith('-any.whl') for each in package['wheels']):
@@ -740,10 +755,11 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
         if package is None:
             raise NoticesError(f'{name}: in the interface, but not in package-lock.json')
         folder = sources.root / 'ui' / 'node_modules' / name
-        texts = own_or_named(name, [read_text(path) for path in licence_files(folder)], ALL)
-        licence = package.get('license', 'none stated')
-        yield Part(UI, name, package['version'], licence, everywhere), texts
+        version, licence = package['version'], package.get('license', 'none stated')
+        texts = own_or_named(name, version, [read_text(p) for p in licence_files(folder)], ALL)
+        yield Part(UI, name, version, licence, everywhere), texts
 
+    locked = {each['name']: each.get('version', '') for each in sources.lock['package']}
     for native in config.natives:
         version, ships = native.version, native.ships
         if native.built_by:
@@ -751,10 +767,16 @@ def gather(sources: Sources, config: Config, before: Notices) -> Iterator[tuple[
                 continue
             crate, ships = rust.builds[native.built_by]
             version = crate.partition('+')[2] or crate
-        if named := native.locked or native.inside:
-            version = next(p for p in sources.lock['package'] if p['name'] == named)['version']
-            if native.inside:
-                version = f'in {native.inside} {version}'
+        if native.locked:
+            version = locked[native.locked]
+        if native.inside:
+            package, _, looked_at = native.inside.partition(' ')
+            if locked[package] != looked_at:
+                raise NoticesError(
+                    f'{CONFIG.name}: lists {native.name} inside {native.inside}, but uv.lock has '
+                    f'{locked[package]}: look what is inside again'
+                )
+            version = version or native.inside
         for system in ships:
             found = [sources.text(where, system) for where in native.texts]
             texts = [text for each in found for text in each] if all(found) else []
@@ -836,6 +858,37 @@ def problems(notices: Notices, config: Config) -> list[str]:
     return found
 
 
+def source_problems(config: Config, lock: Mapping[str, Any], root: Path) -> list[str]:
+    """Texts under packaging/licences without their source, and wheels that aren't locked."""
+    found: list[str] = []
+    listed = {source.file: source.sha256 for source in config.sources if source.file}
+    folder = root / LICENCES
+    files = {path.relative_to(folder).as_posix() for path in folder.rglob('*') if path.is_file()}
+    found += [f'{LICENCES.as_posix()}/{file}: no [[source]]' for file in files - set(listed)]
+    found += [f'{LICENCES.as_posix()}/{file}: not there' for file in set(listed) - files]
+    for file in files & set(listed):
+        if hashlib.sha256((folder / file).read_bytes()).hexdigest() != listed[file]:
+            found.append(f'{LICENCES.as_posix()}/{file}: not the text that was read')
+    locked = {
+        (f'{package["name"]} {package["version"]}', wheel['url'], wheel['hash'])
+        for package in lock['package']
+        for wheel in package.get('wheels', ())
+    }
+    for source in config.sources:
+        if source.wheel and (source.wheel, source.url, f'sha256:{source.download}') not in locked:
+            found.append(f'{source.wheel}: uv.lock has other wheels than the one that was read')
+    return sorted(found)
+
+
+def image_problems(config: Config, dockerfile: Path) -> list[str]:
+    """Whether the image is built on the base whose texts were read."""
+    if not dockerfile.is_file():
+        return []  # RB-22 adds it
+    if config.image in dockerfile.read_text(encoding='utf-8'):
+        return []
+    return [f'{dockerfile.name}: not built on {config.image}, whose texts are in the notices']
+
+
 def open_points(notices: Notices, config: Config, packs: Path) -> list[str]:
     """What stops a release: the gaps, the decisions, and built-in content that isn't free."""
     found: list[str] = []
@@ -868,6 +921,7 @@ def changes(before: Notices, after: Notices) -> list[str]:
 class Frozen:
     packages: set[tuple[str, str]]  # name and version
     others: set[str]  # files that belong to no package, Python or FOLO
+    python: set[str]  # the names of the interpreter's compiled files
 
 
 def freeze_entries(toc: Any) -> Iterator[tuple[str, str]]:
@@ -897,21 +951,29 @@ def read_freeze(build: Path, packages: Sequence[Path], own: Sequence[Path]) -> F
         name = (normal_name(dist.metadata['Name']), dist.version)
         for file in dist.files or ():
             owner[key(Path(str(dist.locate_file(file))))] = name
-    ours = tuple(key(folder) + os.sep for folder in (*own, build, sys.base_prefix))
-    found = Frozen(set(), set())
+    ours = tuple(key(folder) + os.sep for folder in (*own, build))
+    interpreter = key(sys.base_prefix) + os.sep
+    found = Frozen(set(), set(), set())
     entries = [ast.literal_eval(path.read_text(encoding='utf-8')) for path in lists]
     for _, path in freeze_entries(entries):
         if not os.path.isabs(path):
             continue  # a namespace package, an option, or a link inside the folder
         if (package := owner.get(key(path))) is not None:
             found.packages.add(package)
+        elif key(path).startswith(interpreter):
+            if re.search(r'\.(dll|pyd|so[.\d]*)$', path.lower()):
+                found.python.add(re.split(r'[\\/]', path)[-1])
         elif not key(path).startswith(ours):
             found.others.add(path)
     return found
 
 
 def engine_problems(
-    frozen: Frozen, system: str, notices: Notices, wheels: Mapping[tuple[str, str, str], Wheel]
+    frozen: Frozen,
+    system: str,
+    notices: Notices,
+    wheels: Mapping[tuple[str, str, str], Wheel],
+    python_files: Sequence[str],
 ) -> tuple[list[str], list[str]]:
     """What a freeze has that the notices don't: packages and texts, and other files."""
     found: list[str] = []
@@ -930,18 +992,14 @@ def engine_problems(
             here = {text_id(text) for text in wheels[name, version, system].files.values()}
             if missing := here - set(part.texts):
                 found.append(f'{part.label}: {len(missing)} of its texts are not in the notices')
+    for name in sorted(frozen.python):
+        if not any(fnmatch.fnmatch(name.lower(), pattern) for pattern in python_files):
+            found.append(f'{name}: in the frozen engine, but not one of [python] files')
     others = [f'{path}: in the frozen engine, from outside Python' for path in frozen.others]
     return found, sorted(others)
 
 
 # ---- Commands
-
-
-def split_pair(text: str) -> tuple[str, str, str]:
-    system, equals, path = text.partition('=')
-    if system not in ENGINES or not equals:
-        raise NoticesError(f'not <system>=<file>: {text}')
-    return system, equals, path
 
 
 def site_packages() -> list[Path]:
@@ -952,7 +1010,6 @@ def read_sources(args: argparse.Namespace, config: Config) -> Sources:
     built_by = {native.built_by for native in config.natives if native.built_by}
     rust = read_rust(sorted(built_by), args.offline)
     page = rust.docs / 'COPYRIGHT-library.html'
-    own = interpreter_licence()
     toolchain = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text(encoding='utf-8'))
     npm = json.loads((ROOT / 'ui' / 'package-lock.json').read_text(encoding='utf-8'))
     maps: Path | None = args.ui_maps
@@ -964,8 +1021,6 @@ def read_sources(args: argparse.Namespace, config: Config) -> Sources:
         npm=npm['packages'],
         bundled=bundled_packages(sorted(maps.rglob('*.js.map'))) if maps else None,
         toolchain=toolchain['toolchain']['channel'],
-        licences=({this_system(): read_text(own)} if own else {})
-        | {system: read_text(Path(path)) for system, _, path in map(split_pair, args.interpreter)},
     )
 
 
@@ -981,9 +1036,12 @@ def write_or_check(args: argparse.Namespace, config: Config) -> int:
     document = NOTICES.read_text(encoding='utf-8')
     head = document.partition(MARKER)[0]
     before = parse(document)
-    result = assemble(read_sources(args, config), config, before, keep_gaps=not generate)
+    sources = read_sources(args, config)
+    result = assemble(sources, config, before, keep_gaps=not generate)
     wanted = head.rstrip('\n') + '\n\n' + render(result.notices)
     failures = problems(result.notices, config)
+    failures += source_problems(config, sources.lock, ROOT)
+    failures += image_problems(config, ROOT / 'docker' / 'Dockerfile')
     report(
         'Kept as they are in the file, because their text is not on this computer',
         result.uncompared,
@@ -1005,9 +1063,15 @@ def check_engine(args: argparse.Namespace, config: Config) -> int:
     packages = site_packages()
     frozen = read_freeze(args.build, packages, [ROOT / 'source', ROOT / 'specs'])
     notices = parse(NOTICES.read_text(encoding='utf-8'))
-    failures, others = engine_problems(frozen, system, notices, installed(packages))
+    failures, others = engine_problems(
+        frozen, system, notices, installed(packages), config.python_files
+    )
+    if platform.python_version() != config.python:
+        wrong = f'Python {platform.python_version()}, but a release takes {config.python}'
+        report('This freeze is not one to publish', [wrong])
+        failures += [wrong] if args.release else []
     known = any(gap.part == 'system libraries' and system in gap.ships for gap in config.gaps)
-    if not known or args.release:
+    if args.release or not known:
         failures += others
     else:
         report('Files that no notice covers yet', others)
@@ -1024,13 +1088,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument('--ui-maps', type=Path, help='a build of ui/ with source maps')
         command.add_argument(
             '--wheels', type=Path, action='append', default=[], help='a folder of more packages'
-        )
-        command.add_argument(
-            '--interpreter',
-            action='append',
-            default=[],
-            metavar='SYSTEM=FILE',
-            help="the licence file of another system's Python",
         )
         command.add_argument('--offline', action='store_true', help='passed to cargo')
         command.add_argument(
