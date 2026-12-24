@@ -139,9 +139,12 @@ impl Target {
 /// The most addresses kept of the controller (secrets.json).
 const MAX_ADDRESSES: usize = 32;
 
-/// How long the addresses of one search are tried in all, before the known ones
-/// get their turn again.
+/// How long the addresses of one search are dialled in all, before the known
+/// ones get their turn again.
 const FOUND_TIME: Duration = Duration::from_secs(10);
+/// The same with the time lost to those who proved the key and then failed. No
+/// new dial starts after it.
+const FOUND_LIMIT: Duration = Duration::from_secs(30);
 /// Found addresses are dialled side by side, each this long after the one before.
 const FOUND_APART: Duration = Duration::from_millis(100);
 
@@ -374,9 +377,11 @@ impl Joiner {
         found: Vec<String>,
         join: u64,
     ) -> Option<Reached> {
-        let until = Instant::now() + FOUND_TIME;
+        let limit = Instant::now() + FOUND_LIMIT;
+        let mut until = Instant::now() + FOUND_TIME;
         let mut left = found;
-        while let Some(found) = first_proven(node, target.key, &left, until).await {
+        while let Some(found) = first_proven(node, target.key, &left, until.min(limit)).await {
+            let proven_at = Instant::now();
             left.retain(|other| *other != found.given);
             let address = found.address;
             let mut addresses = vec![address.clone()];
@@ -396,6 +401,9 @@ impl Joiner {
             if ended.is_some() {
                 return ended;
             }
+            // Someone who passes the handshake on and then says nothing doesn't
+            // use up the time of the others
+            until += proven_at.elapsed();
         }
         None
     }
@@ -1140,6 +1148,56 @@ mod tests {
         assert_eq!(ended, Some(Reached::Linked));
         let secrets = node.joiner.secrets.try_read().unwrap();
         assert_eq!(secrets["pairing"]["owner"]["addresses"], json!([real, old]));
+        served.await.unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Waits for a source that gets as far as the proof. It may give dials up.
+    async fn proven(
+        door: &tokio::net::TcpListener,
+        me: &Identity,
+    ) -> (tokio_tungstenite::WebSocketStream<TcpStream>, Channel) {
+        loop {
+            if let Some(proven) = prove(door, me).await {
+                return proven;
+            }
+        }
+    }
+
+    /// Two who pass the handshake on to the controller and then say nothing:
+    /// each costs the time a welcome may take, together as much as all dials
+    /// have, and the controller's turn comes all the same.
+    #[tokio::test]
+    async fn relays_that_go_silent_dont_use_up_the_controllers_time() {
+        let dir = std::env::temp_dir().join(format!("folo-relays-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let me = Identity::generate().unwrap();
+        let target = Target {
+            key: *me.public_key_bytes(),
+            name: "TV".into(),
+            addresses: Vec::new(),
+            invite: None,
+            moved: false,
+        };
+        let (first, one) = listen().await;
+        let (second, two) = listen().await;
+        let (door, real) = listen().await;
+        let served = tokio::spawn(async move {
+            // One after the other, so that the controller is always last
+            let silent = (proven(&first, &me).await, proven(&second, &me).await);
+            while !take(&door, &me).await {}
+            drop(silent);
+        });
+        let started = Instant::now();
+        let ended = node
+            .joiner
+            .dial_found(&node, &target, vec![one, two, real], 0);
+        assert_eq!(ended.await, Some(Reached::Linked));
+        assert!(started.elapsed() < FOUND_LIMIT, "{:?}", started.elapsed());
         served.await.unwrap();
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
