@@ -101,6 +101,8 @@ class SourceEngine:
         self._pending: list[AudioPacket] = []
         self._screen_new = False  # a screen frame came since the last step
         self._inputs_started = False
+        self._stopping = threading.Event()  # set for good once stop() begins
+        self._starting = threading.Lock()  # held while config.apply starts the inputs
         self._sent: dict[str, float] = {}  # when each notification last went out
         self._last: dict[str, Any] = {}  # what it said, for the ones sent on change
         self._renders = 0
@@ -117,7 +119,16 @@ class SourceEngine:
         self.link.start()
 
     def stop(self, timeout: float = lifecycle.JOIN_TIMEOUT) -> None:
-        """Stops every thread of the engine, waiting at most `timeout` seconds for them all."""
+        """
+        Stops every thread of the engine, waiting at most `timeout` seconds for them all.
+        No input starts once this has begun: it first waits, within the same `timeout`,
+        for one that `config.apply` is starting on the link's thread. One that takes
+        longer is stopped by _start_inputs() as soon as its start() returns.
+        """
+        deadline = time.monotonic() + timeout
+        self._stopping.set()
+        if self._starting.acquire(timeout=timeout):
+            self._starting.release()
         self.state = 'stopping'
         self._send_status()
         self.running = False
@@ -127,7 +138,8 @@ class SourceEngine:
         self.audio.stop()
         self.media.stop()
         lifecycle.join(
-            [self.thread, self.link.thread, self.audio.thread, self.media.thread], timeout
+            [self.thread, self.link.thread, self.audio.thread, self.media.thread],
+            max(0.0, deadline - time.monotonic()),
         )
 
     def submit(self, packet: AudioPacket) -> None:
@@ -171,17 +183,35 @@ class SourceEngine:
             clamped = cast(dict[str, Any], clamp.clamp('ConfigApplyParams', dict(params)))
         except clamp.StructuralError as error:
             raise RpcError(source_link.INVALID_PARAMS, str(error)) from error
+        if self._stopping.is_set():
+            raise RpcError(NOT_AVAILABLE, 'the engine is stopping')
         with self._lock:
             self._inputs = clamped['inputs']
             self._apply_screen(clamped['inputs'])
             self.executor.apply(clamped)
-        if not self._inputs_started:
-            self._inputs_started = True
-            self.audio.start()
-            self.media.start()
-        self.state = 'running'
+        if not self._start_inputs():
+            raise RpcError(NOT_AVAILABLE, 'the engine is stopping')
         log.info('applied configuration %d', self.executor.revision)
         return {}
+
+    def _start_inputs(self) -> bool:
+        """
+        Starts the inputs with the first configuration. False when the engine is
+        stopping: then no input was started, or it was stopped again. stop() waits for
+        `_starting`, so nothing that waits for stop() may run while it is held.
+        """
+        with self._starting:
+            if self._stopping.is_set():
+                return False
+            if not self._inputs_started:
+                self._inputs_started = True
+                for source in (self.audio, self.media):
+                    source.start()
+                    if self._stopping.is_set():
+                        source.stop()  # stop() may have given up waiting for its start
+                        return False
+            self.state = 'running'
+            return True
 
     def _apply_screen(self, inputs: Mapping[str, Any]) -> None:
         """The first enabled screen input of the source, or none (one in v1)."""
