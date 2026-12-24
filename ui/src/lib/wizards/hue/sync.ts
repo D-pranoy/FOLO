@@ -2,7 +2,7 @@
 // the conflicts a person settles, and the steps between them. Nothing is stored or
 // written to a bridge before `apply()`.
 
-import { type Client } from "../../api/client";
+import { ApiError, type Client } from "../../api/client";
 import type { ProviderInstance, Zone } from "../../api/types";
 import { changeAdmin, list, text, type Values } from "../../devices/admin";
 import { TYPES } from "../../zones/draft";
@@ -49,6 +49,10 @@ export interface Answer {
   changesBridge: boolean;
   configurationId: string;
   conflicts: Conflict[];
+  /** The ids of the lights the area has afterwards: of the zone's, those the bridge knows. */
+  lights: string[];
+  /** What the node saw: a write that names it happens as it was shown, or not at all. */
+  seen: string;
 }
 
 export function readAnswer(answer: Values): Answer {
@@ -57,6 +61,8 @@ export function readAnswer(answer: Values): Answer {
     changesBridge: answer.changes_bridge === true,
     configurationId: text(answer.configuration_id),
     conflicts: list(answer.conflicts).map(({ key, folo, hue }) => ({ key: text(key), folo, hue })),
+    lights: Array.isArray(answer.lights) ? answer.lights.map(text) : [],
+    seen: text(answer.seen),
   };
 }
 
@@ -74,11 +80,9 @@ const isLinkedTo = (zone: Zone, area: string): boolean =>
 export const usedBy = (zones: readonly Zone[], zone: Zone, area: string): Zone | undefined =>
   zones.find((z) => z.id !== zone.id && isLinkedTo(z, area));
 
-/** The zone that keeps a linked zone from being synced: an earlier one with the same area. */
-export function heldBy(zones: readonly Zone[], zone: Zone): Zone | undefined {
-  const first = zones.find((z) => isLinkedTo(z, zone.hue_sync.configuration_id));
-  return zone.hue_sync.mode !== "off" && first && first.id !== zone.id ? first : undefined;
-}
+/** Another zone with a linked zone's area, from before the node refused that: it syncs neither. */
+export const heldBy = (zones: readonly Zone[], zone: Zone): Zone | undefined =>
+  zone.hue_sync.mode === "off" ? undefined : usedBy(zones, zone, zone.hue_sync.configuration_id);
 
 export type Resolutions = Readonly<Record<string, Side>>;
 
@@ -93,16 +97,23 @@ export const draftBody = (zone: Zone, mode: Linked, area: string, resolutions: R
   dry_run: true,
 });
 
-/** A sync of the zone as it is stored, or its preview. */
-export const linkedBody = (zone: Zone, dryRun: boolean, resolutions: Resolutions = {}): Values => ({
+/** A preview of a sync of the zone as it is stored. */
+export const linkedBody = (zone: Zone, resolutions: Resolutions = {}): Values => ({
   zone_id: zone.id,
   ...settled(resolutions),
-  dry_run: dryRun,
+  dry_run: true,
 });
 
-/** What a sync reads of a zone: a preview holds only while this stays. */
-export const partsOf = (zone: Zone): string =>
-  JSON.stringify([zone.name, zone.type, zone.bounds, zone.targets, zone.hue_sync]);
+/** The sync that a preview showed; `link` turns it on, together with this first one. */
+export const writeBody = (zone: Zone, seen: string, resolutions: Resolutions, link?: HueSync): Values => ({
+  zone_id: zone.id,
+  ...(link
+    ? { link: { mode: link.mode, ...(link.configuration_id ? { configuration_id: link.configuration_id } : {}) } }
+    : {}),
+  ...settled(resolutions),
+  if_seen: seen,
+  dry_run: false,
+});
 
 function places(target: Target): readonly Vec3[] {
   const g = target.geometry;
@@ -144,12 +155,11 @@ function sameEnds(a: readonly Vec3[], b: readonly Vec3[]): boolean {
 const hueName = (zone: Zone): string => [...zone.name].slice(0, HUE_NAME).join("");
 
 /** What the Hue area `hue` (as an import reads it) becomes when it is written from `after`. */
-function areaChanges(after: Zone, instance: string, hue: Zone): string[] {
+function areaChanges(after: Zone, own: readonly Target[], hue: Zone): string[] {
   const changes: string[] = [];
   if (hueName(after) !== hue.name) changes.push(`Its name changes from “${hue.name}” to “${hueName(after)}”.`);
   const [from, to] = [hueType(hue.type), hueType(after.type)];
   if (from !== to) changes.push(`Its type changes from ${HUE_TYPES[from]} to ${HUE_TYPES[to]}.`);
-  const own = after.targets.filter((t) => t.provider.instance === instance);
   for (const t of hue.targets) if (!own.some((o) => o.id === t.id)) changes.push(`Removes ${t.name}.`);
   for (const t of own) {
     const old = hue.targets.find((o) => o.id === t.id);
@@ -182,10 +192,11 @@ export function changesOf(before: Zone, answer: Answer, instance: string, hue: Z
     if (!after.targets.some(same(t))) zone.push(`Removes ${t.name}, with its settings here.`);
   }
   let bridge: string[] = [];
-  if (answer.changesBridge && hue) bridge = areaChanges(after, instance, hue);
+  // A target whose light the bridge doesn't know any more isn't written to it
+  const own = after.targets.filter((t) => t.provider.instance === instance && answer.lights.includes(t.id));
+  if (answer.changesBridge && hue) bridge = areaChanges(after, own, hue);
   else if (answer.changesBridge) {
-    const lights = after.targets.filter((t) => t.provider.instance === instance).map((t) => t.name);
-    bridge = [`Makes a new Hue area “${hueName(after)}” with ${lights.join(", ")}.`];
+    bridge = [`Makes a new Hue area “${hueName(after)}” with ${own.map((t) => t.name).join(", ")}.`];
   }
   return { zone, bridge, area: hue?.name ?? "" };
 }
@@ -278,8 +289,10 @@ export interface SyncHost {
   zone(): Zone;
   providers(): readonly ProviderInstance[];
   zones(): readonly Zone[];
-  /** Stores the zone's `hue_sync`; it fails when the node doesn't have it. */
+  /** Stores the zone's `hue_sync`; it fails when that isn't sure. */
   store(sync: HueSync): Promise<void>;
+  /** The zone's `hue_sync` as the node has it now. */
+  stored(): Promise<HueSync>;
   /** A request that changes documents: `session.run`. */
   run<T>(action: (client: Client) => Promise<T>): Promise<T>;
 }
@@ -292,13 +305,11 @@ interface Look {
   answer: Answer;
   changes: Changes;
   names: Readonly<Record<string, string>>;
-  /** All that it depends on and says: the same again only when nothing changed. */
-  print: string;
 }
 
 export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
   let state = REST;
-  /** The `print` of the preview that is shown. */
+  /** The `seen` of the preview that is shown. */
   let shown = "";
   /** The steps settle a sync that is on already, not a new one. */
   let linked = false;
@@ -360,7 +371,7 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
   async function look(): Promise<Look> {
     const zone = host.zone();
     const area = areaOf(zone);
-    const body = linked ? linkedBody(zone, true, state.sides) : draftBody(zone, state.mode, state.area, state.sides);
+    const body = linked ? linkedBody(zone, state.sides) : draftBody(zone, state.mode, state.area, state.sides);
     const answer = readAnswer(await syncs(state.instance, body));
     let hue: Zone | null = null;
     // What the bridge loses has to be told, so a failure here is one of the preview
@@ -376,7 +387,6 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
       answer,
       changes: changesOf(zone, answer, state.instance, hue),
       names: Object.fromEntries((hue?.targets ?? []).map((t) => [t.id, t.name])),
-      print: JSON.stringify([partsOf(zone), partsOf(answer.zone), hue && partsOf(hue), answer]),
     };
   }
 
@@ -389,7 +399,7 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
 
   function show(seen: Look): void {
     if (seen.answer.conflicts.length) return set({ stage: "conflicts", ...collect(seen) });
-    shown = seen.print;
+    shown = seen.answer.seen;
     set({ stage: "preview", answer: seen.answer, changes: seen.changes });
   }
 
@@ -419,16 +429,12 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
     set({ areas, area: free ? before : "" });
   }
 
-  /** Stores the link; when that fails, the zone reads as the node has it. */
-  async function store(sync: HueSync): Promise<void> {
-    const before = host.zone().hue_sync;
-    try {
-      await host.store(sync);
-    } catch (cause) {
-      host.store(before).catch(() => undefined);
-      throw cause;
-    }
-  }
+  /** Whether sync is on in the node; `null` when it doesn't answer. */
+  const isOn = (): Promise<boolean | null> =>
+    host.stored().then(
+      (sync) => sync.mode !== "off",
+      () => null,
+    );
 
   return {
     /** Opens the steps for a mode; the zone isn't changed yet. */
@@ -472,30 +478,35 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
           set({ stage: linked ? "idle" : "area", changes: null, area: "" });
           throw new Error(`The zone ${other.name} syncs this Hue area now.`);
         }
-        // Either side may have changed while the person read
-        const again = await look();
-        if (again.print !== shown) {
-          show(again);
+        const { instance, sides, area, mode, changes } = state;
+        const name = changes?.area || state.areas.find((a) => a.id === areaOf(host.zone()))?.name || host.zone().name;
+        const link = linked ? undefined : { mode, configuration_id: area };
+        const outdated = async (): Promise<void> => {
+          show(await look());
           set({ error: "Something changed meanwhile. This is how it is now." });
-          return;
-        }
-        const { instance, sides, area } = state;
-        const name = again.changes.area || state.areas.find((a) => a.id === area)?.name || hueName(again.answer.zone);
-        if (!linked) await store({ mode: state.mode, configuration_id: area });
-        linked = true;
+        };
         let answer: Answer;
         try {
-          answer = readAnswer(
-            await host.run((client) =>
-              changeAdmin(client, instance, "zone_sync", linkedBody(host.zone(), false, sides)),
-            ),
-          );
+          const body = (): Values => writeBody(host.zone(), shown, sides, link);
+          answer = readAnswer(await host.run((client) => changeAdmin(client, instance, "zone_sync", body())));
         } catch (cause) {
+          const code = cause instanceof ApiError ? cause.code : "";
+          // Either side changed while the person read: nothing was written, or linked
+          if (code === "changed") return outdated();
+          if (code === "area_taken") {
+            set({ stage: linked ? "idle" : "area", changes: null, area: "" });
+            throw cause;
+          }
+          // The bridge may have failed after the zone was linked, or only the answer was lost
+          const on = await isOn();
+          if (on === false) throw cause;
+          linked = true;
           set({ stage: "idle", answer: null, changes: null, failed: true });
-          throw new Error(`Sync is on, but it didn't work: ${words(cause)}`, { cause });
+          const state_ = on ? "Sync is on, but it didn't work" : "It isn't known whether sync is on";
+          throw new Error(`${state_}: ${words(cause)}`, { cause });
         }
-        // Something changed in between: nothing was written
-        if (answer.conflicts.length) return show({ ...again, answer });
+        if (answer.conflicts.length) return outdated();
+        linked = true;
         open = null;
         set({ ...REST, busy: true, note: `In step with “${name}”.` });
       }),
@@ -514,7 +525,7 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
     check: (): Promise<void> =>
       attempt(async () => {
         const zone = host.zone();
-        // Another zone has its area: the node doesn't sync it, and neither may a person here
+        // Another zone has its area too: the node syncs neither, asked or not
         if (zone.hue_sync.mode === "off" || heldBy(host.zones(), zone)) return;
         linked = true;
         open = null;
@@ -541,10 +552,19 @@ export function createSync(host: SyncHost, emit: (state: SyncState) => void) {
       if (state.applying) return Promise.resolve();
       drop();
       return attempt(async () => {
+        const before = host.zone().hue_sync;
         try {
-          await store({ mode: "off", configuration_id: host.zone().hue_sync.configuration_id });
+          await host.store({ mode: "off", configuration_id: before.configuration_id });
         } catch (cause) {
-          throw new Error(`Hue sync is still on: ${words(cause)}`, { cause });
+          // A save is more than one request: the first may have arrived
+          const on = await isOn();
+          if (on === null) {
+            throw new Error(`It isn't known whether Hue sync is off yet: ${words(cause)}`, { cause });
+          }
+          if (on) {
+            host.store(before).catch(() => undefined);
+            throw new Error(`Hue sync is still on: ${words(cause)}`, { cause });
+          }
         }
         linked = false;
         open = null;

@@ -40,12 +40,15 @@ const zone = (change: Partial<Zone> = {}): Zone =>
 const bridge = (id: string, enabled = true): ProviderInstance =>
   ({ id, kind: "hue", name: id, enabled, settings: { kind: "hue" } }) as unknown as ProviderInstance;
 
+const refusal = (status: number, code: string, message: string): Response =>
+  Response.json({ error: { code, message } }, { status });
 const link = (area: string): HueSync => ({ mode: "two_way", configuration_id: area });
 const answer = (change: object = {}) => ({
   applied: false,
   changes_bridge: false,
   configuration_id: "a1",
   zone: zone(),
+  lights: ["lamp", "new", "a", "b", "x"],
   base: null,
   conflicts: [],
   ...change,
@@ -64,6 +67,8 @@ interface Fake {
   /** The area as an import into no zone reads it. */
   hue: Zone;
   sync: (body: Body) => unknown;
+  /** The write is made and its answer lost, or the node can't be asked. */
+  unreachable?: boolean;
 }
 
 /** The steps of one zone against a node that answers `sync` for everything but reading the area. */
@@ -76,12 +81,27 @@ function setup(first: Zone, sync: Fake["sync"], others: Zone[] = [], bridges = [
     routes[`GET /providers/${id}/admin/entertainment`] = () => areas;
     routes[`POST /providers/${id}/admin/zone_sync`] = (sent) => {
       const body = sent.body as Body;
-      return body.mode === "import" && !body.zone ? answer({ zone: fake.hue }) : fake.sync(body);
+      if (body.mode === "import" && !body.zone) return answer({ zone: fake.hue });
+      // As the node: what decides the write is seen, and a write names what it was shown
+      const { link, if_seen } = body;
+      const would = fake.sync({ ...(body.resolutions ? { resolutions: body.resolutions } : {}), dry_run: true });
+      const seen = JSON.stringify([now.name, now.targets, fake.hue, would]);
+      if (if_seen !== undefined && if_seen !== seen) return refusal(409, "changed", "not as previewed");
+      const settled = !(would as { conflicts?: unknown[] }).conflicts?.length;
+      if (link && settled) {
+        now = { ...now, hue_sync: { configuration_id: "", ...(link as Partial<HueSync>) } as HueSync };
+        saved = now.hue_sync;
+        stored.push(saved);
+      }
+      const answered = fake.sync(body);
+      return answered instanceof Response ? answered : { ...(answered as object), seen };
     };
   }
   const node = mockNode(routes);
   let state!: SyncState;
   let refuse = false;
+  /** What the node has. */
+  let saved = first.hue_sync;
   const steps = createSync(
     {
       client: node.client,
@@ -91,7 +111,12 @@ function setup(first: Zone, sync: Fake["sync"], others: Zone[] = [], bridges = [
       store: async (sync) => {
         now = { ...now, hue_sync: sync };
         if (refuse) throw new Error("the change couldn't be saved");
+        saved = sync;
         stored.push(sync);
+      },
+      stored: async () => {
+        if (fake.unreachable) throw new Error("offline");
+        return saved;
       },
       run: (action) => action(node.client),
     },
@@ -108,6 +133,7 @@ function setup(first: Zone, sync: Fake["sync"], others: Zone[] = [], bridges = [
     zone: () => now,
     edit: (z: Zone) => (now = z),
     refuse: (on: boolean) => (refuse = on),
+    arrived: (sync: HueSync) => (saved = sync),
   };
 }
 
@@ -141,9 +167,9 @@ describe("which bridge and area", () => {
     const [first, second] = [zone({ id: "z0", hue_sync: link("a1") }), zone({ hue_sync: link("a1") })];
     expect(usedBy([first, second], second, "a1")?.id).toBe("z0");
     expect(usedBy([first, second], second, "a2")).toBeUndefined();
-    // The node syncs the first in the document
+    // Neither has more right to it, whichever comes first
     expect(heldBy([first, second], second)?.id).toBe("z0");
-    expect(heldBy([first, second], first)).toBeUndefined();
+    expect(heldBy([first, second], first)?.id).toBe("z1");
     const off = zone({ id: "z0", hue_sync: { mode: "off", configuration_id: "a1" } });
     expect(heldBy([off, second], second)).toBeUndefined();
   });
@@ -197,6 +223,9 @@ describe("what changes", () => {
     const larger = zone({ name: "Lounge", bounds, targets: [far] });
     const same = readAnswer(answer({ zone: zone({ targets: [point("lamp", "Lamp", 1)] }), changes_bridge: true }));
     expect(changesOf(ours, same, "h1", larger).bridge).toEqual(["Its lights are written again."]);
+    // Nor is a light the bridge has forgotten added
+    const known = readAnswer(answer({ zone: ours, changes_bridge: true, lights: ["lamp"] }));
+    expect(changesOf(ours, known, "h1", theirs).bridge).not.toContain("Adds Strip.");
   });
 
   it("names a new area and its lights", () => {
@@ -222,7 +251,10 @@ describe("turning sync on", () => {
     expect(stored).toEqual([]);
     await steps.apply();
     expect(stored).toEqual([link("a1")]);
-    expect(writes()).toEqual([{ zone_id: "z1", dry_run: false }]);
+    // One request turns it on and syncs, and names the preview it is of
+    expect(writes()).toEqual([
+      { zone_id: "z1", link: link("a1"), if_seen: expect.stringContaining("Lounge"), dry_run: false },
+    ]);
     expect(state()).toMatchObject({ stage: "idle", note: "In step with “TV”.", error: "", busy: false });
   });
 
@@ -262,7 +294,7 @@ describe("turning sync on", () => {
   });
 
   it("throws away a preview that was loading when a side changed", async () => {
-    const { steps, state, writes } = await previewed(unsettled("name"));
+    const { steps, state, writes, stored } = await previewed(unsettled("name"));
     steps.side("name", "folo");
     const loading = steps.preview();
     steps.side("name", "hue");
@@ -272,7 +304,8 @@ describe("turning sync on", () => {
     expect(writes()).toEqual([]);
     await steps.preview();
     await steps.apply();
-    expect(writes()).toEqual([{ zone_id: "z1", resolutions: { name: "hue" }, dry_run: false }]);
+    expect(writes()).toMatchObject([{ zone_id: "z1", resolutions: { name: "hue" }, link: link("a1") }]);
+    expect(stored).toEqual([link("a1")]);
   });
 
   it("throws away a preview that was loading when the area changed", async () => {
@@ -300,23 +333,23 @@ describe("turning sync on", () => {
     const mine = await previewed(() => answer());
     mine.edit(zone({ name: "Den" }));
     await mine.steps.apply();
-    expect([mine.stored, mine.writes()]).toEqual([[], []]);
+    expect(mine.stored).toEqual([]);
     expect(mine.state()).toMatchObject({ stage: "preview", error: expect.stringContaining("changed meanwhile") });
 
     const theirs = await previewed(() => answer());
     theirs.fake.sync = () => answer({ zone: zone({ targets: [] }) });
     await theirs.steps.apply();
-    expect(theirs.writes()).toEqual([]);
+    expect(theirs.stored).toEqual([]);
     expect(theirs.state().changes?.zone).toEqual(["Removes Lamp, with its settings here."]);
     await theirs.steps.apply();
-    expect(theirs.writes()).toHaveLength(1);
+    expect(theirs.stored).toEqual([link("a1")]);
   });
 
   it("shows a new preview when only the Hue area that is replaced changed", async () => {
-    const { steps, fake, writes, state } = await previewed(() => answer({ changes_bridge: true }));
+    const { steps, fake, stored, state } = await previewed(() => answer({ changes_bridge: true }));
     fake.hue = zone({ name: "TV", type: "screen", targets: [point("lamp", "Lamp"), point("x", "Added since")] });
     await steps.apply();
-    expect(writes()).toEqual([]);
+    expect(stored).toEqual([]);
     expect(state().changes?.bridge).toContain("Removes Added since.");
   });
 
@@ -346,12 +379,12 @@ describe("turning sync on", () => {
     steps.side("name", "hue");
     await steps.off();
     await applying;
-    expect(writes()).toEqual([{ zone_id: "z1", dry_run: false }]);
+    expect(writes()).toHaveLength(1);
     expect(state()).toMatchObject({ stage: "idle", applying: false, note: "In step with “TV”." });
   });
 
   it("says that it is on when the first sync fails, and tries again through a preview", async () => {
-    const refused = () => Response.json({ error: { code: "provider_error", message: "no answer" } }, { status: 502 });
+    const refused = () => refusal(502, "provider_error", "no answer");
     const { steps, state, fake, writes } = setup(zone(), (body) =>
       body.dry_run ? answer({ changes_bridge: true, configuration_id: null }) : refused(),
     );
@@ -372,13 +405,24 @@ describe("turning sync on", () => {
     expect(state().failed).toBe(false);
   });
 
-  it("turns nothing on when the mode can't be saved", async () => {
-    const { steps, state, refuse, writes, zone: now } = await previewed(() => answer());
-    refuse(true);
-    await steps.apply();
-    expect(state().error).toBe("the change couldn't be saved");
-    expect(writes()).toEqual([]);
-    expect(now().hue_sync.mode).toBe("off");
+  it("says where it stands when the node refuses, or its answer is lost", async () => {
+    const taken = setup(zone(), (body) => (body.dry_run ? answer() : refusal(409, "area_taken", "Den has it")));
+    await taken.steps.begin("two_way");
+    taken.steps.area("a1");
+    await taken.steps.preview();
+    await taken.steps.apply();
+    expect(taken.state()).toMatchObject({ stage: "area", area: "", failed: false, error: "Den has it" });
+
+    const lost = setup(zone(), (body) => {
+      if (!body.dry_run) throw new TypeError("offline");
+      return answer();
+    });
+    await lost.steps.begin("two_way");
+    lost.steps.area("a1");
+    await lost.steps.preview();
+    lost.fake.unreachable = true;
+    await lost.steps.apply();
+    expect(lost.state()).toMatchObject({ stage: "idle", error: "It isn't known whether sync is on: offline" });
   });
 
   it("changes nothing with an answer that comes after it was left", async () => {
@@ -427,7 +471,10 @@ describe("a zone whose sync is on", () => {
     steps.side("light:far", "folo");
     await steps.preview();
     await steps.apply();
-    expect(writes()).toEqual([{ zone_id: "z1", resolutions: { "light:far": "folo" }, dry_run: false }]);
+    // On already: nothing to link
+    expect(writes()).toEqual([
+      { zone_id: "z1", resolutions: { "light:far": "folo" }, if_seen: expect.any(String), dry_run: false },
+    ]);
     expect(state().unsettled).toBe(false);
   });
 
@@ -464,6 +511,16 @@ describe("a zone whose sync is on", () => {
     await on.steps.off();
     expect(on.state()).toMatchObject({ note: "", error: "Hue sync is still on: the change couldn't be saved" });
     expect(on.zone().hue_sync).toEqual(link("a1"));
+    // The change arrived and only its answer was lost, or nobody knows
+    on.edit({ ...zone(), hue_sync: link("a1") });
+    on.refuse(true);
+    on.fake.unreachable = true;
+    await on.steps.off();
+    expect(on.state().error).toContain("It isn't known whether Hue sync is off yet");
+    on.fake.unreachable = false;
+    on.arrived({ mode: "off", configuration_id: "a1" });
+    await on.steps.off();
+    expect(on.state()).toMatchObject({ error: "", note: expect.stringContaining("Hue sync is off") });
     on.refuse(false);
     await on.steps.off();
     expect(on.stored.at(-1)).toEqual({ mode: "off", configuration_id: "a1" });

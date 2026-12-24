@@ -48,7 +48,11 @@
           const target = doc.zones.find((z) => z.id === zone.id);
           if (target) target.hue_sync = hue_sync;
         });
-        if (!(await zones.flush())) throw new Error("the change couldn't be saved");
+        if (!(await zones.flush())) throw new Error($zones.error?.message ?? "the change couldn't be saved");
+      },
+      async stored() {
+        const now = (await session.client.get("/zones/{id}", { path: { id: zone.id } })) as Zone;
+        return now.hue_sync;
       },
       run: (action) => session.run(action),
     },
@@ -198,8 +202,9 @@
     <p class="note">{MODES.find(([id]) => id === mode)?.[2]}</p>
     {#if hint}<p class="warn" role="alert">{hint}</p>{/if}
     {#if holder}
-      <p class="warn">
-        The zone {holder.name} already syncs this Hue area, so this one isn't synced. Switch it to Off here, or there.
+      <p class="warn" role="alert">
+        This zone and {holder.name} are linked to the same Hue area, so FOLO syncs neither of them. Switch one of them to
+        Off.
       </p>
     {/if}
     {#if sync.error}<p class="error" role="alert">{sync.error}</p>{/if}
