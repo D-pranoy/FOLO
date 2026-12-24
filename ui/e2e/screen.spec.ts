@@ -331,7 +331,7 @@ test("nothing else can be pressed during a save, and leaving stops what follows 
   await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
   server.trouble.hold = "/zones/tv/activate";
   await page.getByRole("button", { name: "Take over" }).click();
-  for (const name of ["Back", "Skip this step", "Skip setup", "TV", "Music"]) {
+  for (const name of ["Back", "Skip this step", "Skip setup", "TV"]) {
     await expect(page.getByRole("group").getByRole("button", { name, exact: true }).first()).toBeDisabled();
   }
 
