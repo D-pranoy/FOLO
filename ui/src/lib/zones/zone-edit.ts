@@ -259,17 +259,21 @@ export function tellAdded({ added, refused, dark }: Added, zone: string): string
 
 /**
  * The zone without a light, what fed it, and the strip surface that only it
- * showed. One that the scene plays on stays, so that the next light shows the
- * scene again.
+ * showed. The one the scene plays on stays when no other strip has a light, so
+ * that the next light shows the scene again. Beside another strip it goes: a
+ * scene binds to surfaces, lit or not, and would keep choosing the empty one.
  */
 export function removeTarget(zone: Zone, id: string, played: ReadonlySet<string>): Zone {
   const mappings = zone.mappings.filter((m) => m.target !== id);
   const freed = new Set(zone.mappings.filter((m) => m.target === id).map((m) => m.surface));
   for (const { surface } of mappings) freed.delete(surface);
+  const strips = zone.surfaces.filter((s) => s.kind === "strip");
+  const lit = strips.some((s) => mappings.some((m) => m.surface === s.id));
+  const kept = lit ? undefined : strips.find((s) => freed.has(s.id) && played.has(s.role));
   return {
     ...zone,
     targets: zone.targets.filter((t) => t.id !== id),
-    surfaces: zone.surfaces.filter((s) => s.kind !== "strip" || !freed.has(s.id) || played.has(s.role)),
+    surfaces: zone.surfaces.filter((s) => s.kind !== "strip" || !freed.has(s.id) || s === kept),
     mappings,
   };
 }

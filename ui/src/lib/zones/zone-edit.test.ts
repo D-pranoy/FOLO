@@ -184,6 +184,29 @@ describe("lights added to a zone", () => {
     expect(left.surfaces).toHaveLength(1);
   });
 
+  it("leave no empty strip beside one with a light, which later scenes would go to", () => {
+    const [long] = migrated.surfaces;
+    const second = { ...strip, id: "b", name: "Desk", provider: matrix.provider };
+    const two = {
+      ...migrated,
+      targets: [strip, second],
+      surfaces: [
+        { ...long, id: "sa", role: "strip.strip", resolution: { width: 150, height: 1 } },
+        { ...long, id: "sb", role: "strip.b" },
+      ],
+      mappings: ["a", "b"].map((id, i) => ({ id, surface: `s${id}`, target: i ? "b" : "strip", method: "manual" })),
+    } as unknown as Zone;
+    const role = new Set(["strip.strip"]);
+    const left = removeTarget(two, "strip", role);
+    expect(left.surfaces.map((s) => s.id)).toEqual(["sb"]);
+    // Added back it shows the scene again, on a surface of the role it had
+    const again = addTargets(left, [strip], ids(), role);
+    expect([roleOf(again.zone, "strip"), again.dark]).toEqual(["strip.strip", []]);
+    // The last one of all stays with the scene
+    const played = new Set(["strip.b"]);
+    expect(removeTarget(left, "b", played).surfaces.map((s) => s.id)).toEqual(["sb"]);
+  });
+
   it("come back with Undo as they were, once", () => {
     const { zone: both } = addTargets(migrated, [strip, lamp], ids(), MAIN);
     const none = new Set<string>();
