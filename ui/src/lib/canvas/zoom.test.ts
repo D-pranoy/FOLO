@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ledGeometry, PAD, trackKey, WHOLE, type TrackModel } from "./track";
 import { cameraAt, createPinch, fitSpan, MAX_MAP_ZOOM, maxSpanZoom, spanAt, wheelFactor, wheelPan } from "./zoom";
-import { HOME, toRoom, toScreen, view } from "./zonemap";
+import { drawTargets, HOME, toRoom, toScreen, view, type Target } from "./zonemap";
 
 const WIDTH = 620;
 const LEDS = 60;
@@ -102,6 +102,35 @@ describe("the zoomed map", () => {
     expect(toScreen(v, room)[1]).toBeCloseTo(at.y);
     // Drags read the same places at any zoom
     expect(toRoom(v, ...toScreen(v, { x: 1, y: -0.5 }))).toEqual({ x: 1, y: -0.5 });
+  });
+
+  it("stays on the same place when the canvas changes size", () => {
+    const lamp = { x: -1.5, y: 0.4 };
+    const camera = cameraAt(666, 280, bounds, 2, lamp, { x: 333, y: 140 });
+    // The phone is turned
+    const [x, y] = toScreen(view(294, 333, bounds, camera), lamp);
+    expect(x).toBeGreaterThan(24);
+    expect(x).toBeLessThan(270);
+    expect(y).toBeGreaterThan(24);
+    expect(y).toBeLessThan(309);
+  });
+
+  it("writes a light's name where it fits", () => {
+    const texts: [string, string, number][] = [];
+    const ctx = new Proxy({ canvas: { clientWidth: 294 } } as Record<string, unknown>, {
+      get: (target, key: string) => {
+        if (key === "measureText") return (text: string) => ({ width: text.length * 6 });
+        if (key === "fillText") return (text: string, x: number) => texts.push([text, String(target.textAlign), x]);
+        return key in target ? target[key] : () => undefined;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    const light = (name: string, x: number) =>
+      ({ id: name, name, geometry: { kind: "point", position: { x, y: 0, z: 0 } } }) as unknown as Target;
+    drawTargets(ctx, view(294, 333, bounds), [light("Left lamp", -1.5), light("Right lamp", 1.5)], null);
+    expect(texts.map(([text, align]) => [text, align])).toEqual([
+      ["Left lamp", "left"],
+      ["Right lamp", "right"],
+    ]);
   });
 
   it("doesn't lose the room", () => {

@@ -34,36 +34,38 @@
       <Row>
         <span class="note mono">{i + 1}</span>
         <span class="grow">{sourceName(sources, id)}</span>
-        <button
-          type="button"
-          class="btn"
-          aria-label={`Move ${sourceName(sources, id)} up in ${at.title}`}
-          disabled={i === 0}
-          onclick={() => write(at, move(at.sources, i, -1))}
-        >
-          ↑
-        </button>
-        <button
-          type="button"
-          class="btn"
-          aria-label={`Move ${sourceName(sources, id)} down in ${at.title}`}
-          disabled={i === at.sources.length - 1}
-          onclick={() => write(at, move(at.sources, i, 1))}
-        >
-          ↓
-        </button>
-        <button
-          type="button"
-          class="btn"
-          aria-label={`Remove ${sourceName(sources, id)} from ${at.title}`}
-          onclick={() =>
-            write(
-              at,
-              at.sources.filter((s) => s !== id),
-            )}
-        >
-          Remove
-        </button>
+        <span class="moves">
+          <button
+            type="button"
+            class="btn"
+            aria-label={`Move ${sourceName(sources, id)} up in ${at.title}`}
+            disabled={i === 0}
+            onclick={() => write(at, move(at.sources, i, -1))}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            class="btn"
+            aria-label={`Move ${sourceName(sources, id)} down in ${at.title}`}
+            disabled={i === at.sources.length - 1}
+            onclick={() => write(at, move(at.sources, i, 1))}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            class="btn"
+            aria-label={`Remove ${sourceName(sources, id)} from ${at.title}`}
+            onclick={() =>
+              write(
+                at,
+                at.sources.filter((s) => s !== id),
+              )}
+          >
+            Remove
+          </button>
+        </span>
       </Row>
     {:else}
       <p class="note">No source drives this surface.</p>
@@ -99,6 +101,12 @@
   .note {
     color: var(--muted);
     font-size: 12.5px;
+  }
+
+  /* Together on a row of their own when the name needs the width */
+  .moves {
+    display: flex;
+    gap: 8px;
   }
 
   .grow {

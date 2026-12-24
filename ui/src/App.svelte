@@ -18,7 +18,7 @@
   import { advanced, setAdvanced } from "./lib/stores/advanced";
   import { phone } from "./lib/layout";
   import { createSession } from "./lib/stores/session";
-  import { openSheets } from "./lib/stores/sheets";
+  import { closeSheet, openSheets } from "./lib/stores/sheets";
   import { toast } from "./lib/stores/toasts";
   import { commitTyped } from "./lib/typing";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
@@ -80,6 +80,8 @@
 
 <svelte:window
   onhashchange={() => {
+    // A menu's actions are those of the page it was opened on
+    closeSheet();
     const next = routeOf(location.hash);
     // The bottom navigation is reached from anywhere on a page; the next one starts at its top
     if (next !== route) scrollTo(0, 0);

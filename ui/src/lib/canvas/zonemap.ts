@@ -25,7 +25,7 @@ export interface View {
   bounds: Bounds;
 }
 
-/** Where the map is looked at: this much closer, its middle moved by this many pixels. */
+/** Where the map is looked at: this much closer, at this place (metres), whatever size the canvas has. */
 export interface Camera {
   zoom: number;
   x: number;
@@ -39,7 +39,16 @@ export function view(width: number, height: number, bounds: Bounds, camera: Came
     1,
     Math.min((width - ROOM_PAD * 2) / Math.max(bounds.x, 0.1), (height - ROOM_PAD * 2) / Math.max(bounds.y, 0.1)),
   );
-  return { scale: scale * camera.zoom, cx: width / 2 + camera.x, cy: height / 2 + camera.y, bounds };
+  const near = scale * camera.zoom;
+  // The room's edge stops at the canvas's
+  const reach = (metres: number, size: number): number => Math.max(0, (metres * near - (size - ROOM_PAD * 2)) / 2);
+  const [rx, ry] = [reach(bounds.x, width), reach(bounds.y, height)];
+  return {
+    scale: near,
+    cx: width / 2 + clamp(-camera.x * near, -rx, rx),
+    cy: height / 2 + clamp(camera.y * near, -ry, ry),
+    bounds,
+  };
 }
 
 export const toScreen = (v: View, p: { x: number; y: number }): [number, number] => [
@@ -213,8 +222,10 @@ export function drawTargets(
     }
     ctx.fillStyle = chosen ? "#ecebf5" : "#aaa8c2";
     ctx.font = `${chosen ? 600 : 500} 11px system-ui, sans-serif`;
-    ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
-    ctx.fillText(target.name, start[0] + 9 + more, start[1] - 7 - more);
+    // To the left where the canvas ends before the name does
+    const side = start[0] + 9 + more + ctx.measureText(target.name).width > ctx.canvas.clientWidth ? -1 : 1;
+    ctx.textAlign = side < 0 ? "right" : "left";
+    ctx.fillText(target.name, start[0] + side * (9 + more), start[1] - 7 - more);
   }
 }

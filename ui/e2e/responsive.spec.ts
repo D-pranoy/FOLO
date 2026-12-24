@@ -615,7 +615,7 @@ test("a zoomed track lets the page scroll, and pans by a sideways turn", async (
   await zoom.getByRole("button", { name: "Zoom in" }).click();
   await expect(zoom).toContainText("2.0×");
   /** Whether the track took it from the page. */
-  const taken = (turn: WheelEventInit) =>
+  const taken = (turn: { deltaX?: number; deltaY?: number; shiftKey?: boolean }) =>
     page
       .getByLabel("Segment track")
       .evaluate((canvas, init) => !canvas.dispatchEvent(new WheelEvent("wheel", init)), { ...turn, cancelable: true });
@@ -651,7 +651,11 @@ async function faint(page: Page, root = "body"): Promise<string[]> {
         const of = text.parentElement;
         // Controls that can't be used are exempt, and so is what only screen readers get
         if (of && of.getBoundingClientRect().width <= 1) continue;
-        if (!of?.checkVisibility() || !text.textContent?.trim() || of.closest(":disabled, [aria-hidden], style"))
+        if (
+          !of?.checkVisibility() ||
+          !text.textContent?.trim() ||
+          of.closest(":disabled, [aria-disabled=true], [aria-hidden], style")
+        )
           continue;
         const range = document.createRange();
         range.selectNodeContents(text);
@@ -701,7 +705,8 @@ test.describe("text on the glass", () => {
     expect.soft(await faint(page), "the bar").toEqual([]);
 
     // And over white, which a cover can be
-    const whiten = () => page.locator("main").evaluate((main) => (main.style.background = "#fff"));
+    const whiten = () =>
+      page.addStyleTag({ content: "main::after { content: ''; position: fixed; inset: 0; background: #fff }" });
     await whiten();
     expect.soft(await faint(page, "nav"), "the bar over white").toEqual([]);
 
@@ -717,12 +722,55 @@ test.describe("text on the glass", () => {
     await page.waitForTimeout(300);
     await shot("inspector");
     expect.soft(await faint(page), "the inspector").toEqual([]);
-    await whiten();
-    expect.soft(await faint(page, "dialog[open]"), "the inspector over white").toEqual([]);
     await page.getByRole("button", { name: "Close" }).tap();
     await page.getByRole("button", { name: "Select Highs" }).click({ button: "right" });
     await page.waitForTimeout(300);
     await shot("menu");
     expect.soft(await faint(page), "the menu").toEqual([]);
+    await page.getByRole("button", { name: "Edit" }).tap();
+    await whiten();
+    await page.waitForTimeout(300);
+    expect.soft(await faint(page, "dialog[open]"), "the inspector over white").toEqual([]);
+  });
+});
+
+test.describe("sheets on a phone", () => {
+  test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
+
+  test("an inspector opened from the menu still offers a pending Undo", async ({ page }) => {
+    await node(page);
+    await settled(page, "editor");
+    await page.getByRole("button", { name: "+ Lows" }).tap();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+    await page.getByRole("button", { name: "Select Bass" }).click({ button: "right" });
+    await page.getByRole("dialog", { name: "Bass" }).getByRole("button", { name: "Edit" }).tap();
+    const inspector = page.getByRole("dialog", { name: "Selected segment" });
+    await expect(inspector.getByRole("button", { name: "Undo" })).toBeVisible();
+  });
+
+  test("a menu closes with its page", async ({ page }) => {
+    await node(page);
+    await settled(page, "home");
+    await page.goto("/#/scenes/edit");
+    await page.getByRole("button", { name: "Select Bass" }).click({ button: "right" });
+    await expect(page.getByRole("dialog", { name: "Bass" })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "Zones" })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("a stepper at its end can still be let go, and the arrows of a list stay together", async ({ page }) => {
+    await node(page);
+    await settled(page, "home");
+    // A disabled button may swallow the end of the press that got it there
+    const more = page.getByRole("button", { name: "Increase Brightness" });
+    await expect(more).toHaveAttribute("aria-disabled", "true");
+    expect(await more.evaluate((button: HTMLButtonElement) => button.disabled)).toBe(false);
+    await settled(page, "sources");
+    const [up, down] = [
+      page.getByRole("button", { name: /^Move .* up/ }),
+      page.getByRole("button", { name: /^Move .* down/ }),
+    ];
+    expect((await box(up.first())).y).toBe((await box(down.first())).y);
   });
 });

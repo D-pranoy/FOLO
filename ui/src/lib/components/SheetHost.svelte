@@ -1,5 +1,7 @@
 <!-- The page's menu and info sheet, and the long press that shows what a tooltip says. -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   import { createPress } from "../gestures/longpress";
   import { closeSheet, sheet, showInfo } from "../stores/sheets";
   import Sheet from "./Sheet.svelte";
@@ -43,8 +45,10 @@
     <button
       type="button"
       class={["btn", { danger: action.danger }]}
-      onclick={() => {
+      onclick={async () => {
         closeSheet();
+        // Gone before what the action opens, which then has the page's messages
+        await tick();
         action.run();
       }}
     >

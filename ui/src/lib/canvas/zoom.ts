@@ -4,7 +4,7 @@
 
 import { clamp } from "../logic/segment";
 import { PAD, ledGeometry, type Span } from "./track";
-import { ROOM_PAD, view, type Bounds, type Camera } from "./zonemap";
+import { HOME, view, type Bounds, type Camera } from "./zonemap";
 
 export interface Point {
   x: number;
@@ -95,13 +95,12 @@ export const MAX_MAP_ZOOM = 8;
 /** The room at `zoom`, with the place `room` (metres) at `at` on the canvas. */
 export function cameraAt(width: number, height: number, bounds: Bounds, zoom: number, room: Point, at: Point): Camera {
   const near = clamp(zoom, 1, MAX_MAP_ZOOM);
+  if (near === 1) return HOME;
   const { scale } = view(width, height, bounds, { zoom: near, x: 0, y: 0 });
-  // The room's edge stops at the canvas's
-  const reach = (metres: number, size: number): number => Math.max(0, (metres * scale - (size - ROOM_PAD * 2)) / 2);
-  const [rx, ry] = [reach(bounds.x, width), reach(bounds.y, height)];
+  // The place asked for, though this canvas may not get there: one of another size may
   return {
     zoom: near,
-    x: clamp(at.x - room.x * scale - width / 2, -rx, rx),
-    y: clamp(at.y + room.y * scale - height / 2, -ry, ry),
+    x: clamp(room.x - (at.x - width / 2) / scale, -bounds.x / 2, bounds.x / 2),
+    y: clamp(room.y + (at.y - height / 2) / scale, -bounds.y / 2, bounds.y / 2),
   };
 }

@@ -27,7 +27,7 @@
   }
 
   function press(event: PointerEvent): void {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || disabled) return;
     onpointerdown?.(event);
     stop();
     repeated = false;
@@ -41,12 +41,12 @@
   $effect(() => stop);
 </script>
 
-<!-- The click is one step, from a finger, the keyboard and assistive technology alike -->
+<!-- Never `disabled`, which could swallow the end of the press that got it there. The click is one step, from a finger, the keyboard and assistive technology alike -->
 <button
   type="button"
   class="btn"
   aria-label={label}
-  {disabled}
+  aria-disabled={disabled}
   onpointerdown={press}
   onpointerup={stop}
   onpointercancel={stop}
@@ -54,7 +54,7 @@
   oncontextmenu={(event) => event.preventDefault()}
   onclick={(event) => {
     if (repeated && event.detail > 0) repeated = false;
-    else onstep();
+    else if (!disabled) onstep();
   }}
 >
   {direction > 0 ? "+" : "−"}
@@ -66,5 +66,10 @@
     font-size: 18px;
     line-height: 1;
     touch-action: manipulation;
+  }
+
+  button[aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: default;
   }
 </style>
