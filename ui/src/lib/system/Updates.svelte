@@ -124,37 +124,39 @@
 
 {#each rows as row (row.node)}
   <Row>
-    <div class="grow">
-      <div>
-        {name(row)}
-        <span class="note">{row.current || "version not known"}{row.available ? ` → ${row.available}` : ""}</span>
-        {#if row.release_url}
-          <a href={row.release_url} target="_blank" rel="noreferrer">What's new</a>
-        {/if}
+    <div class="node">
+      <div class="text">
+        <div>
+          {name(row)}
+          <span class="note">{row.current || "version not known"}{row.available ? ` → ${row.available}` : ""}</span>
+          {#if row.release_url}
+            <a href={row.release_url} target="_blank" rel="noreferrer">What's new</a>
+          {/if}
+        </div>
+        {#if row.message}<p class="note message">{row.message}</p>{/if}
+        {#if byHand(row)}<p class="note">{byHand(row)}</p>{/if}
       </div>
-      {#if row.message}<p class="note message">{row.message}</p>{/if}
-      {#if byHand(row)}<p class="note">{byHand(row)}</p>{/if}
+      <Pill {...pill(row)} />
+      {#if approvable(row, policy)}
+        <ConfirmButton
+          label="Update"
+          confirm="Lights stop briefly. Update?"
+          about={name(row)}
+          onconfirm={() => void approve(row)}
+        />
+      {/if}
+      {#if policy && row.available && !row.skipped && row.state !== "installing"}
+        <button
+          type="button"
+          class="btn"
+          disabled={working}
+          aria-label={`${row.approved ? "Cancel the update of" : "Skip this version on"} ${name(row)}`}
+          onclick={() => void skip(row)}
+        >
+          {row.approved ? "Cancel" : "Skip"}
+        </button>
+      {/if}
     </div>
-    <Pill {...pill(row)} />
-    {#if approvable(row, policy)}
-      <ConfirmButton
-        label="Update"
-        confirm="Lights stop briefly. Update?"
-        about={name(row)}
-        onconfirm={() => void approve(row)}
-      />
-    {/if}
-    {#if policy && row.available && !row.skipped && row.state !== "installing"}
-      <button
-        type="button"
-        class="btn"
-        disabled={working}
-        aria-label={`${row.approved ? "Cancel the update of" : "Skip this version on"} ${name(row)}`}
-        onclick={() => void skip(row)}
-      >
-        {row.approved ? "Cancel" : "Skip"}
-      </button>
-    {/if}
   </Row>
 {/each}
 {#if failed}<p class="note" role="alert">Couldn't read the updates: {failed}</p>{/if}
@@ -247,8 +249,18 @@
     white-space: pre-line;
   }
 
-  .grow {
+  /* On a phone the state and the buttons go below the text */
+  .node {
+    display: flex;
     flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+
+  .text {
+    flex: 1 1 240px;
     min-width: 0;
   }
 
@@ -268,6 +280,12 @@
   input,
   select {
     min-height: 40px;
+    max-width: 100%;
+    padding: 4px 8px;
+    background: var(--glass-solid);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-control);
+    color: var(--text);
     font: inherit;
   }
 
