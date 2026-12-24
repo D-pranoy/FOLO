@@ -24,7 +24,7 @@ Date: 2026-12-24
 ### Approvals
 
 - **D5. An approval is for one node and one version.** A newer version needs its own. It ends when the node runs that version or a newer one, when it is skipped, and when installing fails.
-- **D6. A failed version isn't tried again by itself,** automatic or not, until an admin approves it again.
+- **D6. A failed version isn't tried again by itself,** automatic or not, until an admin approves it again. A source repeats its last failure on every link, so the controller remembers which failure an approval came after, and that one doesn't end it.
 - **D7. Skipping** hides a version from the automatic mode and from notifications until a newer one appears. Approving it takes the skip back.
 - **D8. Modes.** `approve` (the default): an admin approves each node or several at once. `automatic`: patch releases are approved by themselves, and everything else waits for an admin. `notify`: updates are only shown, and approving is refused.
 - **D9. A patch release** for a node is a stable version with the same major and minor numbers as the version it runs, also stable.

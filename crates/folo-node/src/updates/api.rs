@@ -111,7 +111,10 @@ async fn approve_all(node: &Arc<Node>, who: &str, rows: &[Row]) -> Result<(), ap
     change(node, move |kept| {
         for (id, version) in approved {
             kept.skipped.remove(&id);
-            kept.failed.remove(&id);
+            // Approved again before it was tried again: still after that failure
+            if let Some(failure) = kept.failed.remove(&id) {
+                kept.retried.insert(id.clone(), failure.at);
+            }
             kept.approved.insert(id, version);
         }
     })

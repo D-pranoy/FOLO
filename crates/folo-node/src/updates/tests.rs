@@ -736,8 +736,9 @@ async fn a_source_tells_its_failure_on_every_link_and_before_anything_else() {
     let approve = json!({"version": "1.2.0"});
     link::answer(node, "update.approve", &approve).unwrap();
     until(&setup, "failed").await;
+    let at = node.updates.kept.now().failed[OWN].at;
     let result = json!({"version": "1.2.0", "result": "failed",
-        "message": "its checksum is wrong"});
+        "message": "its checksum is wrong", "failed_at": at});
     // The second link stands for one after a restart: only the disk knows it
     for _ in 0..2 {
         let mut reported = link::Reported::default();
@@ -1114,5 +1115,33 @@ async fn a_source_that_is_off_is_remembered_through_a_restart() {
     step(node).await;
     assert!(node.updates.kept.now().speaks.is_empty());
     assert_eq!(reach(&node.updates), None);
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn approving_a_failed_version_again_remembers_the_failure() {
+    let (setup, _releases) = with_source("1.2.0").await;
+    let node = &setup.node;
+    {
+        let mut state = node.updates.state();
+        let remote = state.remotes.get_mut(SOURCE).unwrap();
+        remote.available = Some(ReleaseVersion::parse("1.2.0").unwrap());
+        remote.installs = true;
+    }
+    let version = ReleaseVersion::parse("1.2.0").unwrap();
+    Updates::failed(node, SOURCE, &version, "it broke", Some(5)).await;
+    let path = format!("/updates/{SOURCE}/approve");
+    // Twice: a second click changes nothing about it
+    for _ in 0..2 {
+        let answer = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+        assert_eq!(answer.status, StatusCode::ACCEPTED);
+        step(node).await;
+        assert_eq!(node.updates.kept.now().retried.get(SOURCE), Some(&5));
+    }
+    // It fails once more: that ends the approval, and what was known before it
+    Updates::failed(node, SOURCE, &version, "again", Some(6)).await;
+    let kept = node.updates.kept.now();
+    assert!(kept.approved.is_empty() && kept.retried.is_empty());
+    assert_eq!(kept.failed[SOURCE].at, 6);
     setup.stop().await;
 }

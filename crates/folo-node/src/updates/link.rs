@@ -55,6 +55,17 @@ pub(super) struct Remote {
     pub check: bool,
 }
 
+/// An update that failed on a source.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Failed {
+    pub version: ReleaseVersion,
+    pub why: String,
+    /// When, by the source's clock: the same for one that is told again.
+    pub at: Option<u64>,
+    /// It was told to install that version on this link.
+    asked: bool,
+}
+
 /// What a source has reported on its link.
 #[derive(Default)]
 pub struct Reported {
@@ -104,7 +115,7 @@ impl Updates {
 
     /// Takes what the linked sources have sent since the last time. Returns
     /// the updates that failed: the source, the version and why.
-    pub(super) fn hear(&self, node: &Node) -> Vec<(String, ReleaseVersion, String)> {
+    pub(super) fn hear(&self, node: &Node) -> Vec<(String, Failed)> {
         let kept = self.kept.now();
         let mut failed = Vec::new();
         for (id, link) in node.sources.links() {
@@ -121,7 +132,13 @@ impl Updates {
             };
             if let Some(version) = remote.overdue() {
                 let why = "The source didn't come back with it in time.";
-                failed.push((id.clone(), version, why.into()));
+                let late = Failed {
+                    version,
+                    why: why.into(),
+                    at: None,
+                    asked: true,
+                };
+                failed.push((id.clone(), late));
             }
             // Another link's count, after the source was paired again
             if newest < remote.seen {
@@ -130,13 +147,12 @@ impl Updates {
             for (at, method, params) in news {
                 if at > remote.seen {
                     remote.seen = at;
-                    let result = remote.take(&method, &params);
-                    if let Some((version, why, asked)) = result {
+                    if let Some(result) = remote.take(&method, &params) {
                         // It speaks for what it was told only: anything else
                         // is news of an update nobody here approved
                         let first = !std::mem::replace(&mut remote.heard, true);
-                        if asked || expects(&kept, &id, &version, first) {
-                            failed.push((id.clone(), version, why));
+                        if result.asked || expects(&kept, &id, &result, first) {
+                            failed.push((id.clone(), result));
                         }
                     }
                 }
@@ -191,13 +207,17 @@ impl Updates {
     }
 }
 
-/// Whether the controller has approved this version for the source `id`. The
-/// automatic mode keeps no list, so the `first` result of a link counts then.
-fn expects(kept: &Kept, id: &str, version: &ReleaseVersion, first: bool) -> bool {
-    let version = version.to_string();
+/// Whether the controller has approved this version for the source `id`, after
+/// any failure of it that it knows. The automatic mode keeps no list, so the
+/// `first` result of a link counts then.
+fn expects(kept: &Kept, id: &str, failed: &Failed, first: bool) -> bool {
+    let version = failed.version.to_string();
+    if kept.approved.get(id) == Some(&version) {
+        // The one before the approval, told again
+        return failed.at.is_none() || kept.retried.get(id) != failed.at.as_ref();
+    }
     let known = kept.failed.get(id).is_some_and(|f| f.version == version);
-    let automatic = kept.policy.mode == Mode::Automatic && first && !known;
-    automatic || kept.approved.get(id) == Some(&version)
+    kept.policy.mode == Mode::Automatic && first && !known
 }
 
 impl Remote {
@@ -214,9 +234,8 @@ impl Remote {
         self.told.take()
     }
 
-    /// Takes a notification; the version that failed, why, and whether it was
-    /// told to install that one, if one did.
-    fn take(&mut self, method: &str, params: &Value) -> Option<(ReleaseVersion, String, bool)> {
+    /// Takes a notification; the update that failed, if one did.
+    fn take(&mut self, method: &str, params: &Value) -> Option<Failed> {
         let version = ReleaseVersion::parse(params["version"].as_str().unwrap_or_default()).ok();
         match method {
             "update.available" => {
@@ -244,19 +263,23 @@ impl Remote {
                     self.installing = None;
                     self.activity = Activity::None;
                 }
-                let why = plain(&params["message"], usize::MAX);
-                match params["result"].as_str() {
-                    Some("installed") => {}
-                    Some("rolled_back") if why.is_empty() => {
-                        return Some((
-                            version,
-                            "It went back to the version before.".into(),
-                            asked,
-                        ));
-                    }
-                    _ if why.is_empty() => return Some((version, "It failed.".into(), asked)),
-                    _ => return Some((version, limited(&why), asked)),
+                let result = params["result"].as_str();
+                if result == Some("installed") {
+                    return None;
                 }
+                let mut why = limited(&plain(&params["message"], usize::MAX));
+                if why.is_empty() {
+                    why = match result {
+                        Some("rolled_back") => "It went back to the version before.".into(),
+                        _ => "It failed.".into(),
+                    };
+                }
+                return Some(Failed {
+                    version,
+                    why,
+                    at: params["failed_at"].as_u64(),
+                    asked,
+                });
             }
             _ => {}
         }
@@ -287,7 +310,7 @@ fn ask(
                 if let Some(version) = version.filter(|_| method == "update.approve") {
                     // Noted first: otherwise it would be told again at once
                     let why = plain(&json!(error.message), usize::MAX);
-                    Updates::failed(&node, &id, &version, &why).await;
+                    Updates::failed(&node, &id, &version, &why, None).await;
                     if let Some(remote) = updates.state().remotes.get_mut(&id) {
                         remote.told = None;
                         remote.activity = Activity::None;
@@ -428,7 +451,8 @@ impl Updates {
             // Told again on each link: the last one may have ended too early,
             // and the owner must not have a failed version tried again
             if let Some(failure) = self.kept.now().failed.get(&node.id) {
-                let mut result = json!({"version": failure.version, "result": "failed"});
+                let mut result = json!({"version": failure.version, "result": "failed",
+                    "failed_at": failure.at});
                 if !failure.message.is_empty() {
                     result["message"] = json!(failure.message);
                 }
@@ -500,13 +524,12 @@ mod tests {
         );
         assert_eq!(remote.activity, Activity::Installing);
         let result = json!({"version": "1.2.0", "result": "rolled_back"});
-        let (version, why, asked) = remote.take("update.result", &result).unwrap();
-        assert_eq!((version, asked), (v("1.2.0"), true));
-        assert_eq!(why, "It went back to the version before.");
+        let failed = remote.take("update.result", &result).unwrap();
+        assert_eq!((failed.version, failed.asked), (v("1.2.0"), true));
+        assert_eq!(failed.why, "It went back to the version before.");
         assert_eq!((remote.activity, &remote.told), (Activity::None, &None));
         // A result nobody asked for is marked as such
-        let (.., asked) = remote.take("update.result", &result).unwrap();
-        assert!(!asked);
+        assert!(!remote.take("update.result", &result).unwrap().asked);
         let installed = json!({"version": "1.2.0", "result": "installed"});
         assert!(remote.take("update.result", &installed).is_none());
         // Nothing there, and why; what a source says is shown without control characters
@@ -517,5 +540,30 @@ mod tests {
             (&None, "no  key")
         );
         assert_eq!((remote.install_type, remote.installs), (None, false));
+    }
+
+    #[test]
+    fn a_failure_told_again_ends_no_approval_that_came_after_it() {
+        let failed = |at| Failed {
+            version: v("1.2.0"),
+            why: "it broke".into(),
+            at,
+            asked: false,
+        };
+        let mut kept = Kept::default();
+        assert!(!expects(&kept, "s", &failed(Some(5)), true), "not approved");
+        // Approved, and it failed where nobody could hear of it
+        kept.approved.insert("s".into(), "1.2.0".into());
+        assert!(expects(&kept, "s", &failed(Some(5)), true));
+        // Approved again, knowing that one
+        kept.retried.insert("s".into(), 5);
+        assert!(!expects(&kept, "s", &failed(Some(5)), true));
+        assert!(expects(&kept, "s", &failed(Some(6)), true), "a new one");
+        assert!(expects(&kept, "s", &failed(None), true));
+        // Of the automatic mode's updates the first counts, once
+        let mut kept = Kept::default();
+        kept.policy.mode = Mode::Automatic;
+        assert!(expects(&kept, "s", &failed(Some(5)), true));
+        assert!(!expects(&kept, "s", &failed(Some(5)), false));
     }
 }

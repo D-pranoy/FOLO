@@ -51,19 +51,22 @@ impl Updates {
         }
     }
 
-    /// Notes that installing `version` on the node `id` failed: its approval ends.
+    /// Notes that installing `version` on the node `id` failed: its approval
+    /// ends. `at` is when, by the node itself; now without it. Returns that.
     pub(super) async fn failed(
         node: &Arc<Node>,
         id: &str,
         version: &ReleaseVersion,
         message: &str,
-    ) {
+        at: Option<u64>,
+    ) -> u64 {
         log::error!("updating {id} to FOLO {version} failed: {message}");
+        let at = at.unwrap_or_else(unix_millis);
         let (work, id) = (Arc::clone(node), id.to_owned());
         let failure = Failure {
             version: version.to_string(),
             message: limited(message),
-            at: unix_millis(),
+            at,
         };
         let noted = move || {
             work.updates.kept.change_anyway(|kept| {
@@ -71,10 +74,12 @@ impl Updates {
                 if kept.approved.get(&id) == Some(&failure.version) {
                     kept.approved.remove(&id);
                 }
+                kept.retried.remove(&id);
                 kept.failed.insert(id.clone(), failure.clone());
             });
         };
         let _ = tokio::task::spawn_blocking(noted).await;
+        at
     }
 
     /// This node's own update failed; it keeps running as it is.
@@ -85,9 +90,9 @@ impl Updates {
         rolled_back: bool,
     ) {
         // Before the activity ends: otherwise it would begin again
-        Self::failed(node, &node.id, version, message).await;
+        let at = Self::failed(node, &node.id, version, message, None).await;
         let result = if rolled_back { "rolled_back" } else { "failed" };
-        node.updates.finished(version, result, message);
+        node.updates.finished(version, result, message, Some(at));
     }
 
     /// Takes up what the last update left, once at the start.
@@ -131,7 +136,7 @@ impl Updates {
             match noted {
                 Ok(Ok(())) => {
                     log::info!("FOLO {} is installed", trial.version);
-                    node.updates.finished(&trial.version, "installed", "");
+                    node.updates.finished(&trial.version, "installed", "", None);
                     return false;
                 }
                 Ok(Err(why)) => log::error!("the update can't be confirmed: {why}"),
@@ -292,10 +297,19 @@ impl Updates {
     }
 
     /// Ends what this node was doing with its update.
-    fn finished(&self, version: &ReleaseVersion, result: &str, message: &str) {
+    fn finished(
+        &self,
+        version: &ReleaseVersion,
+        result: &str,
+        message: &str,
+        failed_at: Option<u64>,
+    ) {
         let mut report = json!({"version": version.to_string(), "result": result});
         if !message.is_empty() {
             report["message"] = json!(limited(message));
+        }
+        if let Some(at) = failed_at {
+            report["failed_at"] = json!(at);
         }
         let mut state = self.state();
         state.job = None;

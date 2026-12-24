@@ -654,8 +654,8 @@ pub async fn run(node: Arc<Node>, mut halted: watch::Receiver<bool>) {
 /// Starts what is due, and numbers what has changed.
 async fn step(node: &Arc<Node>) {
     let updates = &node.updates;
-    for (id, version, why) in updates.hear(node) {
-        Updates::failed(node, &id, &version, &why).await;
+    for (id, failed) in updates.hear(node) {
+        Updates::failed(node, &id, &failed.version, &failed.why, failed.at).await;
     }
     let rows = updates.rows(node);
     updates.forget_gone(&rows);
