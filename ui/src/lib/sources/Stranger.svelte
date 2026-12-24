@@ -1,35 +1,35 @@
-<!-- Another computer before it is paired: its own words, and the fingerprint made from its key. -->
+<!--
+  Another computer's own words, before it is paired. They stand in a line of
+  their own that says whose they are, small and boxed, away from the code; the
+  fingerprint, which is made from its key, is Fingerprint.svelte's.
+-->
 <script lang="ts">
-  import { fingerprint } from "../codes/link";
+  import { systemOf, words } from "./words";
 
   interface Props {
     name: string;
-    id: string;
     platform?: string;
   }
 
-  let { name, id, platform = "" }: Props = $props();
+  let { name, platform = "" }: Props = $props();
+  const said = $derived(words(name));
+  const system = $derived(systemOf(platform));
 </script>
 
-<!-- Isolated: a name could hold characters that turn the text around it -->
-<span class="stranger">
-  <strong><bdi>{name || "Unnamed"}</bdi></strong>
-  <span class="note mono">{fingerprint(id)}</span>
-  {#if platform}<span class="note"><bdi>{platform}</bdi></span>{/if}
-</span>
+<p class="stranger">
+  {#if said}It calls itself <q><bdi>{said}</bdi></q>{:else}It gives no name{/if}{#if system}, on {system}{/if}.
+</p>
 
 <style>
   .stranger {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 10px;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .note {
+    max-width: 100%;
+    padding: 2px 8px;
+    overflow: hidden;
+    border-left: 2px solid var(--line-2);
     color: var(--muted);
     font-size: 12.5px;
+    font-style: italic;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
   }
 </style>

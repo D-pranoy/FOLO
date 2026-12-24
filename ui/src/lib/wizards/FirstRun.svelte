@@ -10,6 +10,7 @@
   import type { ConnectCode } from "../codes/link";
   import Ask from "../sources/Ask.svelte";
   import type { Asked } from "../sources/requests";
+  import { words } from "../sources/words";
   import type { Session } from "../stores/session";
   import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
   import { FLOWS, type Flow, type StepId } from "./flows";
@@ -153,7 +154,7 @@
   }
   let asked = $state.raw<Asked | null>(null);
   $effect(() => {
-    if (asked?.state === "connected") joined = `Paired with ${asked.controller.name || "the controller"}.`;
+    if (asked?.state === "connected") joined = `Paired with ${words(asked.controller.name) || "the controller"}.`;
   });
 
   function join(code: string): void {

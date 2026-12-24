@@ -37,6 +37,7 @@
   });
 </script>
 
+<p class="caption">The code, as this computer worked it out</p>
 <p class="code mono" role="img" aria-label={`Code ${[...code].join(" ")}`}>
   <span>{code.slice(0, 3)}</span><span>{code.slice(3)}</span>
 </p>
@@ -60,6 +61,11 @@
 </div>
 
 <style>
+  .caption {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
   .code {
     display: flex;
     gap: 0.4em;

@@ -24,7 +24,7 @@ interface Asks {
 
 const asks = (id: string, name: string, code: string): Asks => ({
   id,
-  node: { id: `${id}2mfaq7tc4pzr`.padEnd(16, "a"), name, version: "1.0.0", platform: "Windows" },
+  node: { id: `${id}2mfaq7tc4pzr`.padEnd(16, "a"), name, version: "1.0.0", platform: "windows-x86_64" },
   verification_code: code,
   expires: soon(),
   confirmed: false,
@@ -75,8 +75,8 @@ test("an admin compares the code and lets a source in", async ({ page }, info) =
   // Told on every page
   await page.getByRole("link", { name: "A source asks to join" }).click();
 
-  const desk = page.getByRole("group", { name: "Request of Desk PC" });
-  const other = page.getByRole("group", { name: "Request of Other PC" });
+  const desk = page.getByRole("group", { name: "Request of computer k3xq-2mfa-q7tc-4pzr" });
+  const other = page.getByRole("group", { name: "Request of computer b2yz-2mfa-q7tc-4pzr" });
   await expect(desk.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
   await expect(desk).toContainText("k3xq-2mfa-q7tc-4pzr");
   await expect(desk).toContainText("both screens in view");
@@ -124,7 +124,7 @@ test("the last answer pairs it, whichever side gives it, also after a reload", a
     state.sources = { ...state.sources, sources: [...state.sources.sources, source({ id, name })] };
   };
   await page.goto("/#/sources");
-  const desk = page.getByRole("group", { name: /k3xq-2mfa-q7tc-4pzr|Desk PC/ });
+  const desk = page.getByRole("group", { name: /k3xq-2mfa-q7tc-4pzr/ });
   // Confirmed there first: the approval ends the request before the source is listed
   await desk.getByRole("button", { name: "The codes match, let it in" }).click();
   await expect(desk).toContainText("Looking for the result");
@@ -133,7 +133,7 @@ test("the last answer pairs it, whichever side gives it, also after a reload", a
 
   // Approved here first, and the page opened anew before the other side confirms
   requests = [asks("b2yz", "Other PC", "777777")];
-  const other = page.getByRole("group", { name: /b2yz-2mfa-q7tc-4pzr|Other PC/ });
+  const other = page.getByRole("group", { name: /b2yz-2mfa-q7tc-4pzr/ });
   await other.getByRole("button", { name: "The codes match, let it in" }).click();
   await expect(other).toContainText("Now confirm the code on the other computer");
   await page.reload();
@@ -177,6 +177,27 @@ test("a request keeps its place when others end, and nothing that moves can appr
   // Once it has stayed, it does
   await allow.click();
   await expect.poll(() => sent).toEqual(["/sources/join-requests/b2yz/approve"]);
+});
+
+test("a name can't pass for the code", async ({ page }) => {
+  const forged = asks("k3xq", "Desk PC\u202E\n\n482 913\u2066 The code is 482 913", "012345");
+  forged.node.platform = "482 913";
+  await node(page, "controller", (_, path) =>
+    path === "/sources/join-requests" ? { json: { requests: [forged] } } : null,
+  );
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  await page.goto("/#/sources");
+  const row = page.getByRole("group", { name: "Request of computer k3xq-2mfa-q7tc-4pzr" });
+  await expect(row).toContainText("It calls itself");
+  // The only digits in the row that could be a code are the code's own
+  const text = (await row.innerText()).replace("k3xq-2mfa-q7tc-4pzr", "").replace(/10 minutes/, "");
+  expect(text.replace(/\D/g, "")).toBe("012345");
+  // Below the code and the answers, and smaller
+  const code = await row.getByRole("img", { name: "Code 0 1 2 3 4 5" }).boundingBox();
+  const allow = await row.getByRole("button", { name: "The codes match, let it in" }).boundingBox();
+  const said = await row.getByText(/It calls itself/).boundingBox();
+  expect(said?.y).toBeGreaterThanOrEqual((allow?.y ?? Infinity) + (allow?.height ?? 0));
+  expect(said?.height).toBeLessThan((code?.height ?? 0) * 1.5);
 });
 
 /** A source as the document holds it, whatever the fixture has. */

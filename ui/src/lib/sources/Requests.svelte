@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import { ApiError } from "../api/client";
+  import { fingerprint } from "../codes/link";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
   import {
@@ -17,6 +18,7 @@
     type JoinRequest,
     type Shown,
   } from "./requests";
+  import Fingerprint from "./Fingerprint.svelte";
   import Steady from "./Steady.svelte";
   import Stranger from "./Stranger.svelte";
 
@@ -122,8 +124,8 @@
 <!-- Nothing that changes by itself goes above the requests: they stay where they are -->
 {#each shown as each (each.request.id)}
   {const request = $derived(each.request)}
-  <Steady label={`Request of ${request.node.name || "an unnamed computer"}`}>
-    <Stranger name={request.node.name} id={request.node.id} platform={request.node.platform} />
+  <Steady label={`Request of computer ${fingerprint(request.node.id)}`}>
+    <Fingerprint id={request.node.id} />
     {#if isOver(each)}
       <p role="status">{outcome(each)}</p>
       {#if !settling(each)}
@@ -158,6 +160,7 @@
         {timeLeft(request.expires, now)}.
       </p>
     {/if}
+    <Stranger name={request.node.name} platform={request.node.platform} />
   </Steady>
 {/each}
 

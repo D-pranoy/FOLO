@@ -9,7 +9,9 @@
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
   import { followAsked, isKey, isOpen, repeat, timeLeft, type Asked, type Controller } from "./requests";
+  import Fingerprint from "./Fingerprint.svelte";
   import Stranger from "./Stranger.svelte";
+  import { words } from "./words";
 
   interface Props {
     session: Session;
@@ -133,7 +135,7 @@
 
 {#if asked}
   <div class="asked" role="group" aria-label="Request to join">
-    <Stranger name={asked.controller.name} id={asked.controller.id} />
+    <Fingerprint id={asked.controller.id} />
     {#if asked.state === "connecting"}
       <p role="status">Asking. The code comes as soon as the controller answers.</p>
     {:else if asked.state === "pending" && asked.verification_code}
@@ -161,6 +163,7 @@
     {:else if asked.state === "failed"}
       <p role="status">The request ended: {asked.message ?? "no reason given"}. This computer isn't paired.</p>
     {/if}
+    <Stranger name={asked.controller.name} />
     {#if open}
       {#if asked.expires}<p class="note">{timeLeft(asked.expires, now)}.</p>{/if}
       <button type="button" class="btn" disabled={busy} onclick={() => void cancel()}>Cancel the request</button>
@@ -176,7 +179,7 @@
   {/if}
   {#each controllers as controller (controller.public_key + controller.address)}
     <div class="found">
-      <span><bdi>{controller.name || controller.address}</bdi> <span class="note">{controller.address}</span></span>
+      <span><bdi>{words(controller.name ?? "") || "Unnamed"}</bdi> <span class="note">{controller.address}</span></span>
       <button type="button" class="btn" disabled={asking} onclick={() => void ask(controller)}>Ask to join</button>
     </div>
   {/each}

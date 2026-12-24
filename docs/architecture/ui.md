@@ -87,7 +87,7 @@ The screens of [pairing without an invite](../specs/pairing-and-connect.md#join-
 - **A request on screen is never replaced.** One that ended keeps its place and its height and says so until it is dismissed, and nothing that changes by itself is above the requests, so no other request moves under a pointer or finger. When the source's request gets another code, the screen says that the first one ended.
 - **How a request ended comes from the node:** the two people answer in either order, and the source is paired when the node lists it (one that was listed before: when it has linked again). Until the list tells, the screen says that it is looking, and it never says that nothing was paired because an answer is missing.
 - **"The codes differ"** ends the request, and says that someone may be in between and to use an invite.
-- What the other computer says of itself is shown as a stranger's words: as plain text, isolated from the text around it, next to the fingerprint made from its key.
+- **What the other computer says of itself can't pass for the code.** A request is named by the fingerprint of its key. The name comes below the answers, small, in a line that says it is what the computer calls itself, and in quotes. It is cut to one line of 32 characters, without direction marks, line breaks or stacked marks, and with every digit hidden when there are more than four. The system is shown only when it is one FOLO knows, in FOLO's words.
 - The header says when a source asks to join, with a link to the requests, on every page but Sources itself, wizards and the first run.
 
 ## Responsive and touch rules
