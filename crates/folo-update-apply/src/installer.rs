@@ -103,7 +103,7 @@ impl<R: Run> Strategy for Installer<R> {
     }
 
     fn apply(&self, package: &Verified) -> Result<Next, ApplyError> {
-        private::folder(&self.updates, true)?;
+        let _updates = private::folder(&self.updates, true)?;
         let Some(_lock) = lock(&self.updates.join("update.lock"))? else {
             return Err(ApplyError::Busy);
         };

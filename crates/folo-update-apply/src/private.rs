@@ -8,7 +8,7 @@
 //! may be someone else's already.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::Path;
 
 use crate::ApplyError;
@@ -38,18 +38,47 @@ pub(crate) fn check(folder: &Path, needed: bool) -> Result<File, ApplyError> {
             folder.display()
         ))
     };
+    let is_link = fs::symlink_metadata(folder)?.is_symlink();
+    if is_link {
+        return Err(unsafe_folder("is a link"));
+    }
     let held = system::open(folder)?;
     system::judge(&held, folder, needed)?.map_err(unsafe_folder)?;
     Ok(held)
 }
 
-/// Copies a file and who may read it.
-pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    fs::copy(from, to)?;
+/// Copies a file of at most `limit` bytes to a new one, and who may read it.
+/// A link in its place isn't followed.
+pub(crate) fn copy(from: &Path, to: &Path, limit: u64) -> io::Result<()> {
+    let source = system::open_file(from)?;
+    let meta = source.metadata()?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(io::Error::other(format!(
+            "{} is a link, not a file or too long",
+            from.display()
+        )));
+    }
+    let mut target = File::create_new(to)?;
     if system::is_owner_only(from)? {
         folo_store::files::restrict(to)?;
     }
-    File::options().write(true).open(to)?.sync_all()
+    io::copy(&mut (&source).take(limit), &mut target)?;
+    // Last: a file that nobody may write to is copied too
+    #[cfg(unix)]
+    target.set_permissions(meta.permissions())?;
+    target.sync_all()
+}
+
+/// Whether this process could write anywhere: an administrator or the system
+/// on Windows, root elsewhere.
+pub(crate) fn has_every_right() -> io::Result<bool> {
+    system::has_every_right()
+}
+
+/// Whether a folder is this process's user's own. On Windows that isn't asked:
+/// without an administrator's rights the node can do no more than its user.
+pub(crate) fn is_own(folder: &Path) -> io::Result<bool> {
+    system::is_own(folder)
 }
 
 #[cfg(unix)]
@@ -86,16 +115,28 @@ mod system {
         Ok(Ok(()))
     }
 
+    pub(super) fn open_file(file: &Path) -> io::Result<File> {
+        // Nor does it wait for the other end of a pipe
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let flags = i32::try_from(flags.bits()).map_err(io::Error::other)?;
+        File::options().read(true).custom_flags(flags).open(file)
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // as on Windows
+    pub(super) fn has_every_right() -> io::Result<bool> {
+        Ok(rustix::process::geteuid().is_root())
+    }
+
+    pub(super) fn is_own(folder: &Path) -> io::Result<bool> {
+        let owner = std::fs::symlink_metadata(folder)?.uid();
+        Ok(owner == rustix::process::geteuid().as_raw())
+    }
+
     /// The mode is copied with the file.
     #[allow(clippy::unnecessary_wraps)] // as on Windows
     pub(super) fn is_owner_only(_file: &Path) -> io::Result<bool> {
         Ok(false)
     }
-}
-
-#[cfg(all(test, windows))]
-pub(crate) fn is_owner_only(file: &Path) -> io::Result<bool> {
-    system::is_owner_only(file)
 }
 
 /// Where an open file really is: without links or junctions on the way, which
@@ -321,6 +362,22 @@ mod system {
             .open(folder)
     }
 
+    pub(super) fn open_file(file: &Path) -> io::Result<File> {
+        File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(file)
+    }
+
+    pub(super) fn has_every_right() -> io::Result<bool> {
+        is_admin()
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // as on Unix
+    pub(super) fn is_own(_folder: &Path) -> io::Result<bool> {
+        Ok(true)
+    }
+
     fn has_access_lists(file: &File) -> io::Result<bool> {
         let mut flags = 0;
         // SAFETY: the handle is open, and only `flags` is asked for.
@@ -405,7 +462,6 @@ mod tests {
     fn refused(path: &Path) -> bool {
         match folder(path, true) {
             Err(ApplyError::Unsafe(_)) => true,
-            Err(ApplyError::Io(_)) if cfg!(unix) => true, // a link isn't opened
             Err(why) => panic!("{why}"),
             Ok(_) => false,
         }
@@ -494,8 +550,9 @@ mod tests {
         let base = Folder::new();
         let (from, to) = (base.join("from"), base.join("to"));
         folo_store::files::write_atomic(&from, b"secret", true).unwrap();
-        copy(&from, &to).unwrap();
+        copy(&from, &to, 100).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"secret");
+        assert!(copy(&from, &to, 100).is_err(), "never over a file");
         #[cfg(windows)]
         assert!(system::is_owner_only(&to).unwrap());
         #[cfg(unix)]

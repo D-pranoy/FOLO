@@ -10,6 +10,7 @@ use std::time::Duration;
 use folo_update::ReleaseVersion;
 use tokio::process::{Child, Command};
 
+use crate::documents::Documents;
 use crate::folders::{is_program, lock, version_folder};
 use crate::notify::may_not_write;
 use crate::state::{LAUNCHER_FILE, State};
@@ -21,6 +22,8 @@ pub const EXIT_RESTART: u8 = 75;
 /// Set for a program that the launcher watches.
 pub const LAUNCHER_ENV: &str = "FOLO_LAUNCHER";
 const LOCK_FILE: &str = "launcher.lock";
+/// `folo run`'s own status when another node holds the home.
+const EXIT_NODE_RUNS: i32 = 3;
 /// For the node to stop by itself after it gave up.
 const GRACE: Duration = Duration::from_secs(10);
 /// How often the state is read during a trial.
@@ -117,6 +120,12 @@ impl Launcher {
         };
         let mut state = self.state()?;
         loop {
+            if self.has_running_node(&state) {
+                log::error!(
+                    "launcher: an update isn't finished, and a node still runs. Stop it first"
+                );
+                return Ok(EXIT_NODE_RUNS);
+            }
             if state.trial.as_ref().is_some_and(|trial| trial.started) {
                 log::warn!("launcher: {} never reported healthy", state.current);
                 self.end_trial(&mut state);
@@ -198,6 +207,13 @@ impl Launcher {
         Ok(watch(child, None, stop).await?.code.unwrap_or(1))
     }
 
+    /// Whether an update is open while a node runs with the same home, one
+    /// whose launcher was ended for example. Then nothing may be decided.
+    fn has_running_node(&self, state: &State) -> bool {
+        let documents = state.trial.as_ref().and_then(|t| t.documents.as_ref());
+        documents.is_some_and(Documents::node_runs)
+    }
+
     fn state(&self) -> Result<State, ApplyError> {
         let path = self.root.join(LAUNCHER_FILE);
         State::load(&path)?
@@ -219,16 +235,16 @@ impl Launcher {
         let Some(trial) = &mut state.trial else {
             return Begun::No;
         };
-        if let Some(documents) = &trial.documents
-            && let Err(why) = documents.back_up()
-        {
-            // Without the copy there would be no way back
-            log::error!("launcher: the documents can't be copied: {why}");
-            self.go_back(state);
-            if let Err(why) = self.save(state) {
-                log::error!("launcher: the rollback can't be noted: {why}");
+        match trial.documents.as_ref().map(Documents::back_up) {
+            None | Some(Ok(None)) => {}
+            Some(Ok(Some(why))) => {
+                log::warn!("launcher: the documents aren't copied before the update: {why}");
             }
-            return Begun::Impossible;
+            Some(Err(why)) => {
+                log::error!("launcher: the documents can't be copied: {why}");
+                self.end_trial(state);
+                return Begun::Impossible;
+            }
         }
         trial.started = true;
         if let Err(why) = self.save(state) {
@@ -249,16 +265,18 @@ impl Launcher {
     /// for example. Then the old version runs now, and the next start comes
     /// back here. A computer without any FOLO is worse than an old notice.
     fn end_trial(&self, state: &mut State) {
-        let documents = state.trial.as_ref().and_then(|t| t.documents.clone());
+        // Only the program goes back. The documents stay as they are
+        // (documents.rs), and the copy is there for a person.
+        let copy = state
+            .trial
+            .as_ref()
+            .and_then(|trial| trial.documents.as_ref()?.copy());
         self.go_back(state);
-        // Before the note: after an interruption it goes on here
-        if state.trial.is_none()
-            && state.failed.as_ref() != Some(&state.current)
-            && let Some(documents) = documents
-            && let Err(why) = documents.restore()
-        {
-            log::error!("launcher: not all documents are back, so this is tried again: {why}");
-            return;
+        if let Some(copy) = copy {
+            log::warn!(
+                "launcher: the settings from before the update are kept in {}",
+                copy.display()
+            );
         }
         if let Err(why) = self.save(state) {
             log::error!("launcher: the rollback can't be noted: {why}");

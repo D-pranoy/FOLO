@@ -169,7 +169,7 @@ impl Downloader {
         let Some(artifact) = &update.artifact else {
             return Ok(None);
         };
-        self.private()?;
+        let _held = self.private()?;
         let path = self.folder.join(&artifact.file);
         if !path.exists() {
             return Ok(None);
@@ -212,6 +212,7 @@ impl Downloader {
             progress(artifact.size);
             return Ok(verified);
         }
+        let _held = self.private()?;
         let path = self.folder.join(&artifact.file);
         let mut part = Part::open(&self.folder, artifact)?;
         loop {
@@ -233,12 +234,14 @@ impl Downloader {
         }
     }
 
-    /// Makes sure that only the node can write to its folders.
-    fn private(&self) -> Result<(), ApplyError> {
+    /// Makes sure that only the node can write to its folders. The result
+    /// keeps them where they are while they are used.
+    fn private(&self) -> Result<[File; 2], ApplyError> {
         let needed = self.installed.install_type == InstallType::WindowsInstaller;
-        private::folder(&self.installed.updates(), needed)?;
-        private::folder(&self.folder, needed)?;
-        Ok(())
+        Ok([
+            private::folder(&self.installed.updates(), needed)?,
+            private::folder(&self.folder, needed)?,
+        ])
     }
 
     /// Whether this install could take `version`.

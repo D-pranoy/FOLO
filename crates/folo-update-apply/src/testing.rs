@@ -49,6 +49,21 @@ impl Drop for Folder {
     }
 }
 
+/// Holds `folo.lock` as a node does (`folo-node/src/lock.rs`).
+pub fn home_lock(home: &Path) -> fs::File {
+    let mut options = fs::File::options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    let file = options.open(home.join("folo.lock")).unwrap();
+    #[cfg(unix)]
+    file.try_lock().unwrap();
+    file
+}
+
 pub fn v(text: &str) -> ReleaseVersion {
     ReleaseVersion::parse(text).unwrap()
 }

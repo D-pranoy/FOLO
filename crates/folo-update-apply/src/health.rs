@@ -34,6 +34,46 @@ pub struct FailedUpdate {
     pub rolled_back: bool,
     /// The old `AppImage`, to put back by hand.
     pub previous_file: Option<PathBuf>,
+    /// The settings and documents from before the update, if there is a copy.
+    pub documents: Option<PathBuf>,
+    /// Where they belong: the home for `node.toml`, the data folder for the
+    /// rest.
+    pub belong: (PathBuf, PathBuf),
+}
+
+impl FailedUpdate {
+    /// What to tell a person, in whole sentences. A node that then refuses
+    /// its documents (ADR-0034 D11) must say this too: it is the way out.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let version = &self.version;
+        let mut text = if self.rolled_back {
+            format!("FOLO {version} didn't work, so the version before it runs again.")
+        } else {
+            format!("FOLO {version} is installed, but it doesn't run properly.")
+        };
+        if let Some(file) = &self.previous_file {
+            text += &format!(" The version before it is kept as {}.", file.display());
+        }
+        text += if self.rolled_back {
+            " Settings that the new version saved may not work in this one."
+        } else {
+            " If you go back to an older version, settings that the new version saved may not work in it."
+        };
+        let (home, data) = &self.belong;
+        match &self.documents {
+            Some(copy) => {
+                text += &format!(
+                    " The settings from before the update are kept in {}. To use them, stop FOLO, copy node.toml from there to {} and the other files to {}, and start FOLO again. What was changed since the update is lost.",
+                    copy.display(),
+                    home.display(),
+                    data.display()
+                );
+            }
+            None => text += " FOLO made no copy of the older settings: use a backup.",
+        }
+        text
+    }
 }
 
 /// What to do after an unhealthy trial.
@@ -88,8 +128,10 @@ pub fn startup(installed: &Installed) -> Result<Startup, ApplyError> {
         return Ok(Startup::Normal);
     }
     let Some(trial) = state.trial.clone() else {
-        // Left when the power went right after a healthy report
+        // Left when the power went right after a healthy report. After a failed
+        // update a person may need it.
         if installed.launched
+            && state.failed.is_none()
             && let Some(documents) = installed.documents()
             && let Err(why) = documents.forget()
         {
@@ -147,6 +189,8 @@ fn failed(installed: &Installed, version: ReleaseVersion) -> FailedUpdate {
         version,
         rolled_back,
         previous_file: keep.then_some(previous),
+        documents: installed.documents().and_then(|d| d.copy()),
+        belong: (installed.home.clone(), installed.data.clone()),
     }
 }
 
@@ -249,7 +293,7 @@ pub(crate) fn begin_trial(
     running: &ReleaseVersion,
     to: &ReleaseVersion,
 ) -> Result<Option<State>, ApplyError> {
-    private::folder(updates, cfg!(windows))?;
+    let _held = private::folder(updates, cfg!(windows))?;
     let path = record(updates);
     let before = State::load(&path)?;
     let mut state = State::new(None, running.clone());

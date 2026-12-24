@@ -1,14 +1,18 @@
-//! The node's documents across a trial (ADR-0053 D12): copied before the first
-//! start of a new version, and put back when the launcher goes back. A new
+//! A copy of the node's documents from before an update (ADR-0053 D12). A new
 //! version may rewrite them in a newer form, which the old one refuses
 //! (ADR-0034 D11).
+//!
+//! **FOLO never puts the copy back by itself.** The documents are in two
+//! folders that other things share, so they can't be switched in one step, and
+//! a launcher with every right mustn't write where another user might have
+//! put a link. A person can: [`FailedUpdate`](crate::FailedUpdate) says how.
 
-use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use folo_store::files::{sync_dir, write_atomic};
+use folo_store::Doc;
+use folo_store::files::sync_dir;
 use serde::{Deserialize, Serialize};
 
 use crate::state::retry;
@@ -16,14 +20,20 @@ use crate::{ApplyError, private};
 
 /// The updates folder, in the data folder.
 pub(crate) const UPDATES: &str = "updates";
-/// The one copy, in the updates folder.
+/// The copy, in the updates folder. It is whole, or it isn't there.
 const COPY: &str = "before-update";
-/// In the copy: what was there. Written last, so with it the copy is whole.
-const LIST: &str = "files.json";
+const UNFINISHED: &str = "before-update.new";
 /// The settings file, in the home.
 const SETTINGS: &str = "node.toml";
-/// What isn't a document, at the top of the data folder.
-const NOT_DOCUMENTS: [&str; 3] = [UPDATES, "logs", "folo.lock"];
+/// What the node writes in its data folder besides the store's documents.
+const OTHERS: [&str; 4] = [
+    "secrets.json",
+    "led-counts.json",
+    "hue-areas.json",
+    "hue-sync.json",
+];
+/// More than any of them needs.
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Where a node keeps its documents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,151 +42,119 @@ pub(crate) struct Documents {
     pub data: PathBuf,
 }
 
-/// The files of a copy: their paths below the data folder, and whether there
-/// was a settings file elsewhere.
-#[derive(Serialize, Deserialize)]
-struct List {
-    files: Vec<PathBuf>,
-    settings: bool,
-}
-
 impl Documents {
-    fn copy(&self) -> PathBuf {
-        self.data.join(UPDATES).join(COPY)
+    fn updates(&self) -> PathBuf {
+        self.data.join(UPDATES)
     }
 
-    /// The settings file, when it isn't in the data folder anyway.
-    fn settings(&self) -> Option<PathBuf> {
-        (self.home != self.data).then(|| self.home.join(SETTINGS))
+    /// The copy, if there is one.
+    pub(crate) fn copy(&self) -> Option<PathBuf> {
+        Some(self.updates().join(COPY)).filter(|copy| copy.is_dir())
     }
 
-    /// Copies everything. The node must not run.
-    pub(crate) fn back_up(&self) -> Result<(), ApplyError> {
-        self.forget()?;
-        private::folder(&self.data.join(UPDATES), false)?;
-        let copy = self.copy();
-        private::folder(&copy, false)?;
-        let files = self.files()?;
-        for file in &files {
-            let to = copy.join("data").join(file);
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent)?;
+    /// Every file that is copied, whether or not it is there.
+    fn files(&self) -> Vec<PathBuf> {
+        let names = Doc::ALL.iter().map(|doc| doc.file()).chain(OTHERS);
+        std::iter::once(self.home.join(SETTINGS))
+            .chain(names.map(|name| self.data.join(name)))
+            .collect()
+    }
+
+    /// Refuses an update that would get no copy because a document isn't a
+    /// file. A link is somebody's own arrangement, and isn't followed.
+    pub(crate) fn check(&self) -> Result<(), ApplyError> {
+        for file in self.files() {
+            match fs::symlink_metadata(&file) {
+                Ok(meta) if !meta.is_file() => {
+                    return Err(ApplyError::BadInstall(format!(
+                        "{} is a link or not a file, so it can't be copied first",
+                        file.display()
+                    )));
+                }
+                Err(why) if why.kind() != ErrorKind::NotFound => return Err(why.into()),
+                _ => {}
             }
-            private::copy(&self.data.join(file), &to)?;
         }
-        let settings = self.settings().filter(|path| path.is_file());
-        if let Some(from) = &settings {
-            private::copy(from, &copy.join(SETTINGS))?;
-        }
-        let list = List {
-            files,
-            settings: settings.is_some(),
-        };
-        let list = serde_json::to_vec(&list)
-            .map_err(|why| ApplyError::BadState(format!("the documents' names: {why}")))?;
-        write_atomic(&copy.join(LIST), &list, false)?;
         Ok(())
     }
 
-    /// Puts everything back as it was, and removes what is new. It moves the
-    /// copies, which needs no space, so it also works on a full disk; after an
-    /// interruption it goes on with the rest. Without a whole copy there is
-    /// nothing to do: the new version never started, or this is done.
-    pub(crate) fn restore(&self) -> Result<(), ApplyError> {
-        let copy = self.copy();
-        let list = match fs::read(copy.join(LIST)) {
-            Ok(list) => list,
-            Err(why) if why.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(why) => return Err(why.into()),
-        };
-        // What goes back into the node's data must be what it put there
-        private::check(&self.data.join(UPDATES), false)?;
-        private::check(&copy, false)?;
-        let list: List = serde_json::from_slice(&list)
-            .map_err(|why| ApplyError::BadState(format!("the copy of the documents: {why}")))?;
-        for file in &list.files {
-            move_back(&copy.join("data").join(file), &self.data.join(file))?;
+    /// Whether a node runs with this home: it holds `folo.lock` (ADR-0034 D4).
+    pub(crate) fn node_runs(&self) -> bool {
+        let mut options = File::options();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        {
+            // The node keeps the file open and lets others only read it
+            use std::os::windows::fs::OpenOptionsExt as _;
+            const FILE_SHARE_READ: u32 = 1;
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            options.share_mode(FILE_SHARE_READ);
+            options
+                .open(self.home.join("folo.lock"))
+                .is_err_and(|why| why.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
         }
-        if let Some(settings) = self.settings() {
-            if list.settings {
-                move_back(&copy.join(SETTINGS), &settings)?;
-            } else {
-                remove(&settings)?;
-            }
-        }
-        let before: HashSet<&PathBuf> = list.files.iter().collect();
-        for file in self.files()? {
-            if !before.contains(&file) {
-                remove(&self.data.join(file))?;
-            }
-        }
-        self.forget()
-    }
-
-    /// Removes the copy, its list first: half a copy must never look whole.
-    pub(crate) fn forget(&self) -> Result<(), ApplyError> {
-        let copy = self.copy();
-        remove(&copy.join(LIST))?;
-        match retry(|| fs::remove_dir_all(&copy)) {
-            Err(why) if why.kind() != ErrorKind::NotFound => Err(why.into()),
-            _ => Ok(()),
+        #[cfg(not(windows))]
+        {
+            options
+                .open(self.home.join("folo.lock"))
+                .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
         }
     }
 
-    /// Every document, as a path below the data folder.
-    fn files(&self) -> io::Result<Vec<PathBuf>> {
-        let mut files = Vec::new();
-        let mut folders = vec![PathBuf::new()];
-        while let Some(folder) = folders.pop() {
-            let entries = match fs::read_dir(self.data.join(&folder)) {
-                Ok(entries) => entries,
-                Err(why) if why.kind() == ErrorKind::NotFound => continue,
-                Err(why) => return Err(why),
-            };
-            for entry in entries {
-                let entry = entry?;
-                let name = entry.file_name();
-                let top = folder.as_os_str().is_empty();
-                if top && NOT_DOCUMENTS.iter().any(|other| name == *other) {
-                    continue;
-                }
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    folders.push(folder.join(name));
-                } else if kind.is_file() {
-                    files.push(folder.join(name));
-                }
-                // A link was made by a person, and leads to what isn't ours
+    /// Copies the documents, in place of an older copy. The node must not run.
+    /// Returns the reason when there is to be no copy: a launcher with every
+    /// right keeps away from folders that others may write to.
+    pub(crate) fn back_up(&self) -> Result<Option<&'static str>, ApplyError> {
+        if private::has_every_right()? {
+            return Ok(Some("FOLO runs with an administrator's rights"));
+        }
+        if !private::is_own(&self.data)? {
+            return Ok(Some("the data folder belongs to another user"));
+        }
+        self.copy_all().map(|()| None)
+    }
+
+    fn copy_all(&self) -> Result<(), ApplyError> {
+        let (unfinished, copy) = (self.updates().join(UNFINISHED), self.updates().join(COPY));
+        let _updates = private::folder(&self.updates(), false)?;
+        remove(&unfinished)?;
+        let copied = self.copy_into(&unfinished);
+        if copied.is_err() {
+            // On a full disk the old version needs the room
+            let _ = remove(&unfinished);
+        }
+        copied?;
+        remove(&copy)?;
+        retry(|| fs::rename(&unfinished, &copy))?;
+        sync_dir(&self.updates());
+        Ok(())
+    }
+
+    fn copy_into(&self, folder: &Path) -> Result<(), ApplyError> {
+        self.check()?;
+        let _held = private::folder(folder, false)?;
+        for file in self.files() {
+            let to = folder.join(file.file_name().unwrap_or_default());
+            match private::copy(&file, &to, MAX_BYTES) {
+                Err(why) if why.kind() == ErrorKind::NotFound => {}
+                result => result?,
             }
         }
-        files.sort();
-        Ok(files)
+        sync_dir(folder);
+        Ok(())
+    }
+
+    /// Removes the copy: the new version is healthy.
+    pub(crate) fn forget(&self) -> io::Result<()> {
+        remove(&self.updates().join(UNFINISHED))?;
+        remove(&self.updates().join(COPY))
     }
 }
 
-/// Moves a copy back. One that is gone was moved before an interruption.
-fn move_back(from: &Path, to: &Path) -> Result<(), ApplyError> {
-    if !from.exists() {
-        return Ok(());
-    }
-    let folder = to.parent().unwrap_or(to);
-    fs::create_dir_all(folder)?;
-    match retry(|| fs::rename(from, to)) {
-        // The settings can be on another drive than the data
-        Err(why) if why.kind() == ErrorKind::CrossesDevices => {
-            write_atomic(to, &fs::read(from)?, false)?;
-            fs::remove_file(from)?;
-        }
-        result => result?,
-    }
-    sync_dir(folder);
-    Ok(())
-}
-
-fn remove(file: &Path) -> io::Result<()> {
-    match retry(|| fs::remove_file(file)) {
-        Err(why) if why.kind() == ErrorKind::NotFound => Ok(()),
-        result => result,
+fn remove(folder: &Path) -> io::Result<()> {
+    match retry(|| fs::remove_dir_all(folder)) {
+        Err(why) if why.kind() != ErrorKind::NotFound => Err(why),
+        _ => Ok(()),
     }
 }
 
@@ -185,150 +163,130 @@ mod tests {
     use super::*;
     use crate::testing::Folder;
 
-    fn write(folder: &Path, files: &[(&str, &str)]) {
-        for (name, text) in files {
-            let path = folder.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
-    }
-
-    fn read(folder: &Path, name: &str) -> Option<String> {
-        fs::read_to_string(folder.join(name)).ok()
-    }
-
     fn documents(folder: &Folder) -> Documents {
         let documents = Documents {
             home: folder.join("home"),
             data: folder.join("data"),
         };
-        write(&documents.home, &[("node.toml", "old")]);
-        write(
-            &documents.data,
-            &[
-                ("zones.json", "old"),
-                ("library/a/b/pack.json", "old"),
-                ("logs/folo.log", "old"),
-                ("folo.lock", "1"),
-            ],
-        );
+        fs::create_dir(&documents.home).unwrap();
+        fs::create_dir(&documents.data).unwrap();
+        fs::write(documents.home.join("node.toml"), "old").unwrap();
+        fs::write(documents.data.join("zones.json"), "old").unwrap();
         documents
     }
 
-    /// What a new version might do.
-    fn change(documents: &Documents) {
-        write(&documents.home, &[("node.toml", "new")]);
-        write(
-            &documents.data,
-            &[
-                ("zones.json", "new"),
-                ("sources.json", "new"),
-                ("library/a/b/other.json", "new"),
-                ("logs/folo.log", "new"),
-            ],
-        );
-        fs::remove_file(documents.data.join("library/a/b/pack.json")).unwrap();
-    }
-
-    fn assert_as_before(documents: &Documents) {
-        let data = &documents.data;
-        assert_eq!(read(&documents.home, "node.toml").as_deref(), Some("old"));
-        assert_eq!(read(data, "zones.json").as_deref(), Some("old"));
-        assert_eq!(read(data, "library/a/b/pack.json").as_deref(), Some("old"));
-        assert_eq!(read(data, "sources.json"), None);
-        assert_eq!(read(data, "library/a/b/other.json"), None);
-        // The log tells what happened, so it stays
-        assert_eq!(read(data, "logs/folo.log").as_deref(), Some("new"));
-        assert!(!documents.copy().exists());
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
-    fn everything_comes_back_as_it_was() {
+    fn the_known_documents_are_copied_and_nothing_else() {
         let folder = Folder::new();
         let documents = documents(&folder);
-        documents.back_up().unwrap();
-        change(&documents);
-        documents.restore().unwrap();
-        assert_as_before(&documents);
-        // Again, as after a rollback that couldn't be noted: nothing changes
-        write(&documents.data, &[("zones.json", "later")]);
-        documents.restore().unwrap();
-        assert_eq!(
-            read(&documents.data, "zones.json").as_deref(),
-            Some("later")
-        );
-    }
-
-    #[test]
-    fn an_interrupted_restore_goes_on() {
-        let folder = Folder::new();
-        let documents = documents(&folder);
-        documents.back_up().unwrap();
-        change(&documents);
-        let one = documents.copy().join("data/zones.json");
-        fs::rename(one, documents.data.join("zones.json")).unwrap();
-        documents.restore().unwrap();
-        assert_as_before(&documents);
-    }
-
-    /// Cut off while copying: the new version never started.
-    #[test]
-    fn half_a_copy_is_never_put_back() {
-        let folder = Folder::new();
-        let documents = documents(&folder);
-        documents.back_up().unwrap();
-        fs::remove_file(documents.copy().join(LIST)).unwrap();
-        write(&documents.data, &[("zones.json", "later")]);
-        documents.restore().unwrap();
-        assert_eq!(
-            read(&documents.data, "zones.json").as_deref(),
-            Some("later")
-        );
-        documents.back_up().unwrap();
-        change(&documents);
-        documents.restore().unwrap();
-        assert_eq!(
-            read(&documents.data, "zones.json").as_deref(),
-            Some("later")
-        );
-    }
-
-    /// A home without settings, in one folder with the data.
-    #[test]
-    fn one_folder_for_both_works_too() {
-        let folder = Folder::new();
-        let documents = Documents {
-            home: folder.join("data"),
-            data: folder.join("data"),
-        };
-        write(&documents.data, &[("node.toml", "old")]);
-        documents.back_up().unwrap();
-        write(&documents.data, &[("node.toml", "new"), ("x.json", "new")]);
-        documents.restore().unwrap();
-        assert_eq!(read(&documents.data, "node.toml").as_deref(), Some("old"));
-        assert_eq!(read(&documents.data, "x.json"), None);
-    }
-
-    #[test]
-    fn a_secret_stays_a_secret() {
-        let folder = Folder::new();
-        let documents = documents(&folder);
+        assert_eq!(documents.copy(), None);
+        fs::write(documents.data.join("holiday.mp4"), "x").unwrap();
+        fs::create_dir(documents.data.join("library")).unwrap();
         let secrets = documents.data.join("secrets.json");
-        write_atomic(&secrets, b"old", true).unwrap();
-        documents.back_up().unwrap();
-        fs::write(&secrets, "new").unwrap();
-        documents.restore().unwrap();
-        assert_eq!(fs::read(&secrets).unwrap(), b"old");
-        // A copy of it is owner-only just when it is itself
-        let copy = documents.data.join("copy");
-        private::copy(&secrets, &copy).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(&copy).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
+        folo_store::files::write_atomic(&secrets, b"old", true).unwrap();
+        // Twice: a copy takes the place of an older one
+        for text in ["old", "later"] {
+            fs::write(documents.data.join("zones.json"), text).unwrap();
+            documents.copy_all().unwrap();
+            let copy = documents.copy().unwrap();
+            assert_eq!(names(&copy), ["node.toml", "secrets.json", "zones.json"]);
+            assert_eq!(fs::read_to_string(copy.join("zones.json")).unwrap(), text);
+            assert_eq!(names(&documents.updates()), [COPY]);
         }
+        documents.forget().unwrap();
+        documents.forget().unwrap();
+        assert_eq!(documents.copy(), None);
+    }
+
+    /// The old copy stays, and nothing half done.
+    #[test]
+    fn a_failed_copy_leaves_nothing_behind() {
+        let folder = Folder::new();
+        let documents = documents(&folder);
+        documents.copy_all().unwrap();
+        let large = File::create(documents.data.join("zones.json")).unwrap();
+        large.set_len(MAX_BYTES + 1).unwrap();
+        documents.copy_all().unwrap_err();
+        assert_eq!(names(&documents.updates()), [COPY]);
+        let copy = documents.copy().unwrap().join("zones.json");
+        assert_eq!(fs::read(copy).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_read_only_document_is_copied() {
+        let folder = Folder::new();
+        let documents = documents(&folder);
+        let file = documents.data.join("zones.json");
+        let set = |read_only: bool| {
+            let mut rights = fs::metadata(&file).unwrap().permissions();
+            rights.set_readonly(read_only);
+            fs::set_permissions(&file, rights).unwrap();
+        };
+        set(true);
+        // Twice: the first copy must not stand in the way either
+        let copied = [documents.copy_all(), documents.copy_all()];
+        set(false);
+        for copied in copied {
+            copied.unwrap();
+        }
+        documents.forget().unwrap();
+    }
+
+    /// A link in the place of a document, and the data folder behind one: the
+    /// first refuses the update, and neither leads the copy anywhere else.
+    #[test]
+    fn links_are_not_followed() {
+        let folder = Folder::new();
+        let documents = documents(&folder);
+        let (secret, zones) = (folder.join("theirs"), documents.data.join("zones.json"));
+        fs::create_dir(&secret).unwrap();
+        fs::remove_file(&zones).unwrap();
+        link(&secret, &zones);
+        assert!(matches!(documents.check(), Err(ApplyError::BadInstall(_))));
+        documents.copy_all().unwrap_err();
+        assert_eq!(documents.copy(), None);
+
+        // `updates` itself as a link
+        let other = Folder::new();
+        let documents = self::documents(&other);
+        link(&secret, &documents.updates());
+        let result = documents.copy_all();
+        assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
+        assert_eq!(fs::read_dir(&secret).unwrap().count(), 0);
+    }
+
+    /// A link to a folder, which on Windows needs no rights as a junction.
+    fn link(to: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
         #[cfg(windows)]
-        assert!(private::is_owner_only(&secrets).unwrap());
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, to])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    #[test]
+    fn a_running_node_is_seen_by_its_lock() {
+        let folder = Folder::new();
+        let documents = documents(&folder);
+        assert!(!documents.node_runs());
+        let lock = crate::testing::home_lock(&documents.home);
+        assert!(documents.node_runs());
+        drop(lock);
+        assert!(!documents.node_runs());
     }
 }

@@ -95,7 +95,11 @@ impl AppImage {
         new.sync_all()?;
         drop(new);
         // Whole on the disk before the original goes
-        crate::private::copy(&self.file, &self.updates.join(PREVIOUS))?;
+        let previous = self.updates.join(PREVIOUS);
+        match fs::remove_file(&previous) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => return Err(why.into()),
+            _ => crate::private::copy(&self.file, &previous, u64::MAX)?,
+        }
         retry(|| fs::rename(staging, &self.file))?;
         if let Some(folder) = self.file.parent() {
             sync_dir(folder);

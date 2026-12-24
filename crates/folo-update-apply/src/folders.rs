@@ -102,6 +102,9 @@ impl Folders {
             return Err(ApplyError::Unfinished);
         }
         may_apply(version, &self.running, Some(&state))?;
+        if let Some(documents) = &self.documents {
+            documents.check()?;
+        }
         Ok(state)
     }
 
