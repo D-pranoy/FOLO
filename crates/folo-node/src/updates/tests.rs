@@ -1081,8 +1081,8 @@ async fn an_approval_never_outlives_the_cancel_or_the_link_after_it() {
             message: "before".into(),
             at: 1,
         };
-        let note = |kept: &mut Kept| kept.failed.insert(OWN.into(), failure);
-        node.updates.kept.change(note).unwrap();
+        let fails = |kept: &mut Kept| kept.failed.insert(OWN.into(), failure);
+        node.updates.kept.change(fails).unwrap();
         // The disk takes its time
         let slow = node.updates.kept.hold();
         let answers = owned_by(node, &requests).await;
