@@ -1,6 +1,9 @@
 <!-- A labelled slider with a number beside it. -->
 <script lang="ts">
   import { createHold, noDrag, type StartDrag } from "../canvas/pointer";
+  import { coarse } from "../layout";
+  import { stepped } from "../logic/steps";
+  import Stepper from "./Stepper.svelte";
 
   interface Props {
     label: string;
@@ -51,6 +54,13 @@
     return position / scale;
   }
 
+  const curve = {
+    place: (v: number): number => position(v) / STEPS,
+    at: (place: number): number => at(place * STEPS),
+  };
+  const next = (direction: 1 | -1): number =>
+    stepped(value, direction, curved ? { min, max, step, curve } : { min, max, step });
+
   // One pointer's drag, ended by that pointer only
   const hold = createHold();
   function end(event: PointerEvent): void {
@@ -78,8 +88,17 @@
   }
 </script>
 
-<div class="field">
+<div class={["field", { steppers: coarse.current }]}>
   <span class="label" aria-hidden="true">{label}</span>
+  {#if coarse.current}
+    <Stepper
+      label={`Decrease ${label}`}
+      direction={-1}
+      disabled={value <= min}
+      onpointerdown={begin}
+      onstep={() => onchange(next(-1))}
+    />
+  {/if}
   <input
     type="range"
     aria-label={label}
@@ -90,6 +109,15 @@
     onpointerdown={begin}
     oninput={(event) => onchange(within(at(event.currentTarget.valueAsNumber)))}
   />
+  {#if coarse.current}
+    <Stepper
+      label={`Increase ${label}`}
+      direction={1}
+      disabled={value >= max}
+      onpointerdown={begin}
+      onstep={() => onchange(next(1))}
+    />
+  {/if}
   <input
     type="number"
     aria-label={`${label}, ${unit || "value"}`}
@@ -132,14 +160,7 @@
     font: 12.5px var(--mono);
   }
 
-  @media (pointer: coarse) {
-    input[type="range"],
-    input[type="number"] {
-      min-height: 48px;
-    }
-  }
-
-  @media (max-width: 600px) {
+  @media (max-width: 599.98px) {
     .field {
       grid-template-columns: minmax(0, 1fr) 76px 34px;
     }
@@ -147,5 +168,28 @@
     .label {
       grid-column: 1 / -1;
     }
+  }
+
+  /* Two rows: the name and the number, then the slider between its steppers */
+  .field.steppers {
+    grid-template-areas: "label label number unit" "less slider slider more";
+    grid-template-columns: 48px minmax(0, 1fr) 96px 48px;
+    gap: 0 8px;
+  }
+
+  .steppers .label {
+    grid-area: label;
+  }
+
+  .steppers input[type="range"] {
+    grid-area: slider;
+  }
+
+  .steppers input[type="number"] {
+    grid-area: number;
+  }
+
+  .steppers .unit {
+    grid-area: unit;
   }
 </style>

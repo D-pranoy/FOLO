@@ -4,6 +4,7 @@
   import NavIcon from "./lib/components/NavIcon.svelte";
   import Panel from "./lib/components/Panel.svelte";
   import Pill from "./lib/components/Pill.svelte";
+  import SheetHost from "./lib/components/SheetHost.svelte";
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import { toReaction, type Reaction } from "./lib/logic/reactions";
@@ -16,6 +17,7 @@
   import Zones from "./lib/pages/Zones.svelte";
   import { advanced, setAdvanced } from "./lib/stores/advanced";
   import { createSession } from "./lib/stores/session";
+  import { openSheets } from "./lib/stores/sheets";
   import { toast } from "./lib/stores/toasts";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
 
@@ -136,7 +138,8 @@
     </footer>
   </main>
 </div>
-<Toasts />
+<SheetHost />
+<Toasts quiet={$openSheets > 0} />
 
 <style>
   .shell {
