@@ -85,9 +85,11 @@
 
 <div class="wrap">
   <canvas class="glow" bind:this={glow} aria-hidden="true"></canvas>
-  <!-- The segment list selects by keyboard -->
+  <!-- An image, not a tab stop: the segment list selects by keyboard -->
+  <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
+    role="img"
     aria-label="LED strip"
     {@attach canvas.attach}
     onclick={press}

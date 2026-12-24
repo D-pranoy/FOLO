@@ -3,7 +3,8 @@
 
 import type { components } from "../api/schema";
 import { clamp } from "../logic/segment";
-import { roundRect } from "./paint";
+import type { Arrow } from "./keys";
+import { MUTED, roundRect } from "./paint";
 
 type Schemas = components["schemas"];
 export type Target = Schemas["Target"];
@@ -108,6 +109,76 @@ export function moveTarget(target: Target, dx: number, dy: number): Target {
   return { ...target, geometry: { ...g, rect: { ...g.rect, origin: shift(g.rect.origin) } } };
 }
 
+/** How much of `by` keeps `values` within `half` of the middle; what is outside may only come back. */
+function inside(values: readonly number[], by: number, half: number): number {
+  return by > 0
+    ? Math.min(by, Math.max(0, half - Math.max(...values)))
+    : Math.max(by, Math.min(0, -half - Math.min(...values)));
+}
+
+/** `moveTarget`, as far as the room goes. */
+export function moveInside(target: Target, dx: number, dy: number, bounds: Bounds): Target {
+  const { points } = outline(target);
+  if (!points.length) return target;
+  return moveTarget(
+    target,
+    inside(
+      points.map((p) => p.x),
+      dx,
+      bounds.x / 2,
+    ),
+    inside(
+      points.map((p) => p.y),
+      dy,
+      bounds.y / 2,
+    ),
+  );
+}
+
+/** The parts the keys go through: the whole light (-1), then each point of a line. */
+export function partsOf(target: Target): number[] {
+  const g = target.geometry;
+  return [-1, ...(g.kind === "line" ? g.path.map((_, i) => i) : [])];
+}
+
+export function partName(target: Target, point: number): string {
+  const count = partsOf(target).length - 1;
+  if (point < 0) return "";
+  return point === 0 ? "start" : point === count - 1 ? "end" : `point ${point + 1}`;
+}
+
+/** Where a part is: a point of a line, or the light's first point. */
+export const placeOf = (target: Target, point: number): { x: number; y: number } =>
+  outline(target).points[Math.max(0, point)] ?? { x: 0, y: 0 };
+
+/** One part at `to`, inside the room: a point of a line, or the whole light by its first point. */
+export function placeAt(target: Target, point: number, to: { x: number; y: number }, bounds: Bounds): Target {
+  if (point < 0) {
+    const from = placeOf(target, point);
+    return moveInside(target, to.x - from.x, to.y - from.y, bounds);
+  }
+  return movePoint(target, point, {
+    x: tidy(clamp(to.x, -bounds.x / 2, bounds.x / 2)),
+    y: tidy(clamp(to.y, -bounds.y / 2, bounds.y / 2)),
+  });
+}
+
+/** One press of an arrow key: 5 cm, or 50 cm. */
+export function nudgeTarget(target: Target, point: number, arrow: Arrow, bounds: Bounds): Target {
+  const step = SNAP_M * (arrow.coarse ? 10 : 1);
+  const from = placeOf(target, point);
+  return placeAt(target, point, { x: from.x + arrow.x * step, y: from.y + arrow.y * step }, bounds);
+}
+
+/** What a part is at, for screen readers. */
+export function describePlace(target: Target, point: number): string {
+  const { x, y } = placeOf(target, point);
+  const across = x ? `${Math.abs(x).toFixed(2)} m ${x < 0 ? "left" : "right"}` : "centre";
+  const along = y ? `${Math.abs(y).toFixed(2)} m ${y < 0 ? "back" : "forward"}` : "middle";
+  const part = partName(target, point);
+  return `${target.name}${part && ` ${part}`}: ${across}, ${along}`;
+}
+
 /** A line with one point of its path moved; its imported positions no longer apply. */
 export function movePoint(target: Target, index: number, to: { x: number; y: number }): Target {
   const g = target.geometry;
@@ -148,7 +219,7 @@ export function drawRoom(ctx: CanvasRenderingContext2D, v: View, reference: Refe
   ctx.fillStyle = "rgba(255,255,255,0.14)";
   roundRect(ctx, x - rw / 2, y - rh / 2, rw, rh, reference.kind === "listening" ? rw / 2 : 4);
   ctx.fill();
-  ctx.fillStyle = "#aaa8c2";
+  ctx.fillStyle = MUTED;
   ctx.font = "11px system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
@@ -160,6 +231,8 @@ export function drawTargets(
   v: View,
   targets: readonly Target[],
   selected: string | null,
+  /** The part of the selected light that the keys move, while they can. */
+  grip = -1,
 ): void {
   for (const target of targets) {
     const chosen = target.id === selected;
@@ -199,7 +272,13 @@ export function drawTargets(
       ctx.arc(start[0], start[1], 5, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = chosen ? "#ecebf5" : "#aaa8c2";
+    const held = chosen ? screen[grip] : undefined;
+    if (held) {
+      ctx.beginPath();
+      ctx.arc(held[0], held[1], 9, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = chosen ? "#ecebf5" : MUTED;
     ctx.font = `${chosen ? 600 : 500} 11px system-ui, sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";

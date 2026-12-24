@@ -1,23 +1,30 @@
-<!-- The lane track: move and resize segments, or draw a new one on a row. -->
+<!-- The lane track: move and resize segments by pointer, key or button, or draw a new one on a row. -->
 <script lang="ts">
   import { createLayer, createDrawing, fitCanvas } from "../render/canvas";
   import type { Segment } from "../logic/segment";
+  import CanvasHelp from "./CanvasHelp.svelte";
   import type { Feed } from "./feed";
+  import { around, canvasKey, isArrow, KEYS, type Arrow } from "./keys";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
   import {
     computeLanes,
+    describeTrack,
     dragTrack,
     drawLevelBars,
     drawTrackLayer,
     hitTrack,
     laneAt,
     ledGeometry,
+    nudgeTrack,
+    PARTS,
     rowOf,
     settle,
+    shiftRow,
     trackHeight,
     trackKey,
     type Dragged,
     type Lanes,
+    type Part,
     type TrackDrag,
     type TrackModel,
   } from "./track";
@@ -30,7 +37,7 @@
     onselect: (id: string | null) => void;
     /** A segment as a drag has it now. */
     onchange: (segment: Segment) => void;
-    /** The end of a drag: every segment with its row. */
+    /** The end of a drag, by pointer or by key: every segment with its row. */
     oncommit: (segments: Segment[]) => void;
     /** A new segment drawn on a row, and the others with their rows. */
     oncreate: (place: { start: number; end: number; lane: number }, others: Segment[]) => void;
@@ -54,6 +61,11 @@
   let drag: (TrackDrag & { now: Dragged | null }) | null = null;
   let dragLanes = $state.raw<Lanes | null>(null);
   let creating = $state.raw<{ a: number; b: number; row: number; lanes: Lanes } | null>(null);
+  // The part the arrow keys move; another segment starts with all of it
+  let picked = $state.raw<{ id: string | null; part: Part }>({ id: null, part: "move" });
+  const grip = $derived(picked.id === selected ? picked.part : "move");
+  let keyed = $state(false);
+  let said = $state("");
   const hold = createHold();
   // Leaving the page mid-drag ends it too
   $effect(() => hold.drop);
@@ -73,6 +85,7 @@
       lanes,
       dragging: Boolean(dragLanes || creating),
       creating,
+      grip: keyed ? grip : null,
     };
     ctx.clearRect(0, 0, width, surface.height);
     ctx.drawImage(
@@ -87,6 +100,7 @@
 
   function down(event: PointerEvent): void {
     if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
+    keyed = false;
     const { x, y } = localPos(event);
     const g = leds();
     const now = computeLanes(segments);
@@ -94,6 +108,7 @@
     capture(event);
     if (hit) {
       onselect(hit.segment.id);
+      picked = { id: hit.segment.id, part: hit.part };
       drag = { part: hit.part, original: { ...hit.segment }, base: now, x, now: null };
       dragLanes = now;
     } else {
@@ -142,29 +157,164 @@
     }
     hold.drop();
   }
+
+  const current = $derived(segments.find((s) => s.id === selected));
+
+  function tell(text: string): void {
+    said = text;
+    readout = { text, flip: false };
+  }
+
+  const clear = (): void => void (readout = { text: "", flip: false });
+
+  function arrow(step: Arrow): boolean {
+    if (!current) return item(1);
+    if (grip === "move" && step.y) {
+      row(step.y === 1 ? -1 : 1);
+      return true;
+    }
+    // A held key is one drag
+    if (!hold.owns(KEYS)) {
+      if (!hold.take(KEYS, startDrag)) return true;
+      const base = computeLanes(segments);
+      drag = { part: grip, original: { ...current }, base, x: 0, now: null };
+      dragLanes = base;
+    }
+    if (!drag) return true;
+    const segment = nudgeTrack(Math.max(1, ledCount), current, grip, step);
+    drag.now = { segment, row: rowOf(drag.base, segment.id), lanes: drag.base };
+    onchange(segment);
+    tell(describeTrack(segment, grip, drag.now.row));
+    return true;
+  }
+
+  function release(): void {
+    if (!hold.owns(KEYS)) return;
+    const done = drag;
+    drag = null;
+    dragLanes = null;
+    if (done?.now) oncommit(settle(segments, done.base, done.now.segment, done.now.row));
+    hold.drop();
+  }
+
+  /** The buttons' move: one LED, there and then. */
+  function step(by: 1 | -1): void {
+    if (!current || hold.busy) return;
+    const segment = nudgeTrack(Math.max(1, ledCount), current, "move", { x: by, y: 0, coarse: false });
+    const base = computeLanes(segments);
+    const at = rowOf(base, segment.id);
+    if (segment.start !== current.start) oncommit(settle(segments, base, segment, at));
+    said = describeTrack(segment, "move", at);
+  }
+
+  /** The next row up (-1) or down (1) where the segment fits. */
+  function row(by: 1 | -1): void {
+    release();
+    if (!current || hold.busy) return;
+    const next = shiftRow(segments, current.id, by);
+    if (next) oncommit(next);
+    const at = rowOf(computeLanes(next ?? segments), current.id);
+    tell(next ? describeTrack(current, "move", at) : `${current.name}: no row to go to, row ${at + 1}`);
+  }
+
+  function part(): boolean {
+    release();
+    if (!current) return item(1);
+    const next = around(PARTS, grip, 1) ?? "move";
+    picked = { id: selected, part: next };
+    tell(describeTrack(current, next, rowOf(lanes, current.id)));
+    return true;
+  }
+
+  function item(by: 1 | -1): boolean {
+    release();
+    const next = around(segments, current ?? null, by);
+    if (!next) return false;
+    onselect(next.id);
+    tell(describeTrack(next, "move", rowOf(lanes, next.id)));
+    return true;
+  }
+
+  function cancel(): boolean {
+    if (drag || creating) {
+      if (drag) onchange(drag.original);
+      drag = dragLanes = creating = null;
+      element.style.cursor = "crosshair";
+      clear();
+      hold.drop();
+      return true;
+    }
+    if (grip === "move") return false;
+    picked = { id: null, part: "move" };
+    said = "Whole segment";
+    clear();
+    return true;
+  }
+
+  const help = $props.id();
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
     // What the drawing reads
-    void [segments, selected, ledCount, lanes, creating, height, feed];
+    void [segments, selected, ledCount, lanes, creating, height, feed, grip, keyed];
     canvas.invalidate();
   });
 </script>
 
 <div class="wrap">
+  <!-- The arrow keys are the canvas's own, which `application` tells screen readers -->
+  <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
     style:height={`${height}px`}
+    tabindex="0"
+    role="application"
     aria-label="Segment track"
+    aria-describedby={help}
     {@attach canvas.attach}
+    onfocus={() => (keyed = element.matches(":focus-visible"))}
+    onblur={() => {
+      release();
+      keyed = false;
+      clear();
+    }}
+    onkeydown={(event) => {
+      keyed = true;
+      canvasKey(event, { arrow, part, item, cancel });
+    }}
+    onkeyup={(event) => isArrow(event.key) && release()}
     onpointerdown={down}
     onpointermove={move}
     onpointerup={end}
     onpointercancel={end}
     onlostpointercapture={end}
-    onpointerleave={() => (readout = { text: "", flip: false })}
+    onpointerleave={clear}
   ></canvas>
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
+  <CanvasHelp
+    id={help}
+    shown={keyed}
+    {said}
+    below
+    hint="Left and right move the segment, Shift by 10 LEDs. Up and down change its row. Enter picks an end. Page Up and Page Down change the segment."
+  />
 </div>
+{#if current}
+  <!-- Never disabled, which would drop the focus of the one being pressed -->
+  <div class="moves" role="group" aria-label={`Move ${current.name}`}>
+    <button type="button" class="btn" aria-disabled={current.start <= 0} onclick={() => step(-1)}>
+      <span aria-hidden="true">←</span> Left
+    </button>
+    <button type="button" class="btn" aria-disabled={current.end >= ledCount - 1} onclick={() => step(1)}>
+      <span aria-hidden="true">→</span> Right
+    </button>
+    <button type="button" class="btn" aria-disabled={!shiftRow(segments, current.id, -1)} onclick={() => row(-1)}>
+      <span aria-hidden="true">↑</span> Row up
+    </button>
+    <button type="button" class="btn" aria-disabled={!shiftRow(segments, current.id, 1)} onclick={() => row(1)}>
+      <span aria-hidden="true">↓</span> Row down
+    </button>
+  </div>
+{/if}
 
 <style>
   .wrap {
@@ -192,5 +342,16 @@
   .flip {
     right: auto;
     left: 16px;
+  }
+
+  .moves {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .moves [aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: default;
   }
 </style>
