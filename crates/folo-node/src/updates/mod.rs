@@ -400,7 +400,7 @@ impl Updates {
     /// node off (ADR-0052 D21): a source goes one step at a time, so that its
     /// controller can lead; a controller goes as far as all its sources can
     /// follow, and anywhere without sources.
-    fn reach(&self, node: &Node, state: &State) -> Option<(u32, u32)> {
+    fn reach(node: &Node, state: &State) -> Option<(u32, u32)> {
         let own = speaks()?;
         if node.role != "controller" {
             return Some(reach_from(own));
@@ -430,7 +430,7 @@ impl Updates {
         let mut state = self.state();
         let basis = Basis {
             channel,
-            reach: self.reach(node, &state),
+            reach: Self::reach(node, &state),
         };
         if state.last.is_some_and(|(_, on)| on != basis) && state.activity != Activity::Installing {
             state.wanted = true;
@@ -495,7 +495,7 @@ impl Updates {
     /// Whether what was found would cut off sources, some of which came later.
     fn cuts_off(&self, node: &Node, state: &State) -> bool {
         let found = state.found.as_ref();
-        found.is_some_and(|found| !within(found.source_link, self.reach(node, state)))
+        found.is_some_and(|found| !within(found.source_link, Self::reach(node, state)))
     }
 
     /// What a person should know of this node's updates.

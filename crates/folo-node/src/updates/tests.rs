@@ -748,7 +748,7 @@ async fn a_source_tells_its_failure_on_every_link_and_before_anything_else() {
         let sent = node.updates.reports(node, &mut reported);
         assert_eq!(sent[0], ("update.result", result.clone()));
         assert_eq!(sent[1].0, "update.available");
-        assert!(node.updates.reports(node, &mut reported).is_empty());
+        assert_eq!(node.updates.reports(node, &mut reported), [], "nothing new");
     }
     // Ordered again, it is history
     link::answer(node, "update.approve", &approve)

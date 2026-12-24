@@ -22,12 +22,13 @@ const INVALID_PARAMS: i64 = -32602;
 const NOT_AVAILABLE: i64 = -32000;
 /// How long a source may take to install an update and link again: longer than
 /// any installer and trial (install.rs).
-const INSTALL: Duration = Duration::from_secs(20 * 60);
+const INSTALL: Duration = Duration::from_mins(20);
 /// The longest version of `NodeUpdate`.
 const MAX_VERSION: usize = 32;
 
 /// What the controller knows of a source.
 #[derive(Default, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent facts of a source
 pub(super) struct Remote {
     pub current: String,
     pub available: Option<ReleaseVersion>,
