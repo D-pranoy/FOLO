@@ -4,13 +4,14 @@
   import type { StartDrag } from "../canvas/pointer";
   import Choice from "../components/Choice.svelte";
   import RangeField from "../components/RangeField.svelte";
-  import { referenceOf } from "./draft";
+  import { referenceAs } from "./draft";
   import type { Reference } from "./zone-edit";
 
   interface Props {
     zone: Zone;
     startDrag: StartDrag;
-    onchange: (reference: Reference) => void;
+    /** `said` offers Undo with that message. */
+    onchange: (reference: Reference, said?: string) => void;
   }
 
   let { zone, startDrag, onchange }: Props = $props();
@@ -24,10 +25,13 @@
 
   const reference = $derived(zone.reference);
 
-  function pick(kind: Reference["kind"]): void {
-    const made = referenceOf(kind);
-    const { x, y } = reference.kind === "none" ? made.position : reference.position;
-    onchange({ ...made, position: { ...made.position, x, y }, orientation: reference.orientation });
+  // What each kind was while this is open, so that going back to one finds it as it was
+  const had: Partial<Record<Reference["kind"], Reference>> = {};
+
+  function pick(kind: Reference["kind"], name: string): void {
+    if (kind === reference.kind) return;
+    had[reference.kind] = $state.snapshot(reference) as Reference;
+    onchange(had[kind] ?? referenceAs(reference, kind), `The room is arranged around: ${name}`);
   }
 
   const size = (change: Partial<Reference["size"]>): void =>
@@ -35,7 +39,12 @@
 </script>
 
 <h3 class="section-label">The room is arranged around</h3>
-<Choice label="The room is arranged around" options={KINDS} value={reference.kind} onchange={pick} />
+<Choice
+  label="The room is arranged around"
+  options={KINDS}
+  value={reference.kind}
+  onchange={(kind) => pick(kind, KINDS.find(([k]) => k === kind)?.[1] ?? "")}
+/>
 {#if reference.kind === "tv" || reference.kind === "desk"}
   <RangeField
     label="Width"

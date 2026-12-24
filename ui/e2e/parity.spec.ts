@@ -251,7 +251,17 @@ test("a zone that exists takes a light, has it drawn, and gives it up", async ({
 
 test("the reference object is chosen, dragged and turned, and the room swept", async ({ page }, info) => {
   const problems = problemsOf(page);
-  const node = await parityNode(page);
+  const node = await parityNode(page, {
+    // A screen zone, whose canvas was left where no TV is
+    tweak: (state) => {
+      const zone = state.zones.zones[0];
+      zone.type = "screen";
+      const axis = { x: 0, y: 0, z: 0 };
+      const plane = { origin: axis, u: { ...axis, x: 1.2 }, v: { ...axis, z: -0.68 } };
+      const canvas = { id: "c", kind: "canvas", role: "canvas.screen", placement: { kind: "plane", plane } };
+      zone.surfaces.push({ ...zone.surfaces[0], ...canvas, resolution: { width: 64, height: 36 } });
+    },
+  });
   await page.goto(`/#/zones/${(node.zone() as { id: string }).id}`);
   const reference = () => node.zone().reference as { kind: string; position: object; orientation: { yaw: number } };
   await page
@@ -277,6 +287,33 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
   await expect.poll(() => reference().orientation.yaw).toBe(90);
   await page.waitForTimeout(300);
   await page.screenshot({ path: `screenshots/${info.project.name}-parity-placement.png`, fullPage: true });
+
+  // The kind it is already changes nothing, and TV, desk, TV comes back to the same TV with its canvas
+  await page.getByLabel("Width, m").fill("1.6");
+  await page.getByLabel("Width, m").press("Enter");
+  await expect.poll(() => node.zone().reference.size.width as number).toBe(1.6);
+  const canvas = () =>
+    node.zone().surfaces.find((s: { role: string }) => s.role === "canvas.screen").placement.plane as {
+      origin: { x: number; y: number };
+    };
+  const [set, lies] = [structuredClone(reference()), structuredClone(canvas())];
+  const kinds = page.getByRole("group", { name: "The room is arranged around" });
+  const puts = node.sent.length;
+  await kinds.getByRole("button", { name: "TV", exact: true }).click();
+  await kinds.getByRole("button", { name: "Desk" }).click();
+  await expect.poll(() => reference().kind).toBe("desk");
+  expect(node.sent.length).toBe(puts + 1);
+  await kinds.getByRole("button", { name: "TV", exact: true }).click();
+  await expect.poll(reference).toEqual(set);
+  expect(canvas()).toEqual(lies);
+  await undo(page);
+  await expect.poll(() => reference().kind).toBe("desk");
+  await undo(page);
+  await expect.poll(reference).toEqual(set);
+  // The canvas still goes where the TV goes
+  await page.getByLabel("Turned, °").fill("0");
+  await page.getByLabel("Turned, °").press("Enter");
+  await expect.poll(() => canvas().origin).toMatchObject({ x: 0.2, y: -1 });
 
   await page.getByRole("button", { name: "Test on the lights…" }).click();
   await page.getByRole("button", { name: "Light them" }).click();

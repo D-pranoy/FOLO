@@ -12,7 +12,7 @@
   import LedCount from "./LedCount.svelte";
   import type { Target } from "./lights";
   import ReferenceObject from "./ReferenceObject.svelte";
-  import { removeTarget, withReference } from "./zone-edit";
+  import { referenceBack, removeTarget, withReference, type Reference } from "./zone-edit";
 
   let { session, zone }: { session: Session; zone: Zone } = $props();
 
@@ -49,6 +49,12 @@
     undoToast(`Took ${light.name} out of ${zone.name}`, () => write((z) => ({ ...z, targets, surfaces, mappings })));
   }
 
+  function arrange(reference: Reference, said?: string): void {
+    const before = $state.snapshot(zone) as Zone;
+    write((z) => withReference(z, reference));
+    if (said) undoToast(said, () => write((z) => referenceBack(z, before)));
+  }
+
   function wire(change: Partial<components["schemas"]["Wiring"]>): void {
     const g = current?.geometry;
     if (current && g?.kind === "grid") put({ ...current, geometry: { ...g, wiring: { ...g.wiring, ...change } } });
@@ -65,7 +71,7 @@
   {selected}
   onselect={select}
   onchange={put}
-  onreference={(reference) => write((z) => withReference(z, reference))}
+  onreference={(reference) => arrange(reference)}
   ondraw={drawing ? draw : undefined}
   startDrag={() => session.drag()}
 />
@@ -157,11 +163,7 @@
   <p class="note">Pick a light on the map or in the list.</p>
 {/if}
 
-<ReferenceObject
-  {zone}
-  startDrag={() => session.drag()}
-  onchange={(reference) => write((z) => withReference(z, reference))}
-/>
+<ReferenceObject {zone} startDrag={() => session.drag()} onchange={arrange} />
 
 <style>
   .row {

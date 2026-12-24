@@ -30,6 +30,16 @@ export function referenceOf(kind: Reference["kind"]): Reference {
 }
 
 /**
+ * `now` as another kind of thing: where it was, as big and turned as it was. Only
+ * what isn't at a height of its own (a TV's, a desk's) takes the usual one.
+ */
+export function referenceAs(now: Reference, kind: Reference["kind"]): Reference {
+  if (now.kind === "none") return { ...referenceOf(kind), size: now.size, orientation: now.orientation };
+  const { x, y } = now.position;
+  return { ...now, kind, position: { x, y, z: referenceOf(kind).position.z } };
+}
+
+/**
  * The body of `POST /zones`. `surfaces` and `mappings` are left out so the node makes the
  * type's defaults, which it does only now; and the zone starts off, so it takes no lights
  * from a zone that is on.

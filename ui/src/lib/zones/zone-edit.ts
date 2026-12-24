@@ -60,16 +60,32 @@ const near = (a: Plane, b: Plane): boolean =>
     (["x", "y", "z"] as const).every((axis) => Math.abs(a[k][axis] - b[k][axis]) < 1e-3),
   );
 
-/** The zone with its reference changed. A screen canvas that lay on the TV goes with it. */
+const onTv = (zone: Zone, surface: Surface): boolean =>
+  surface.role === "canvas.screen" &&
+  surface.placement.kind === "plane" &&
+  near(surface.placement.plane, screenPlane(zone.reference));
+
+/**
+ * The zone with its reference changed. The screen canvas goes with the TV it lies
+ * on, and lies on a TV that is chosen anew; one placed elsewhere stays there.
+ */
 export function withReference(zone: Zone, reference: Reference): Zone {
-  const was = screenPlane(zone.reference);
-  const follows = hasTv(zone) && reference.kind === "tv";
-  const surfaces = zone.surfaces.map((s) =>
-    follows && s.role === "canvas.screen" && s.placement.kind === "plane" && near(s.placement.plane, was)
-      ? { ...s, placement: { ...s.placement, plane: screenPlane(reference) } }
+  const next = { ...zone, reference };
+  if (!hasTv(next)) return next;
+  const chosen = !hasTv(zone);
+  const surfaces = zone.surfaces.map((s): Surface =>
+    s.role === "canvas.screen" && (chosen || onTv(zone, s))
+      ? { ...s, placement: { kind: "plane", plane: screenPlane(reference) } }
       : s,
   );
-  return { ...zone, reference, surfaces };
+  return { ...next, surfaces };
+}
+
+/** The zone with the reference it had, and its screen canvas where that was. */
+export function referenceBack(zone: Zone, before: Zone): Zone {
+  const placed = new Map(before.surfaces.filter((s) => s.role === "canvas.screen").map((s) => [s.id, s.placement]));
+  const surfaces = zone.surfaces.map((s) => ({ ...s, placement: placed.get(s.id) ?? s.placement }));
+  return { ...zone, reference: before.reference, surfaces };
 }
 
 const without = <T extends object>(value: T, key: keyof T): T =>

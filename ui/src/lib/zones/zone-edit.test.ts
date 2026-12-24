@@ -2,9 +2,17 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import type { Zone } from "../api/types";
-import { BOUNDS } from "./draft";
+import { BOUNDS, referenceAs } from "./draft";
 import { layOut, wledLights, type Target } from "./lights";
-import { addTargets, removeTarget, resizeLine, screenPlane, stripRole, withReference } from "./zone-edit";
+import {
+  addTargets,
+  referenceBack,
+  removeTarget,
+  resizeLine,
+  screenPlane,
+  stripRole,
+  withReference,
+} from "./zone-edit";
 
 const state = JSON.parse(readFileSync(new URL("../../../e2e/fixtures/state.json", import.meta.url), "utf8")) as {
   zones: { zones: Zone[] };
@@ -109,5 +117,25 @@ describe("the reference object", () => {
     const elsewhere = { ...before, reference: { ...tv, position: { x: 0, y: 0, z: 0 } } };
     expect(withReference(elsewhere, moved).surfaces[0]).toEqual(canvas);
     expect(withReference(before, { ...moved, kind: "desk" }).surfaces[0]).toEqual(canvas);
+  });
+
+  it("keeps its size and turn as another kind, and the canvas on it when it is a TV again", () => {
+    const big = { ...tv, size: { width: 1.6, height: 0.9 }, orientation: { yaw: 30, pitch: 0, roll: 0 } };
+    const canvas = { ...room, id: "tv", role: "canvas.screen", placement: { kind: "plane", plane: screenPlane(big) } };
+    const before = { ...zone, reference: big, surfaces: [canvas] } as Zone;
+    const desk = withReference(before, referenceAs(big, "desk"));
+    expect(desk.reference).toMatchObject({ kind: "desk", size: big.size, orientation: big.orientation });
+    // Moved as a desk, then a TV again: the canvas lies on it, and follows it from there
+    const moved = withReference(desk, { ...desk.reference, position: { x: 0, y: 1.5, z: 0.75 } });
+    const again = withReference(moved, referenceAs(moved.reference, "tv"));
+    expect(again.reference).toMatchObject({ kind: "tv", size: big.size, position: { x: 0, y: 1.5, z: 1 } });
+    const lies = (z: Zone): unknown => z.surfaces[0]?.placement;
+    expect(lies(again)).toEqual({ kind: "plane", plane: screenPlane(again.reference) });
+    const shifted = withReference(again, { ...again.reference, position: { x: 1, y: 1, z: 1 } });
+    expect(lies(shifted)).toEqual({ kind: "plane", plane: screenPlane(shifted.reference) });
+    expect(referenceBack(shifted, before)).toEqual(before);
+    // From nothing it stands where such a thing usually does, as big as it was
+    const none = referenceAs(big, "none");
+    expect(referenceAs(none, "tv")).toMatchObject({ kind: "tv", position: { x: 0, y: 1.5, z: 1 }, size: big.size });
   });
 });
