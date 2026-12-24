@@ -575,21 +575,8 @@ pub(crate) async fn run_inner(
         eprintln!("--managed takes no other flags (ADR-0034 D2)");
         return EXIT_USAGE;
     }
-    match start(
-        location,
-        flags,
-        launch,
-        engine,
-        registry,
-        capture,
-        args.listener.as_deref(),
-    )
-    .await
-    {
+    match start(location, flags, launch, engine, registry, capture, args).await {
         Ok((node, listeners, home_lock)) => {
-            if args.demo {
-                node.updates.hold("The demo takes no updates.");
-            }
             let (status, relaunch) = serve_until(node, listeners, stop).await;
             // The new version takes the home's lock itself
             drop(home_lock);
@@ -629,7 +616,7 @@ async fn start(
     engine: Option<EngineCommand>,
     registry: Option<Registry>,
     capture: Option<CaptureCommand>,
-    listener: Option<&std::net::TcpListener>,
+    args: &RunArgs,
 ) -> Result<(Arc<Node>, Vec<TcpListener>, lock::HomeLock), Failure> {
     let place = locate(location, &flags, launch)?;
     let folders = &place.folders;
@@ -665,6 +652,8 @@ async fn start(
     let engine = engine.unwrap_or_else(|| EngineCommand::find(&place.exe_dir));
     std::fs::create_dir_all(&folders.data)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", folders.data.display())))?;
+    // First of all: a new version that can't even read the documents is on trial by then
+    let updates = update_service(&place, args.demo);
     // Before the first-run check and the documents: a restore may be half done
     finish_restore(&folders.data)?;
     if !folders.data.join(Doc::Zones.file()).exists() {
@@ -676,7 +665,7 @@ async fn start(
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
     let role = role_of(&place.layered);
     access::ensure_master(&role, &place.folders.data);
-    let (listeners, listen) = bind(&place.layered, listener).await?;
+    let (listeners, listen) = bind(&place.layered, args.listener.as_deref()).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
     let supervisor = Supervisor::start(engine, url, Arc::new(EngineLog), wanted);
@@ -709,7 +698,7 @@ async fn start(
         role,
         listen,
         flags,
-        updates: updates::Updates::new(&place.folders.data, &place.exe_dir),
+        updates,
         settings: Settings::new(place.layered.clone()),
         library: Arc::new(Library::open(
             place.folders.data.join("library"),
@@ -734,6 +723,16 @@ async fn start(
         node.role
     );
     Ok((node, listeners, home_lock))
+}
+
+/// Updates for the node at `place`. The demo runs from a real install, but
+/// takes no updates and leaves that install's alone.
+fn update_service(place: &Place, demo: bool) -> updates::Updates {
+    let updates = updates::Updates::new(&place.folders.data, &place.exe_dir);
+    if demo {
+        updates.hold("The demo takes no updates.");
+    }
+    updates
 }
 
 /// The role the settings give the node.

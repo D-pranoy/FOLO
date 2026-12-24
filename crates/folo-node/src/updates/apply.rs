@@ -69,7 +69,8 @@ pub trait Applier: Send + Sync {
     /// Why it can't, for a person; the node goes on as it is.
     fn install(&self, version: &ReleaseVersion) -> Result<Next, String>;
 
-    /// Asked once, when the node has started.
+    /// What this start has to do with an update, which the applier found out
+    /// when it was made: before the node read any document (ADR-0053).
     fn started(&self) -> Started;
 
     /// The trial went well. Called at most once, and it blocks.
