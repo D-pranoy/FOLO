@@ -171,6 +171,8 @@ export interface CaptureView {
   ready: boolean;
   /** The privacy setting that refuses it. */
   settings?: string;
+  /** It ended, and isn't tried again until it is asked for anew. */
+  ended?: boolean;
 }
 
 /** The link, when it is one to Windows' settings: a status can come from another computer. */
@@ -232,7 +234,13 @@ export function captureView(
       }
       return { label: "Paused", status: "warn", text: said ?? "Capture is paused.", ready: false };
     case "error":
-      return { label: "Error", status: "err", text: said ?? "The screen can't be captured.", ready: false };
+      return {
+        label: "Error",
+        status: "err",
+        text: said ?? "The screen can't be captured.",
+        ready: false,
+        ended: true,
+      };
     case "unavailable":
       return { label: "Unavailable", status: "err", text: said ?? "Nothing here can capture a screen.", ready: false };
     case "off":

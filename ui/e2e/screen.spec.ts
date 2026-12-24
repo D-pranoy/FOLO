@@ -107,7 +107,14 @@ async function node(page: Page) {
     const off = { state: "off", backend: "", screen: "", fps: 0, hdr: false, protected: false, bars: NO_BARS };
     return id ? { ...off, backend: "dda", screen: id, ...agent } : off;
   };
-  const changed = (): void => sockets.forEach((send) => send());
+  let last: string | undefined;
+  const changed = (): void => {
+    // Like the agent: what ended in an error stays so until nothing is wanted
+    const now = wanted();
+    if (now && !last) agent = { state: "waiting_consent" };
+    last = now;
+    sockets.forEach((send) => send());
+  };
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -347,6 +354,26 @@ test("a zone that is on without its lights asks to take them over", async ({ pag
   await showOnTv(page);
   expect(server.state.zones.zones.map((z) => z.active)).toEqual([false, true]);
   await expect(page.getByText("Waiting for permission")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("a declined capture can be asked for again", async ({ page }) => {
+  const server = await node(page);
+  await page.goto("/#/sources/screen/local");
+  await showOnTv(page);
+  await expect(page.getByText("Waiting for permission")).toBeVisible();
+  const again = page.getByRole("button", { name: "Try again" });
+  await expect(again).toHaveCount(0);
+  server.report({ state: "error", message: "the dialog was declined" });
+  await expect(page.getByText("the dialog was declined")).toBeVisible();
+  await again.click();
+  await expect(page.getByText("Waiting for permission")).toBeVisible();
+  expect(
+    server
+      .source()
+      ?.inputs.screens.filter((s) => s.enabled)
+      .map((s) => s.id),
+  ).toEqual(["one"]);
   expect(server.problems).toEqual([]);
 });
 

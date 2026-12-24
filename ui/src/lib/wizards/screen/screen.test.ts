@@ -214,6 +214,11 @@ describe("captureView", () => {
   it("passes the reason on", () => {
     expect(view(status({ state: "unavailable", message: "no user session" })).text).toBe("no user session");
     expect(view(status({ state: "error", message: "GPU lost" })).text).toBe("GPU lost");
+    // Only an error stays until it is asked for anew; the others go on by themselves
+    expect(view(status({ state: "error" })).ended).toBe(true);
+    for (const state of ["paused", "unavailable", "starting"] as const) {
+      expect(view(status({ state })).ended, state).toBeUndefined();
+    }
   });
 
   it("links only to Windows' settings", () => {

@@ -24,6 +24,7 @@
   import { activate } from "../../zones/draft";
   import Wizard from "../Wizard.svelte";
   import * as wizard from "../wizard";
+  import { captureAgain } from "./again";
   import BarsPreview from "./BarsPreview.svelte";
   import PrivacySetting from "./PrivacySetting.svelte";
   import {
@@ -353,6 +354,26 @@
   // The capture
   $effect(() => (id ? watchSource(session, id, ["input"]) : undefined));
   const view = $derived(captureView($live.status, { id, name, local: id === LOCAL }, input?.id ?? choices.screen));
+  let asking = $state(false);
+  // After a failure half way the screen is off, and nothing would be asked
+  let halfway = $state(false);
+
+  function again(): void {
+    const screen = input?.id ?? choices.screen;
+    if (!source || !screen) return;
+    const from = source;
+    void attempt(async () => {
+      asking = halfway = true;
+      try {
+        await captureAgain(session, from, screen);
+        halfway = false;
+      } finally {
+        asking = false;
+      }
+      return false;
+    });
+  }
+
   const bars = $derived.by(() => {
     const status = $live.status?.sources[id]?.screen;
     return status?.state === "capturing" && status.screen === input?.id ? status.bars : undefined;
@@ -478,9 +499,20 @@
         {/if}
       {:else if step.id === "consent"}
         <div class="state" role="status">
-          <Pill label={view.label} status={view.status} />
-          <p>{view.text}</p>
+          {#if asking}
+            <p>Asking again…</p>
+          {:else}
+            <Pill label={view.label} status={view.status} />
+            <p>{view.text}</p>
+          {/if}
         </div>
+        {#if view.ended || asking || halfway}
+          <p class="note">
+            FOLO doesn't try again by itself, as someone may have refused on purpose. Trying again turns the screen's
+            switch off and on, and the desktop may ask for permission anew.
+          </p>
+          <button type="button" class="btn again" onclick={again}>Try again</button>
+        {/if}
         {#if view.settings}
           <PrivacySetting uri={view.settings} source={id === LOCAL ? "" : name} />
         {/if}
