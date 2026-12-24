@@ -25,7 +25,7 @@ use crate::cli::{
 };
 use crate::{
     access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
-    providers, restore, server, source_links, zones,
+    providers, restore, server, source_links, updates, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -95,6 +95,8 @@ pub struct Node {
     pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
+    /// Checking for updates, their approval and their order (RB-17).
+    pub updates: updates::Updates,
 }
 
 impl Node {
@@ -368,6 +370,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         secrets,
         hue_sync: hue_sync::HueSync::default(),
         pairings: pairing::Pairings::default(),
+        updates: updates::Updates::new(dir, dir),
     })
 }
 
@@ -571,7 +574,12 @@ pub(crate) async fn run_inner(
     )
     .await
     {
-        Ok((node, listeners, _lock)) => serve_until(node, listeners, stop).await,
+        Ok((node, listeners, _lock)) => {
+            if args.demo {
+                node.updates.hold("The demo takes no updates.");
+            }
+            serve_until(node, listeners, stop).await
+        }
         Err(failure) => {
             if log::max_level() == log::LevelFilter::Off {
                 eprintln!("{}", failure.message);
@@ -674,6 +682,7 @@ async fn start(
         role,
         listen,
         flags,
+        updates: updates::Updates::new(&place.folders.data, &place.exe_dir),
         settings: Settings::new(place.layered.clone()),
         library: Arc::new(Library::open(
             place.folders.data.join("library"),
@@ -857,6 +866,7 @@ async fn serve_until(
     let output_task = tokio::spawn(output::Output::run(Arc::clone(&node), output_halted));
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
+    let updates_task = tokio::spawn(updates::run(Arc::clone(&node), halted.clone()));
     let mut servers = tokio::task::JoinSet::new();
     let advertiser = discovery::advertise(&node);
     for listener in listeners {
@@ -890,6 +900,7 @@ async fn serve_until(
     node.capture.shutdown().await;
     tokio::join!(node.supervisor.shutdown(), node.output.shutdown());
     let _ = halt.send(true);
+    let _ = updates_task.await;
     if tokio::time::timeout(SERVER_STOP, async {
         while servers.join_next().await.is_some() {}
     })
