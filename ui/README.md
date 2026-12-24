@@ -17,3 +17,5 @@ Needs Node.js 22. Run everything in this folder after `npm ci`.
 `src/lib/api/schema.ts` is generated from `specs/openapi.yaml` ([contracts](../AGENTS.md#contracts-specs-rb-02)). `gallery.html` is the [component gallery](../docs/specs/visual-design.md#component-gallery).
 
 `src/lib/api/` is the fetch client and the live channel. `src/lib/stores/` keeps the documents and live data, with the [edit flow](../docs/specs/ui-parity-checklist.md#3-edit-flow-and-live-data) of the studio: `createSession()` is what the sections build on.
+
+Layouts follow the [responsive and touch rules](../docs/architecture/ui.md#responsive-and-touch-rules): `src/styles/layout.css` has the breakpoints (`.panes`, `.pane`, `.cards`), `src/styles/touch.css` makes every control 48 dp on coarse pointers, and `src/lib/layout.ts` tells a component which applies. Open a menu or an info sheet with `showMenu()` and `showInfo()` (`src/lib/stores/sheets.ts`), and never place a `Sheet` inside a panel.

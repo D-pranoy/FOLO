@@ -32,7 +32,7 @@
   import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
-  import { showMenu } from "../stores/sheets";
+  import { openSheets, showMenu } from "../stores/sheets";
   import { toast, undoToast } from "../stores/toasts";
 
   interface Props {
@@ -190,7 +190,7 @@
     const target = event.target as HTMLElement;
     if (view !== "edit" || event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
     // Escape closes an open sheet first
-    if (target.closest("dialog") && event.key === "Escape") return;
+    if ($openSheets && event.key === "Escape") return;
     if (event.key === "Escape") chosen = null;
     else if (event.key === "Delete") remove();
     else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
