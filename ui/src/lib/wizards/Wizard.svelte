@@ -21,6 +21,8 @@
     primary?: Action;
     secondary?: Action;
     onback?: () => void;
+    /** A step people look for again, from any other. */
+    find?: Action;
     /** Leaves this decision for later. */
     onskip?: () => void;
     /** Leaves the whole wizard for later. */
@@ -37,6 +39,7 @@
     primary,
     secondary,
     onback,
+    find,
     onskip,
     onskipall,
     leave = "Skip setup",
@@ -70,9 +73,10 @@
         </button>
       {/if}
     </div>
-    {#if onback || onskip || onskipall}
+    {#if onback || find || onskip || onskipall}
       <div class="ways">
         {#if onback}<button type="button" class="btn" onclick={onback}>Back</button>{/if}
+        {#if find}<button type="button" class="btn" onclick={find.onclick}>{find.label}</button>{/if}
         <span></span>
         {#if onskip}<button type="button" class="btn" onclick={onskip}>Skip this step</button>{/if}
         {#if onskipall}<button type="button" class="btn" onclick={onskipall}>{leave}</button>{/if}

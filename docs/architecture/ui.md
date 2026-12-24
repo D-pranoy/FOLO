@@ -72,7 +72,7 @@ The inspector is **generated from each effect's parameter schema**, so effects t
   - **Create a zone:** type, name, lights, places, test, turning it on, scene. The zone is made after the lights are chosen, turned off; what comes after can be left out.
   - **Add WLED:** search or address, whether it answers and with which lights, then a zone for it.
 - **The first runs' steps** work on what the sections edit, so nothing is asked twice: Role explains both roles and how to start the other one, Audio and Check inputs hold the source's inputs, Find lights searches and adds devices, Create zone opens that task, and Pick a scene applies one at once. A source's Join step takes an invite, or [asks without one](#join-requests).
-- **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped. Until this browser has answered it, no section, task or later step opens, whatever the address or the stored progress says; the task in the address opens right after the answer.
+- **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped. Until this browser has answered it, no section, task or later step opens, whatever the address or the stored progress says; the task in the address opens right after the answer. Once answered, every other step of the first run has a **Flashing lights** button that goes back to the warning and its limiter button, and then on from where it was; setup opened again without an answer starts there.
 
 ## Join requests
 

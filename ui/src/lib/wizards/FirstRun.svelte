@@ -189,6 +189,13 @@
       ? { label: "Continue without it", onclick: without, disabled: busy }
       : undefined,
   );
+  // Answered or passed over, the warning and its limiter button stay one press away
+  const warning = $derived(steps.find((s) => s.id === "warning"));
+  const find = $derived(
+    warning && step && step !== warning && warned
+      ? { label: warning.title, onclick: () => move((s, p) => wizard.goTo(s, p, warning.id)) }
+      : undefined,
+  );
   const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
 </script>
 
@@ -200,6 +207,7 @@
     {...primary ? { primary } : {}}
     {...secondary ? { secondary } : {}}
     {...position > 0 ? { onback: () => move(wizard.back) } : {}}
+    {...find ? { find } : {}}
     {...skippable ? { onskip: () => move(wizard.skip) } : {}}
     {...step.id !== "done" && !step.required ? { onskipall: () => move(wizard.skipAll) } : {}}
   >

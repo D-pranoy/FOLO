@@ -78,9 +78,14 @@ export function back(steps: readonly Step[], p: Progress): Progress {
   return before ? { ...p, at: before.id } : p;
 }
 
-/** Opens it again, at the first step that isn't done; a finished one starts over. */
+/** Goes to a step out of its turn, done or not; what comes after it goes on where it was. */
+export const goTo = (steps: readonly Step[], p: Progress, id: string): Progress =>
+  steps.some((s) => s.id === id) ? { ...p, at: id, closed: false } : p;
+
+/** Opens it again: at a required step still owed, else at the first that isn't done; a finished one starts over. */
 export function resume(steps: readonly Step[], p: Progress): Progress {
-  const at = steps.find((s) => !p.done.includes(s.id));
+  const open = (s: Step): boolean => !p.done.includes(s.id);
+  const at = steps.find((s) => s.required && open(s)) ?? steps.find(open);
   if (!at) return START;
   return { ...p, at: at.id, skipped: [], leaving: false, closed: false };
 }

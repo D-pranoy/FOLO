@@ -194,3 +194,29 @@ test("a new browser opened at a task sees the warning first", async ({ page }) =
   await button(page, "Continue without it").click();
   await expect(heading(page, "What is this zone for?")).toBeVisible();
 });
+
+test("the warning is one press away in every setup opened again", async ({ page }) => {
+  await node(page, "controller");
+  await page.goto("/");
+  // Not before it was answered: it comes by itself then
+  await expect(button(page, "Flashing lights")).toHaveCount(0);
+  await button(page, "Skip setup").click();
+  await button(page, "Continue without it").click();
+  await button(page, "Open setup").click();
+  await expect(heading(page, "Welcome to FOLO")).toBeVisible();
+  await button(page, "Start").click();
+  await expect(heading(page, "This computer's job")).toBeVisible();
+  await button(page, "Flashing lights").click();
+  await expect(heading(page, "Flashing lights")).toBeVisible();
+  await expect(button(page, "Flashing lights")).toHaveCount(0);
+  await button(page, "Continue without it").click();
+  // Back to where it was
+  await expect(heading(page, "This computer's job")).toBeVisible();
+  // Left half way, it opens again further on, and the warning is still there
+  await button(page, "Continue").click();
+  await page.reload();
+  await expect(heading(page, "Audio")).toBeVisible();
+  await button(page, "Flashing lights").click();
+  await expect(page.getByText("Photosensitivity warning.")).toBeVisible();
+  await expect(button(page, "Turn on the flash limiter for all zones")).toBeVisible();
+});
