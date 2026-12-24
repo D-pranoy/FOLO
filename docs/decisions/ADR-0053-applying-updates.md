@@ -36,6 +36,7 @@ Date: 2026-12-24
 - **D7. The Windows installer** is started detached with `/S /UPDATE`, and `/R` when the node isn't a service, so the app comes back. The node never asks for administrator rights: without them it reports that the installer needs them.
   - The file is held open from its check until the installer has started, so that nobody can write to it or replace it, and it is started by its real path, not through links. If its folder isn't private at that moment, nothing starts.
 - **D8. The AppImage** is copied beside the running file, checked again as it is copied, and renamed over it. A lock beside the file allows one update of it at a time, also for nodes with other homes, and each writes under a name of its own. The old file is kept in the node's updates folder until the new one is healthy.
+  - `$APPIMAGE` is used only when that file is mounted at `$APPDIR` and the node runs from in there. Another AppImage's variables are inherited by every program started from it. An AppImage that was unpacked isn't updated.
 - **D9. The installer and the AppImage don't roll back**, as ADR-0020 D6 says. The same record of the trial, in the updates folder, tells the new version that it is on trial and the admin that it failed, or that the installer never replaced the old version.
 - **D10. deb, rpm, AUR and Docker** get a text, the commands and the release's page. Nothing is downloaded or run.
 - **D11. An install the node can't replace is treated like D10**, before anything is downloaded: an archive install that its launcher didn't start, and an archive or AppImage in a folder the node can't write to. The node tries to write there, because a service's sandbox doesn't show in the file's rights.
@@ -63,4 +64,4 @@ Date: 2026-12-24
 - **Rolling back doesn't undo what the new version did to the documents.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so a version that changes a document's schema must keep the old files until it is healthy, or a rollback ends in a node that doesn't start. No released version does that yet; the first one that does has to solve it.
 - On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).
 - New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0).
-- To verify with real packages: the NSIS flags with the real installer, and a power cut during a switch on NTFS, ext4 and Btrfs.
+- To verify with real packages: the NSIS flags with the real installer, how the AppImage's mount is named, and a power cut during a switch on NTFS, ext4 and Btrfs.

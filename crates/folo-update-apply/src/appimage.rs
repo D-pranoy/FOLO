@@ -28,7 +28,7 @@ pub(crate) struct AppImage {
 impl AppImage {
     pub(crate) fn new(installed: &Installed) -> Result<Self, ApplyError> {
         let file = installed.appimage.as_ref().ok_or_else(|| {
-            ApplyError::BadInstall("the AppImage's file is unknown ($APPIMAGE)".to_owned())
+            ApplyError::BadInstall("it isn't certain which AppImage file it runs from".to_owned())
         })?;
         // A link stays, and what it points to is replaced
         let file = fs::canonicalize(file)?;
@@ -135,6 +135,57 @@ impl Strategy for AppImage {
         }
         Ok(Next::Relaunch(self.file.clone()))
     }
+}
+
+/// The `AppImage` that `executable` runs from: `$APPIMAGE`, if it is mounted at
+/// `$APPDIR` and `executable` is in there. Programs started from another
+/// `AppImage`, a terminal for example, inherit that one's variables.
+pub(crate) fn running_image(executable: &Path) -> Option<PathBuf> {
+    let file = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    let folder = fs::canonicalize(std::env::var_os("APPDIR")?).ok()?;
+    let executable = fs::canonicalize(executable).ok()?;
+    let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let certain = is_mounted_from(&file, &folder, &executable, &mounts);
+    if !certain {
+        log::warn!("updates: {} isn't the AppImage that runs", file.display());
+    }
+    certain.then_some(file)
+}
+
+/// Whether `mounts`, as in Linux's `mountinfo`, has `file` at `folder` with
+/// `executable` in it. An `AppImage`'s runtime names the mount after its file.
+fn is_mounted_from(file: &Path, folder: &Path, executable: &Path, mounts: &str) -> bool {
+    let (Some(name), Some(folder)) = (file.file_name().and_then(|n| n.to_str()), folder.to_str())
+    else {
+        return false;
+    };
+    // Where one folder is mounted twice, the last is the one that is seen
+    let mount = mounts.lines().rev().find_map(|line| {
+        let (place, device) = line.split_once(" - ")?;
+        let place = unescape(place.split(' ').nth(4)?);
+        let mut device = device.split(' ');
+        let (kind, source) = (device.next()?, unescape(device.next()?));
+        (place == folder).then(|| (kind.to_owned(), source))
+    });
+    mount.is_some_and(|(kind, source)| {
+        kind.starts_with("fuse")
+            && Path::new(&source).file_name().and_then(|n| n.to_str()) == Some(name)
+            && executable.starts_with(folder)
+    })
+}
+
+/// `mountinfo` writes a space, tab, line end and backslash as `\040` and so on.
+fn unescape(text: &str) -> String {
+    [
+        ("\\040", " "),
+        ("\\011", "\t"),
+        ("\\012", "\n"),
+        ("\\134", "\\"),
+    ]
+    .iter()
+    .fold(text.to_owned(), |text, (code, plain)| {
+        text.replace(code, plain)
+    })
 }
 
 /// Reads `from` and writes every byte to `to` on the way.
@@ -333,6 +384,29 @@ mod tests {
         installed.strategy().unwrap().apply(&package).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::read(&link).unwrap(), b"new");
+    }
+
+    #[test]
+    fn only_the_mounted_image_with_the_node_in_it_is_ours() {
+        const MOUNTS: &str = "\
+22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
+90 22 0:50 / /tmp/.mount_TermAbc ro,nosuid shared:9 - fuse.Term.AppImage Term.AppImage ro
+91 22 0:51 / /tmp/.mount_FOLO\\040x ro,nosuid shared:9 - fuse.FOLO\\040x.AppImage FOLO\\040x.AppImage ro
+";
+        let ours = |file: &str, folder: &str, node: &str| {
+            is_mounted_from(Path::new(file), Path::new(folder), Path::new(node), MOUNTS)
+        };
+        let (file, folder) = ("/home/a/FOLO x.AppImage", "/tmp/.mount_FOLO x");
+        assert!(ours(file, folder, "/tmp/.mount_FOLO x/usr/bin/folo"));
+        // An unpacked FOLO, started from a terminal that is an AppImage
+        let terminal = "/home/a/Term.AppImage";
+        let unpacked = "/home/a/squashfs-root/usr/bin/folo";
+        assert!(!ours(terminal, "/tmp/.mount_TermAbc", unpacked));
+        assert!(!ours(terminal, "/home/a/squashfs-root", unpacked));
+        // The variables of two programs, mixed
+        let node = "/tmp/.mount_FOLO x/usr/bin/folo";
+        assert!(!ours(terminal, folder, node));
+        assert!(!ours(file, "/tmp/.mount_FOLO", node));
     }
 
     #[test]

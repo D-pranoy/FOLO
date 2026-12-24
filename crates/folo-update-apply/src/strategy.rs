@@ -17,7 +17,8 @@ pub struct Installed {
     pub install_type: InstallType,
     /// The node's executable.
     pub executable: PathBuf,
-    /// The `AppImage` file the node runs from, `$APPIMAGE`.
+    /// The `AppImage` file the node runs from, if that is certain:
+    /// `$APPIMAGE` alone may be another program's.
     pub appimage: Option<PathBuf>,
     /// A folder of the node's own, in its data folder.
     pub updates: PathBuf,
@@ -50,8 +51,8 @@ impl Installed {
         };
         Ok(Some(Self {
             install_type,
+            appimage: crate::appimage::running_image(&executable),
             executable,
-            appimage: std::env::var_os("APPIMAGE").map(PathBuf::from),
             updates,
             running,
             launched: std::env::var_os(LAUNCHER_ENV).is_some(),
