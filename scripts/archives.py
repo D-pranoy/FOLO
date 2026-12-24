@@ -12,7 +12,9 @@ docs/architecture/platform-and-packaging.md#archives. Standard library only.
 - `build` writes one archive, and checks it before it gets its name. The same
   inputs give the same bytes: times come from SOURCE_DATE_EPOCH, or else are
   1980-01-01, the first date a zip can hold.
-- `check` reads an archive and fails on anything the layout doesn't have.
+- `check` reads an archive and fails on anything the layout doesn't have, and on a
+  program that needs a library neither in it nor in packaging/*/libraries.txt.
+- `libraries` does that last check for programs that are in no archive yet.
 - `sums` writes SHA256SUMS for every file in a folder, as `sha256sum -c` reads it.
   It refuses a folder with folders in it.
 - With `--launcher`, `build` makes the layout of docs/specs/archive-install.md, which
@@ -36,12 +38,16 @@ import sys
 import tarfile
 import time
 import zipfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import IO
 
 ROOT = Path(__file__).resolve().parent.parent
+LIBRARIES = {  # by whether it is for Windows
+    windows: ROOT / 'packaging' / system / 'libraries.txt'
+    for windows, system in ((False, 'linux'), (True, 'windows'))
+}
 SUMS = 'SHA256SUMS'
 MARKER = 'install-type'
 PORTABLE = 'portable.ini'
@@ -208,6 +214,71 @@ def check_program(name: str, head: bytes, kind: Kind, arch: str) -> None:
         raise ArchiveError(f'{name}: not a program for {system} {arch}')
 
 
+def elf_libraries(data: bytes) -> list[str]:
+    """The shared libraries an ELF file asks the loader for, as `readelf -d` lists them."""
+    table: int = struct.unpack_from('<Q', data, 32)[0]
+    size, count = struct.unpack_from('<HH', data, 54)
+    headers = [struct.unpack_from('<IIQQQQ', data, table + i * size) for i in range(count)]
+    loaded = [(address, at, length) for kind, _, at, address, _, length in headers if kind == 1]
+    entries: list[tuple[int, int]] = []
+    for kind, _, at, _, _, length in headers:
+        if kind == 2:  # PT_DYNAMIC
+            entries += struct.iter_unpack('<qQ', data[at : at + length // 16 * 16])
+    # The list ends at the first DT_NULL
+    ends = next((i for i, (tag, _) in enumerate(entries) if tag == 0), len(entries))
+    needed = [value for tag, value in entries[:ends] if tag == 1]  # DT_NEEDED
+    if not needed:
+        return []
+    names = next(value for tag, value in entries[:ends] if tag == 5)  # DT_STRTAB, an address
+    start = next(at + names - a for a, at, length in loaded if a <= names < a + length)
+    return [read_name(data, start + value) for value in needed]
+
+
+def pe_libraries(data: bytes) -> list[str]:
+    """The DLLs a 64-bit Windows program or module needs to start, in lower case."""
+    header: int = struct.unpack_from('<I', data, 0x3C)[0]
+    sections, optional_size = struct.unpack_from('<H12xH', data, header + 6)
+    optional = header + 24
+    if struct.unpack_from('<H', data, optional)[0] != 0x20B:
+        raise ValueError
+    if struct.unpack_from('<I', data, optional + 108)[0] < 2:
+        return []
+    imports: int = struct.unpack_from('<I', data, optional + 120)[0]
+    if not imports:
+        return []
+    table = optional + optional_size
+    parts = [struct.unpack_from('<IIII', data, table + 40 * i + 8) for i in range(sections)]
+
+    def at(address: int) -> int:
+        return next(raw + address - a for _, a, size, raw in parts if a <= address < a + size)
+
+    names: list[str] = []
+    entry = at(imports)
+    while name := struct.unpack_from('<I', data, entry + 12)[0]:
+        names.append(read_name(data, at(name)).lower())
+        entry += 20
+    return names
+
+
+def read_name(data: bytes, start: int) -> str:
+    return data[start : data.index(b'\0', start)].decode('ascii')
+
+
+def needed_libraries(name: str, data: bytes) -> tuple[str, ...]:
+    """The libraries a program or module links. Those it loads later aren't among them."""
+    read = {b'\x7fE': elf_libraries, b'MZ': pe_libraries}.get(data[:2])
+    try:
+        return tuple(read(data)) if read else ()
+    except (struct.error, StopIteration, ValueError) as error:
+        raise ArchiveError(f'{name}: a broken program file') from error
+
+
+def declared_libraries(windows: bool) -> frozenset[str]:
+    """What the system brings on Windows, and what every package depends on on Linux."""
+    lines = LIBRARIES[windows].read_text(encoding='utf-8').splitlines()
+    return frozenset(line.split()[0] for line in lines if line and not line.startswith('#'))
+
+
 def check_link(path: str, target: str) -> str:
     """Where a link inside the archive leads, which must be inside it too."""
     leads = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
@@ -351,16 +422,18 @@ class Found:
     sha256: str
     mode: int
     link: str | None = None
+    needed: tuple[str, ...] = ()  # the libraries a program or module links
     local_path: str | None = None  # a folder of the building computer, in a text file
 
 
-def read_member(file: IO[bytes], mode: int) -> Found:
+def read_member(name: str, file: IO[bytes], mode: int) -> Found:
     data = file.read()
     path = None if b'\0' in data[:HEADER] else LOCAL_PATH.search(data)
     return Found(
         data[:HEADER],
         hashlib.sha256(data).hexdigest(),
         mode,
+        needed=needed_libraries(name, data),
         local_path=path[0].decode('utf-8', 'replace') if path else None,
     )
 
@@ -376,7 +449,7 @@ def read_tar(path: Path) -> Iterator[tuple[str, Found]]:
             file = tar.extractfile(info) if info.isreg() else None
             if file is None:
                 raise ArchiveError(f'{info.name}: neither a file nor a symbolic link')
-            yield info.name, read_member(file, info.mode)
+            yield info.name, read_member(info.name, file, info.mode)
 
 
 def read_zip(path: Path) -> Iterator[tuple[str, Found]]:
@@ -386,7 +459,7 @@ def read_zip(path: Path) -> Iterator[tuple[str, Found]]:
             if not stat.S_ISREG(mode):
                 raise ArchiveError(f'{info.filename}: not a file')
             with archive.open(info) as file:
-                yield info.filename, read_member(file, stat.S_IMODE(mode))
+                yield info.filename, read_member(info.filename, file, stat.S_IMODE(mode))
 
 
 def read_archive(path: Path, kind: Kind, folder: str) -> dict[str, Found]:
@@ -426,6 +499,36 @@ def check_links(found: Mapping[str, Found], inside_of: str) -> None:
             at = at.parent if part == '..' else at / part
         if not leads.startswith(inside_of) or (leads not in found and leads not in folders):
             raise ArchiveError(f'{name}: links to {target}, which is not there')
+
+
+def check_libraries(found: Mapping[str, Found], programs: Collection[str], windows: bool) -> None:
+    """Nothing needs a library that is neither in the archive nor certain to be there.
+
+    The engine's modules find those in `_internal/`. The programs don't: the
+    engine looks there only once it runs, the others never do.
+    """
+    folder = str.lower if windows else str
+    bundled = {folder(PurePosixPath(name).name) for name in found}
+    declared = declared_libraries(windows)
+    for name, member in sorted(found.items()):
+        brought = declared
+        if name not in programs:
+            brought |= bundled
+        elif windows:  # which looks beside the program first
+            parent = PurePosixPath(name).parent
+            brought |= {n.name.lower() for n in map(PurePosixPath, found) if n.parent == parent}
+        missing = {
+            library
+            for library in set(member.needed) - brought
+            # The Universal C Runtime and the system's API sets, from Windows 10 on
+            if not (windows and library.startswith(('api-ms-win-', 'ext-ms-win-')))
+        }
+        if missing:
+            listed = LIBRARIES[windows].relative_to(ROOT).as_posix()
+            raise ArchiveError(
+                f'{name}: needs {", ".join(sorted(missing))}, '
+                f'which is neither in the archive nor in {listed}'
+            )
 
 
 def check(path: Path, name: str | None = None) -> None:
@@ -468,6 +571,7 @@ def check(path: Path, name: str | None = None) -> None:
         if inside in programs and member.mode != 0o755:
             raise ArchiveError(f'{inside}: not executable')
     check_links(found, beside)
+    check_libraries(found, programs, kind.windows)
 
 
 def write_sums(folder: Path) -> Path:
@@ -507,6 +611,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     build_args.add_argument('--out', required=True, type=Path, help='the folder to write into')
     check_args = commands.add_parser('check', help='check the layout of archives')
     check_args.add_argument('archives', nargs='+', type=Path)
+    libraries_args = commands.add_parser(
+        'libraries', help='check what programs link, before they are in an archive'
+    )
+    libraries_args.add_argument('programs', nargs='+', type=Path)
     sums_args = commands.add_parser('sums', help='write SHA256SUMS')
     sums_args.add_argument('folder', type=Path)
     args = parser.parse_args(argv)
@@ -528,6 +636,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 except (ArchiveError, tarfile.TarError, zipfile.BadZipFile, OSError) as error:
                     raise ArchiveError(f'{path}: {error}') from error
                 print(f'{path}: ok')
+        elif args.command == 'libraries':
+            for path in args.programs:
+                data = path.read_bytes()
+                needed = needed_libraries(str(path), data)
+                print(f'{path}: {" ".join(needed)}')
+                program = {str(path): Found(b'', '', 0o755, needed=needed)}
+                check_libraries(program, program, data.startswith(b'MZ'))
         else:
             print(write_sums(args.folder))
     except (ArchiveError, OSError) as error:

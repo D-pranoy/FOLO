@@ -174,6 +174,10 @@ jobs:
           ./target/release/folo-capture --version
           ./target/release/folo-capture --backend portal screens --json | tee screens.json
           grep -q '"portal"' screens.json
+      - name: The libraries it links are declared, and the glibc it needs (ADR-0054 D4)
+        run: |
+          python3 scripts/archives.py libraries target/release/folo-capture
+          objdump -T target/release/folo-capture | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
 
   cargo-deny:
     name: cargo-deny
@@ -405,6 +409,11 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
+    env:
+      # Windows has no Visual C++ runtime of its own, so the released programs have
+      # it built in (RB-23 step 1); only Windows builds read this variable. The
+      # archive's check refuses a program that needs vcruntime140.dll
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -471,6 +480,14 @@ jobs:
           uv run python scripts/archives.py check dist/archives/*.*
           uv run python scripts/archives.py sums dist/archives
           cat dist/archives/SHA256SUMS
+      # The archive was refused above if one of these were undeclared
+      # (packaging/*/libraries.txt); this shows them in the log.
+      - name: The libraries the programs link
+        run: |
+          end=
+          if [ "$RUNNER_OS" = Windows ]; then end=.exe; fi
+          uv run python scripts/archives.py libraries \
+            "target/release/folo$end" "target/release/folo-capture$end" "dist/folo-source/folo-source$end"
       - name: The node from an unpacked archive runs the engine beside it
         run: |
           mkdir "$RUNNER_TEMP/unpacked"

@@ -17,10 +17,14 @@ pkgdesc='Audio- and screen-reactive lighting for Hue, WLED and Hyperion lights'
 arch=('x86_64' 'aarch64')
 url='https://github.com/D-pranoy/FOLO'
 license=('MIT')
-# webkit2gtk-4.1 and libayatana-appindicator are the desktop app's (RB-19)
+# The first five have the libraries of packaging/linux/libraries.txt (openssl-3,
+# because Arch's own openssl is version 4). webkit2gtk-4.1 and
+# libayatana-appindicator are the desktop app's (RB-19)
 depends=(
   'glibc'
   'gcc-libs'
+  'openssl-3'
+  'zlib'
   'pipewire'
   'libpulse'
   'xdg-desktop-portal'
@@ -48,10 +52,14 @@ package() {
     aarch64) folder="folo_${_version}_linux_arm64" ;;
   esac
   cd "${srcdir}/${folder}"
+  # In an archive that updates itself, the node is in a folder for its version,
+  # with a launcher that a package has no use for
+  local node=.
+  if [ -d "versions/${_version}" ]; then node="versions/${_version}"; fi
 
   # The node finds its engine and its capture agent beside its own executable
   install -dm755 "${pkgdir}/usr/lib/folo" "${pkgdir}/usr/bin"
-  cp -a --no-preserve=ownership folo folo-source folo-capture _internal "${pkgdir}/usr/lib/folo/"
+  cp -a --no-preserve=ownership "${node}"/{folo,folo-source,folo-capture,_internal} "${pkgdir}/usr/lib/folo/"
   ln -s ../lib/folo/folo "${pkgdir}/usr/bin/folo"
   # pacman updates this install, so the node must not (ADR-0020 D1)
   printf 'aur\n' | install -Dm644 /dev/stdin "${pkgdir}/usr/lib/folo/install-type"
@@ -60,5 +68,5 @@ package() {
   install -Dm644 systemd/user/folo.service -t "${pkgdir}/usr/lib/systemd/user/"
   install -Dm644 systemd/system/folo-controller.service -t "${pkgdir}/usr/lib/systemd/system/"
   install -Dm644 sysusers.d/folo.conf -t "${pkgdir}/usr/lib/sysusers.d/"
-  install -Dm644 LICENSE THIRD_PARTY_NOTICES -t "${pkgdir}/usr/share/licenses/${pkgname}/"
+  install -Dm644 "${node}"/{LICENSE,THIRD_PARTY_NOTICES} -t "${pkgdir}/usr/share/licenses/${pkgname}/"
 }

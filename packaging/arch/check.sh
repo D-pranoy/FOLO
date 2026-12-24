@@ -33,10 +33,28 @@ as_builder() { (cd "$work" && runuser -u builder -- "$@"); }
 
 step 'PKGBUILD'
 as_builder makepkg --printsrcinfo | tee "$work/.SRCINFO"
-for name in glibc gcc-libs pipewire libpulse xdg-desktop-portal webkit2gtk-4.1 libayatana-appindicator; do
-  grep -qx "[[:space:]]depends = $name" "$work/.SRCINFO" || fail "$name is not a dependency"
+depends() { grep -qx "[[:space:]]depends = $1" "$work/.SRCINFO"; }
+for name in libpulse xdg-desktop-portal webkit2gtk-4.1 libayatana-appindicator; do
+  depends "$name" || fail "$name is not a dependency"
 done
 lint "$work/PKGBUILD"
+
+# The package below holds stand-ins and is installed without its dependencies, so
+# it can't show a missing library. Instead: archives.py refuses a real program
+# that needs a library outside libraries.txt, and here every library in it must
+# come with a package that the PKGBUILD depends on.
+step 'Every library comes with a dependency'
+pacman -Fy >/dev/null
+while read -r library package _; do
+  case "$library" in '' | '#'* | ld-linux-aarch64.so.1) continue ;; esac
+  depends "$package" || fail "$library: $package is not a dependency"
+  owners=$(pacman -Fq "usr/lib/$library" | sed 's|.*/||') || fail "$library: in no Arch package"
+  brought=$(LC_ALL=C pacman -Si "$package" | sed -n 's/^Depends On *: //p' | tr -s ' ' '\n' | sed 's/[<>=].*//')
+  if ! grep -qxF -e "$package" -f <(printf '%s\n' "$brought") <<<"$owners"; then
+    fail "$library: is in $owners, which $package doesn't bring"
+  fi
+  printf '%-22s %s\n' "$library" "$package"
+done <"$repo/packaging/linux/libraries.txt"
 
 step 'An archive of stand-ins'
 version=$(bash -c 'source "$1" && printf %s "$_version"' - "$work/PKGBUILD")

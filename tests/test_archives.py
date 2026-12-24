@@ -407,6 +407,77 @@ def test_a_local_path_in_a_text_file(tmp_path: Path, text: bytes) -> None:
         built.build()
 
 
+def test_needed_libraries() -> None:
+    needed = ('libssl.so.3', 'libc.so.6')
+    assert archives.needed_libraries('x', elf(62, *needed)) == needed
+    assert archives.needed_libraries('x', elf(62)) == ()
+    dlls = ('KERNEL32.dll', 'VCRUNTIME140.dll')
+    assert archives.needed_libraries('x', pe(0x8664, *dlls)) == ('kernel32.dll', 'vcruntime140.dll')
+    assert archives.needed_libraries('x', b'text') == ()
+    with pytest.raises(ArchiveError, match='x: a broken program file'):
+        archives.needed_libraries('x', elf(62, *needed)[:150])
+
+
+def test_a_program_that_needs_an_undeclared_library(tmp_path: Path) -> None:
+    built = Built(tmp_path, LINUX)
+    built.node.write_bytes(elf(62, 'libc.so.6', 'libssl.so.3', 'libcrypto.so.3'))
+    built.build()
+    built.node.write_bytes(elf(62, 'libc.so.6', 'libssl.so.4'))
+    with pytest.raises(ArchiveError, match=r'folo: needs libssl\.so\.4, which is neither'):
+        built.build()
+    # The engine brings some of its libraries along
+    built.node.write_bytes(elf(62, 'libc.so.6'))
+    built.add(built.module, elf(62, 'libopenblas.so.0'))
+    with pytest.raises(ArchiveError, match=r'core\.so: needs libopenblas\.so\.0'):
+        built.build()
+    built.add('_internal/numpy.libs/libopenblas.so.0', elf(62))
+    built.build()
+    # That doesn't help a program: it starts before it looks there
+    built.node.write_bytes(elf(62, 'libopenblas.so.0'))
+    with pytest.raises(ArchiveError, match=r'folo: needs libopenblas\.so\.0'):
+        built.build()
+
+
+def test_a_windows_program_that_needs_the_visual_c_runtime(tmp_path: Path) -> None:
+    built = Built(tmp_path, HEADLESS)
+    system = ('KERNEL32.dll', 'api-ms-win-crt-heap-l1-1-0.dll')
+    built.node.write_bytes(pe(0x8664, *system))
+    # The engine brings the runtime for its own modules, which helps nobody else
+    built.add('_internal/VCRUNTIME140.dll', pe(0x8664, *system))
+    built.add(built.module, pe(0x8664, 'vcruntime140.dll'))
+    built.build()
+    built.node.write_bytes(pe(0x8664, *system, 'VCRUNTIME140.dll'))
+    with pytest.raises(ArchiveError, match=r'folo\.exe: needs vcruntime140\.dll, which is neither'):
+        built.build()
+
+
+def test_the_libraries_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    agent = tmp_path / 'folo-capture'
+    agent.write_bytes(elf(62, 'libc.so.6', 'libpipewire-0.3.so.0'))
+    assert archives.main(['libraries', str(agent)]) == 0
+    assert capsys.readouterr().out == f'{agent}: libc.so.6 libpipewire-0.3.so.0\n'
+    agent.write_bytes(elf(62, 'libpipewire-0.4.so.0'))
+    assert archives.main(['libraries', str(agent)]) == 1
+    assert 'needs libpipewire-0.4.so.0' in capsys.readouterr().err
+
+
+def test_the_packages_depend_on_the_declared_libraries() -> None:
+    lines = archives.LIBRARIES[False].read_text(encoding='utf-8').splitlines()
+    rows = [line.split() for line in lines if line and not line.startswith('#')]
+    assert archives.declared_libraries(windows=False) == {row[0] for row in rows}
+    pkgbuild = (archives.ROOT / 'packaging/arch/PKGBUILD').read_text(encoding='utf-8')
+    depends = re.search(r'^depends=\((.*?)^\)', pkgbuild, re.S | re.M)
+    assert depends is not None
+    arch = set(re.findall(r"'([^']+)'", depends[1]))
+    page = archives.ROOT / 'docs/architecture/platform-and-packaging.md'
+    page_text = page.read_text(encoding='utf-8')
+    for _, for_arch, for_debian, for_fedora in rows:
+        assert for_arch in arch
+        assert f'`{for_arch}`' in page_text
+        assert f'`{for_debian}`' in page_text
+        assert f'`{for_fedora}`' in page_text
+
+
 @pytest.mark.parametrize('kind', [LINUX, HEADLESS, PORTABLE])
 def test_a_first_install_with_the_launcher(tmp_path: Path, kind: Kind) -> None:
     built = Built(tmp_path, kind)
