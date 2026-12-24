@@ -221,6 +221,59 @@ fn a_trial_cut_short_is_not_repeated() {
     assert_rolled_back(&root);
 }
 
+/// Keeps `launcher.json` as it is, as a full disk would. Returns whether
+/// that works: not for a superuser.
+fn freeze(root: &Path, frozen: bool) -> bool {
+    // What the fake node and the launcher write to is there before
+    for name in ["starts", "launcher.lock"] {
+        fs::File::options()
+            .append(true)
+            .create(true)
+            .open(root.join(name))
+            .unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if frozen { 0o555 } else { 0o755 };
+        fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
+        !frozen || fs::write(root.join("probe"), "").is_err()
+    }
+    #[cfg(windows)]
+    {
+        let state = root.join("launcher.json");
+        let mut rights = fs::metadata(&state).unwrap().permissions();
+        rights.set_readonly(frozen);
+        fs::set_permissions(&state, rights).unwrap();
+        true
+    }
+}
+
+/// The old version runs although nothing can be written down: at the start
+/// that finds the failed trial, at every later one, and before a trial.
+#[test]
+fn a_state_that_cannot_be_saved_still_starts_the_old_version() {
+    for started in [true, false] {
+        let state = on_trial(started);
+        let root = install(&state, &[("1.1.0", "report"), ("1.2.0", "crash")]);
+        if !freeze(&root, true) {
+            return;
+        }
+        let codes = [launch(&root), launch(&root)];
+        let after = read_state(&root);
+        freeze(&root, false);
+        // 5: to the old version nothing has happened yet
+        assert_eq!(codes, [5, 5]);
+        assert_eq!(starts(&root), ["1.1.0", "1.1.0"]);
+        assert_eq!(after["trial"]["started"], started, "nothing was written");
+        // Once it can be written, the update ends as usual
+        if started {
+            assert_eq!(launch(&root), 6);
+            assert_rolled_back(&root);
+        }
+    }
+}
+
 /// Stopped on purpose: the update is given up, and nothing starts again.
 #[test]
 fn a_clean_stop_during_the_trial_stays_stopped() {

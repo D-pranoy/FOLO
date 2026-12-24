@@ -32,6 +32,7 @@ Date: 2026-12-24
   - **There is one trial.** Whatever ends it without a healthy report ends the update: a crash, an exit, the limit, a power loss, or someone stopping the node in those two minutes. The next start is the previous version.
   - A version that failed is recorded, and isn't applied again until an admin approves it again.
 - **D6. The launcher rolls back archive installs.** It starts the current version, watches it while it is on trial, stops it 10 seconds after the limit if it is still there, and switches back. The node only reports that it is healthy, or gives up and exits.
+  - A rollback that can't be written down, on a full disk for example, is logged and done all the same: the previous version runs. A trial whose start can't be noted doesn't begin.
   - After an update the node exits with status 75, and the launcher starts the new version. It starts a node again only when `launcher.json` changed, so it can't loop.
 - **D7. The Windows installer** is started detached with `/S /UPDATE`, and `/R` when the node isn't a service, so the app comes back. The node never asks for administrator rights: without them it reports that the installer needs them.
   - The file is held open from its check until the installer has started, so that nobody can write to it or replace it, and it is started by its real path, not through links. If its folder isn't private at that moment, nothing starts.

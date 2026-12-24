@@ -40,6 +40,16 @@ const COMMANDS: &[&str] = &[
     "--version",
 ];
 
+/// Whether a trial began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Begun {
+    Yes,
+    /// Nothing is on trial.
+    No,
+    /// It couldn't be noted, so the version before runs.
+    Impossible,
+}
+
 /// How a started program ended.
 struct Ended {
     /// `None` when a signal ended it or it couldn't be started.
@@ -91,13 +101,14 @@ impl Launcher {
             let child = self.start(&state, &state.current, args, false)?;
             return Ok(watch(child, None).await?.code.unwrap_or(1));
         }
+        let mut state = self.state()?;
         loop {
-            let mut state = self.state()?;
             if state.trial.as_ref().is_some_and(|trial| trial.started) {
                 log::warn!("launcher: {} never reported healthy", state.current);
-                self.roll_back(&mut state)?;
+                self.end_trial(&mut state);
             }
-            let on_trial = self.begin_trial(&mut state);
+            let trial = self.begin_trial(&mut state);
+            let on_trial = trial == Begun::Yes;
             let version = state.current.clone();
             let ended = match self.start(&state, &version, args, true) {
                 Ok(child) => {
@@ -114,17 +125,27 @@ impl Launcher {
                 Err(why) => return Err(why),
             };
             let code = ended.code.unwrap_or(1);
-            let mut state = self.state()?;
-            if on_trial && state.trial.is_some() && state.current == version {
+            // What the node made of it
+            let after = self.state().unwrap_or_else(|why| {
+                log::error!("launcher: {why}");
+                state.clone()
+            });
+            if on_trial && after.trial.is_some() && after.current == version {
                 log::warn!("launcher: {version} ended without a healthy report");
-                self.roll_back(&mut state)?;
+                state = after;
+                self.end_trial(&mut state);
                 if ended.on_purpose || code == 0 {
                     return Ok(code);
                 }
                 continue;
             }
-            // Only for another version, so this can't go round for ever
-            if code == i32::from(EXIT_RESTART) && state.current != version && !ended.on_purpose {
+            // Only for a switch to another version that nobody has tried, so
+            // this can't go round for ever
+            let switched = after.current != version
+                && after.trial.as_ref().is_some_and(|trial| !trial.started);
+            let again = code == i32::from(EXIT_RESTART) && !ended.on_purpose;
+            if again && switched && trial != Begun::Impossible {
+                state = after;
                 continue;
             }
             return Ok(code);
@@ -148,33 +169,52 @@ impl Launcher {
     /// Notes that the trial of `state.current` begins, if it is on trial.
     /// If that can't be noted, a crash could repeat for ever: then the version
     /// before runs instead.
-    fn begin_trial(&self, state: &mut State) -> bool {
+    fn begin_trial(&self, state: &mut State) -> Begun {
         let Some(trial) = &mut state.trial else {
-            return false;
+            return Begun::No;
         };
         trial.started = true;
-        let previous = trial.previous.clone();
-        if let Err(why) = state.save(&self.root.join(LAUNCHER_FILE)) {
-            log::error!("launcher: the trial can't be noted, so {previous} runs on: {why}");
-            state.current = previous;
-            return false;
+        if let Err(why) = self.save(state) {
+            log::error!(
+                "launcher: the trial of {} can't begin: {why}",
+                state.current
+            );
+            self.go_back(state);
+            return Begun::Impossible;
         }
-        true
+        Begun::Yes
+    }
+
+    /// The trial is over without a healthy report: the version before is
+    /// current again.
+    ///
+    /// It is so in `state` even when it can't be written down, on a full disk
+    /// for example. Then the old version runs now, and the next start comes
+    /// back here. A computer without any FOLO is worse than an old notice.
+    fn end_trial(&self, state: &mut State) {
+        self.go_back(state);
+        if let Err(why) = self.save(state) {
+            log::error!("launcher: the rollback can't be noted: {why}");
+        }
     }
 
     /// Makes the version before current again, if it is still there.
-    fn roll_back(&self, state: &mut State) -> Result<(), ApplyError> {
-        let previous = state.trial.as_ref().map(|trial| trial.previous.clone());
-        match previous {
-            Some(previous) if is_program(&self.program(state, &previous)?) => {
-                log::warn!("launcher: going back from {} to {previous}", state.current);
-                state.roll_back();
-            }
-            _ => {
-                log::error!("launcher: there is nothing to go back to");
-                state.fail();
-            }
+    fn go_back(&self, state: &mut State) {
+        let Some(trial) = &state.trial else { return };
+        let previous = trial.previous.clone();
+        if self
+            .program(state, &previous)
+            .is_ok_and(|program| is_program(&program))
+        {
+            log::warn!("launcher: going back from {} to {previous}", state.current);
+            state.roll_back();
+        } else {
+            log::error!("launcher: there is nothing to go back to");
+            state.fail();
         }
+    }
+
+    fn save(&self, state: &State) -> Result<(), ApplyError> {
         state.save(&self.root.join(LAUNCHER_FILE))
     }
 
