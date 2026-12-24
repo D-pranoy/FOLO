@@ -5,7 +5,7 @@
   import CanvasHelp from "./CanvasHelp.svelte";
   import type { Feed } from "./feed";
   import { createEditing } from "./editing.svelte";
-  import { around, canvasKey, isArrow, KEYS, type Arrow } from "./keys";
+  import { around, canvasKey, ENDED, isArrow, KEYS, type Arrow } from "./keys";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
   import {
     computeLanes,
@@ -106,6 +106,8 @@
     // Also ends the drag of an arrow key that is still down, or whose release never came
     release();
     editing.stop();
+    // So that Enter says anew what the keys move
+    said = "";
     if (!hold.take(event.pointerId, startDrag)) return;
     const { x, y } = localPos(event);
     const g = leds();
@@ -273,6 +275,11 @@
     return true;
   }
 
+  function ended(): void {
+    said = ENDED;
+    clear();
+  }
+
   const help = $props.id();
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
@@ -287,7 +294,7 @@
   <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
-    class={{ editing: editing.on }}
+    class={{ ring: editing.shown, clicked: editing.waiting && !editing.shown }}
     style:height={`${height}px`}
     tabindex="0"
     role="application"
@@ -301,7 +308,7 @@
       editing.blur(element);
       clear();
     }}
-    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel })}
+    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel, ended })}
     onkeyup={(event) => isArrow(event.key) && release()}
     onpointerdown={down}
     onpointermove={move}
@@ -314,7 +321,7 @@
   <CanvasHelp
     id={help}
     now={current ? `Selected: ${current.name}, ${PART_NAMES[grip]}` : "Nothing selected"}
-    shown={editing.on}
+    {editing}
     {said}
     below
     hint="Left and right move the segment, Shift by 10 LEDs. Up and down change its row. Enter picks an end. Page Up and Page Down change the segment."
@@ -339,10 +346,15 @@
 {/if}
 
 <style>
-  /* Also when Enter started it after a click, which gives no focus ring */
-  .editing {
+  /* Also when Enter started it after a click, which gives no focus ring by itself */
+  .ring {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  /* Nor does one from an earlier Tab stay, which would say that the keys edit */
+  .clicked {
+    outline: none;
   }
 
   .wrap {

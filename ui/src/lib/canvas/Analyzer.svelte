@@ -25,7 +25,7 @@
   import CanvasHelp from "./CanvasHelp.svelte";
   import type { Feed } from "./feed";
   import { createEditing } from "./editing.svelte";
-  import { around, canvasKey, isArrow, KEYS, type Arrow } from "./keys";
+  import { around, canvasKey, ENDED, isArrow, KEYS, type Arrow } from "./keys";
   import { fmtHz, tolerance } from "./paint";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
 
@@ -86,6 +86,8 @@
     // Also ends the drag of an arrow key that is still down, or whose release never came
     release();
     editing.stop();
+    // So that Enter says anew what the keys move
+    said = "";
     if (!hold.take(event.pointerId, startDrag)) return;
     const { x, y } = localPos(event);
     const hit = hitAnalyzer(sizes(), segments, selected, feed.levels(), x, y, tolerance(event.pointerType));
@@ -210,6 +212,11 @@
     return true;
   }
 
+  function ended(): void {
+    said = ENDED;
+    readout = { text: "", flip: false };
+  }
+
   const help = $props.id();
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
@@ -224,7 +231,7 @@
   <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
-    class={{ editing: editing.on }}
+    class={{ ring: editing.shown, clicked: editing.waiting && !editing.shown }}
     tabindex="0"
     role="application"
     data-segments
@@ -237,7 +244,7 @@
       editing.blur(element);
       readout = { text: "", flip: false };
     }}
-    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel })}
+    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel, ended })}
     onkeyup={(event) => isArrow(event.key) && release()}
     onpointerdown={down}
     onpointermove={move}
@@ -252,17 +259,22 @@
     now={current
       ? `Selected: ${current.name}, ${grip === "move" ? "whole box" : PART_LABELS[grip]}`
       : "Nothing selected"}
-    shown={editing.on}
+    {editing}
     {said}
     hint="Arrow keys move the box, Shift takes bigger steps. Enter picks an edge or line. Page Up and Page Down change the segment."
   />
 </div>
 
 <style>
-  /* Also when Enter started it after a click, which gives no focus ring */
-  .editing {
+  /* Also when Enter started it after a click, which gives no focus ring by itself */
+  .ring {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  /* Nor does one from an earlier Tab stay, which would say that the keys edit */
+  .clicked {
+    outline: none;
   }
 
   .wrap {

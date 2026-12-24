@@ -3,7 +3,7 @@
   import { createDrawing, fitCanvas } from "../render/canvas";
   import CanvasHelp from "./CanvasHelp.svelte";
   import { createEditing } from "./editing.svelte";
-  import { around, canvasKey, isArrow, KEYS, type Arrow } from "./keys";
+  import { around, canvasKey, ENDED, isArrow, KEYS, type Arrow } from "./keys";
   import { tolerance } from "./paint";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
   import {
@@ -65,6 +65,8 @@
     // Also ends the drag of an arrow key that is still down, or whose release never came
     release();
     editing.stop();
+    // So that Enter says anew what the keys move
+    said = "";
     if (hold.busy) return;
     const { x, y } = localPos(event);
     const v = room();
@@ -153,11 +155,15 @@
     } else if (editing.on && grip >= 0) {
       picked = { id: null, point: -1 };
       said = "Whole light";
-    } else if (selected) {
+    } else if (selected && !editing.on) {
       onselect(null);
       said = "No light selected";
     } else return false;
     return true;
+  }
+
+  function ended(): void {
+    said = ENDED;
   }
 
   const help = $props.id();
@@ -174,7 +180,7 @@
   <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
-    class={{ editing: editing.on }}
+    class={{ ring: editing.shown, clicked: editing.waiting && !editing.shown }}
     tabindex="0"
     role="application"
     aria-label="Map of the zone's lights, seen from above"
@@ -185,7 +191,7 @@
       release();
       editing.blur(element);
     }}
-    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel })}
+    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel, ended })}
     onkeyup={(event) => isArrow(event.key) && release()}
     onpointerdown={down}
     onpointermove={move}
@@ -196,17 +202,22 @@
   <CanvasHelp
     id={help}
     now={current ? `Selected: ${current.name}, ${partName(current, grip) || "whole light"}` : "Nothing selected"}
-    shown={editing.on}
+    {editing}
     {said}
     hint="Arrow keys move the light by 5 cm, Shift by 50 cm. Enter picks a point of a line. Page Up and Page Down change the light."
   />
 </div>
 
 <style>
-  /* Also when Enter started it after a click, which gives no focus ring */
-  .editing {
+  /* Also when Enter started it after a click, which gives no focus ring by itself */
+  .ring {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  /* Nor does one from an earlier Tab stay, which would say that the keys edit */
+  .clicked {
+    outline: none;
   }
 
   .wrap {

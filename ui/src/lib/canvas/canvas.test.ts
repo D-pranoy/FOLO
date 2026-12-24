@@ -261,7 +261,7 @@ describe("the arrow keys", () => {
   const up: Arrow = { x: 0, y: 1, coarse: false };
   const flip = (arrow: Arrow): Arrow => ({ x: -arrow.x, y: -arrow.y, coarse: arrow.coarse }) as Arrow;
   const big = (arrow: Arrow): Arrow => ({ ...arrow, coarse: true });
-  const key = (name: string, change: Partial<KeyboardEvent> = {}, on = true) => {
+  const key = (name: string, change: Partial<KeyboardEvent> = {}, on = true, inner = false) => {
     let prevented = false;
     const event = {
       key: name,
@@ -279,13 +279,20 @@ describe("the arrow keys", () => {
       calls.push(name);
       return done;
     };
-    const editing = { on, start: () => void did("start") };
+    const editing = {
+      on,
+      waiting: !on,
+      shown: on,
+      start: () => void did("start"),
+      end: () => void did("end"),
+    };
     canvasKey(event, editing, {
       begin: () => did("begin"),
       arrow: (a) => did(`arrow ${a.x} ${a.y} ${a.coarse}`),
       part: () => did("part"),
       item: (by) => did(`item ${by}`),
-      cancel: () => did("cancel", false),
+      cancel: () => did("cancel", inner),
+      ended: () => void did("ended"),
     });
     return { calls, prevented };
   };
@@ -297,7 +304,6 @@ describe("the arrow keys", () => {
     expect(key("PageUp").calls).toEqual(["item -1"]);
     // A held Enter doesn't run through the parts, nor click anything
     expect(key("Enter", { repeat: true })).toEqual({ calls: [], prevented: true });
-    expect(key("Escape")).toEqual({ calls: ["cancel"], prevented: false });
     for (const other of ["Tab", "Delete", "d", "["]) expect(key(other)).toEqual({ calls: [], prevented: false });
   });
 
@@ -308,7 +314,13 @@ describe("the arrow keys", () => {
     }
     // It says which part the keys move, and doesn't go to the next one
     expect(key("Enter", {}, false)).toEqual({ calls: ["start", "begin"], prevented: true });
-    expect(key("Escape", {}, false).calls).toEqual(["cancel"]);
+    // The page's, which clears the selection
+    expect(key("Escape", {}, false)).toEqual({ calls: ["cancel"], prevented: false });
+  });
+
+  it("end editing by an Escape of its own, after a drag and a part", () => {
+    expect(key("Escape", {}, true, true)).toEqual({ calls: ["cancel"], prevented: true });
+    expect(key("Escape")).toEqual({ calls: ["cancel", "end", "ended"], prevented: true });
   });
 
   it("go around a list from its ends", () => {

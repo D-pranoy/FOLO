@@ -90,7 +90,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 
 **Canvas keys.** The spectrum, the segment track and the zone map take keyboard focus. A key makes the change a drag would make, with the same clamps and rounding, and holding a key is one drag. As with a drag, edits are saved while it goes on; what its end brings (pinned rows, changes from elsewhere that waited) comes when the key is released.
 
-**When the keys edit.** They do once the keyboard reached the canvas (Tab), or after **Enter** on a canvas that was clicked. A click by itself starts nothing: the arrow, Page and Space keys go on scrolling the page, so scrolling never changes a segment or a light unnoticed. While the keys edit, the canvas has the focus ring and shows what they do; another click ends it.
+**When the keys edit.** They do once the keyboard reached the canvas (Tab), or after **Enter** on a canvas that was clicked. A click by itself starts nothing: the arrow, Page and Space keys go on scrolling the page, so scrolling never changes a segment or a light unnoticed. While the keys edit, the canvas has the focus ring and shows what they do; another click ends it, also while an arrow key is down, and so does Escape. After Escape the ring stays, since the canvas still has the focus, and the hint says that Enter starts editing again.
 
 | Key | Spectrum | Segment track | Zone map |
 |---|---|---|---|
@@ -99,7 +99,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 | Shift + arrow | 1/3 octave, 5 dB | 10 LEDs | 50 cm |
 | Enter or Space | Next part: whole box, low edge, high edge, threshold, full brightness | Next part: whole segment, first LED, last LED | Next part of a line: whole line, then each of its points |
 | Page Up, Page Down | Previous or next segment | Previous or next segment | Previous or next light |
-| Escape | Takes back a drag in progress; else back to the whole box; else clears the selection | The same | The same |
+| Escape, one thing each time | Takes back a drag in progress; then back to the whole box; then ends editing; then clears the selection | The same | The same |
 
 - One edge or line moves with either pair of arrows: → and ↑ raise it.
 - On the zone map a light is moved, by drag, key or number, only as far as the walls. One that is partly outside stays there until it is moved, and then may only come back. One longer than the room moves freely while some of it stays inside.
@@ -120,7 +120,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 
 **What screen readers hear:**
 - Every button that unfolds something has `aria-expanded` and `aria-controls`.
-- Canvases have a name, and a description of their keys and of the item and part those move. After a key they say what the change came to.
+- Canvases have a name, and a description of what the arrow keys do in the mode the canvas is in, how to change it (Enter starts editing, Escape ends it), and the item and part the keys move. After a key they say what the change came to.
 - Status changes (offline and back, a failed save and its recovery, the audio and output status) and messages are polite live regions. A region speaks only once its text has settled, so a held key, a meter or live data never announces at frame rate. "Unsaved" is shown but not spoken, since every edit passes through it.
 - Meters and beat dots are labelled images, never live regions.
 - Sliders with a curved scale say their value, not their position.

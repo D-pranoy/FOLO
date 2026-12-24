@@ -1,23 +1,32 @@
 <!-- A canvas's keys, shown while the keyboard is on it, and what they changed, for screen readers. -->
 <script lang="ts">
   import Live from "../components/Live.svelte";
+  import type { Editing } from "./editing.svelte";
 
   interface Props {
     /** The canvas is described by this id and, for what the keys move, by it with `-now`. */
     id: string;
     /** The item and the part the keys move. */
     now: string;
+    /** What the keys do while they edit. */
     hint: string;
-    shown: boolean;
+    editing: Editing;
     said: string;
     /** Under the canvas, where it is too low to cover. */
     below?: boolean;
   }
 
-  let { id, now, hint, shown, said, below = false }: Props = $props();
+  let { id, now, hint, editing, said, below = false }: Props = $props();
+
+  // Without the focus it says what Tab leads to, since that is when it is read
+  const text = $derived(
+    editing.waiting
+      ? "Enter starts editing with the keys. Until then the arrow and Page keys scroll the page."
+      : `${hint} Escape ends editing.`,
+  );
 </script>
 
-<p {id} class={["hint", { shown, below }]}>{hint}</p>
+<p {id} class={["hint", { shown: editing.shown, below }]}>{text}</p>
 <!-- Read with the canvas, never said by itself -->
 <span id={`${id}-now`} hidden>{now}</span>
 <Live text={said} delay={300} />

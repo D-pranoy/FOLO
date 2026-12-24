@@ -39,7 +39,11 @@ export interface CanvasActions {
   item: (by: 1 | -1) => boolean;
   /** Takes a drag back, or lets go of a part. */
   cancel: () => boolean;
+  /** Editing ended: says so. */
+  ended: () => void;
 }
+
+export const ENDED = "Editing ended. Enter starts it again, Escape clears the selection";
 
 export function canvasKey(event: KeyboardEvent, editing: Editing, on: CanvasActions): void {
   if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
@@ -56,7 +60,14 @@ export function canvasKey(event: KeyboardEvent, editing: Editing, on: CanvasActi
   else if (event.key === "Enter" || event.key === " ") done = event.repeat || on.part();
   else if (event.key === "PageDown") done = on.item(1);
   else if (event.key === "PageUp") done = on.item(-1);
-  else if (event.key === "Escape") done = on.cancel();
+  else if (event.key === "Escape") {
+    done = true;
+    // One thing at a time: a drag, then the part, then editing; the selection is next
+    if (!on.cancel()) {
+      editing.end();
+      on.ended();
+    }
+  }
   if (done) event.preventDefault();
 }
 

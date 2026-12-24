@@ -127,7 +127,9 @@ test("the arrow keys edit a segment on the spectrum and the track, and are saved
   const { server, layer, layers } = await node(page);
   await page.goto("/#/scenes/edit");
   const canvas = spectrum(page);
-  await expect(canvas).toHaveAccessibleDescription(/^Arrow keys move the box.* Selected: Bass, whole box$/);
+  await expect(canvas).toHaveAccessibleDescription(
+    /^Arrow keys move the box.* Escape ends editing\. Selected: Bass, whole box$/,
+  );
   await canvas.focus();
   await page.keyboard.press("ArrowUp");
   await expect(said(page, "Bass: 25 Hz to 160 Hz, −49.5 to −14.5 dB")).toHaveCount(1);
@@ -156,7 +158,14 @@ test("the arrow keys edit a segment on the spectrum and the track, and are saved
   await expect(said(page, "Mids: LED 20 to 39, row 1")).toHaveCount(1);
   await expect.poll(() => layers().map((l) => l.lane)).toEqual([0, 0, 0]);
 
-  // Escape lets go of the segment, and Delete then has nothing to delete
+  // Escape ends editing, and the arrows scroll; the next one lets go of the segment
+  await page.keyboard.press("Escape");
+  await expect(said(page, /^Editing ended/)).toHaveCount(1);
+  await expect(track(page)).toHaveAccessibleDescription(/^Enter starts editing.* scroll the page\./);
+  await expect(page.getByText(/^Enter starts editing/).and(page.locator(".shown"))).toHaveCount(1);
+  await expect(button(page, "Select Mids")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByLabel("First LED, value")).toHaveValue("20");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: /^Select /, pressed: true })).toHaveCount(0);
   await expect(track(page)).toBeFocused();
@@ -210,7 +219,7 @@ test("after a click the arrow and Page keys scroll, until Enter starts editing",
   await page.goto("/#/scenes/edit");
   await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
   const at = { x: 60, y: 18 };
-  const hint = page.getByText(/^Left and right move the segment/);
+  const hint = page.locator(".wrap", { has: track(page) }).locator(".hint");
   const top = () => page.evaluate(() => window.scrollY);
   await track(page).click({ position: at });
   await expect(track(page)).toBeFocused();
@@ -218,12 +227,14 @@ test("after a click the arrow and Page keys scroll, until Enter starts editing",
   for (const key of ["ArrowDown", "ArrowRight", "PageDown"]) await page.keyboard.press(key);
   await expect.poll(top).toBeGreaterThan(from);
   await expect(button(page, "Select Bass")).toHaveAttribute("aria-pressed", "true");
+  await expect(track(page)).toHaveAccessibleDescription(/^Enter starts editing.* scroll the page\. Selected: Bass/);
   await expect(hint).toHaveCSS("clip-path", "inset(50%)");
   // Longer than an edit takes to be sent
   await page.waitForTimeout(300);
   expect(server.saves).toBe(0);
 
   await page.keyboard.press("Enter");
+  await expect(track(page)).toHaveAccessibleDescription(/^Left and right move the segment.* Escape ends editing\./);
   await expect(hint).toHaveCSS("clip-path", "none");
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => layer(0)?.region.start).toBe(1);
