@@ -4,16 +4,18 @@ Status: Accepted
 
 How to run a FOLO controller in a container, let your computers and phones reach it, and add the computers whose sound and screens your lights should follow. The image is for `linux/amd64` and `linux/arm64`. Why it is built the way it is: [ADR-0055](../decisions/ADR-0055-controller-image.md).
 
+**You can't get lights working with this version yet.** You can start the controller, read its key and join a computer. Two parts are still missing:
+- **Signing in on FOLO's page.** The page loads, but it can't ask for the key that every request needs here, so nothing on it works. The steps below that use the page can't be done yet; where there is another way, it is given as a command.
+- **Lights that follow a joined computer.** The controller doesn't tell the computer yet what to draw for a zone, so the zone stays at its background colour.
+
 **Where this stands:**
 - No image is published yet ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline)). The commands below build it from a checkout of this repository. The image hasn't been run on real devices.
-- **FOLO's page can't ask for a key yet.** It loads, and every request then fails, because each one needs a key here. The sign-in screen comes with [RB-15](../runbooks/m7-network.md#rb-15-client-access) step 5. Until then this guide's steps in the browser don't work, and only the `curl` ways do.
-- **Lights follow a joined computer** only with the fix that gives a source the surfaces that name it, which isn't in this version yet.
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 
 **The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
-**In this version that button doesn't work with the image yet,** because the page can't ask for the key (above). Until it can, create every zone with the limiter on: put `"flash_limiter": {"enabled": true}` in the body of `POST /api/v1/zones` ([client API](../specs/client-api.md)), sent with the admin key.
+**In this version that button doesn't work with the image yet,** because the page can't ask for the key (above). Until it can, create every zone with the limiter on, [as below](#make-a-zone-with-the-flash-limiter-on).
 
 ## Before you start: keep it inside your LAN
 
@@ -54,6 +56,13 @@ docker compose exec folo folo token show
 - Open `http://<address of this machine>:8777/` and use the key there.
 - Treat it like a password: it crosses your network in plain HTTP ([security](../architecture/security.md)).
 - `folo token rotate` in place of `folo token show` replaces the key at once.
+- **For the commands below,** put it in a file that only you can read, on the Docker machine. That keeps it out of the shell's history and the list of running programs:
+
+  ```
+  (umask 077; printf 'Authorization: Bearer %s\n' "$(docker compose exec -T folo folo token show)" > ~/folo-key.txt)
+  ```
+
+  Delete `~/folo-key.txt` when you are done.
 
 For a program, make a key of its own that can be revoked ([client API](../specs/client-api.md)).
 
@@ -71,11 +80,13 @@ Without `--limiter` the command only shows the warning and whether it was answer
 
 ## Add a computer
 
-1. On the **Sources** page, create an invite. It works once, for 10 minutes. Without the UI, with the admin key in the variable `FOLO_KEY`:
+1. On the **Sources** page, create an invite. It works once, for 10 minutes. **The page can't do this yet.** On the Docker machine, with the [key file](#the-admin-key):
 
    ```
-   curl -X POST -H "Authorization: Bearer $FOLO_KEY" -H "Content-Type: application/json" http://<address>:8777/api/v1/sources/invites
+   curl -X POST -H @"$HOME/folo-key.txt" -H "Content-Type: application/json" http://<address>:8777/api/v1/sources/invites
    ```
+
+   The answer's `code` is the invite. Treat it like a password until it is used.
 
 2. On the computer, run FOLO as a source. It keeps running:
 
@@ -93,7 +104,15 @@ Without `--limiter` the command only shows the warning and whether it was answer
 
    The computer needs no open port: it connects to the controller. The link is encrypted.
 
-3. Now create your zones. A new zone follows the computers that are paired **at that moment**, the first one first. A zone that is older than its computer, or that comes from the backup of a FOLO on a desktop (it names the source `local`, which the image doesn't have), stays at its background colour. Choose its sources on the Sources page.
+3. Now create your zones. A new zone follows the computers that are paired **at that moment**, the first one first. A zone that is older than its computer, or that comes from the backup of a FOLO on a desktop (it names the source `local`, which the image doesn't have), stays at its background colour. Choose its sources on the Sources page. **The page can't do either yet:** use the command below, and pair the computer first.
+
+### Make a zone with the flash limiter on
+
+```
+curl -X POST -H @"$HOME/folo-key.txt" -H "Content-Type: application/json" -d '{"name": "Desk", "flash_limiter": {"enabled": true}}' http://<address>:8777/api/v1/zones
+```
+
+Check that the answer has `"flash_limiter":{"enabled":true}`. The zone has no lights in it yet; its `targets` are in the [configuration model](../specs/config-model.md).
 
 ## On a bridge network
 
@@ -167,9 +186,10 @@ Run it in the `docker` folder, as at the start. With a `.env` file from `bridge.
 | Other machines can't connect | Is `FOLO_REMOTE_ACCESS_ENABLED` `on`? The status shows `listen 127.0.0.1` when it isn't. Is the port open in the machine's firewall? |
 | `403` in the browser | The name in the address bar must be the machine's host name, that name with `.local`, a private IP address or a name in `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` |
 | `401` on the same machine | That is normal: every client needs the key. `folo status` and the other commands in the container read it by themselves |
-| `429` with a right key | Somebody at the same address keeps sending wrong keys. On a bridge network many clients can have one address. Keys that have worked there since the start go on working; a new one has to wait up to a minute, and maybe again. `docker compose exec folo folo status` works meanwhile. Look at the log for `audit:` lines, and find out who can reach the port |
+| `429` with a right key | Somebody at the same address keeps sending wrong keys. On a bridge network many clients can have one address. Keys that have worked there since the start go on working; a new one has to wait up to a minute, and maybe again. On a bridge network `docker compose exec folo folo status` works meanwhile. With host networking it can get the same answer when the guesses come from this machine. Look at the log for `audit:` lines, and find out who can reach the port |
 | It restarts again and again, and the log says "the home's lock can't be taken: Permission denied" | A mounted folder doesn't belong to `65532:65532` |
 | "this controller-only build can't be a source" | `FOLO_ROLE` is `source`. Run a full FOLO on that computer |
 | A source keeps trying to connect | On a bridge network: `FOLO_HOST` is wrong, or `ports` has two different numbers. Make a new invite after correcting it |
 | `unhealthy` | The log, and whether something else uses the port |
+| On a bridge network it doesn't come back after a restart of the machine | Docker may have started before the network had the address in `FOLO_BIND`. Run `docker compose up -d` again. If it happens every time, set `FOLO_BIND=0.0.0.0` |
 | No Hue bridge or WLED device is found | Host networking is needed for that; otherwise add them by address |
