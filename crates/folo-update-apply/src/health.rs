@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use folo_update::{InstallType, ReleaseVersion};
 
 use crate::appimage::PREVIOUS;
+use crate::private;
 use crate::state::{LAUNCHER_FILE, State, record};
 use crate::{ApplyError, Installed, launcher_folder};
 
@@ -237,6 +238,7 @@ pub(crate) fn begin_trial(
     running: &ReleaseVersion,
     to: &ReleaseVersion,
 ) -> Result<Option<State>, ApplyError> {
+    private::folder(updates, cfg!(windows))?;
     let path = record(updates);
     let before = State::load(&path)?;
     let mut state = State::new(None, running.clone());

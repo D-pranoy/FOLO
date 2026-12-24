@@ -16,6 +16,7 @@ Date: 2026-12-24
 
 - **D1. `crates/folo-update-apply`** downloads and applies. `folo-update` still does no network I/O (ADR-0047 D10). The node calls both.
 - **D2. Downloads** go over HTTPS only, redirects included, into a folder of the node's own, in a file only its user can read.
+  - **The updates folder is private.** The node makes it so that only the system, administrators and itself can write there; a node with administrator rights leaves its own user out. It refuses one that is already there with another owner, wider rights or as a link, and doesn't repair it: what is inside may be someone else's. In `%ProgramData%` every user may create folders.
   - One that breaks off resumes where it stopped, also after a restart of the node. A server that can't resume sends the whole file again.
   - It stops as soon as there are more bytes than the manifest says, when nothing arrives for a minute, and after five failures in a row.
   - The finished file is read back from the disk and must pass all three checks of ADR-0047 D6. A file that doesn't is deleted. If part of it came from an earlier attempt, the download starts over once.
@@ -33,7 +34,8 @@ Date: 2026-12-24
 - **D6. The launcher rolls back archive installs.** It starts the current version, watches it while it is on trial, stops it 10 seconds after the limit if it is still there, and switches back. The node only reports that it is healthy, or gives up and exits.
   - After an update the node exits with status 75, and the launcher starts the new version. It starts a node again only when `launcher.json` changed, so it can't loop.
 - **D7. The Windows installer** is started detached with `/S /UPDATE`, and `/R` when the node isn't a service, so the app comes back. The node never asks for administrator rights: without them it reports that the installer needs them.
-- **D8. The AppImage** is copied beside the running file, checked again as it is copied, and renamed over it. The old file is kept in the node's updates folder until the new one is healthy.
+  - The file is held open from its check until the installer has started, so that nobody can write to it or replace it, and it is started by its real path, not through links. If its folder isn't private at that moment, nothing starts.
+- **D8. The AppImage** is copied beside the running file, checked again as it is copied, and renamed over it. A lock beside the file allows one update of it at a time, also for nodes with other homes, and each writes under a name of its own. The old file is kept in the node's updates folder until the new one is healthy.
 - **D9. The installer and the AppImage don't roll back**, as ADR-0020 D6 says. The same record of the trial, in the updates folder, tells the new version that it is on trial and the admin that it failed, or that the installer never replaced the old version.
 - **D10. deb, rpm, AUR and Docker** get a text, the commands and the release's page. Nothing is downloaded or run.
 - **D11. An install the node can't replace is treated like D10**, before anything is downloaded: an archive install that its launcher didn't start, and an archive or AppImage in a folder the node can't write to. The node tries to write there, because a service's sandbox doesn't show in the file's rights.
@@ -60,5 +62,4 @@ Date: 2026-12-24
 - **Portable mode:** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. The node looks for them there ([folders](../architecture/control-plane.md#folders)).
 - **Rolling back doesn't undo what the new version did to the documents.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so a version that changes a document's schema must keep the old files until it is healthy, or a rollback ends in a node that doesn't start. No released version does that yet; the first one that does has to solve it.
 - On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).
-- New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0).
-- To verify with real packages: the NSIS flags with the real installer, and a power cut during a switch on NTFS, ext4 and Btrfs.
+- New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0

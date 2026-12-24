@@ -22,6 +22,7 @@ mod health;
 mod installer;
 mod launcher;
 mod notify;
+mod private;
 mod state;
 mod strategy;
 #[cfg(test)]

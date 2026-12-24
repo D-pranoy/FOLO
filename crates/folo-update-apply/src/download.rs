@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use folo_store::files::{restrict, sync_dir};
-use folo_update::{Artifact, ReleaseVersion, Update, UpdateError};
+use folo_update::{Artifact, InstallType, ReleaseVersion, Update, UpdateError};
 use futures_util::StreamExt as _;
 
+use crate::private;
 use crate::state::retry;
 use crate::{ApplyError, Fetch, FetchError, HttpsUrl, Installed, Plan};
 
@@ -92,8 +93,27 @@ impl Verified {
         &self.artifact
     }
 
+    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The path to start it by, and its folder, held. The file has been open
+    /// without write or delete sharing since before its check, so its real
+    /// path still leads to it, and nobody can put a file beside it.
+    #[cfg(windows)]
+    pub(crate) fn to_run(&self) -> Result<(PathBuf, File), ApplyError> {
+        let path = private::real_path(&self.file)?;
+        let folder = path.parent().unwrap_or(&path);
+        let held = private::check(folder, true)?;
+        Ok((path, held))
+    }
+
+    /// Only Windows can keep a file as it is until it has been started.
+    #[cfg(not(windows))]
+    pub(crate) fn to_run(&self) -> Result<(PathBuf, File), ApplyError> {
+        let folder = self.path.parent().unwrap_or(&self.path);
+        Ok((self.path.clone(), private::check(folder, true)?))
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -137,6 +157,10 @@ impl Downloader {
 
     async fn already(&self, update: &Update) -> Option<Verified> {
         let path = self.folder.join(&update.artifact.as_ref()?.file);
+        if let Err(why) = self.private() {
+            log::warn!("updates: {why}");
+            return None;
+        }
         if !path.exists() {
             return None;
         }
@@ -170,6 +194,7 @@ impl Downloader {
             .ok_or(ApplyError::NothingToDownload)?;
         let _one = self.one.lock().await;
         self.applicable(&update.version).await?;
+        self.private()?;
         if let Some(verified) = self.already(update).await {
             progress(artifact.size);
             return Ok(verified);
@@ -190,6 +215,14 @@ impl Downloader {
                 Err(why) => return Err(why),
             }
         }
+    }
+
+    /// Makes sure that only the node can write to its folders.
+    fn private(&self) -> Result<(), ApplyError> {
+        let needed = self.installed.install_type == InstallType::WindowsInstaller;
+        private::folder(&self.installed.updates, needed)?;
+        private::folder(&self.folder, needed)?;
+        Ok(())
     }
 
     /// Whether this install could take `version`.
@@ -324,7 +357,6 @@ struct Part {
 impl Part {
     /// Opens the part of `artifact`, and clears the folder of everything else.
     fn open(folder: &Path, artifact: &Artifact) -> Result<Self, ApplyError> {
-        create_private_folder(folder)?;
         let name = format!("{}.part", artifact.file);
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -395,7 +427,7 @@ impl Part {
 
 /// A new file that only its owner can read or write. It is private before it
 /// has any content.
-pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
+fn create_private(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -408,21 +440,12 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn create_private_folder(folder: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(folder)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
 /// Lets the other modules' tests make a checked download.
 #[cfg(test)]
 pub(crate) fn verified(update: &Update, updates: &Path, bytes: &[u8]) -> Verified {
     let folder = updates.join(FOLDER);
-    fs::create_dir_all(&folder).unwrap();
+    private::folder(updates, true).unwrap();
+    private::folder(&folder, true).unwrap();
     let path = folder.join(&update.artifact.as_ref().unwrap().file);
     fs::write(&path, bytes).unwrap();
     Verified::open(update, path).unwrap()
@@ -528,7 +551,7 @@ mod tests {
             install_type: KIND,
             executable: folder.join("folo"),
             appimage: None,
-            updates: folder.to_owned(),
+            updates: folder.join("updates"),
             running: v("1.1.0"),
             launched: false,
             service: false,
@@ -549,9 +572,13 @@ mod tests {
         HttpsUrl::parse("https://127.0.0.1/file").unwrap()
     }
 
+    fn downloads(folder: &Path) -> PathBuf {
+        folder.join("updates").join(FOLDER)
+    }
+
     /// The names in the download folder.
     fn left(folder: &Path) -> Vec<String> {
-        fs::read_dir(folder.join(FOLDER))
+        fs::read_dir(downloads(folder))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect()
@@ -595,7 +622,7 @@ mod tests {
             .unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(done.path()), 0o600);
-        assert_eq!(mode(&folder.join(FOLDER)), 0o700);
+        assert_eq!(mode(&downloads(&folder)), 0o700);
     }
 
     #[tokio::test]
@@ -652,9 +679,11 @@ mod tests {
     async fn a_wrong_start_from_before_is_thrown_away_once() {
         let (folder, bytes) = (Folder::new(), noise(10_000));
         let update = update(KIND, "1.2.0", &bytes);
-        fs::create_dir_all(folder.join(FOLDER)).unwrap();
-        fs::write(folder.join(FOLDER).join(format!("{NAME}.part")), [0; 5000]).unwrap();
-        fs::write(folder.join(FOLDER).join("something-older"), "x").unwrap();
+        let downloads = downloads(&folder);
+        private::folder(&folder.join("updates"), true).unwrap();
+        private::folder(&downloads, true).unwrap();
+        fs::write(downloads.join(format!("{NAME}.part")), [0; 5000]).unwrap();
+        fs::write(downloads.join("something-older"), "x").unwrap();
         let server = server(&bytes, &[]);
         downloader(&server, &folder)
             .download(&update, &url(), |_| ())
@@ -758,7 +787,7 @@ mod tests {
                 "{name}: {error:?}"
             );
             assert!(downloader.ready(&update).await.is_none(), "{name}");
-            assert!(!folder.join(FOLDER).join(NAME).exists(), "{name}");
+            assert!(!downloads(&folder).join(NAME).exists(), "{name}");
         }
     }
 
@@ -835,6 +864,26 @@ mod tests {
             matches!(result, Err(ApplyError::FailedBefore(_))),
             "{result:?}"
         );
+        assert!(server.asked.lock().unwrap().is_empty());
+    }
+
+    /// Another user made the folder first, or it leads somewhere else.
+    #[tokio::test]
+    async fn a_folder_of_someone_else_s_gets_no_download() {
+        let (folder, bytes) = (Folder::new(), noise(100));
+        let update = update(KIND, "1.2.0", &bytes);
+        let updates = folder.join("updates");
+        fs::create_dir(&updates).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&updates, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        let server = server(&bytes, &[]);
+        let result = downloader(&server, &folder)
+            .download(&update, &url(), |_| ())
+            .await;
+        assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
         assert!(server.asked.lock().unwrap().is_empty());
     }
 

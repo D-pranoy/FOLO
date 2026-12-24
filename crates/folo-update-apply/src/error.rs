@@ -68,6 +68,8 @@ pub enum ApplyError {
     BadState(String),
     /// The install doesn't look as its marker says.
     BadInstall(String),
+    /// Another user could change what the node would run or keep there.
+    Unsafe(String),
     /// The installer needs administrator rights, which the node doesn't have.
     NeedsAdmin(PathBuf),
     Io(std::io::Error),
@@ -89,6 +91,7 @@ impl std::fmt::Display for ApplyError {
             Self::BadArchive(why) => write!(f, "the archive is refused: {why}"),
             Self::BadState(why) => write!(f, "the update record can't be used: {why}"),
             Self::BadInstall(why) => write!(f, "this install can't be updated: {why}"),
+            Self::Unsafe(why) => write!(f, "it isn't safe to update: {why}"),
             Self::NeedsAdmin(path) => {
                 write!(f, "{} needs administrator rights", path.display())
             }

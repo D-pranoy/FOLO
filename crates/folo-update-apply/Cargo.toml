@@ -33,8 +33,12 @@ tokio = { version = "1", features = ["macros", "process", "rt", "signal", "sync"
 zip = { version = "9.1.2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
-# The launcher passes a stop signal on
-rustix = { version = "1", features = ["process"] }
+# Who owns the updates folder, and the launcher passes a stop signal on
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+# Who may write to the updates folder
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
 base64 = "0.22"

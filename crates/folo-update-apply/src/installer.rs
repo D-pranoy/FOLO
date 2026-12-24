@@ -103,13 +103,15 @@ impl<R: Run> Strategy for Installer<R> {
 
     fn apply(&self, package: &Verified) -> Result<Next, ApplyError> {
         self.check(package.version())?;
+        // Held until the installer has started, like the file in `package`:
+        // what starts is what was checked, and nothing was put beside it
+        let (program, _folder) = package.to_run()?;
         // Noted first: the installer may stop this node at any moment
         let before = begin_trial(&self.updates, &self.running, package.version())?;
         let command = InstallerCommand {
-            program: package.path().to_owned(),
+            program,
             args: self.args(),
         };
-        // `package` still holds the file, so what starts is what was checked
         if let Err(why) = self.run.run(&command) {
             undo_trial(&self.updates, before.as_ref())?;
             return Err(why);
@@ -185,11 +187,67 @@ mod tests {
             let commands = noted.commands.lock().unwrap();
             assert_eq!(commands.len(), 1);
             assert_eq!(commands[0].args, args);
+            let expected = folder.join("data/download/FOLO_x64-setup.exe");
             assert_eq!(
-                commands[0].program,
-                folder.join("data/download/FOLO_x64-setup.exe")
+                std::fs::canonicalize(&commands[0].program).unwrap(),
+                std::fs::canonicalize(expected).unwrap()
             );
         }
+    }
+
+    /// `updates` was a junction to a folder of another user's, who points it
+    /// elsewhere after the check: the checked file starts, or none.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_changed_after_the_check_changes_nothing() {
+        let (folder, noted) = (Folder::new(), Noted::default());
+        let (real, link) = (folder.join("real"), folder.join("link"));
+        let package = verified(&update(KIND, "1.2.0", b"setup"), &real, b"setup");
+        let junction = |to: &std::path::Path| {
+            let _ = std::fs::remove_dir(&link);
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&*link, to])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        junction(&real);
+        let evil = folder.join("evil");
+        std::fs::create_dir_all(evil.join("download")).unwrap();
+        std::fs::write(evil.join("download/FOLO_x64-setup.exe"), "evil").unwrap();
+        junction(&evil);
+        let mut installed = installed(&folder, "1.1.0");
+        installed.updates = link;
+        let result = Installer::new(&installed, &noted).apply(&package);
+        // The record would go through the junction, so nothing starts at all
+        assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
+        assert!(noted.commands.lock().unwrap().is_empty());
+        let (path, _held) = package.to_run().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"setup");
+    }
+
+    /// A folder that lost its protection between the check and the start.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_opened_up_after_the_check_is_noticed() {
+        let (folder, noted) = (Folder::new(), Noted::default());
+        let installed = installed(&folder, "1.1.0");
+        let package = verified(
+            &update(KIND, "1.2.0", b"setup"),
+            &installed.updates,
+            b"setup",
+        );
+        let granted = std::process::Command::new("icacls")
+            .arg(installed.updates.join("download"))
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(M)", "/Q"]) // BUILTIN\Users
+            .output()
+            .unwrap();
+        assert!(granted.status.success(), "{granted:?}");
+        let result = Installer::new(&installed, &noted).apply(&package);
+        assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
+        assert!(noted.commands.lock().unwrap().is_empty());
+        assert!(!record(&installed.updates).exists());
     }
 
     #[test]
