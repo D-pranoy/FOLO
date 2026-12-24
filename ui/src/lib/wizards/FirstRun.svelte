@@ -9,7 +9,8 @@
   import CodePaste from "../codes/CodePaste.svelte";
   import type { ConnectCode } from "../codes/link";
   import Ask from "../sources/Ask.svelte";
-  import type { Asked } from "../sources/requests";
+  import Fingerprint from "../sources/Fingerprint.svelte";
+  import type { AskedHere } from "../sources/requests";
   import { words } from "../sources/words";
   import type { Session } from "../stores/session";
   import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
@@ -152,7 +153,7 @@
     withoutInvite = on;
     wizard.store("ask", { on });
   }
-  let asked = $state.raw<Asked | null>(null);
+  let asked = $state.raw<AskedHere | null>(null);
   $effect(() => {
     if (asked?.state === "connected") joined = `Paired with ${words(asked.controller.name) || "the controller"}.`;
   });
@@ -184,9 +185,13 @@
     return { label, onclick: forward };
   });
 
+  // Turned on before and only read again: going on takes nothing back
+  const kept = $derived(warned && choice.on);
   const secondary = $derived(
     step?.id === "warning" && which === "controller"
-      ? { label: "Continue without it", onclick: without, disabled: busy }
+      ? kept
+        ? { label: "Continue", onclick: forward, disabled: busy }
+        : { label: "Continue without it", onclick: without, disabled: busy }
       : undefined,
   );
   // Answered or passed over, the warning and its limiter button stay one press away
@@ -215,6 +220,9 @@
       <p class="warning"><strong>{WARNING_TITLE}</strong> {WARNING_TEXT}</p>
       {#if which !== "controller"}
         <p>The flash limiter is in the controller's Settings.</p>
+      {:else if kept}
+        <p>You turned the flash limiter on here before, and new zones get it too.</p>
+        <button type="button" class="btn" disabled={busy} onclick={without}>Don't turn it on in new zones</button>
       {/if}
     {:else}
       {#if step.text}<p>{step.text}</p>{/if}
@@ -223,6 +231,10 @@
       {:else if hasPage(step.id)}
         <FirstRunPage {session} page={step.id} />
       {:else if step.id === "join"}
+        {#if $app.info}
+          <p>This computer's fingerprint, as the controller shows it:</p>
+          <Fingerprint id={$app.info.id} />
+        {/if}
         {#if joined}
           <p role="status">{joined}</p>
         {:else if withoutInvite}

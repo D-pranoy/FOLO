@@ -220,3 +220,22 @@ test("the warning is one press away in every setup opened again", async ({ page 
   await expect(page.getByText("Photosensitivity warning.")).toBeVisible();
   await expect(button(page, "Turn on the flash limiter for all zones")).toBeVisible();
 });
+
+test("reading the warning again keeps the limiter choice", async ({ page }) => {
+  await node(page, "controller");
+  await page.goto("/");
+  await button(page, "Start").click();
+  await button(page, "Turn on the flash limiter for all zones").click();
+  await expect(heading(page, "This computer's job")).toBeVisible();
+  const choice = () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem("folo.wizards") ?? "{}").limiter.on as boolean);
+  await button(page, "Flashing lights").click();
+  await expect(button(page, "Continue without it")).toHaveCount(0);
+  await button(page, "Continue").click();
+  await expect(heading(page, "This computer's job")).toBeVisible();
+  expect(await choice()).toBe(true);
+  // Taking it back is a choice of its own
+  await button(page, "Flashing lights").click();
+  await button(page, "Don't turn it on in new zones").click();
+  expect(await choice()).toBe(false);
+});
