@@ -55,6 +55,11 @@ fn fake_node() {
             std::thread::sleep(Duration::from_secs(120));
             0
         }
+        "rolled back, then hang" => {
+            write_state(&root, &json!({"current": "1.1.0", "failed": "1.2.0"}));
+            std::thread::sleep(Duration::from_secs(120));
+            0
+        }
         "healthy" => {
             let Startup::Trial(trial) = start() else {
                 panic!("not on trial");
@@ -302,6 +307,34 @@ fn a_missing_old_version_is_survived() {
     assert_eq!(launch(&root), 9);
     assert_eq!(starts(&root), ["1.2.0", "1.2.0"]);
     assert_eq!(read_state(&root)["current"], "1.2.0");
+}
+
+/// Its node looks at the trial, as every node does, and gets none of it.
+#[test]
+fn a_second_node_is_not_on_trial() {
+    let root = install(&on_trial(true), &[("1.1.0", "crash"), ("1.2.0", "report")]);
+    let lock = fs::File::create(root.join("launcher.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(launch(&root), 5);
+    assert_eq!(read_state(&root), {
+        let mut state = on_trial(true);
+        state["format"] = json!(1);
+        state["program"] = json!(PROGRAM);
+        state
+    });
+}
+
+/// The trial is gone from the file, but because someone went back: that is
+/// no healthy report, and the version the file names runs next.
+#[test]
+fn a_rollback_by_someone_else_is_not_a_healthy_report() {
+    let root = install(
+        &on_trial(false),
+        &[("1.1.0", "report"), ("1.2.0", "rolled back, then hang")],
+    );
+    assert_eq!(launch_within(&root, Duration::from_secs(10)), 6);
+    assert_eq!(starts(&root), ["1.2.0", "1.1.0"]);
+    assert_rolled_back(&root);
 }
 
 /// A second launcher, or a command such as `folo status`, runs the current

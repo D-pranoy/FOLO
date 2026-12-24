@@ -112,7 +112,7 @@ impl Launcher {
             let version = state.current.clone();
             let ended = match self.start(&state, &version, args, true) {
                 Ok(child) => {
-                    let limit = on_trial.then(|| (self, Instant::now() + self.health));
+                    let limit = on_trial.then(|| (self, &version, Instant::now() + self.health));
                     watch(child, limit).await?
                 }
                 Err(why) if on_trial => {
@@ -134,6 +134,14 @@ impl Launcher {
                 log::warn!("launcher: {version} ended without a healthy report");
                 state = after;
                 self.end_trial(&mut state);
+                if ended.on_purpose || code == 0 {
+                    return Ok(code);
+                }
+                continue;
+            }
+            if on_trial && after.current != version {
+                log::warn!("launcher: {} is current now", after.current);
+                state = after;
                 if ended.on_purpose || code == 0 {
                     return Ok(code);
                 }
@@ -240,7 +248,7 @@ impl Launcher {
 /// reported healthy in time is stopped.
 async fn watch(
     mut child: Child,
-    mut limit: Option<(&Launcher, Instant)>,
+    mut limit: Option<(&Launcher, &ReleaseVersion, Instant)>,
 ) -> Result<Ended, ApplyError> {
     let mut stop = Stop::new()?;
     let id = child.id();
@@ -252,9 +260,13 @@ async fn watch(
             }
             () = stop.asked(id) => on_purpose = true,
             () = tokio::time::sleep(LOOK.min(until(limit.as_ref()))), if limit.is_some() => {
-                let Some((launcher, end)) = &limit else { continue };
-                // Unreadable for a moment is not a healthy report
-                if launcher.state().is_ok_and(|state| state.trial.is_none()) {
+                let Some((launcher, version, end)) = &limit else { continue };
+                // Unreadable for a moment is not a healthy report, and neither is
+                // a trial that is gone because someone else went back
+                if launcher
+                    .state()
+                    .is_ok_and(|state| state.trial.is_none() && state.current == *version)
+                {
                     limit = None;
                 } else if Instant::now() >= *end {
                     log::warn!("launcher: no healthy report in time");
@@ -266,8 +278,8 @@ async fn watch(
     }
 }
 
-fn until(limit: Option<&(&Launcher, Instant)>) -> Duration {
-    limit.map_or(LOOK, |(_, end)| {
+fn until(limit: Option<&(&Launcher, &ReleaseVersion, Instant)>) -> Duration {
+    limit.map_or(LOOK, |(_, _, end)| {
         end.saturating_duration_since(Instant::now())
     })
 }

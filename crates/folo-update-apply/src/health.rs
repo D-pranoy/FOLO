@@ -82,6 +82,11 @@ pub fn startup(installed: &Installed) -> Result<Startup, ApplyError> {
         return Ok(Startup::Normal);
     };
     let running = &installed.running;
+    // One node is on trial, the one its launcher watches. Another of the same
+    // install, with a home of its own, must not end that trial either way.
+    if installed.has_launcher() && !installed.launched && state.trial.is_some() {
+        return Ok(Startup::Normal);
+    }
     let Some(trial) = state.trial.clone() else {
         return Ok(match &state.failed {
             // An older one is history: something newer was installed since
@@ -176,18 +181,12 @@ impl Trial {
     ///
     /// When it can't be noted.
     pub fn unhealthy(self) -> Result<AfterTrial, ApplyError> {
-        if self.installed.has_launcher() && self.installed.launched {
+        if self.installed.has_launcher() {
             return Ok(AfterTrial::Exit);
         }
-        let mut failure = failed(&self.installed, self.installed.running.clone());
+        let failure = failed(&self.installed, self.installed.running.clone());
         if let Some(mut state) = State::load(&self.path)? {
-            if self.installed.has_launcher() {
-                // Nobody watches: at least the next start is the old version
-                state.roll_back();
-                failure.rolled_back = true;
-            } else {
-                state.fail();
-            }
+            state.fail();
             state.save(&self.path)?;
         }
         Ok(AfterTrial::KeepRunning(failure))
