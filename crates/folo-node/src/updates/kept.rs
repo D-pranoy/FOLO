@@ -29,6 +29,9 @@ pub struct Kept {
     /// The version that failed on each node: not tried again until it is
     /// approved again.
     pub failed: BTreeMap<String, Failure>,
+    /// The newest source link each source speaks, as it said when it linked
+    /// last: one that is switched off must not be cut off either.
+    pub speaks: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -18,12 +18,13 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use folo_store::Doc;
+use folo_supervisor::link::REMOTE_VERSIONS;
 use folo_update::{
     Channel, InstallType, ReleaseVersion, TrustedKeys, Update, UpdateError, first_check, next_check,
 };
@@ -41,7 +42,7 @@ use feed::{Failed, Feed, Look, Seen};
 use install::{Job, Trial};
 use kept::{Kept, KeptFile};
 use link::Remote;
-use order::{Order, reach_from, speaks, within};
+use order::{Order, link_version, reach_from, speaks, within};
 use table::{Activity, Row, tidy};
 
 /// How often the service looks at what has changed without being woken.
@@ -249,13 +250,13 @@ impl Updates {
                 .as_ref()
                 .map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), ToString::to_string),
             available: state.found.as_ref().map(|found| found.version.clone()),
-            cuts_off: Self::cuts_off(node, &state),
+            cuts_off: self.cuts_off(node, &state),
             ordered: state.ordered.is_some()
                 && state.ordered == state.found.as_ref().map(|found| found.version.clone()),
             install_type,
             installs: self.installs(&state),
             activity: state.activity,
-            message: self.message(Self::cuts_off(node, &state), &state),
+            message: self.message(self.cuts_off(node, &state), &state),
             checked: state.checked,
         }
     }
@@ -314,6 +315,16 @@ impl Updates {
             .map(|row| row.json(&kept, order.waits_for(row, &kept)));
         let rows: Vec<Value> = rows.collect();
         json!({"nodes": rows})
+    }
+
+    /// The source links the sources said they speak, as `updates.json` has them.
+    fn link_versions(&self) -> BTreeMap<String, String> {
+        let state = self.state();
+        let said = state.remotes.iter().filter_map(|(id, remote)| {
+            let (major, minor) = remote.speaks?;
+            Some((id.clone(), format!("{major}.{minor}")))
+        });
+        said.collect()
     }
 
     /// Forgets the sources that aren't paired any more.
@@ -400,7 +411,7 @@ impl Updates {
     /// node off (ADR-0052 D21): a source goes one step at a time, so that its
     /// controller can lead; a controller goes as far as all its sources can
     /// follow, and anywhere without sources.
-    fn reach(node: &Node, state: &State) -> Option<(u32, u32)> {
+    fn reach(&self, node: &Node, state: &State) -> Option<(u32, u32)> {
         let own = speaks()?;
         if node.role != "controller" {
             return Some(reach_from(own));
@@ -410,11 +421,15 @@ impl Updates {
             let key = source["public_key"].as_str();
             key.is_some_and(|key| !key.is_empty())
         });
-        // One that hasn't linked since the start speaks what this node does
+        let kept = self.kept.now();
+        // Of one that has never said so, the worst is taken: the oldest version
+        // it could have linked with
+        let oldest = REMOTE_VERSIONS.last().and_then(|v| link_version(v));
         let speaks = paired.map(|source| {
             let id = source["id"].as_str().unwrap_or_default();
             let known = state.remotes.get(id).and_then(|remote| remote.speaks);
-            known.unwrap_or(own)
+            let before = || link_version(kept.speaks.get(id)?);
+            known.or_else(before).or(oldest).unwrap_or(own)
         });
         speaks.min().map(reach_from)
     }
@@ -430,7 +445,7 @@ impl Updates {
         let mut state = self.state();
         let basis = Basis {
             channel,
-            reach: Self::reach(node, &state),
+            reach: self.reach(node, &state),
         };
         if state.last.is_some_and(|(_, on)| on != basis) && state.activity != Activity::Installing {
             state.wanted = true;
@@ -493,9 +508,9 @@ impl Updates {
     }
 
     /// Whether what was found would cut off sources, some of which came later.
-    fn cuts_off(node: &Node, state: &State) -> bool {
+    fn cuts_off(&self, node: &Node, state: &State) -> bool {
         let found = state.found.as_ref();
-        found.is_some_and(|found| !within(found.source_link, Self::reach(node, state)))
+        found.is_some_and(|found| !within(found.source_link, self.reach(node, state)))
     }
 
     /// What a person should know of this node's updates.
@@ -644,10 +659,19 @@ async fn step(node: &Arc<Node>) {
     }
     let rows = updates.rows(node);
     updates.forget_gone(&rows);
+    let said = updates.link_versions();
     let mut kept = updates.kept.now();
-    if tidy(&mut kept, &rows) {
+    let before = kept.clone();
+    kept.speaks.extend(said.clone());
+    tidy(&mut kept, &rows);
+    if kept != before {
         let (work, rows) = (Arc::clone(node), rows.clone());
-        let tidied = move || work.updates.kept.change(|kept| tidy(kept, &rows));
+        let tidied = move || {
+            work.updates.kept.change(|kept| {
+                kept.speaks.extend(said);
+                tidy(kept, &rows);
+            })
+        };
         if let Ok(Err(why)) = tokio::task::spawn_blocking(tidied).await {
             log::warn!("updates.json can't be written: {why}");
         }

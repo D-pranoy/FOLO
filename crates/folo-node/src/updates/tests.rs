@@ -1086,3 +1086,33 @@ async fn an_approval_never_outlives_the_cancel_or_the_link_after_it() {
     }
     setup.stop().await;
 }
+
+/// Every step of an update restarts the controller. A source that is switched
+/// off meanwhile still speaks what it spoke, and must not be cut off.
+#[tokio::test]
+async fn a_source_that_is_off_is_remembered_through_a_restart() {
+    let (setup, releases) = with_source("1.2.0").await;
+    let node = &setup.node;
+    let old = json!(["1.6", "1.5"]);
+    node.updates.linked(SOURCE, &json!("1.0.0"), &old);
+    step(node).await;
+    // The controller starts again, and the source doesn't link
+    let dir = node.store.dir().to_owned();
+    let restarted = releases.service(&dir, "1.1.0");
+    assert!(restarted.state().remotes.is_empty());
+    let reach = |updates: &Updates| updates.basis(node, &updates.kept.now()).reach;
+    assert_eq!(reach(&restarted), Some((1, 7)));
+    // One that never said what it speaks may be an old one too
+    let nothing = Dir::new();
+    let unknown = releases.service(&nothing.0, "1.1.0");
+    assert_eq!(reach(&unknown), Some((1, 7)));
+    // It goes with the pairing
+    let unpaired = node.store.update(Doc::Sources, |document| {
+        Ok::<_, folo_store::StoreError>(crate::api::with_list(document, SOURCES, Vec::new()))
+    });
+    unpaired.unwrap();
+    step(node).await;
+    assert!(node.updates.kept.now().speaks.is_empty());
+    assert_eq!(reach(&node.updates), None);
+    setup.stop().await;
+}

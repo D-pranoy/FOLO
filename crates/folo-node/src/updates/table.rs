@@ -215,6 +215,7 @@ pub fn tidy(kept: &mut Kept, rows: &[Row]) -> bool {
     kept.skipped.retain(|node, version| keep(node, version));
     kept.failed
         .retain(|node, failure| keep(node, &failure.version));
+    kept.speaks.retain(|node, _| row(node).is_some());
     *kept != before
 }
 
