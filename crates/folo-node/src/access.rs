@@ -268,6 +268,9 @@ pub struct Access {
     /// The audit log's lines, for the tests.
     #[cfg(test)]
     pub(crate) lines: Mutex<Vec<String>>,
+    /// Held by a test to play a disk that takes its time.
+    #[cfg(test)]
+    pub(crate) disk: Arc<Mutex<()>>,
 }
 
 impl Access {
@@ -281,6 +284,8 @@ impl Access {
             unproven: Arc::new(Semaphore::new(UNPROVEN)),
             #[cfg(test)]
             lines: Mutex::default(),
+            #[cfg(test)]
+            disk: Arc::default(),
         }
     }
 
@@ -308,22 +313,21 @@ impl Access {
     }
 
     /// Who has this key's hash now.
-    fn holder(&self, node: &Node, key: Hash) -> Option<Caller> {
-        let hex = files::hex(&key);
-        let document = node.store.get(Doc::Clients);
-        let client = api::list(&document, CLIENTS)
-            .iter()
-            .find(|client| client["key_hash"] == hex.as_str());
-        if let Some(client) = client {
-            return Some(Caller {
-                who: Who::Client(client["id"].as_str().unwrap_or_default().to_owned()),
-                admin: client["scope"] == "admin",
-                key: Some(key),
-                session: None,
-            });
+    async fn holder(&self, node: &Node, key: Hash) -> Option<Caller> {
+        if let Some(client) = client_with(node, key) {
+            return Some(client);
         }
-        // Read each time, so `folo token rotate` counts at once (ADR-0044 D2)
-        let master = read_master(&self.master).ok().flatten()?;
+        // Read each time, so `folo token rotate` counts at once (ADR-0044 D2),
+        // and on a thread that may wait for the disk
+        let path = self.master.clone();
+        #[cfg(test)]
+        let disk = Arc::clone(&self.disk);
+        let read = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            let _turn = disk.lock();
+            read_master(&path)
+        });
+        let master = read.await.ok()?.ok().flatten()?;
         (hash_of(&master) == key).then_some(Caller {
             who: Who::Master,
             admin: true,
@@ -337,13 +341,19 @@ impl Access {
     /// # Errors
     ///
     /// [`Denied`] for a wrong key, or any key while the address has to wait.
-    pub fn check(&self, node: &Node, ip: IpAddr, key: &str) -> Result<Caller, Denied> {
+    pub async fn check(&self, node: &Node, ip: IpAddr, key: &str) -> Result<Caller, Denied> {
         let now = Instant::now();
         if let Some(wait) = self.backoff().wait(ip, now) {
             return Err(Denied::Wait(wait));
         }
         let hash = hash_of(key);
-        let Some(caller) = self.holder(node, hash) else {
+        let caller = self.holder(node, hash).await;
+        // Again: guesses sent together were all let in before the first counted
+        let now = Instant::now();
+        if let Some(wait) = self.backoff().wait(ip, now) {
+            return Err(Denied::Wait(wait));
+        }
+        let Some(caller) = caller else {
             self.backoff().wrong(ip, hash, now);
             return Err(Denied::Wrong);
         };
@@ -386,8 +396,7 @@ impl Access {
     }
 
     /// Whose session the request's cookie names, while its key counts.
-    #[must_use]
-    pub fn session(&self, node: &Node, headers: &HeaderMap) -> Option<Caller> {
+    pub async fn session(&self, node: &Node, headers: &HeaderMap) -> Option<Caller> {
         let id = hash_of(session_cookie(headers)?);
         let now = Instant::now();
         let key = {
@@ -400,10 +409,14 @@ impl Access {
             session.used = now;
             session.key
         };
-        let Some(caller) = self.holder(node, key) else {
+        let Some(caller) = self.holder(node, key).await else {
             self.sessions().remove(&id);
             return None;
         };
+        // It may have been closed meanwhile
+        if !self.sessions().contains_key(&id) {
+            return None;
+        }
         if let Who::Client(client) = &caller.who {
             touch(node, client);
         }
@@ -442,15 +455,32 @@ impl Access {
 
     /// Whether the caller's key and session still count: the key may have
     /// been revoked or rotated, and the session closed.
-    #[must_use]
-    pub fn still_valid(&self, node: &Node, caller: &Caller) -> bool {
-        let open = caller
+    pub async fn still_valid(&self, node: &Node, caller: &Caller) -> bool {
+        if let Some(key) = caller.key {
+            let holder = self.holder(node, key).await;
+            if holder.is_none_or(|holder| holder.who != caller.who) {
+                return false;
+            }
+        }
+        caller
             .session
-            .is_none_or(|id| self.sessions().contains_key(&id));
-        open && caller
-            .key
-            .is_none_or(|key| self.holder(node, key).is_some_and(|c| c.who == caller.who))
+            .is_none_or(|id| self.sessions().contains_key(&id))
     }
+}
+
+/// The client with this key's hash.
+fn client_with(node: &Node, key: Hash) -> Option<Caller> {
+    let hex = files::hex(&key);
+    let document = node.store.get(Doc::Clients);
+    let client = api::list(&document, CLIENTS)
+        .iter()
+        .find(|client| client["key_hash"] == hex.as_str())?;
+    Some(Caller {
+        who: Who::Client(client["id"].as_str().unwrap_or_default().to_owned()),
+        admin: client["scope"] == "admin",
+        key: Some(key),
+        session: None,
+    })
 }
 
 /// Notes that a client was here, at most every [`LAST_USED_EVERY`].

@@ -476,3 +476,60 @@ fn a_widened_master_key_file_is_narrowed_at_the_next_start() {
     assert_eq!(icacls(&[]), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Only a key that isn't a client's needs the master key's file. A disk that
+/// takes its time must hold up that request only, not the thread every other
+/// one runs on: this test has just one.
+#[tokio::test]
+async fn a_slow_master_key_file_holds_up_nothing_else() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    ensure_master("controller", &setup.dir);
+    let master = std::fs::read_to_string(setup.dir.join("master-key")).unwrap();
+    let (_, client) = setup.issue("control").await;
+    let (held, holding) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let disk = Arc::clone(&setup.node.access.disk);
+    let slow = std::thread::spawn(move || {
+        let _turn = disk.lock().unwrap();
+        held.send(()).unwrap();
+        // Lets go by itself, so that a blocked thread fails the test
+        let _ = released.recv_timeout(Duration::from_secs(10));
+    });
+    holding.recv().unwrap();
+
+    let started = std::time::Instant::now();
+    let asking = Arc::clone(&setup);
+    let waiting = tokio::spawn(async move {
+        let key = master.trim();
+        asking.with_key(key, "GET", "/clients", &NONE).await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let answer = setup.with_key(&client, "GET", "/state", &NONE).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!waiting.is_finished());
+
+    release.send(()).unwrap();
+    assert_eq!(waiting.await.unwrap().status, StatusCode::OK);
+    slow.join().unwrap();
+    Arc::into_inner(setup).unwrap().stop().await;
+}
+
+#[tokio::test]
+async fn guesses_sent_together_have_to_wait_too() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    let mut guesses = Vec::new();
+    for guess in 0..40 {
+        let setup = Arc::clone(&setup);
+        guesses.push(tokio::spawn(async move {
+            let wrong = format!("folo_c_{guess}");
+            setup.with_key(&wrong, "GET", "/state", &NONE).await.status
+        }));
+    }
+    let mut wrong = 0;
+    for guess in guesses {
+        wrong += usize::from(guess.await.unwrap() == StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(wrong, 5);
+    Arc::into_inner(setup).unwrap().stop().await;
+}

@@ -80,7 +80,7 @@ impl Drop for Node {
 }
 
 impl Node {
-    fn start(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
+    fn spawn(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
         let process = folo(&home.0)
             .args(["run", "--role", role, "--port", &port.to_string()])
             .args(["--local-source", "off", "--log-level", "debug"])
@@ -88,19 +88,46 @@ impl Node {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let node = Self { process, port };
-        until("the node answers", || {
-            client::request(port, "GET", "/api/v1/health", None).is_ok()
-        });
+        Self { process, port }
+    }
+
+    fn start(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
+        let node = Self::spawn(home, role, port, variables);
+        assert!(
+            node.is_the_one_that_answers(home),
+            "another node has port {port}"
+        );
         node
     }
 
+    /// A node on any free port.
+    fn anywhere(home: &Home, role: &str) -> Self {
+        loop {
+            let node = Self::spawn(home, role, free_port(), &[]);
+            if node.is_the_one_that_answers(home) {
+                return node;
+            }
+        }
+    }
+
+    /// Whether this node is the one that answers on its port. A test picks a free
+    /// port and lets go of it, so another test's node can have taken it: this one
+    /// ends then, and the test would talk to the other without noticing.
+    fn is_the_one_that_answers(&self, home: &Home) -> bool {
+        let folder = home.0.file_name().unwrap().to_string_lossy();
+        until("the node answers", || {
+            client::request(self.port, "GET", "/api/v1/health", None).is_ok()
+        });
+        let (_, status) = self.call("GET", "/system/status", &Value::Null);
+        status["home"].as_str().unwrap().ends_with(&*folder)
+    }
+
     fn controller(home: &Home) -> Self {
-        Self::start(home, "controller", free_port(), &[])
+        Self::anywhere(home, "controller")
     }
 
     fn source(home: &Home) -> Self {
-        Self::start(home, "source", free_port(), &[])
+        Self::anywhere(home, "source")
     }
 
     fn call(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
@@ -235,6 +262,52 @@ fn a_source_joins_by_invite_once_and_links_again_after_a_loss() {
     ] {
         assert_no_secret(home, code);
     }
+}
+
+/// A source whose controller is gone for good forgets it at the machine, and
+/// keeps its identity.
+#[test]
+fn pair_reset_lets_a_source_join_another_controller() {
+    let (lost_home, new_home, source_home) = (Home::new(), Home::new(), Home::new());
+    let reset = || {
+        let output = folo(&source_home.0)
+            .args(["pair", "reset"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.code(), said)
+    };
+    assert_eq!(reset().0, Some(0), "nothing to forget");
+    assert_eq!(
+        std::fs::read_dir(&source_home.0).unwrap().count(),
+        0,
+        "or to make"
+    );
+
+    let lost = Node::controller(&lost_home);
+    let source = Node::source(&source_home);
+    let joined = source.join(&source_home, &lost.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    let id = source.status()["id"].clone();
+    drop(lost);
+    let new = Node::controller(&new_home);
+    let refused = source.join(&source_home, &new.invite(&json!({})));
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("folo pair reset"));
+
+    assert_eq!(reset().0, Some(3), "not while the node runs");
+    drop(source);
+    let (status, said) = reset();
+    assert_eq!(status, Some(0));
+    assert!(said.starts_with("forgot controller"), "{said}");
+    assert!(source_home.secrets().get("pairing").is_none());
+    assert_eq!(reset(), (Some(0), "not paired\n".into()));
+
+    let source = Node::source(&source_home);
+    assert_eq!(source.status()["id"], id);
+    let joined = source.join(&source_home, &new.invite(&json!({})));
+    assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+    assert_eq!(new.sources()[0]["id"], id);
 }
 
 /// Unpairing lasts: over a restart too, and until a new invite.

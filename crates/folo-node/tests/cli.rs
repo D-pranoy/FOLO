@@ -88,11 +88,8 @@ fn import_without_a_studio_json_fails() {
 }
 
 #[test]
-fn later_commands_say_so_and_usage_errors_exit_with_2() {
+fn usage_errors_exit_with_2() {
     let home = Home::new();
-    let output = folo(&home.0, &["pair", "reset"]);
-    assert_eq!(status_code(&output), 1, "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("arrives with RB-16"));
     for args in [&["--bogus"][..], &["--port", "9000", "status"]] {
         assert_eq!(status_code(&folo(&home.0, args)), 2, "{args:?}");
     }
