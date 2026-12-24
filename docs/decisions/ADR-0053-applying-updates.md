@@ -68,6 +68,7 @@ Date: 2026-12-24
 ## Consequences
 
 - **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json` and the version's folder. Until then an archive holds only the version's files: nodes can update from it, but an install made from it has no launcher and is updated by hand (D11).
+- **Portable mode: still to do in the node.** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. Today the node looks for them beside its own executable, as [folders](../architecture/control-plane.md#folders) says, and so an install behind the launcher would come up empty. The node must ask `launcher_folder` first, and that document changes with it. **No archive with a launcher may be published before that.**
 - **The data folder** may not be in `versions/`, and may not contain the program: an install like that is refused. The copy of D12 takes as much space as the library, 128 MB at most, and the documents.
 - On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).
 - New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0).

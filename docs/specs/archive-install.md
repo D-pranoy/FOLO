@@ -21,6 +21,7 @@ versions/
 ```
 
 - The node's executable is directly in its version's folder, beside the [marker](update-manifest.md#install-type-marker).
+- The node looks for `portable.ini` and `data` beside the launcher. **Not implemented yet:** it still looks beside its own executable.
 - Nothing of the user's is in `versions/`: updates delete folders there.
 - A service or a shortcut starts the launcher, never a program in `versions/`.
 
