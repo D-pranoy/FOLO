@@ -40,7 +40,10 @@
 
   let shown = $state.raw<Shown[]>([]);
   let limitedUntil = $state<number | undefined>(undefined);
-  let failed = $state("");
+  /** Why the list couldn't be read; the next reading clears it. */
+  let unread = $state("");
+  /** Why an answer wasn't taken, by request; only the next answer to it clears it. */
+  let refused = $state.raw<Readonly<Record<string, string>>>({});
   let busy = $state("");
   let now = $state(Date.now());
 
@@ -65,9 +68,9 @@
         if (each.paired && !was?.paired) onpaired?.(each.request.node.id);
       }
       limitedUntil = answer.limited_until;
-      failed = "";
+      unread = "";
     } catch (cause) {
-      failed =
+      unread =
         cause instanceof ApiError && cause.code === "insufficient_scope"
           ? "Only an admin can see who asks to join."
           : `Couldn't read the requests: ${(cause as Error).message}`;
@@ -93,21 +96,24 @@
     if (pending) reader?.now();
   });
 
-  async function answer(each: Shown, act: () => Promise<unknown>): Promise<void> {
-    busy = each.request.id;
-    failed = "";
+  async function answer(each: Shown, what: string, act: () => Promise<unknown>): Promise<void> {
+    const { id } = each.request;
+    busy = id;
+    refused = { ...refused, [id]: "" };
     try {
       await act();
     } catch (cause) {
       // One that ended says so in its own place
-      if (!(cause instanceof ApiError && cause.status === 404)) failed = (cause as Error).message;
+      if (!(cause instanceof ApiError && cause.status === 404)) {
+        refused = { ...refused, [id]: `${what}: ${(cause as Error).message}. The request is still open.` };
+      }
     }
     busy = "";
     reader?.now();
   }
 
   const approve = (each: Shown, code: string): Promise<void> =>
-    answer(each, async () => {
+    answer(each, "Couldn't approve it", async () => {
       const { id } = each.request;
       onapproving?.(each.request.node.id);
       await session.client.post("/sources/join-requests/{id}/approve", {
@@ -118,7 +124,7 @@
     });
 
   const reject = (each: Shown): Promise<void> =>
-    answer(each, async () => {
+    answer(each, "Couldn't reject it", async () => {
       await session.client.post("/sources/join-requests/{id}/reject", { path: { id: each.request.id } });
       shown = answered(shown, each.request.id, "rejected");
     });
@@ -163,6 +169,7 @@
         {timeLeft(request.expires, now)}.
       </p>
     {/if}
+    {#if !isOver(each) && refused[request.id]}<p class="warning" role="alert">{refused[request.id]}</p>{/if}
     <Stranger name={request.node.name} platform={request.node.platform} />
   </Steady>
 {/each}
@@ -180,7 +187,7 @@
     No more requests are taken until {new Date(limitedUntil * 1000).toLocaleTimeString()}. An invite works at any time.
   </p>
 {/if}
-{#if failed}<p class="warning" role="alert">{failed}</p>{/if}
+{#if unread}<p class="warning" role="alert">{unread}</p>{/if}
 
 <style>
   .note {

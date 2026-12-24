@@ -200,6 +200,33 @@ test("a name can't pass for the code", async ({ page }) => {
   expect(said?.height).toBeLessThan((code?.height ?? 0) * 1.5);
 });
 
+test("an answer the controller didn't take says so until the next one", async ({ page }) => {
+  let refuse = true;
+  await node(page, "controller", (method, path) => {
+    if (path === "/sources/join-requests") return { json: { requests: [asks("k3xq", "Desk PC", "012345")] } };
+    if (method !== "POST") return null;
+    if (!refuse) return { status: 204 };
+    return { status: 500, json: { error: { code: "internal", message: "the disk is full" } } };
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  await page.goto("/#/sources");
+  const desk = page.getByRole("group", { name: "Request of computer k3xq-2mfa-q7tc-4pzr" });
+  const said = desk.getByRole("alert");
+  for (const [name, what] of [
+    ["Reject", "Couldn't reject it: the disk is full. The request is still open."],
+    ["The codes match, let it in", "Couldn't approve it: the disk is full. The request is still open."],
+  ] as const) {
+    await desk.getByRole("button", { name, exact: true }).click();
+    await expect(said).toHaveText(what);
+    // Longer than it takes to read the list again
+    await page.waitForTimeout(2500);
+    await expect(said).toHaveText(what);
+  }
+  refuse = false;
+  await desk.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(said).toHaveCount(0);
+});
+
 /** A source as the document holds it, whatever the fixture has. */
 const source = (item: { id: string; name: string }) => ({
   role: "owner",
