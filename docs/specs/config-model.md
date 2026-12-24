@@ -174,6 +174,8 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 **Client** (in `clients.json`): `id`, `name`, `scope` (`control` (default) or `admin`), `key_hash` (the client key's hash; the key itself is never stored), `created` and `last_used` (Unix seconds; 0 for never).
 
+**Ingest token** (in `clients.json`, `ingest_tokens[]`, up to 64): `id` (its source id in a surface's `sources`), `name`, `kind` (`surfaces` (default) or `local`), `surfaces` (up to 16 surface ids it may draw on; none for `local`), `key_hash`, `created` and `last_used` (Unix seconds; 0 for never) ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md)).
+
 **Secrets** (`secrets.json`): `identity {public_key, private_key}` (X25519, base64url), `master_key_hash`, `providers {instance id: {app_key?, client_key?, pin?, token?}}` for Hue, WLED and Hyperion credentials, `pinned_certificates {Hue bridge id (lowercase): SHA-256 fingerprint in lowercase hex}` for confirmed bridge certificates, and `capture {restore_token?}`: the Linux portal's single-use restore token for the capture agent ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D14), absent until the portal gives one. On a source, `pairing {invite?, owner? {id, name, public_key, addresses[]}}`: the invite it is still trying and the controller it is paired with ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D5), absent until it joins.
 
 **Node settings** (`node.toml`, described by `node.json`):

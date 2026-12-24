@@ -26,7 +26,6 @@ include-operation-id = [
   "applyScene", "resetShow", "getPacks", "getPack", "removePack", "exportPack",
   "getPackItem", "putPackItem", "deletePackItem", "getPackPreview", "getLibraryItems",
   "getBackup",
-  "ingestSurfaces",
   "getUpdates", "approveUpdate", "skipUpdate", "getUpdatePolicy", "putUpdatePolicy",
 ]
 checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
@@ -54,6 +53,12 @@ checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", 
 # isn't one, which the schema's pattern can't tell
 [[operations]]
 include-operation-id = ["askController"]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429"]
+
+# An ingest token needs surfaces on a controller, and none on a source: 400, which
+# the one schema for both can't tell
+[[operations]]
+include-operation-id = ["issueIngestToken"]
 checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429"]
 
 # Documents are clamped, never rejected (docs/specs/config-model.md#clamping-rules)

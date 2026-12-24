@@ -1,7 +1,7 @@
 asyncapi: 3.0.0
 info:
   title: FOLO WebSocket channels
-  version: 1.6.0
+  version: 1.7.0
   description: |
     Machine-readable form of the live channel (docs/specs/client-api.md#live-websocket),
     the source link (docs/specs/source-link.md, contract version 1.6), the capture
@@ -103,17 +103,17 @@ channels:
   ingest:
     address: /ingest/surfaces
     servers: [{$ref: '#/servers/controller'}]
-    description: Third parties stream surface frames with a scoped ingest token; they appear as a source in the compositor.
+    description: 'Programs outside FOLO stream surface frames, without a type byte, and appear as a source in the compositor. The upgrade request carries an ingest token as its bearer; no other key counts (ADR-0050).'
     messages:
+      ingestSurfaces: {$ref: '#/components/messages/ingestSurfaces'}
       surfaceFrame: {$ref: '#/components/messages/surfaceFrame'}
-      signalFrame: {$ref: '#/components/messages/signalFrame'}
   localIngest:
     address: /ingest/local
     servers: [{$ref: '#/servers/sourceLoopback'}]
-    description: Programs on a source machine push signals or frames to the local node over loopback, with a local token. Never on the LAN.
+    description: Programs on a source machine push surface frames to the local node over loopback, with a local ingest token. Never on the LAN. The node sends them on in place of its engine's.
     messages:
+      ingestSurfaces: {$ref: '#/components/messages/ingestSurfaces'}
       surfaceFrame: {$ref: '#/components/messages/surfaceFrame'}
-      signalFrame: {$ref: '#/components/messages/signalFrame'}
 operations:
   liveClientMessages:
     action: receive
@@ -224,15 +224,27 @@ operations:
   ingestFrames:
     action: receive
     channel: {$ref: '#/channels/ingest'}
+    summary: Surface frames for the surfaces the token is bound to.
     messages:
       - {$ref: '#/channels/ingest/messages/surfaceFrame'}
-      - {$ref: '#/channels/ingest/messages/signalFrame'}
+  ingestSurfaces:
+    action: send
+    channel: {$ref: '#/channels/ingest'}
+    summary: The token's surfaces, first and whenever they change.
+    messages:
+      - {$ref: '#/channels/ingest/messages/ingestSurfaces'}
   localIngestFrames:
     action: receive
     channel: {$ref: '#/channels/localIngest'}
+    summary: Surface frames for the surfaces assigned to this source.
     messages:
       - {$ref: '#/channels/localIngest/messages/surfaceFrame'}
-      - {$ref: '#/channels/localIngest/messages/signalFrame'}
+  localIngestSurfaces:
+    action: send
+    channel: {$ref: '#/channels/localIngest'}
+    summary: The surfaces assigned to this source, first and whenever they change.
+    messages:
+      - {$ref: '#/channels/localIngest/messages/ingestSurfaces'}
 components:
   messages:
     subscribe:
@@ -251,6 +263,9 @@ components:
       payload: {$ref: 'schema/live.json#/$defs/LiveEventMessage'}
     subscribed:
       payload: {$ref: 'schema/live.json#/$defs/LiveSubscribedMessage'}
+    ingestSurfaces:
+      summary: The surfaces a program may send frames for, with their frame indices and sizes.
+      payload: {$ref: 'schema/ingest.json#/$defs/IngestSurfacesMessage'}
     surfaceFrame:
       contentType: application/octet-stream
       summary: 'FOLS surface frame: a 28-byte header (SurfaceFrameHeader), then width x height x channels x bytes per channel, row-major. Newest wins.'
