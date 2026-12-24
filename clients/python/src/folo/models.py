@@ -43,6 +43,33 @@ class ApproveRequest(TypedDict):
     scope: NotRequired[Literal['control', 'admin']]
 
 
+# A controller to ask, as it advertises itself.
+class AskController(TypedDict):
+    # host:port, or [IPv6]:port.
+    address: str
+    # Its static X25519 key: 32 bytes, base64url.
+    public_key: str
+    name: NotRequired[str]
+
+
+# This source's join request.
+class AskedController(TypedDict):
+    controller: AskedControllerController
+    # pending: compare the codes. confirmed: confirmed here, waiting for the controller.
+    state: Literal['connecting', 'pending', 'confirmed', 'connected', 'rejected', 'failed']
+    # While pending or confirmed: 6 digits, also shown on the controller.
+    verification_code: NotRequired[str]
+    # Unix seconds, with the code.
+    expires: NotRequired[int]
+    # Why it failed.
+    message: NotRequired[str]
+
+
+class AskedControllerController(TypedDict):
+    id: str
+    name: str
+
+
 class AudioApp(TypedDict):
     exe: str
     name: str
@@ -192,6 +219,11 @@ class ClientRequest(TypedDict):
 
 # #RRGGBB, upper-cased when clamped.
 type Color = str
+
+
+class ComparedCode(TypedDict):
+    # The code a person has compared on both screens.
+    verification_code: str
 
 
 class ConfigChanged(TypedDict):
@@ -410,7 +442,18 @@ class JoinRequest(TypedDict):
     node: NodeSummary
     # 6 digits, also shown on the source.
     verification_code: str
+    # Unix seconds.
     expires: int
+    # The person at the source has confirmed the code.
+    confirmed: bool
+    # An admin has approved it here.
+    approved: bool
+
+
+class JoinRequests(TypedDict):
+    requests: list[JoinRequest]
+    # Unix seconds: no new request is taken before. Absent while one may come; invites always work.
+    limited_until: NotRequired[int]
 
 
 class JoinResult(TypedDict):

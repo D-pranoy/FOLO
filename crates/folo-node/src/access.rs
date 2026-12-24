@@ -564,6 +564,7 @@ pub fn needs_admin(method: &Method, path: &str) -> bool {
             parts,
             ["clients", ..]
                 | ["auth", "requests", ..]
+                | ["sources", "join-requests", ..]
                 | ["system", "logs" | "backup"]
                 | ["providers", _, "admin", ..]
         ),

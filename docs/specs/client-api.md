@@ -35,7 +35,7 @@ Every request goes through these checks in order. The first that fails answers:
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
 | The body fits the limit | 413 `body_too_large` |
 
-Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`) answer others with 403 `loopback_only`.
+Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`) answer others with 403 `loopback_only`.
 
 ### CORS
 
@@ -62,7 +62,7 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 
 | Endpoints | Run book |
 |---|---|
-| `/sources/join-requests/...`; `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
+| `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
 
 Until then:
@@ -76,7 +76,7 @@ Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built i
 ### Scopes
 
 Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
-- every `GET`, except `/clients...`, `/auth/requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
+- every `GET`, except `/clients...`, `/auth/requests`, `/sources/join-requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
 - `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
@@ -144,6 +144,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/system` | GET, PUT | Remote access, start at sign-in and service status (start at sign-in and service are loopback only) |
 | `/system/status` | GET | The node's status, `NodeStatus`, as `folo status --json` prints it ([control plane](../architecture/control-plane.md#status-and-health)); loopback only |
 | `/system/join` | POST | Join a controller with an invite, as `folo join` does ([joining](#source-invites-and-joining)); loopback only |
+| `/system/join-request`, `/system/join-request/confirm` | GET, POST, DELETE | Ask a controller without an invite ([joining](#source-invites-and-joining)); loopback only |
 | `/system/reload` | POST | Re-reads `node.toml` and the documents, as `folo reload` does, and lists what needs a restart; loopback only |
 | `/system/logs` | GET | Log viewer |
 | `/system/backup`, `/restore` | GET, POST | Backup and restore |
@@ -250,6 +251,12 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 - **`DELETE /sources/invites/{id}`** cancels one (204), or answers 404 `not_found`. Sources that used it already stay paired.
 - **`DELETE /sources/{id}`** unpairs a source (204): its key is forgotten and its link ends at once. It answers after `sources.json` is on disk. Should that fail, it answers 500 `internal`, with the source unpaired in the running node, and so does every repetition until it is saved. 404 `not_found` then means that the disk doesn't have it either; 409 `not_paired` for `local`. The source keeps its side and is refused until it gets a new invite. One it could still use lets it in again, so cancel that too.
 - **`POST /system/join`** with `{code}` gives a source an invite to use, as `folo join` does; loopback only. It waits up to 10 s for the outcome and answers 200 with `{controller: {id, name}, state}`: `connected`, `rejected` (the invite was used, has expired or isn't known), or `connecting` while the source keeps trying. Errors: 400 `bad_body`; 400 `bad_invite`; 409 `not_a_source` on a controller; 409 `already_paired` when the source has another owner.
+- **`GET /sources/join-requests`** answers `{requests, limited_until?}`. Each request has its `id`, the source's `node`, the `verification_code`, `expires`, and whether it is `confirmed` at the source and `approved` here. `limited_until` is there while no more requests are taken; offer an invite then.
+- **`POST /sources/join-requests/{id}/approve`** with `{verification_code}`, the code a person has compared (204). The source is paired once it has been confirmed there too. 409 `code_mismatch` when the request has another code. `.../reject` ends the request (204). Both answer 404 `not_found` when it has ended.
+- **`/system/join-request`** is the source's side, loopback only ([ADR-0045](../decisions/ADR-0045-join-request-verification.md)):
+  - `POST` with `{address, public_key, name?}` asks a controller and answers with `{controller, state, verification_code?, expires?, message?}`, after at most 10 s. `state` is `connecting`, `pending`, `confirmed`, `connected`, `rejected` or `failed`. 409 `already_paired` with a controller or a waiting invite, `request_open` while another request is open, `not_a_source` on a controller.
+  - `GET` answers the same for the last request, and `DELETE` cancels it (204); 404 `not_found` without one.
+  - `POST /system/join-request/confirm` with `{verification_code}` says that both screens show this code (204). 409 `code_mismatch`, or `not_pending` when it isn't waiting for that.
 - **`public_key`** of a source is its pinned key: `PUT /sources/{id}` keeps the stored one.
 
 ### Requests to sources
@@ -289,7 +296,7 @@ The node answers `/sources/{id}/inputs`, `/media/art` and `/media/control` throu
 ### Topics and delivery
 
 Decided in [ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D4 and D5:
-- **A `status` message** holds what its client subscribed to, among the topics sent as `status` messages. A client subscribed to none of them gets no `status` messages. A source's `state` is `connected` while it is linked, `connecting` while it starts or links again, `offline` otherwise, and `pending` while its join request waits (RB-16).
+- **A `status` message** holds what its client subscribed to, among the topics sent as `status` messages. A client subscribed to none of them gets no `status` messages. A source's `state` is `connected` while it is linked, `connecting` while it starts or links again, `offline` otherwise, and `pending` while its join request waits, before it is in `sources.json`.
 - **`levels` messages** name their surface, so layers with the same id on two surfaces stay apart.
 - **`config_changed` and `event`** go to every client, subscribed or not.
 - **Several sources for one surface:** `surface:<id>` shows the first linked source that sends it, the node's own engine first, then the order of `sources.json` ([ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D6).

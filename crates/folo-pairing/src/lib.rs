@@ -10,3 +10,4 @@ pub mod connect;
 pub mod fragment;
 pub mod invite;
 pub mod noise;
+pub mod request;

@@ -1,10 +1,10 @@
 asyncapi: 3.0.0
 info:
   title: FOLO WebSocket channels
-  version: 1.5.0
+  version: 1.6.0
   description: |
     Machine-readable form of the live channel (docs/specs/client-api.md#live-websocket),
-    the source link (docs/specs/source-link.md, contract version 1.5), the capture
+    the source link (docs/specs/source-link.md, contract version 1.6), the capture
     link and ingest, which it must agree with. On the source link every message
     after the Noise IK handshake travels inside a Noise transport message,
     prefixed by a type byte: 0x01 JSON-RPC 2.0, 0x02 surface frame, 0x03 signal
@@ -58,6 +58,8 @@ channels:
     messages:
       hello: {$ref: '#/components/messages/hello'}
       welcome: {$ref: '#/components/messages/welcome'}
+      joinReveal: {$ref: '#/components/messages/joinReveal'}
+      joinConfirmed: {$ref: '#/components/messages/joinConfirmed'}
       config.apply: {$ref: '#/components/messages/config.apply'}
       packs.install: {$ref: '#/components/messages/packs.install'}
       packs.remove: {$ref: '#/components/messages/packs.remove'}
@@ -139,6 +141,8 @@ operations:
     summary: The source's handshake payload, answered by the controller's.
     messages:
       - {$ref: '#/channels/sourceLink/messages/hello'}
+      - {$ref: '#/channels/sourceLink/messages/joinReveal'}
+      - {$ref: '#/channels/sourceLink/messages/joinConfirmed'}
     reply:
       channel: {$ref: '#/channels/sourceLink'}
       messages:
@@ -282,6 +286,12 @@ components:
     welcome:
       summary: The controller's handshake payload.
       payload: {$ref: 'schema/source-link.json#/$defs/Welcome'}
+    joinReveal:
+      summary: A join request's nonce, answering the controller's.
+      payload: {$ref: 'schema/source-link.json#/$defs/JoinReveal'}
+    joinConfirmed:
+      summary: The person at the source has confirmed the code.
+      payload: {$ref: 'schema/source-link.json#/$defs/JoinConfirmed'}
     rpcResponse:
       payload: {$ref: 'schema/source-link.json#/$defs/RpcResponse'}
     config.apply:

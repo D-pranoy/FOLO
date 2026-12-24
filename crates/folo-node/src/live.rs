@@ -475,6 +475,10 @@ impl Client {
             for id in &known {
                 sources.insert(id.clone(), json!({"state": source_state(node, id)}));
             }
+            // Sources whose join request waits for both people
+            for id in node.sources.requests.sources() {
+                sources.entry(id).or_insert(json!({"state": "pending"}));
+            }
             for id in &zone_ids {
                 zones.insert(id.clone(), zone_live(id));
             }

@@ -997,6 +997,7 @@ name = "folo-pairing"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "blake2 0.10.6",
  "folo-identity",
  "getrandom 0.3.4",
  "hmac 0.12.1",
