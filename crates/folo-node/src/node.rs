@@ -180,6 +180,8 @@ impl Node {
 
     /// Takes the configuration this source's controller sent (ADR-0043 D3).
     pub fn take_config(&self, config: Value) {
+        // A refresh that read the older one must not set capture after this
+        let _order = locked(&self.configuring);
         self.supervisor.set_config(Some(config));
         self.capture.set_wanted(self.capture_wanted());
     }
@@ -993,6 +995,45 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A node for a test, in a folder of its own.
+    fn node_of(node_toml: &str) -> (std::path::PathBuf, Arc<Node>) {
+        let dir = std::env::temp_dir().join(format!("folo-node-test-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, node_toml);
+        (dir, node)
+    }
+
+    async fn end(dir: std::path::PathBuf, node: Arc<Node>) {
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A refresh works out what to capture from the configuration it reads: a new one waits
+    /// until that is set, or the refresh could switch a capture on again that it ended.
+    #[tokio::test]
+    async fn a_new_configuration_waits_for_a_refresh_under_way() {
+        let (dir, node) = node_of("role = \"source\"\n");
+        let refresh = locked(&node.configuring);
+        let (taken, after) = mpsc::channel();
+        let other = Arc::clone(&node);
+        let taking = std::thread::spawn(move || {
+            other.take_config(json!({"surfaces": []}));
+            taken.send(()).unwrap();
+        });
+        assert!(
+            after.recv_timeout(Duration::from_secs(1)).is_err(),
+            "the configuration didn't wait"
+        );
+        assert!(node.supervisor.with_config(|config| config.is_none()));
+        drop(refresh);
+        after.recv_timeout(Duration::from_secs(30)).unwrap();
+        taking.join().unwrap();
+        assert!(node.supervisor.with_config(|config| config.is_some()));
+        end(dir, node).await;
+    }
 
     #[test]
     fn capture_token_waits_for_a_provider_transaction_and_both_survive() {
