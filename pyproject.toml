@@ -129,6 +129,7 @@ strict = [
   "source/folo_source/inputs/listing.py",
   "source/folo_source/effects/base.py",
   "source/folo_source/effects/post.py",
+  "source/folo_source/effects/moving",
   "source/folo_source/surfaces",
   "source/folo_source/publish",
   "source/folo_source/cli.py",
