@@ -14,6 +14,7 @@ docs/architecture/platform-and-packaging.md#archives. Standard library only.
   1980-01-01, the first date a zip can hold.
 - `check` reads an archive and fails on anything the layout doesn't have.
 - `sums` writes SHA256SUMS for every file in a folder, as `sha256sum -c` reads it.
+  It refuses a folder with folders in it.
 """
 
 from __future__ import annotations
@@ -370,7 +371,10 @@ def write_sums(folder: Path) -> Path:
     """Writes SHA256SUMS for every file in the folder, sorted by name."""
     lines: list[str] = []
     for path in sorted(folder.iterdir(), key=lambda p: p.name):
-        if path.is_file() and path.name != SUMS:
+        # A release's files have no folders: one here would go without checksums
+        if not path.is_file():
+            raise ArchiveError(f'{path}: not a file; put every file into {folder} itself')
+        if path.name != SUMS:
             with path.open('rb') as file:
                 lines.append(f'{hashlib.file_digest(file, "sha256").hexdigest()}  {path.name}\n')
     if not lines:

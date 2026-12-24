@@ -294,6 +294,18 @@ def test_check_refuses_two_names_windows_takes_for_one(tmp_path: Path) -> None:
         archives.check(path)
 
 
+def test_sums_refuses_a_folder(tmp_path: Path) -> None:
+    (tmp_path / 'a.deb').write_bytes(b'a')
+    archives.write_sums(tmp_path)
+    archives.write_sums(tmp_path)  # its own file doesn't count
+    (tmp_path / 'SHA256SUMS').unlink()
+    (tmp_path / 'rpm').mkdir()
+    (tmp_path / 'rpm' / 'b.rpm').write_bytes(b'b')
+    with pytest.raises(ArchiveError, match='rpm: not a file'):
+        archives.write_sums(tmp_path)
+    assert not (tmp_path / 'SHA256SUMS').exists()
+
+
 def test_the_command_line(tmp_path: Path) -> None:
     built = Built(tmp_path, PORTABLE)
     command = [sys.executable, str(archives.ROOT / 'scripts' / 'archives.py')]
