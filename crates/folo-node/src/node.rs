@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -23,6 +24,7 @@ use crate::cli::{
     EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, LocationArgs, Place, RunArgs,
     env_var, locate,
 };
+use crate::updates::apply::Next;
 use crate::{
     access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
     providers, restore, server, source_links, updates, zones,
@@ -584,11 +586,14 @@ pub(crate) async fn run_inner(
     )
     .await
     {
-        Ok((node, listeners, _lock)) => {
+        Ok((node, listeners, home_lock)) => {
             if args.demo {
                 node.updates.hold("The demo takes no updates.");
             }
-            serve_until(node, listeners, stop).await
+            let (status, relaunch) = serve_until(node, listeners, stop).await;
+            // The new version takes the home's lock itself
+            drop(home_lock);
+            relaunch.map_or(status, |file| relaunched(&file, status))
         }
         Err(failure) => {
             if log::max_level() == log::LevelFilter::Off {
@@ -598,6 +603,18 @@ pub(crate) async fn run_inner(
             }
             logs::close_file();
             failure.status
+        }
+    }
+}
+
+/// Starts the updated program with this one's arguments.
+fn relaunched(file: &std::path::Path, status: u8) -> u8 {
+    let arguments = std::env::args_os().skip(1);
+    match std::process::Command::new(file).args(arguments).spawn() {
+        Ok(_) => status,
+        Err(why) => {
+            eprintln!("{} can't be started: {why}", file.display());
+            EXIT_FAILED
         }
     }
 }
@@ -864,12 +881,14 @@ async fn bind(
     Ok((listeners, addresses[0]))
 }
 
-/// Serves until `stop`, then stops the output, the engine, the server and the store.
+/// Serves until `stop` or an update's restart, then stops the output, the
+/// engine, the server and the store. Returns the exit status, and the program
+/// to start instead of this one.
 async fn serve_until(
     node: Arc<Node>,
     listeners: Vec<TcpListener>,
     stop: impl Future<Output = ()> + Send,
-) -> u8 {
+) -> (u8, Option<PathBuf>) {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
     let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
@@ -886,8 +905,17 @@ async fn serve_until(
         }));
     }
     let mut status = EXIT_OK;
+    let mut relaunch = None;
     tokio::select! {
         () = stop => log::info!("stopping"),
+        next = node.updates.leaving() => {
+            log::info!("stopping for an update");
+            match next {
+                Next::Exit(code) => status = code,
+                Next::Relaunch(file) => relaunch = Some(file),
+                Next::Installer => {}
+            }
+        }
         ended = servers.join_next() => {
             log::error!("the server stopped: {ended:?}");
             status = EXIT_FAILED;
@@ -926,7 +954,7 @@ async fn serve_until(
     }
     log::info!("stopped");
     logs::close_file();
-    status
+    (status, relaunch)
 }
 
 /// Completes on SIGINT or SIGTERM, or on the Windows console's Ctrl+C,

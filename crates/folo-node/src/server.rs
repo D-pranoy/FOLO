@@ -151,7 +151,7 @@ fn update_routes() -> Router<Arc<Node>> {
         .route(&v1("/updates/{node}/skip"), post(updates::api::skip))
         .route(
             &v1("/updates/policy"),
-            later_get("RB-17").put(later("RB-17")),
+            get(updates::api::policy).put(updates::api::put_policy),
         )
 }
 
