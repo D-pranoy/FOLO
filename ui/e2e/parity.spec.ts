@@ -261,6 +261,54 @@ test("a zone that exists takes a light, has it drawn, and gives it up", async ({
   expect(problems).toEqual([]);
 });
 
+test("a light the zone has already is refused, after an Undo and from another page", async ({ page }) => {
+  const problems = problemsOf(page);
+  const node = await parityNode(page, {
+    tweak: (state) => (state.providers.providers = [wled]),
+    answer: ({ path }) =>
+      path === "/providers/w1/admin/info"
+        ? { json: { name: "Shelf strip", leds: { count: 30, lc: 1 }, targets: ["strip"] } }
+        : undefined,
+  });
+  await page.goto(`/#/zones/${(node.zone() as { id: string }).id}`);
+  const pick = async (): Promise<void> => {
+    await page.getByRole("button", { name: "Add lights…" }).click();
+    await page.getByRole("button", { name: "Show lights" }).click();
+    await page.getByRole("checkbox", { name: /Shelf strip/ }).click();
+  };
+  const add = page.getByRole("button", { name: "Add to the zone" });
+  await pick();
+  await add.click();
+  await expect.poll(() => node.zone().targets).toHaveLength(1);
+
+  await page.getByRole("button", { name: /^Shelf strip · 30 LEDs/ }).click();
+  await page.getByRole("button", { name: /^Take out of the zone/ }).click();
+  await page.getByRole("button", { name: /^Take it out\?/ }).click();
+  await expect.poll(() => node.zone().targets).toHaveLength(0);
+  await pick();
+  await undo(page);
+  await expect.poll(() => node.zone().targets).toHaveLength(1);
+  await add.click();
+  await expect(page.getByText("Not added: Shelf strip. Another light here already has the id")).toBeVisible();
+  expect(node.zone().targets).toHaveLength(1);
+  expect(node.zone().mappings).toHaveLength(1);
+
+  // Another page adds it while this one has it ticked, and this one hasn't heard yet
+  const full = structuredClone(node.zone()) as { targets: object[]; mappings: object[] };
+  await page.getByRole("button", { name: /^Take out of the zone/ }).click();
+  await page.getByRole("button", { name: /^Take it out\?/ }).click();
+  await expect.poll(() => node.zone().targets).toHaveLength(0);
+  await expect(page.getByText("Unsaved")).toHaveCount(0);
+  await pick();
+  Object.assign(node.zone(), { targets: full.targets, mappings: full.mappings });
+  node.state.zones.revision++;
+  await add.click();
+  await expect(page.getByText("Not added: Shelf strip.")).toBeVisible();
+  expect(node.zone().targets).toHaveLength(1);
+  await expect(page.getByRole("button", { name: /^Shelf strip · 30 LEDs/ })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
 test("the reference object is chosen, dragged and turned, and the room swept", async ({ page }, info) => {
   const problems = problemsOf(page);
   const node = await parityNode(page, {

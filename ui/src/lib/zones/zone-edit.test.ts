@@ -14,6 +14,7 @@ import {
   stripRole,
   targetBack,
   tellAdded,
+  undoAdded,
   withReference,
 } from "./zone-edit";
 
@@ -155,6 +156,32 @@ describe("lights added to a zone", () => {
     expect(again.zone).toEqual(one);
     const other = { ...strip, id: "new", provider: matrix.provider };
     expect(roleOf(addTargets(without, [other], ids(), MAIN).zone, "new")).toBe("strip.main");
+  });
+
+  it("are refused when the zone has them, by id or by their LEDs", () => {
+    const { zone: one } = addTargets(migrated, [strip], ids(), MAIN);
+    const twice = addTargets(one, [strip, lamp], ids(), MAIN);
+    expect(twice.added.map((t) => t.id)).toEqual(["lamp"]);
+    expect(tellAdded(twice, "Music")).toMatch(
+      /^Added .* to Music\. Not added: Shelf\. Another light here already has the id/,
+    );
+    const alias = { ...strip, id: "seg:0", name: "Left" };
+    expect(addTargets(one, [alias], ids(), MAIN)).toMatchObject({ zone: one, added: [], refused: [{ name: "Left" }] });
+    // Nor the same one twice in one go
+    expect(addTargets(migrated, [strip, strip], ids(), MAIN).added).toHaveLength(1);
+  });
+
+  it("are taken back with Undo, with what was made for them and nothing else", () => {
+    const none = new Set<string>();
+    const empty = { ...migrated, surfaces: [] };
+    const made = addTargets(empty, [lamp, strip], ids(), none);
+    expect(made.made).toHaveLength(2);
+    expect(undoAdded(made.zone, made, none)).toEqual(empty);
+    // A light another page added since stays, with what feeds it
+    const later = addTargets(made.zone, [matrix], ids(), none).zone;
+    const left = undoAdded(later, made, none);
+    expect(left.targets.map((t) => t.id)).toEqual(["matrix"]);
+    expect(left.surfaces).toHaveLength(1);
   });
 
   it("come back with Undo as they were, once", () => {

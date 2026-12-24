@@ -13,7 +13,7 @@
   import { clash, layOut, type Candidate } from "./lights";
   import Placement from "./Placement.svelte";
   import TestPatterns from "./TestPatterns.svelte";
-  import { addTargets, layOutIn, playedRoles, tellAdded } from "./zone-edit";
+  import { addTargets, layOutIn, playedRoles, tellAdded, undoAdded, type Added } from "./zone-edit";
   import ZoneLight from "./ZoneLight.svelte";
 
   interface Props {
@@ -94,20 +94,29 @@
   const sharing = (to: Zone, lights: readonly Candidate[]): Zone[] =>
     all.filter((z) => z.id !== to.id && z.active && lights.some((l) => clash(z.targets, l.target)));
 
-  function addMore(to: Zone, lights: readonly Candidate[]): void {
+  /** Adds to the zone as the node has it now, which another page or an Undo may have changed since the lights were picked. */
+  async function addMore({ id, name: to }: Zone, lights: readonly Candidate[]): Promise<void> {
     more = null;
     if (!lights.length) return;
-    const before = $state.snapshot(to) as Zone;
-    const write = (change: (zone: Zone) => Zone): void =>
-      zones.edit(to.id, (doc) => {
-        doc.zones = doc.zones.map((z) => (z.id === to.id ? change(z) : z));
+    const played = playedRoles($show.doc, id);
+    let made: Added;
+    try {
+      made = await session.run(async (client) => {
+        const now = await client.get("/zones/{id}", { path: { id } });
+        const next = addTargets(now, layOutIn(now, lights), newId, played);
+        if (next.added.length) await client.put("/zones/{id}", { path: { id }, body: next.zone });
+        return next;
       });
-    const made = addTargets(before, layOutIn(before, lights), newId, playedRoles($show.doc, to.id));
-    write(() => made.zone);
-    undoToast(tellAdded(made, to.name), () => {
-      const { targets, surfaces, mappings } = before;
-      write((z) => ({ ...z, targets, surfaces, mappings }));
-    });
+    } catch (cause) {
+      failed("Couldn't add the lights", cause);
+      return;
+    }
+    if (!made.added.length) return toast(tellAdded(made, to));
+    undoToast(tellAdded(made, to), () =>
+      zones.edit(id, (doc) => {
+        doc.zones = doc.zones.map((z) => (z.id === id ? undoAdded(z, made, played) : z));
+      }),
+    );
   }
 
   async function turnOn(id: string, takeOver: boolean): Promise<void> {
@@ -211,7 +220,7 @@
         {/if}
         <div class="row">
           <button type="button" class="btn" onclick={() => (more = null)}>Cancel</button>
-          <button type="button" class="btn" disabled={!more.length} onclick={() => addMore(zone, more ?? [])}>
+          <button type="button" class="btn" disabled={!more.length} onclick={() => void addMore(zone, more ?? [])}>
             Add to the zone
           </button>
         </div>

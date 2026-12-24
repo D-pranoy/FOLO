@@ -130,6 +130,8 @@ export interface Added {
   refused: { name: string; why: string }[];
   /** Those of `added` that the scene that plays doesn't reach, or that no scene plays for. */
   dark: Target[];
+  /** The ids of the surfaces made for them. */
+  made: string[];
 }
 
 /**
@@ -229,7 +231,15 @@ export function addTargets(
     added,
     refused,
     dark,
+    made: surfaces.slice(zone.surfaces.length).map((s) => s.id),
   };
+}
+
+/** The zone without the lights that were just added, and the surfaces made for them that nothing else uses. */
+export function undoAdded(zone: Zone, { added, made }: Added, played: ReadonlySet<string>): Zone {
+  const left = added.reduce((z, { id }) => removeTarget(z, id, played), zone);
+  const used = new Set(left.mappings.map((m) => m.surface));
+  return { ...left, surfaces: left.surfaces.filter((s) => !made.includes(s.id) || used.has(s.id)) };
 }
 
 const names = (lights: readonly { name: string }[]): string => lights.map((l) => l.name).join(", ");
