@@ -761,14 +761,14 @@ async fn session(node: Arc<Node>, mut socket: WebSocket, caller: Caller) {
 
 /// Sends a message, or gives up on a client that hasn't taken it within
 /// [`SEND_TIMEOUT`]: a vanished client mustn't keep its topics wanted.
-async fn deliver(socket: &mut WebSocket, message: Message) -> bool {
+pub(crate) async fn deliver(socket: &mut WebSocket, message: Message) -> bool {
     matches!(
         tokio::time::timeout(SEND_TIMEOUT, socket.send(message)).await,
         Ok(Ok(()))
     )
 }
 
-async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
+pub(crate) async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let frame = CloseFrame {
         code,
         reason: reason.into(),

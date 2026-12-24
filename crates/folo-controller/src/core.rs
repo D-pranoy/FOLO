@@ -347,6 +347,17 @@ impl OutputCore {
         zone.compositor.frame(surface, source, frame, now_us)
     }
 
+    /// The `master` of a surface of the active zone that has it, for frames that come
+    /// without it (ADR-0050 D15).
+    #[must_use]
+    pub fn master_of_surface(&self, surface: &str) -> Option<f64> {
+        let zone = self
+            .zones
+            .iter()
+            .find(|z| z.active && z.surfaces.iter().any(|s| s.id == surface))?;
+        zone.compositor.master(surface)
+    }
+
     /// Takes a source's `activity` report: `surface` is the notification's, `None` for the
     /// whole source.
     pub fn activity(&mut self, source: &str, surface: Option<&str>, active: bool, now_us: u64) {

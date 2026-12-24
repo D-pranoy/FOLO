@@ -25,8 +25,8 @@ use tokio::net::TcpListener;
 use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
-    api, apply_api, asking, auth_api, backup_api, clients_api, join, join_requests, library_api,
-    live, pairing, source_links, system_api, ui,
+    api, apply_api, asking, auth_api, backup_api, clients_api, ingest, ingest_api, join,
+    join_requests, library_api, live, pairing, source_links, system_api, ui,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -46,10 +46,13 @@ const ZIP_ROUTES: [(Method, &str); 2] = [
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 /// Endpoints other machines may call without a key: they use their own
 /// proofs, or reveal nothing (ADR-0035 D1).
-const WITHOUT_KEY: [(Method, &str); 5] = [
+const WITHOUT_KEY: [(Method, &str); 7] = [
     (Method::GET, "/api/v1/health"),
     (Method::GET, "/api/v1/source-link"),
     (Method::GET, "/api/v1/capture-link"),
+    // They check an ingest token themselves, which no other route takes (ADR-0050 D2)
+    (Method::GET, ingest::SURFACES),
+    (Method::GET, ingest::LOCAL),
     (Method::POST, "/api/v1/auth/login"),
     (Method::POST, "/api/v1/auth/requests"),
 ];
@@ -142,6 +145,18 @@ fn access_routes() -> Router<Arc<Node>> {
         )
         .route(&v1("/auth/requests/{id}/approve"), post(auth_api::approve))
         .route(&v1("/auth/requests/{id}/reject"), post(auth_api::reject))
+}
+
+/// The paths of ingest (RB-16 step 8), apart for `router`'s length.
+fn ingest_routes() -> Router<Arc<Node>> {
+    Router::new()
+        .route(ingest::SURFACES, get(ingest::surfaces))
+        .route(ingest::LOCAL, get(ingest::local))
+        .route(
+            "/api/v1/ingest/tokens",
+            get(ingest_api::tokens).post(ingest_api::issue),
+        )
+        .route("/api/v1/ingest/tokens/{id}", delete(ingest_api::revoke))
 }
 
 /// The sources' paths, apart for `router`'s length.
@@ -245,7 +260,7 @@ pub fn router(node: Arc<Node>) -> Router {
             post(backup_api::restore).layer(DefaultBodyLimit::max(RESTORE_BODY_LIMIT)),
         )
         .route(&v1("/live"), get(live::live))
-        .route(&v1("/ingest/surfaces"), later_get("RB-16"))
+        .merge(ingest_routes())
         .route(&v1("/source-link"), get(source_link))
         .route(&v1("/capture-link"), get(capture_link))
         // Only requests a route takes; the rest get their 404 or 405
@@ -459,7 +474,7 @@ fn other_site() -> Response {
 /// in its `Origin` when it has one. A page can't have such a name from
 /// elsewhere, while a LAN name could be taken over on the LAN: a client on
 /// this machine that uses one needs a key like any other (ADR-0044 D9).
-fn by_loopback_names(headers: &HeaderMap) -> bool {
+pub(crate) fn by_loopback_names(headers: &HeaderMap) -> bool {
     let text = |name| {
         headers
             .get(name)

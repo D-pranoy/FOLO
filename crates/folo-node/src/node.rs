@@ -24,7 +24,7 @@ use crate::cli::{
     env_var, locate,
 };
 use crate::{
-    access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
+    access, auth_api, discovery, hue_sync, import, ingest, join, live, lock, logs, output, pairing,
     providers, restore, server, source_links, zones,
 };
 
@@ -89,6 +89,8 @@ pub struct Node {
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
     pub sources: source_links::SourceLinks,
+    /// The programs that send surface frames (RB-16 step 8, ADR-0050).
+    pub ingest: ingest::Ingest,
     /// Client keys, their scopes and the wrong ones (RB-15).
     pub access: access::Access,
     /// The client keys waiting for an admin's approval (RB-15).
@@ -364,6 +366,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
         sources: source_links::SourceLinks::default(),
+        ingest: ingest::Ingest::default(),
         identity,
         secrets,
         hue_sync: hue_sync::HueSync::default(),
@@ -669,6 +672,7 @@ async fn start(
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         sources: source_links::SourceLinks::default(),
+        ingest: ingest::Ingest::default(),
         identity,
         name: host_name(),
         role,
@@ -879,6 +883,7 @@ async fn serve_until(
     node.live.stop();
     node.pairings.stop();
     node.sources.stop();
+    node.ingest.stop();
     node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;

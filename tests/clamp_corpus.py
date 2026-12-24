@@ -222,6 +222,18 @@ EXTRA_CASES: list[tuple[str, Json]] = [
     ),
     # Ids HTTP clients remove from a path get new ones; other ids with dots stay
     ('ZonesDocument', {'zones': [{'id': '.'}, {'id': '..'}, {'id': '...'}, {'id': '.a'}]}),
+    # ADR-0050: ingest tokens; one whose kind can't be read is bound to its surfaces only
+    (
+        'ClientsDocument',
+        {
+            'ingest_tokens': [
+                {'id': 'ingest-1', 'name': 'Game', 'surfaces': ['main', 'wall'], 'key_hash': 'ab'},
+                {'id': 'ingest-1', 'kind': 'local', 'surfaces': []},
+                {'kind': 'everything', 'surfaces': [f's{i}' for i in range(20)], 'extra': 1},
+                'junk',
+            ]
+        },
+    ),
 ]
 
 

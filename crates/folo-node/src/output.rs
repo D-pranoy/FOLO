@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use folo_controller::{Media, OutputCore, Pattern, PatternError, ZoneLive};
+use folo_controller::{FrameOutcome, Media, OutputCore, Pattern, PatternError, STALE_US, ZoneLive};
 use folo_library::backup::LED_COUNTS;
 use folo_protocol::frames::{
     FrameError, Pixels, SURFACE_HEADER_LEN, SurfaceFrame, decode_surface, encode_surface,
@@ -28,6 +28,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
+use crate::ingest::Sent;
 use crate::live::ConfigSummary;
 use crate::node::Node;
 use crate::providers::SecretsFile;
@@ -77,6 +78,16 @@ struct Intake {
     told_lz4: bool,
 }
 
+/// What the output task has taken of a program that ingests frames (ADR-0050).
+struct ProgramIntake {
+    /// Its connection: a new one starts over.
+    connection: u64,
+    /// The newest update taken.
+    update: u64,
+    /// The surfaces it is active on, and when its last frame for each was taken (µs).
+    active: HashMap<String, u64>,
+}
+
 /// The documents the output was configured from, by identity: the store replaces a document on
 /// every change, never mutates it.
 #[derive(Default)]
@@ -108,6 +119,8 @@ pub struct Output {
     retiring: Mutex<HashMap<String, Vec<JoinHandle<()>>>>,
     /// By source.
     intakes: Mutex<HashMap<String, Intake>>,
+    /// By ingest token, whose id is the program's source id.
+    programs: Mutex<HashMap<String, ProgramIntake>>,
     published: Mutex<Published>,
 }
 
@@ -136,6 +149,7 @@ impl Output {
             instances: Mutex::new(BTreeMap::new()),
             retiring: Mutex::new(HashMap::new()),
             intakes: Mutex::default(),
+            programs: Mutex::default(),
             published: Mutex::new(Published::default()),
         }
     }
@@ -179,6 +193,7 @@ impl Output {
         self.configure(node, &mut core);
         let now = self.now_us();
         self.take_sources(node, &mut core, now);
+        self.take_programs(node, &mut core, now);
         let mut out = core.step(now);
         drop(core);
         self.start_ready();
@@ -487,6 +502,69 @@ impl Output {
         if let Some(media) = media {
             let state = media["state"].as_str().unwrap_or_default();
             core.media(source, Media::from_state(state));
+        }
+    }
+
+    /// Takes the frames of the programs that ingest them. A token's frames are
+    /// kept by the surfaces it is bound to, and the core takes them only where
+    /// the surface lists the token as a source (ADR-0050 D4).
+    fn take_programs(&self, node: &Node, core: &mut OutputCore, now: u64) {
+        if node.role != "controller" {
+            return;
+        }
+        let sent = node.ingest.sent();
+        let mut programs = locked(&self.programs);
+        programs.retain(|token, intake| {
+            let same = |s: &Sent| s.token == *token && s.number == intake.connection;
+            let there = sent.iter().any(same);
+            if !there {
+                // Its connection ended, or a new one took its place
+                core.forget_source(token);
+            }
+            there
+        });
+        for program in sent {
+            let token = program.token;
+            let intake = programs.entry(token.clone()).or_insert(ProgramIntake {
+                connection: program.number,
+                update: 0,
+                active: HashMap::new(),
+            });
+            let since = intake.update;
+            for (surface, held) in program.frames {
+                if held.update <= since {
+                    continue;
+                }
+                intake.update = intake.update.max(held.update);
+                // No active zone has the surface: the frame shows nowhere
+                let Some(master) = core.master_of_surface(&surface) else {
+                    continue;
+                };
+                // It was checked when it arrived
+                let Ok(mut frame) = decode_surface(&held.bytes) else {
+                    continue;
+                };
+                frame.apply_master(master);
+                match core.frame(&surface, &token, &frame, now) {
+                    Ok(FrameOutcome::Accepted) => {
+                        core.activity(&token, Some(&surface), true, now);
+                        intake.active.insert(surface, now);
+                    }
+                    Ok(FrameOutcome::Superseded) => {}
+                    Err(refused) => {
+                        log::debug!(
+                            "dropped a frame of {token} for surface {surface}: {refused:?}"
+                        );
+                    }
+                }
+            }
+            intake.active.retain(|surface, last| {
+                let fresh = now.saturating_sub(*last) <= STALE_US;
+                if !fresh {
+                    core.activity(&token, Some(surface), false, now);
+                }
+                fresh
+            });
         }
     }
 

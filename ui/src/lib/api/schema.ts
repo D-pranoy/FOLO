@@ -684,6 +684,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ingest/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The ingest tokens (admin; ADR-0050) */
+        get: operations["getIngestTokens"];
+        put?: never;
+        /**
+         * Make a token for a program that sends surface frames (admin)
+         * @description On a controller it is bound to the surfaces named, and becomes the last of their sources. On a source it is for local ingest, and names none.
+         */
+        post: operations["issueIngestToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a token; its connection ends at once (admin) */
+        delete: operations["revokeIngestToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates": {
         parameters: {
             query?: never;
@@ -1034,8 +1074,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Third-party surface frames with a scoped ingest token (specs/asyncapi.yaml, channel ingest) */
+        /** Surface frames from programs outside FOLO (specs/asyncapi.yaml, channel ingest); needs an ingest token, from loopback too */
         get: operations["ingestSurfaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest/local": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The same on a source, loopback only (specs/asyncapi.yaml, channel localIngest); needs a local ingest token */
+        get: operations["ingestLocal"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3460,6 +3517,32 @@ export interface components {
             /** @description folo://connect?... (docs/specs/pairing-and-connect.md#client-connect-code). */
             connect_code: string;
         };
+        IngestTokenInfo: {
+            /** @description Also the source id in its surfaces' `sources`. */
+            id: string;
+            name: string;
+            /** @enum {unknown} */
+            kind: "surfaces" | "local";
+            surfaces: string[];
+            created: number;
+            last_used: number;
+            /** @description A program is connected with it now. */
+            connected: boolean;
+        };
+        IngestTokenRequest: {
+            name: string;
+            /**
+             * @description On a controller, the ids of the surfaces the token may draw on: 1 to 16. Left out on a source.
+             * @default []
+             */
+            surfaces: string[];
+        };
+        /** @description Shown once: the token isn't stored. */
+        IssuedIngestToken: {
+            info: components["schemas"]["IngestTokenInfo"];
+            /** @description folo_i_ + 32 random bytes, base64url. */
+            token: string;
+        };
         NodeUpdate: {
             node: string;
             /** @enum {unknown} */
@@ -5084,6 +5167,73 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getIngestTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What is known of each token (never the tokens themselves). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestTokenInfo"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    issueIngestToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description The token, shown once. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuedIngestToken"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    revokeIngestToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getUpdates: {
         parameters: {
             query?: never;
@@ -5573,6 +5723,25 @@ export interface operations {
         };
     };
     ingestSurfaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switching to the WebSocket protocol. */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    ingestLocal: {
         parameters: {
             query?: never;
             header?: never;

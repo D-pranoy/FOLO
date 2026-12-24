@@ -1,0 +1,612 @@
+//! Ingest as a program on the LAN or on this machine sees it (RB-16 steps 8
+//! and 10, ADR-0050): tokens, the checks before the upgrade, frames on their
+//! way to a target, and what ends a connection.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{StatusCode, header};
+use folo_protocol::generated::{IngestSurfacesMessage, IngestTokenInfo, IssuedIngestToken};
+use folo_store::Doc;
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use crate::access_tests::{LAN, LOCAL, REMOTE, Setup};
+use crate::ingest::tests::frame;
+use crate::node::Node;
+use crate::server::router;
+
+const NONE: Value = Value::Null;
+const TOKENS: &str = "/ingest/tokens";
+const WAIT: Duration = Duration::from_secs(10);
+const POLICY: u16 = 1008;
+
+type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// A zone whose strip `main` (4 cells) feeds the line target `lamp` 1:1, with
+/// a second strip `side`. Its reactive mode shows the sources only.
+async fn add_zone(setup: &Setup) -> String {
+    let zone = json!({
+        "name": "Desk", "reactive": "on",
+        "surfaces": [
+            {"id": "main", "kind": "strip", "resolution": {"width": 4, "height": 1},
+                "role": "strip.main", "background": "#0A0000", "sources": ["local"]},
+            {"id": "side", "kind": "strip", "resolution": {"width": 2, "height": 1}, "role": "strip.side"},
+        ],
+        "targets": [{
+            "id": "lamp", "kind": "line", "geometry": {"kind": "line", "count": 4},
+            "provider": {"instance": "rec", "address": {"start": 0, "count": 4}},
+        }],
+        "mappings": [{
+            "id": "m", "surface": "main", "target": "lamp", "method": "manual",
+            "ranges": [{"cells": {"start": 0, "count": 4}, "elements": {"start": 0, "count": 4}}],
+        }],
+    });
+    let made = setup.ask(LOCAL, "POST", "/zones", &[], &zone).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    made.body["id"].as_str().unwrap().to_owned()
+}
+
+/// A new token's id and the token.
+async fn issue(setup: &Setup, body: &Value) -> (String, String) {
+    let made = setup.ask(LOCAL, "POST", TOKENS, &[], body).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    serde_json::from_value::<IssuedIngestToken>(made.body.clone()).expect("an IssuedIngestToken");
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    (text(&made.body["info"]["id"]), text(&made.body["token"]))
+}
+
+/// The sources of a surface, in order.
+fn sources(setup: &Setup, surface: usize) -> Value {
+    setup.node.store.get(Doc::Zones)["zones"][0]["surfaces"][surface]["sources"].clone()
+}
+
+/// The router on a real port, its clients taken for ones at `peer`.
+async fn serve(node: &Arc<Node>, peer: &str) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer: SocketAddr = peer.parse().unwrap();
+    let app = router(Arc::clone(node)).layer(MockConnectInfo(peer));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (port, server)
+}
+
+async fn connect(port: u16, path: &str, token: &str) -> Client {
+    let url = format!("ws://127.0.0.1:{port}/api/v1{path}");
+    let mut request = url.into_client_request().unwrap();
+    let bearer = format!("Bearer {token}").parse().unwrap();
+    request.headers_mut().insert("authorization", bearer);
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+async fn next(client: &mut Client) -> Message {
+    loop {
+        let message = tokio::time::timeout(WAIT, client.next()).await.unwrap();
+        match message.expect("a message").expect("no error") {
+            Message::Ping(_) | Message::Pong(_) => {}
+            message => return message,
+        }
+    }
+}
+
+/// The next `surfaces` message's surfaces.
+async fn told(client: &mut Client) -> Value {
+    let Message::Text(text) = next(client).await else {
+        panic!("not a text message");
+    };
+    let message: Value = serde_json::from_str(text.as_str()).unwrap();
+    serde_json::from_value::<IngestSurfacesMessage>(message.clone()).expect("the contract's");
+    assert_eq!(message["data"]["stale_ms"], 500);
+    message["data"]["surfaces"].clone()
+}
+
+/// The code and reason the connection is closed with, skipping what comes before.
+async fn closed(client: &mut Client) -> (u16, String) {
+    loop {
+        if let Message::Close(Some(frame)) = next(client).await {
+            return (frame.code.into(), frame.reason.as_str().to_owned());
+        }
+    }
+}
+
+async fn send(client: &mut Client, bytes: Vec<u8>) {
+    client.send(Message::Binary(bytes.into())).await.unwrap();
+}
+
+/// The first element's red on the target after a step of the output.
+fn red(node: &Arc<Node>) -> Option<u8> {
+    node.output.step(node);
+    node.output.published(|published| {
+        let frame = published.targets.get("lamp")?;
+        frame
+            .value
+            .get(folo_protocol::frames::SURFACE_HEADER_LEN)
+            .copied()
+    })
+}
+
+/// Steps the output until the target's red is `wanted`.
+async fn shows(node: &Arc<Node>, wanted: u8) {
+    let start = Instant::now();
+    loop {
+        let now = red(node);
+        if now == Some(wanted) {
+            return;
+        }
+        assert!(start.elapsed() < WAIT, "{now:?} instead of {wanted}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_token_is_shown_once_and_takes_its_place_among_the_sources() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let body = json!({"name": "Game", "surfaces": ["main", "side"]});
+    let (id, token) = issue(&setup, &body).await;
+    assert!(token.starts_with("folo_i_") && id.starts_with("ingest-"));
+    // Last, so nothing that runs loses its surface
+    assert_eq!(sources(&setup, 0), json!(["local", id]));
+    assert_eq!(sources(&setup, 1), json!([id]));
+
+    let list = setup.ask(LOCAL, "GET", TOKENS, &[], &NONE).await.body;
+    let info = list[0].clone();
+    serde_json::from_value::<IngestTokenInfo>(info.clone()).expect("an IngestTokenInfo");
+    assert_eq!(info["kind"], "surfaces");
+    assert_eq!(info["surfaces"], json!(["main", "side"]));
+    assert_eq!(
+        (&info["connected"], &info["last_used"]),
+        (&json!(false), &json!(0))
+    );
+    let document = setup.node.store.get(Doc::Clients).to_string();
+    for text in [list.to_string(), document.clone()] {
+        assert!(!text.contains(&token), "{text}");
+    }
+    assert!(document.contains("key_hash") && !list.to_string().contains("key_hash"));
+
+    let path = format!("{TOKENS}/{id}");
+    let gone = setup.ask(LOCAL, "DELETE", &path, &[], &NONE).await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    assert_eq!(sources(&setup, 0), json!(["local"]));
+    assert_eq!(sources(&setup, 1), json!([]));
+    setup
+        .ask(LOCAL, "DELETE", &path, &[], &NONE)
+        .await
+        .is(404, "not_found");
+    // Both changes have their audit line, and none has the token
+    let lines = setup.node.access.lines.lock().unwrap().join("\n");
+    assert!(lines.contains(&format!("local POST /api/v1{TOKENS} 201")));
+    assert!(lines.contains(&format!("local DELETE /api/v1{path} 204")));
+    assert!(!lines.contains(&token));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn bad_requests_for_a_token_change_nothing() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let before = setup.node.store.get(Doc::Zones);
+    let many: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+    for body in [
+        json!({}),
+        json!({"name": "x"}),
+        json!({"name": "x", "surfaces": []}),
+        json!({"name": "x", "surfaces": many}),
+        json!({"name": "x", "surfaces": ["main", "main"]}),
+        json!({"name": "x", "surfaces": ["main"], "kind": "local"}),
+        json!({"name": "n".repeat(65), "surfaces": ["main"]}),
+    ] {
+        let answer = setup.ask(LOCAL, "POST", TOKENS, &[], &body).await;
+        answer.is(400, "bad_body");
+    }
+    let unknown = json!({"name": "x", "surfaces": ["main", "none"]});
+    let answer = setup.ask(LOCAL, "POST", TOKENS, &[], &unknown).await;
+    answer.is(404, "not_found");
+    assert_eq!(answer.body["error"]["details"]["what"], "surface");
+    assert_eq!(*setup.node.store.get(Doc::Zones), *before);
+    setup.stop().await;
+
+    // On a source the controller assigns the surfaces
+    let source = Setup::new("role = \"source\"\n");
+    let body = json!({"name": "x", "surfaces": ["main"]});
+    let answer = source.ask(LOCAL, "POST", TOKENS, &[], &body).await;
+    answer.is(400, "bad_body");
+    source.stop().await;
+}
+
+#[tokio::test]
+async fn a_full_list_of_tokens_leaves_no_trace_in_the_zones() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let token = |i: usize| json!({"id": format!("ingest-{i}"), "key_hash": format!("{i}")});
+    let tokens: Vec<Value> = (0..64).map(token).collect();
+    let filled = setup.node.store.update(Doc::Clients, |document| {
+        let mut document = document.clone();
+        document["ingest_tokens"] = json!(tokens);
+        Ok::<_, folo_store::StoreError>(document)
+    });
+    assert_eq!(
+        filled.unwrap()["ingest_tokens"].as_array().unwrap().len(),
+        64
+    );
+    let body = json!({"name": "x", "surfaces": ["main"]});
+    let answer = setup.ask(LOCAL, "POST", TOKENS, &[], &body).await;
+    answer.is(409, "list_full");
+    assert_eq!(sources(&setup, 0), json!(["local"]));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn each_key_opens_its_own_doors_only() {
+    const SURFACES: &str = "/ingest/surfaces";
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (_, control) = setup.issue("control").await;
+    let (_, admin) = setup.issue("admin").await;
+    let body = json!({"name": "Game", "surfaces": ["main"]});
+    let (_, token) = issue(&setup, &body).await;
+
+    // Tokens are an admin's business, their list too
+    for (method, path) in [
+        ("GET", TOKENS),
+        ("POST", TOKENS),
+        ("DELETE", "/ingest/tokens/x"),
+    ] {
+        let refused = setup.with_key(&control, method, path, &body).await;
+        refused.is(403, "insufficient_scope");
+    }
+    let listed = setup.with_key(&admin, "GET", TOKENS, &NONE).await;
+    assert_eq!(listed.status, StatusCode::OK);
+
+    // No key but a token, from this machine neither
+    for peer in [LAN, LOCAL] {
+        let answer = setup.ask(peer, "GET", SURFACES, &[], &NONE).await;
+        answer.is(401, "unauthorized");
+        for key in [&admin, &control] {
+            let bearer = format!("Bearer {key}");
+            let headers = [("authorization", bearer.as_str())];
+            let answer = setup.ask(peer, "GET", SURFACES, &headers, &NONE).await;
+            answer.is(401, "unauthorized");
+        }
+    }
+    // Nor in the URL
+    let path = format!("{SURFACES}?token={token}");
+    let answer = setup.ask(LAN, "GET", &path, &[], &NONE).await;
+    answer.is(401, "unauthorized");
+    // It is checked before the upgrade, which this request isn't
+    let answer = setup.with_key(&token, "GET", SURFACES, &NONE).await;
+    answer.is(400, "websocket_required");
+    // And opens nothing else
+    let answer = setup.with_key(&token, "GET", "/state", &NONE).await;
+    answer.is(401, "unauthorized");
+    let login = json!({"key": token});
+    let answer = setup.ask(LAN, "POST", "/auth/login", &[], &login).await;
+    answer.is(401, "unauthorized");
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn wrong_tokens_have_to_wait_and_a_right_one_clears_nothing() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let ask = async |key: &str| setup.with_key(key, "GET", "/ingest/surfaces", &NONE).await;
+    for guess in 0..4 {
+        ask(&format!("folo_i_{guess}"))
+            .await
+            .is(401, "unauthorized");
+        // The holder of a token can't use it to go on guessing
+        ask(&token).await.is(400, "websocket_required");
+    }
+    ask("folo_i_4").await.is(401, "unauthorized");
+    let answer = ask(&token).await;
+    answer.is(429, "too_many_attempts");
+    assert_eq!(answer.headers[header::RETRY_AFTER], "1");
+    // The same address with a client key: one count for both
+    let answer = setup.with_key("folo_c_x", "GET", "/state", &NONE).await;
+    answer.is(429, "too_many_attempts");
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn frames_reach_the_target_until_they_go_stale() {
+    let setup = Setup::new(REMOTE);
+    let zone = add_zone(&setup).await;
+    let (id, token) = issue(
+        &setup,
+        &json!({"name": "Game", "surfaces": ["side", "main"]}),
+    )
+    .await;
+    let (port, server) = serve(&setup.node, LAN).await;
+    shows(&setup.node, 10).await; // the background
+
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    let expected = json!([
+        {"index": 0, "id": "side", "width": 2, "height": 1, "active": true},
+        {"index": 1, "id": "main", "width": 4, "height": 1, "active": true},
+    ]);
+    assert_eq!(told(&mut client).await, expected);
+    let list = setup.ask(LOCAL, "GET", TOKENS, &[], &NONE).await.body;
+    assert_eq!(list[0]["connected"], true);
+    assert!(list[0]["last_used"].as_u64().unwrap() > 0);
+
+    send(&mut client, frame(1, 1, (4, 1), 200)).await;
+    shows(&setup.node, 200).await;
+    let quiet = |node: &Arc<Node>| node.output.published(|p| p.zones[&zone].quiet_s);
+    assert!(quiet(&setup.node) < 0.4, "the program counts as active");
+    // An older frame isn't taken, a newer one is, with the surface's master
+    let mut dimmed = (*setup.node.store.get(Doc::Zones)).clone()["zones"][0].clone();
+    dimmed["surfaces"][0]["master"] = json!(0.5);
+    let path = format!("/zones/{zone}");
+    let put = setup.ask(LOCAL, "PUT", &path, &[], &dimmed).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    send(&mut client, frame(1, 2, (4, 1), 200)).await;
+    shows(&setup.node, 100).await;
+
+    // Nothing for 500 ms: the background (at half) again, and silence
+    shows(&setup.node, 5).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    red(&setup.node);
+    assert!(quiet(&setup.node) > 0.0);
+
+    // A surface that doesn't list the token any more doesn't show it
+    dimmed["surfaces"][0]["sources"] = json!(["local"]);
+    setup.ask(LOCAL, "PUT", &path, &[], &dimmed).await;
+    send(&mut client, frame(1, 3, (4, 1), 200)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(red(&setup.node), Some(5));
+    dimmed["surfaces"][0]["sources"] = json!(["local", id]);
+    setup.ask(LOCAL, "PUT", &path, &[], &dimmed).await;
+    send(&mut client, frame(1, 4, (4, 1), 200)).await;
+    shows(&setup.node, 100).await;
+    server.abort();
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn revoking_a_token_ends_its_connection_and_its_picture_at_once() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let (port, server) = serve(&setup.node, LAN).await;
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    told(&mut client).await;
+    send(&mut client, frame(0, 1, (4, 1), 200)).await;
+    shows(&setup.node, 200).await;
+
+    let path = format!("{TOKENS}/{id}");
+    setup.ask(LOCAL, "DELETE", &path, &[], &NONE).await;
+    // Without waiting for the frame to go stale
+    assert_eq!(red(&setup.node), Some(10));
+    let (code, reason) = closed(&mut client).await;
+    assert_eq!(
+        (code, reason.as_str()),
+        (POLICY, "the ingest token was revoked")
+    );
+    let answer = setup
+        .with_key(&token, "GET", "/ingest/surfaces", &NONE)
+        .await;
+    answer.is(401, "unauthorized");
+
+    // One that goes away in the document only, as an edited file does
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    told(&mut client).await;
+    let removed = setup.node.store.update(Doc::Clients, |document| {
+        let mut document = document.clone();
+        document["ingest_tokens"] = json!([]);
+        Ok::<_, folo_store::StoreError>(document)
+    });
+    removed.unwrap();
+    assert_eq!(closed(&mut client).await.0, POLICY);
+    server.abort();
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_second_connection_replaces_the_first() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    let (port, server) = serve(&setup.node, LAN).await;
+    let mut first = connect(port, "/ingest/surfaces", &token).await;
+    told(&mut first).await;
+    send(&mut first, frame(0, 900, (4, 1), 200)).await;
+    shows(&setup.node, 200).await;
+    let mut second = connect(port, "/ingest/surfaces", &token).await;
+    told(&mut second).await;
+    let (code, reason) = closed(&mut first).await;
+    assert_eq!(
+        (code, reason.as_str()),
+        (POLICY, "another connection uses this token")
+    );
+    // Its count starts over
+    send(&mut second, frame(0, 1, (4, 1), 90)).await;
+    shows(&setup.node, 90).await;
+    server.abort();
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn what_isnt_a_frame_of_the_token_ends_the_connection() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (_, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["side"]})).await;
+    let (port, server) = serve(&setup.node, LAN).await;
+    let good = frame(0, 1, (2, 1), 200);
+    let changed = |at: usize, value: u8| {
+        let mut bytes = good.clone();
+        bytes[at] = value;
+        Message::Binary(bytes.into())
+    };
+    let too_large = Message::Binary(vec![0; 110_621].into());
+    for (message, code) in [
+        (changed(0, b'X'), POLICY),
+        (changed(6, 0b11), POLICY),
+        (Message::Binary(good[..30].to_vec().into()), POLICY),
+        (Message::Binary(Vec::new().into()), POLICY),
+        (Message::Text("{}".into()), POLICY),
+        // The zone's other surface, which the token isn't bound to
+        (Message::Binary(frame(1, 1, (4, 1), 200).into()), POLICY),
+        (too_large, 1009),
+    ] {
+        let mut client = connect(port, "/ingest/surfaces", &token).await;
+        told(&mut client).await;
+        client.send(message.clone()).await.unwrap();
+        let (closed_with, reason) = closed(&mut client).await;
+        assert_eq!(closed_with, code, "{reason}");
+    }
+    assert_eq!(red(&setup.node), Some(10), "nothing got through");
+
+    // A frame of another size is dropped, and the program told the size again
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    let first = told(&mut client).await;
+    send(&mut client, frame(0, 1, (3, 1), 200)).await;
+    assert_eq!(told(&mut client).await, first);
+    // As it is when the surface changes
+    let mut zone = setup.node.store.get(Doc::Zones)["zones"][0].clone();
+    zone["surfaces"][1]["resolution"]["width"] = json!(3);
+    let path = format!("/zones/{}", zone["id"].as_str().unwrap());
+    setup.ask(LOCAL, "PUT", &path, &[], &zone).await;
+    assert_eq!(told(&mut client).await[0]["width"], 3);
+    server.abort();
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn local_ingest_is_for_programs_on_the_sources_machine() {
+    const PATH: &str = "/ingest/local";
+    let source = Setup::new(&format!("role = \"source\"\n{REMOTE}"));
+    let (_, token) = issue(&source, &json!({"name": "Script"})).await;
+    let bearer = format!("Bearer {token}");
+    let auth = ("authorization", bearer.as_str());
+    // Another machine, even with the right token
+    let answer = source.ask(LAN, "GET", PATH, &[auth], &NONE).await;
+    answer.is(403, "loopback_only");
+    // This machine by a name of the LAN, which someone there could take over
+    let by_name = [auth, ("host", "tv.local:8777")];
+    let answer = source.ask(LOCAL, "GET", PATH, &by_name, &NONE).await;
+    answer.is(403, "loopback_only");
+    let answer = source.ask(LOCAL, "GET", PATH, &[], &NONE).await;
+    answer.is(401, "unauthorized");
+    let answer = source.ask(LOCAL, "GET", PATH, &[auth], &NONE).await;
+    answer.is(400, "websocket_required");
+    // External ingest is the controller's
+    let answer = source
+        .ask(LOCAL, "GET", "/ingest/surfaces", &[auth], &NONE)
+        .await;
+    answer.is(403, "not_a_controller");
+
+    // The surfaces are those the controller assigns, whenever it does
+    let (port, server) = serve(&source.node, LOCAL).await;
+    let mut client = connect(port, PATH, &token).await;
+    assert_eq!(told(&mut client).await, json!([]));
+    let config = |ids: &[&str]| {
+        let surfaces: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"surface": {"id": id}}))
+            .collect();
+        let sizes: Vec<Value> = ids
+            .iter()
+            .map(|_| json!({"width": 5, "height": 1}))
+            .collect();
+        json!({"surfaces": surfaces, "scenes": [], "publish": {"surfaces": sizes}})
+    };
+    source.node.supervisor.set_config(Some(config(&["b"])));
+    let b = json!({"index": 0, "id": "b", "width": 5, "height": 1, "active": true});
+    assert_eq!(told(&mut client).await, json!([b]));
+    // An index keeps its surface when the controller numbers them afresh
+    source.node.supervisor.set_config(Some(config(&["a", "b"])));
+    let a = json!({"index": 1, "id": "a", "width": 5, "height": 1, "active": true});
+    assert_eq!(told(&mut client).await, json!([b, a]));
+    send(&mut client, frame(1, 1, (5, 1), 7)).await;
+    let start = Instant::now();
+    while source.node.ingest.sent()[0].frames.is_empty() {
+        assert!(start.elapsed() < WAIT);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(source.node.ingest.sent()[0].frames[0].0, "a");
+    server.abort();
+    source.stop().await;
+
+    let controller = Setup::new(REMOTE);
+    let answer = controller.ask(LOCAL, "GET", PATH, &[auth], &NONE).await;
+    answer.is(403, "not_a_source");
+    controller.stop().await;
+}
+
+#[tokio::test]
+async fn a_token_works_at_the_endpoint_of_its_kind_only() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    let (id, token) = issue(&setup, &json!({"name": "Game", "surfaces": ["main"]})).await;
+    // As a node has it that was a source when the token was made
+    let turned = setup.node.store.update(Doc::Clients, |document| {
+        let mut document = document.clone();
+        document["ingest_tokens"][0]["kind"] = json!("local");
+        Ok::<_, folo_store::StoreError>(document)
+    });
+    assert_eq!(turned.unwrap()["ingest_tokens"][0]["id"], id.as_str());
+    let answer = setup
+        .with_key(&token, "GET", "/ingest/surfaces", &NONE)
+        .await;
+    answer.is(401, "unauthorized");
+    setup.stop().await;
+}
+
+/// The log has the token's id and why its connection ended, and nothing of
+/// the token or of what the program sent.
+#[tokio::test]
+async fn the_log_has_no_token_and_no_pixels() {
+    let setup = Setup::new(REMOTE);
+    add_zone(&setup).await;
+    crate::logs::init(log::LevelFilter::Debug);
+    let file = setup.node.place.folders.data.join("ingest-test.log");
+    crate::logs::open_file(&file).unwrap();
+    let (id, token) = issue(&setup, &json!({"name": "SecretGame", "surfaces": ["main"]})).await;
+    let (port, server) = serve(&setup.node, LAN).await;
+    let mut client = connect(port, "/ingest/surfaces", &token).await;
+    told(&mut client).await;
+    send(&mut client, frame(0, 1, (4, 1), 171)).await;
+    shows(&setup.node, 171).await;
+    client
+        .send(Message::Text("PRIVATE-TEXT".into()))
+        .await
+        .unwrap();
+    closed(&mut client).await;
+    let start = Instant::now();
+    let log = loop {
+        let log = std::fs::read_to_string(&file).unwrap();
+        if log.contains("is gone") {
+            break log;
+        }
+        assert!(start.elapsed() < WAIT, "{log}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    crate::logs::close_file();
+    assert!(
+        log.contains(&format!("connected with ingest token {id}")),
+        "{log}"
+    );
+    assert!(log.contains("text messages aren't taken"), "{log}");
+    let hash = setup.node.store.get(Doc::Clients)["ingest_tokens"][0]["key_hash"].clone();
+    let hash = hash.as_str().unwrap();
+    for secret in [
+        &token[7..],
+        hash,
+        "SecretGame",
+        "PRIVATE-TEXT",
+        "171, 171",
+        "abab",
+    ] {
+        assert!(!log.contains(secret), "{secret} is in the log");
+    }
+    server.abort();
+    setup.stop().await;
+}

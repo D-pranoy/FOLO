@@ -21,6 +21,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::api::with_screens;
+use crate::local_ingest::LocalFrames;
 use crate::node::Node;
 
 /// What the engine sent is passed on at most this often.
@@ -31,7 +32,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const TYPE_RPC: u8 = 0x01;
-const TYPE_SURFACE: u8 = 0x02;
+pub(crate) const TYPE_SURFACE: u8 = 0x02;
 /// JSON-RPC errors.
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
@@ -165,7 +166,7 @@ impl Link<'_> {
     }
 }
 
-fn rpc(body: &Value) -> Vec<u8> {
+pub(crate) fn rpc(body: &Value) -> Vec<u8> {
     let mut out = vec![TYPE_RPC];
     out.extend_from_slice(body.to_string().as_bytes());
     out
@@ -303,15 +304,30 @@ struct Newest {
     configured: bool,
     /// The newest update passed on.
     update: u64,
+    /// The local programs' frames, in place of the engine's (ADR-0050 D20).
+    local: LocalFrames,
 }
 
 impl Newest {
     /// What the engine sent since the last time, the newest of each, in the
-    /// order it came.
+    /// order it came, with the local programs' frames for the surfaces they feed.
     fn take(&mut self, node: &Node) -> Vec<Vec<u8>> {
-        if !self.configured || !node.supervisor.linked() {
+        if !self.configured {
             return Vec::new();
         }
+        let chosen = self.local.choose(node);
+        let linked = node.supervisor.linked();
+        let engine = if linked {
+            self.engine(node, !chosen.is_empty())
+        } else {
+            Vec::new()
+        };
+        self.local.merge(engine, &chosen, linked)
+    }
+
+    /// What the engine sent since the last time. While local programs send,
+    /// its activity is left out: the node reports the source's itself.
+    fn engine(&mut self, node: &Node, programs: bool) -> Vec<Vec<u8>> {
         let since = self.update;
         let (mut messages, update) = node.supervisor.received(|received| {
             let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -319,7 +335,7 @@ impl Newest {
                 rpc(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
             };
             for (method, sent) in &received.notifications {
-                if sent.update > since {
+                if sent.update > since && !(programs && method == "activity") {
                     out.push((sent.update, notify(method, &sent.value)));
                 }
             }
