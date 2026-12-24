@@ -48,7 +48,8 @@ class AskController(TypedDict):
     # host:port, or [IPv6]:port.
     address: str
     # Others where a search found it, perhaps none. With this field every address is held to the
-    # LAN, and only the one that proves the key is kept; without it, address is dialled as it is.
+    # LAN, and only the one that proves the key is kept; without it, address is dialled as it is,
+    # unless it is a .local name.
     addresses: NotRequired[list[str]]
     # Its static X25519 key: 32 bytes, base64url.
     public_key: str

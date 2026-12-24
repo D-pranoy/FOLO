@@ -166,7 +166,7 @@
      "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$"
     },
     "addresses": {
-     "description": "Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is.",
+     "description": "Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name.",
      "type": "array",
      "items": {
       "type": "string",

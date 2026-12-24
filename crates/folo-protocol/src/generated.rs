@@ -435,7 +435,7 @@ impl ::std::default::Default for ApproveRequestScope {
 pub struct AskController {
     ///host:port, or [IPv6]:port.
     pub address: AskControllerAddress,
-    ///Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is.
+    ///Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name.
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub addresses: ::std::vec::Vec<AskControllerAddressesItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]

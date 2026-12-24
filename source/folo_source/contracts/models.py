@@ -127,7 +127,7 @@ class AskController(BaseModel):
     addresses: Annotated[
         list[Address1] | None,
         Field(
-            description='Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is.',
+            description='Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name.',
             max_length=63,
         ),
     ] = None
