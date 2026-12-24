@@ -95,7 +95,7 @@ The entities planned in [Home Assistant](../integrations/home-assistant.md#chose
 | Sensors | topics `status`, `input:<source>` | Yes |
 | Identify button | `identify_target` | Yes |
 | Restart button | None: the client API has no restart | No, the API needs an endpoint or the plan drops the button |
-| Update | `get_updates`, `approve_update`, `skip_update` | With [RB-17](../runbooks/m7-network.md#rb-17-ota-updates); the API has no release URL yet |
+| Update | `get_updates` (with `release_url`), `approve_update`, `skip_update` | Yes; its updates come as `event` messages of kind `update` |
 | Discovery (zeroconf) | None: Home Assistant browses by itself | With [RB-15](../runbooks/m7-network.md#rb-15-client-access) step 6 |
 | Pairing and reauth | `request_client_key` | With RB-15 step 4 |
 

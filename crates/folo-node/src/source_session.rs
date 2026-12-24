@@ -22,6 +22,10 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::api::with_screens;
 use crate::node::Node;
+use crate::updates::{
+    self,
+    link::{Owned, Reported},
+};
 
 /// What the engine sent is passed on at most this often.
 const PASS_ON_EVERY: Duration = Duration::from_micros(16_667);
@@ -64,6 +68,8 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
     let mut heartbeat = interval(REMOTE_HEARTBEAT);
     let mut status = interval(STATUS_EVERY);
     let mut pass_on = interval(PASS_ON_EVERY);
+    let mut reported = Reported::default();
+    let _owned = Owned(&node.updates);
     pass_on.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         // What waits goes out first, in order: frames under one numbering
@@ -109,9 +115,14 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
                     link.queue(&message);
                 }
             }
-            _ = status.tick() => if let Some(status) = own_status(node) {
-                link.queue(&status);
-            },
+            _ = status.tick() => {
+                if let Some(status) = own_status(node) {
+                    link.queue(&status);
+                }
+                for (method, params) in node.updates.reports(node, &mut reported) {
+                    link.queue(&notification(method, &params));
+                }
+            }
             _ = heartbeat.tick() => link.queue(&[]),
             () = sleep_until(link.last_seen + REMOTE_TIMEOUT) => {
                 return "nothing arrived for too long";
@@ -169,6 +180,10 @@ fn rpc(body: &Value) -> Vec<u8> {
     let mut out = vec![TYPE_RPC];
     out.extend_from_slice(body.to_string().as_bytes());
     out
+}
+
+fn notification(method: &str, params: &Value) -> Vec<u8> {
+    rpc(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
 }
 
 fn answer(id: &Value, result: Result<Value, RpcError>) -> Vec<u8> {
@@ -234,6 +249,12 @@ fn receive(
         let _ = configs.send((id, params));
         return;
     }
+    if method.starts_with("update.") {
+        // At once, so that they count in the order they came
+        let result = updates::link::answer(node, &method, &params);
+        let _ = answers.send(answer(&id, result));
+        return;
+    }
     let (node, answers) = (Arc::clone(node), answers.clone());
     tokio::spawn(async move {
         let result = call(&node, &method, params).await;
@@ -261,7 +282,7 @@ fn config_of(params: &Value) -> Result<Value, RpcError> {
 }
 
 /// A request's result, from the engine.
-async fn call(node: &Node, method: &str, params: Value) -> Result<Value, RpcError> {
+async fn call(node: &Arc<Node>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "inputs.list" | "media.control" | "media.art" => {}
         "restart" if params["component"] == "engine" => {}
@@ -315,16 +336,13 @@ impl Newest {
         let since = self.update;
         let (mut messages, update) = node.supervisor.received(|received| {
             let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
-            let notify = |method: &str, params: &Value| {
-                rpc(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
-            };
             for (method, sent) in &received.notifications {
                 if sent.update > since {
-                    out.push((sent.update, notify(method, &sent.value)));
+                    out.push((sent.update, notification(method, &sent.value)));
                 }
             }
             for sent in received.levels.values().filter(|sent| sent.update > since) {
-                out.push((sent.update, notify("levels", &sent.value)));
+                out.push((sent.update, notification("levels", &sent.value)));
             }
             for ((kind, _), sent) in &received.frames {
                 if sent.update > since {

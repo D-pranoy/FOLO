@@ -282,12 +282,15 @@ struct Client {
     revisions: HashMap<&'static str, u64>,
     /// The newest library event told (ADR-0038 D28).
     library_seen: u64,
+    /// The number of the newest change of the update table told (ADR-0052 D18).
+    updates_seen: u64,
 }
 
 impl Client {
     fn new(node: &Node) -> Self {
         let mut client = Self {
             library_seen: node.library.last_event(),
+            updates_seen: node.updates.last_change(),
             ..Self::default()
         };
         for (doc, name) in DOCUMENTS {
@@ -353,6 +356,11 @@ impl Client {
         for event in node.library.events_since(self.library_seen) {
             self.library_seen = event.seq;
             let data = json!({"kind": "library", "id": event.id, "state": event.state});
+            out.push(text(&json!({"type": "event", "data": data})));
+        }
+        let (seen, events) = node.updates.events_since(self.updates_seen);
+        self.updates_seen = seen;
+        for data in events {
             out.push(text(&json!({"type": "event", "data": data})));
         }
         if let Some(status) = self.status_of(node)

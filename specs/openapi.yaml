@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.9.0
+  version: 1.10.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
@@ -673,11 +673,39 @@ paths:
             application/json:
               schema: {$ref: 'schema/api.json#/$defs/UpdateStatus'}
         default: {$ref: '#/components/responses/Error'}
+  /updates/check:
+    post:
+      tags: [updates]
+      operationId: checkUpdates
+      summary: Check now, on every node
+      responses:
+        '202': {description: Checking.}
+        default: {$ref: '#/components/responses/Error'}
+  /updates/approve:
+    post:
+      tags: [updates]
+      operationId: approveUpdates
+      summary: Approve the updates of several nodes, or of all
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/ApproveUpdatesRequest'}
+      responses:
+        '202':
+          description: What was approved, and what wasn't.
+          content:
+            application/json:
+              schema: {$ref: 'schema/api.json#/$defs/ApprovedUpdates'}
+        default: {$ref: '#/components/responses/Error'}
   /updates/{node}/approve:
     parameters: [{$ref: '#/components/parameters/Node'}]
     post:
       tags: [updates]
       operationId: approveUpdate
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/ApproveUpdateRequest'}
       responses:
         '202': {description: Approved.}
         default: {$ref: '#/components/responses/Error'}

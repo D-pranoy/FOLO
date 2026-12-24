@@ -38,4 +38,5 @@ pub mod source_session;
 pub mod status;
 pub mod system_api;
 pub mod ui;
+pub mod updates;
 pub mod zones;

@@ -204,6 +204,11 @@
       "required": ["controller_id"],
       "additionalProperties": false
     },
+    "UpdateCheckParams": {
+      "type": "object",
+      "properties": {"channel": {"description": "Kept by the source for its later checks.", "enum": ["stable", "beta"]}},
+      "additionalProperties": false
+    },
     "UpdateApproveParams": {
       "type": "object",
       "properties": {"version": {"type": "string", "maxLength": 32}},
@@ -275,9 +280,12 @@
     "UpdateParams": {
       "type": "object",
       "properties": {
-        "version": {"type": "string", "maxLength": 32},
+        "version": {"description": "Empty in update.available when there is nothing to install.", "type": "string", "maxLength": 32},
         "progress": {"type": "number", "minimum": 0, "maximum": 1},
         "result": {"enum": ["installed", "failed", "rolled_back"]},
+        "failed_at": {"description": "In update.result: when it failed, in Unix milliseconds by the source's clock. A failure that is sent again has the same one.", "type": "integer", "minimum": 0},
+        "installs": {"description": "In update.available: whether the source installs updates itself. Otherwise message says how a person does. Left out: no.", "type": "boolean"},
+        "install_type": {"description": "The source's, in update.available. Left out without a marker.", "enum": ["windows-installer", "windows-portable", "windows-headless", "linux-headless", "appimage", "deb", "rpm", "aur", "docker"]},
         "message": {"type": "string", "maxLength": 1000}
       },
       "required": ["version"],

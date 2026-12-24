@@ -464,16 +464,77 @@
         "current": {"type": "string", "maxLength": 32},
         "available": {"description": "Empty when up to date.", "type": "string", "maxLength": 32},
         "state": {"enum": ["idle", "available", "downloading", "ready", "installing", "failed"]},
-        "approved": {"type": "boolean"}
+        "approved": {"description": "By a person or by the policy.", "type": "boolean"},
+        "skipped": {"type": "boolean"},
+        "waiting": {"description": "What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing.", "enum": ["", "controller", "window", "offline"]},
+        "progress": {"description": "Of the download.", "type": "number", "minimum": 0, "maximum": 1},
+        "release_url": {"description": "The release's page. Empty when up to date.", "type": "string", "maxLength": 200},
+        "install_type": {"description": "The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.", "enum": ["", "windows-installer", "windows-portable", "windows-headless", "linux-headless", "appimage", "deb", "rpm", "aur", "docker"]},
+        "installs": {"description": "Whether the node installs its update itself once approved. Otherwise a person does, and message says how.", "type": "boolean"},
+        "message": {"description": "For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.", "type": "string", "maxLength": 1000},
+        "checked": {"description": "When the node last checked, in Unix seconds; 0 for never.", "type": "integer", "minimum": 0}
       },
-      "required": ["node", "role", "current", "available", "state", "approved"],
+      "required": ["node", "role", "current", "available", "state", "approved", "skipped", "waiting", "progress", "release_url", "install_type", "installs", "message", "checked"],
+      "additionalProperties": false
+    },
+    "ApproveUpdateRequest": {
+      "type": "object",
+      "properties": {
+        "version": {"description": "The version the client showed; another one is refused.", "type": "string", "maxLength": 32}
+      },
+      "additionalProperties": false
+    },
+    "ApproveUpdatesRequest": {
+      "type": "object",
+      "properties": {
+        "updates": {"description": "The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.", "type": "array", "items": {"$ref": "#/$defs/ShownUpdate"}, "maxItems": 256}
+      },
+      "additionalProperties": false
+    },
+    "ShownUpdate": {
+      "type": "object",
+      "properties": {
+        "node": {"type": "string", "maxLength": 64},
+        "version": {"description": "Another one is refused.", "type": "string", "maxLength": 32}
+      },
+      "required": ["node", "version"],
+      "additionalProperties": false
+    },
+    "ApprovedUpdates": {
+      "type": "object",
+      "properties": {
+        "approved": {"type": "array", "items": {"type": "string", "maxLength": 64}},
+        "refused": {"type": "array", "items": {"$ref": "#/$defs/RefusedUpdate"}}
+      },
+      "required": ["approved", "refused"],
+      "additionalProperties": false
+    },
+    "RefusedUpdate": {
+      "type": "object",
+      "properties": {
+        "node": {"type": "string", "maxLength": 64},
+        "code": {"enum": ["not_found", "up_to_date", "other_version", "not_installable", "cuts_off_sources"]}
+      },
+      "required": ["node", "code"],
       "additionalProperties": false
     },
     "UpdatePolicy": {
       "type": "object",
       "properties": {
         "channel": {"enum": ["stable", "beta"], "default": "stable"},
-        "mode": {"description": "What happens when an update is found.", "enum": ["notify", "approve", "automatic"], "default": "approve"}
+        "mode": {"description": "What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.", "enum": ["notify", "approve", "automatic"], "default": "approve"},
+        "window": {"$ref": "#/$defs/MaintenanceWindow", "default": {}}
+      },
+      "additionalProperties": false
+    },
+    "MaintenanceWindow": {
+      "description": "The time of day in which updates may start installing. It may cross midnight.",
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "start": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "maxLength": 5, "default": "03:00"},
+        "end": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "maxLength": 5, "default": "05:00"},
+        "time_zone": {"description": "An IANA name such as Europe/Paris. Empty for the controller's own.", "type": "string", "maxLength": 64, "default": ""}
       },
       "additionalProperties": false
     },

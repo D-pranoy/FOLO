@@ -21,6 +21,37 @@ const status = {
   providers: [{ id: "hyperion", kind: "hyperion", enabled: true, state: "connected" }],
 };
 
+/** The node of fixtures/state.json. */
+const OWN = "demo";
+const RELEASES = "https://github.com/D-pranoy/FOLO/releases/tag";
+
+/** A row of the update table, with the update 1.2.0 unless `change` says otherwise. */
+const update = (id: string, change: object = {}) => ({
+  node: id,
+  role: "source",
+  current: "1.1.0",
+  available: "1.2.0",
+  state: "available",
+  approved: false,
+  skipped: false,
+  waiting: "",
+  progress: 0,
+  release_url: `${RELEASES}/v1.2.0`,
+  install_type: "windows-headless",
+  installs: true,
+  message: "",
+  checked: 1_766_600_000,
+  ...change,
+});
+
+const upToDate = { available: "", state: "idle", release_url: "" };
+
+const policy = {
+  channel: "stable",
+  mode: "approve",
+  window: { enabled: false, start: "03:00", end: "05:00", time_zone: "" },
+};
+
 const lines = [
   { time_ms: 1000, level: "info", source: "node", message: "Started" },
   { time_ms: 2000, level: "debug", source: "node", message: "Detail" },
@@ -44,6 +75,8 @@ async function node(page: Page, remote = false): Promise<{ restores: () => numbe
     if (path === "/system/reload") {
       return route.fulfill({ json: { applied: ["zones"], restart_required: ["listen.port"] } });
     }
+    if (path === "/updates") return route.fulfill({ json: { nodes: [update(OWN, upToDate)] } });
+    if (path === "/updates/policy") return route.fulfill({ json: policy });
     if (path === "/system/logs") return route.fulfill({ json: { lines } });
     if (path === "/system/backup") return route.fulfill({ body: "PK", contentType: "application/zip" });
     if (path === "/system/restore") {
@@ -97,4 +130,83 @@ test("another computer is told why the folders are missing", async ({ page }) =>
   await node(page, true);
   await page.goto("/#/system");
   await expect(page.getByText(/only in a browser on the computer/)).toBeVisible();
+});
+
+/** A controller whose table changes as the page approves and skips. */
+async function updating(page: Page): Promise<{ approvals: unknown[]; policies: unknown[]; problems: string[] }> {
+  const { problems } = await node(page);
+  const approvals: unknown[] = [];
+  const policies: unknown[] = [];
+  const how = "FOLO can't update itself here. Download the new version from the release page.";
+  let rows = [
+    update(OWN, { role: "controller" }),
+    update("desk"),
+    update("tv"),
+    update("broken", { state: "failed", message: "FOLO 1.2.0 didn't work, so the version before it runs again." }),
+    update("nas", { install_type: "linux-headless", installs: false, message: how }),
+  ];
+  // Later routes are asked first
+  await page.route("**/api/v1/updates**", async (route) => {
+    const request = route.request();
+    if (request.method() !== "GET") return route.fallback();
+    return route.fulfill({ json: { nodes: rows } });
+  });
+  await page.route("**/api/v1/updates/approve", async (route) => {
+    approvals.push(route.request().postDataJSON());
+    // Another version has come out for the TV since the page showed it
+    rows = rows.map((row) => {
+      if (row.node === "tv") return { ...row, available: "1.3.0", release_url: `${RELEASES}/v1.3.0` };
+      if (row.node === "desk") return { ...row, approved: true, waiting: "controller" };
+      return row.node === OWN ? { ...row, approved: true, state: "downloading", progress: 0.42 } : row;
+    });
+    const refused = [{ node: "tv", code: "other_version" }];
+    return route.fulfill({ status: 202, json: { approved: [OWN, "desk"], refused } });
+  });
+  await page.route("**/api/v1/updates/policy", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: policies.at(-1) ?? policy });
+    policies.push(route.request().postDataJSON());
+    return route.fulfill({ json: policies.at(-1) });
+  });
+  return { approvals, policies, problems };
+}
+
+test("updating all sends the versions on the screen, and leaves out what failed", async ({ page }, info) => {
+  const server = await updating(page);
+  await page.goto("/#/system");
+  const all = page.getByRole("button", { name: "Update all 3" });
+  await expect(all).toBeVisible();
+  await expect(page.getByText("Download the new version from the release page.")).toBeVisible();
+  // On a phone the buttons go below the text instead of squeezing it
+  const failure = await page.getByText("so the version before it runs again.").boundingBox();
+  expect(failure?.width).toBeGreaterThan(200);
+  // One each for this node, the desk, the TV and the one that failed; none for the one updated by hand
+  await expect(page.getByRole("button", { name: /^Update (This node|desk|tv|broken|nas)$/ })).toHaveCount(4);
+  await page.screenshot({ path: `screenshots/${info.project.name}-updates.png`, fullPage: true });
+
+  await all.click();
+  expect(server.approvals).toEqual([]);
+  await page.getByRole("button", { name: "Lights stop briefly. Update all?" }).click();
+  await expect(page.getByText("One update has changed and wasn't approved.")).toBeVisible();
+  const shown = [OWN, "desk", "tv"].map((id) => ({ node: id, version: "1.2.0" }));
+  expect(server.approvals).toEqual([{ updates: shown }]);
+  await expect(page.getByText("Downloading 42%")).toBeVisible();
+  await expect(page.getByText("Approved, after the controller's own update")).toBeVisible();
+  await expect(page.getByText("→ 1.3.0")).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("the update policy and its window are saved, and the page fits", async ({ page }, info) => {
+  const server = await updating(page);
+  await page.goto("/#/system");
+  await page.getByLabel("When an update is found").selectOption("automatic");
+  await expect.poll(() => server.policies).toEqual([{ ...policy, mode: "automatic" }]);
+  await page.getByText("Install only at a set time of day").click();
+  await page.getByLabel("From", { exact: true }).fill("23:30");
+  await page.getByLabel("From", { exact: true }).blur();
+  const window = { ...policy.window, enabled: true, start: "23:30" };
+  await expect.poll(() => server.policies.at(-1)).toEqual({ ...policy, mode: "automatic", window });
+  await page.screenshot({ path: `screenshots/${info.project.name}-update-policy.png`, fullPage: true });
+  const wider = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(wider).toBeLessThanOrEqual(0);
+  expect(server.problems).toEqual([]);
 });

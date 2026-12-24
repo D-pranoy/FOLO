@@ -936,9 +936,42 @@ class Operations(Transport):
             timeout=timeout,
         )
 
+    async def check_updates(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Check now, on every node."""
+        await self._send(
+            'POST',
+            (
+                'updates',
+                'check',
+            ),
+            timeout=timeout,
+        )
+
+    async def approve_updates(
+        self,
+        body: models.ApproveUpdatesRequest | None = None,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.ApprovedUpdates:
+        """Approve the updates of several nodes, or of all."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'updates',
+                'approve',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
     async def approve_update(
         self,
         node: str,
+        body: models.ApproveUpdateRequest | None = None,
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
@@ -951,6 +984,7 @@ class Operations(Transport):
                 'approve',
             ),
             timeout=timeout,
+            body=body,
         )
 
     async def skip_update(

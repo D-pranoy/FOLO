@@ -98,6 +98,23 @@ class ApproveRequest(BaseModel):
     ] = 'control'
 
 
+class ApproveUpdateRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    version: Annotated[
+        str | None,
+        Field(
+            description='The version the client showed; another one is refused.',
+            max_length=32,
+        ),
+    ] = None
+
+
+class ApprovedItem(RootModel[str]):
+    root: Annotated[str, Field(max_length=64)]
+
+
 class AskController(BaseModel):
     """
     A controller to ask, as it advertises itself.
@@ -1077,6 +1094,30 @@ class LogsTailParams(BaseModel):
     follow: bool
 
 
+class MaintenanceWindow(BaseModel):
+    """
+    The time of day in which updates may start installing. It may cross midnight.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    enabled: bool = False
+    start: Annotated[
+        str, Field(max_length=5, pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')
+    ] = '03:00'
+    end: Annotated[str, Field(max_length=5, pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')] = (
+        '05:00'
+    )
+    time_zone: Annotated[
+        str,
+        Field(
+            description="An IANA name such as Europe/Paris. Empty for the controller's own.",
+            max_length=64,
+        ),
+    ] = ''
+
+
 class MediaArt(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -1212,7 +1253,45 @@ class NodeUpdate(BaseModel):
         str, Field(description='Empty when up to date.', max_length=32)
     ]
     state: Literal['idle', 'available', 'downloading', 'ready', 'installing', 'failed']
-    approved: bool
+    approved: Annotated[bool, Field(description='By a person or by the policy.')]
+    skipped: bool
+    waiting: Annotated[
+        Literal['', 'controller', 'window', 'offline'],
+        Field(
+            description="What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing."
+        ),
+    ]
+    progress: Annotated[float, Field(description='Of the download.', ge=0.0, le=1.0)]
+    release_url: Annotated[
+        str,
+        Field(description="The release's page. Empty when up to date.", max_length=200),
+    ]
+    install_type: Annotated[
+        Literal['', 'windows-installer', 'windows-portable', 'windows-headless', 'linux-headless', 'appimage', 'deb', 'rpm', 'aur', 'docker'],
+        Field(
+            description="The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown."
+        ),
+    ]
+    installs: Annotated[
+        bool,
+        Field(
+            description='Whether the node installs its update itself once approved. Otherwise a person does, and message says how.'
+        ),
+    ]
+    message: Annotated[
+        str,
+        Field(
+            description='For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.',
+            max_length=1000,
+        ),
+    ]
+    checked: Annotated[
+        int,
+        Field(
+            description='When the node last checked, in Unix seconds; 0 for never.',
+            ge=0,
+        ),
+    ]
 
 
 class OnOff(BaseModel):
@@ -1622,6 +1701,14 @@ class ReferenceSize(BaseModel):
     height: Annotated[float, Field(ge=0.01, le=1000.0)] = 0.68
 
 
+class RefusedUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    node: Annotated[str, Field(max_length=64)]
+    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable', 'cuts_off_sources']
+
+
 class RelativeRegion(BaseModel):
     """
     start-end along a strip, 0-1 of its length. snap: cover takes every cell the range touches; nearest rounds both ends to the nearest cell, halves up, as the studio's built-in builders do (docs/architecture/pipeline.md, ADR-0038 D14).
@@ -1976,6 +2063,14 @@ class ShowResetRequest(BaseModel):
     zones: Annotated[list[Zone], Field(max_length=256, validate_default=True)] = []
 
 
+class ShownUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    node: Annotated[str, Field(max_length=64)]
+    version: Annotated[str, Field(description='Another one is refused.', max_length=32)]
+
+
 class SignalFrameHeader(BaseModel):
     """
     Header of a signal frame (FOLG), little-endian; count float32 values follow.
@@ -2153,13 +2248,48 @@ class UpdateApproveParams(BaseModel):
     version: Annotated[str, Field(max_length=32)]
 
 
+class UpdateCheckParams(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    channel: Annotated[
+        Literal['stable', 'beta'] | None,
+        Field(description='Kept by the source for its later checks.'),
+    ] = None
+
+
 class UpdateParams(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    version: Annotated[str, Field(max_length=32)]
+    version: Annotated[
+        str,
+        Field(
+            description='Empty in update.available when there is nothing to install.',
+            max_length=32,
+        ),
+    ]
     progress: Annotated[float | None, Field(ge=0.0, le=1.0)] = None
     result: Literal['installed', 'failed', 'rolled_back'] | None = None
+    failed_at: Annotated[
+        int | None,
+        Field(
+            description="In update.result: when it failed, in Unix milliseconds by the source's clock. A failure that is sent again has the same one.",
+            ge=0,
+        ),
+    ] = None
+    installs: Annotated[
+        bool | None,
+        Field(
+            description='In update.available: whether the source installs updates itself. Otherwise message says how a person does. Left out: no.'
+        ),
+    ] = None
+    install_type: Annotated[
+        Literal['windows-installer', 'windows-portable', 'windows-headless', 'linux-headless', 'appimage', 'deb', 'rpm', 'aur', 'docker'] | None,
+        Field(
+            description="The source's, in update.available. Left out without a marker."
+        ),
+    ] = None
     message: Annotated[str | None, Field(max_length=1000)] = None
 
 
@@ -2170,8 +2300,16 @@ class UpdatePolicy(BaseModel):
     channel: Literal['stable', 'beta'] = 'stable'
     mode: Annotated[
         Literal['notify', 'approve', 'automatic'],
-        Field(description='What happens when an update is found.'),
+        Field(
+            description='What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.'
+        ),
     ] = 'approve'
+    window: Annotated[MaintenanceWindow, Field(validate_default=True)] = {
+        'enabled': False,
+        'start': '03:00',
+        'end': '05:00',
+        'time_zone': '',
+    }
 
 
 class UpdateStatus(BaseModel):
@@ -2430,6 +2568,27 @@ class Ambient(BaseModel):
     level: Annotated[float, Field(ge=0.0, le=1.0)] = 0.35
     idle_after: Annotated[float, Field(ge=1.0, le=600.0)] = 5
     on_pause: bool = True
+
+
+class ApproveUpdatesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    updates: Annotated[
+        list[ShownUpdate] | None,
+        Field(
+            description='The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.',
+            max_length=256,
+        ),
+    ] = None
+
+
+class ApprovedUpdates(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    approved: list[ApprovedItem]
+    refused: list[RefusedUpdate]
 
 
 class AudioVisualizerParams(BaseModel):

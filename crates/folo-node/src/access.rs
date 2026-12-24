@@ -297,6 +297,13 @@ impl Access {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Writes a line of the audit log that a request's own line can't hold.
+    pub(crate) fn audit(&self, what: &str) {
+        let line = format!("audit: {what}");
+        log::info!("{line}");
+        self.audited(line);
+    }
+
     /// Keeps an audit line for the tests; the log has it already.
     #[cfg_attr(not(test), allow(clippy::unused_self, clippy::needless_pass_by_value))]
     fn audited(&self, line: String) {
@@ -747,6 +754,7 @@ mod tests {
             ("GET", "zones"),
             ("GET", "live"),
             ("GET", "system"),
+            ("GET", "updates"),
             ("GET", "library/packs/folo%2Fcore/export"),
             ("PUT", "show"),
             ("POST", "show/reset"),
@@ -784,6 +792,9 @@ mod tests {
             ("PUT", "system"),
             ("POST", "system/restore"),
             ("POST", "updates/n/approve"),
+            ("POST", "updates/approve"),
+            ("POST", "updates/check"),
+            ("PUT", "updates/policy"),
             ("POST", "something/new"),
             ("PATCH", "show"),
         ];

@@ -701,6 +701,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check now, on every node */
+        post: operations["checkUpdates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/updates/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve the updates of several nodes, or of all */
+        post: operations["approveUpdates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates/{node}/approve": {
         parameters: {
             query?: never;
@@ -3469,10 +3503,68 @@ export interface components {
             available: string;
             /** @enum {unknown} */
             state: "idle" | "available" | "downloading" | "ready" | "installing" | "failed";
+            /** @description By a person or by the policy. */
             approved: boolean;
+            skipped: boolean;
+            /**
+             * @description What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing.
+             * @enum {unknown}
+             */
+            waiting: "" | "controller" | "window" | "offline";
+            /** @description Of the download. */
+            progress: number;
+            /** @description The release's page. Empty when up to date. */
+            release_url: string;
+            /**
+             * @description The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.
+             * @enum {unknown}
+             */
+            install_type: "" | "windows-installer" | "windows-portable" | "windows-headless" | "linux-headless" | "appimage" | "deb" | "rpm" | "aur" | "docker";
+            /** @description Whether the node installs its update itself once approved. Otherwise a person does, and message says how. */
+            installs: boolean;
+            /** @description For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say. */
+            message: string;
+            /** @description When the node last checked, in Unix seconds; 0 for never. */
+            checked: number;
         };
         UpdateStatus: {
             nodes: components["schemas"]["NodeUpdate"][];
+        };
+        ShownUpdate: {
+            node: string;
+            /** @description Another one is refused. */
+            version: string;
+        };
+        ApproveUpdatesRequest: {
+            /** @description The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed. */
+            updates?: components["schemas"]["ShownUpdate"][];
+        };
+        RefusedUpdate: {
+            node: string;
+            /** @enum {unknown} */
+            code: "not_found" | "up_to_date" | "other_version" | "not_installable" | "cuts_off_sources";
+        };
+        ApprovedUpdates: {
+            approved: string[];
+            refused: components["schemas"]["RefusedUpdate"][];
+        };
+        ApproveUpdateRequest: {
+            /** @description The version the client showed; another one is refused. */
+            version?: string;
+        };
+        /** @description The time of day in which updates may start installing. It may cross midnight. */
+        MaintenanceWindow: {
+            /** @default false */
+            enabled: boolean;
+            /** @default 03:00 */
+            start: string;
+            /** @default 05:00 */
+            end: string;
+            /**
+             * @description An IANA name such as Europe/Paris. Empty for the controller's own.
+             * @default
+             */
+            time_zone: string;
         };
         UpdatePolicy: {
             /**
@@ -3481,11 +3573,13 @@ export interface components {
              */
             channel: "stable" | "beta";
             /**
-             * @description What happens when an update is found.
+             * @description What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.
              * @default approve
              * @enum {unknown}
              */
             mode: "notify" | "approve" | "automatic";
+            /** @default {} */
+            window: components["schemas"]["MaintenanceWindow"];
         };
         Listen: {
             /** @default 0.0.0.0 */
@@ -5105,6 +5199,50 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    checkUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Checking. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    approveUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveUpdatesRequest"];
+            };
+        };
+        responses: {
+            /** @description What was approved, and what wasn't. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovedUpdates"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     approveUpdate: {
         parameters: {
             query?: never;
@@ -5115,7 +5253,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveUpdateRequest"];
+            };
+        };
         responses: {
             /** @description Approved. */
             202: {

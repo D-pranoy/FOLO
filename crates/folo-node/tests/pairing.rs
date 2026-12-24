@@ -662,7 +662,7 @@ async fn noise(port: u16, me: &Identity, controller: &[u8; 32]) -> (Socket, Chan
 
 fn hello(id: &str, purpose: &Value) -> Vec<u8> {
     let node = json!({"id": id, "name": "Test", "version": "0", "platform": "test"});
-    let hello = json!({"version": ["1.5"], "node": node, "purpose": purpose});
+    let hello = json!({"version": ["1.6"], "node": node, "purpose": purpose});
     hello.to_string().into_bytes()
 }
 
@@ -759,17 +759,18 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
     // link ends, though the controller's own heartbeats keep coming
     let started = Instant::now();
     let mut heartbeats = 0;
+    let mut requests = Vec::new();
     loop {
         newer.send(Message::Ping(vec![].into())).await.ok();
         match tokio::time::timeout(Duration::from_secs(1), next(&mut newer)).await {
             Ok(Some(message)) => {
-                // Its configuration comes first, then heartbeats
+                // Its configuration and a check for updates, then heartbeats
                 let message = newer_channel.open(&message).unwrap();
                 if message.is_empty() {
                     heartbeats += 1;
                 } else {
                     let request: Value = serde_json::from_slice(&message[1..]).unwrap();
-                    assert_eq!(request["method"], "config.apply");
+                    requests.push(request["method"].as_str().unwrap().to_owned());
                 }
             }
             Ok(None) => break,
@@ -778,6 +779,8 @@ async fn only_a_right_proof_for_this_handshake_pairs() {
     }
     assert!(started.elapsed() > Duration::from_secs(14));
     assert!(heartbeats >= 3);
+    requests.sort();
+    assert_eq!(requests, ["config.apply", "update.check"]);
 
     // A message that doesn't decrypt ends the link at once
     let (mut newer, mut newer_channel, _) = noise(port, &me, &key).await;

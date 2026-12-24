@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -23,9 +24,10 @@ use crate::cli::{
     EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, LocationArgs, Place, RunArgs,
     env_var, locate,
 };
+use crate::updates::apply::Next;
 use crate::{
     access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
-    providers, restore, server, source_links, zones,
+    providers, restore, server, source_links, updates, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -95,6 +97,8 @@ pub struct Node {
     pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
+    /// Checking for updates, their approval and their order (RB-17).
+    pub updates: updates::Updates,
 }
 
 impl Node {
@@ -313,6 +317,16 @@ impl Node {
 /// settings from `node_toml`, and no engine.
 #[cfg(test)]
 pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
+    for_update_tests(dir, node_toml, updates::Updates::new(dir, dir))
+}
+
+/// [`for_tests`] with an update service of the test's own.
+#[cfg(test)]
+pub(crate) fn for_update_tests(
+    dir: &std::path::Path,
+    node_toml: &str,
+    updates: updates::Updates,
+) -> Arc<Node> {
     use folo_settings::folders::{Folders, Mode};
     let layered = folo_settings::layer(Some(node_toml), &|_| None, &[], Launch::Foreground)
         .expect("the test's node.toml reads");
@@ -368,6 +382,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         secrets,
         hue_sync: hue_sync::HueSync::default(),
         pairings: pairing::Pairings::default(),
+        updates,
     })
 }
 
@@ -560,18 +575,13 @@ pub(crate) async fn run_inner(
         eprintln!("--managed takes no other flags (ADR-0034 D2)");
         return EXIT_USAGE;
     }
-    match start(
-        location,
-        flags,
-        launch,
-        engine,
-        registry,
-        capture,
-        args.listener.as_deref(),
-    )
-    .await
-    {
-        Ok((node, listeners, _lock)) => serve_until(node, listeners, stop).await,
+    match start(location, flags, launch, engine, registry, capture, args).await {
+        Ok((node, listeners, home_lock)) => {
+            let (status, relaunch) = serve_until(node, listeners, stop).await;
+            // The new version takes the home's lock itself
+            drop(home_lock);
+            relaunch.map_or(status, |file| relaunched(&file, status))
+        }
         Err(failure) => {
             if log::max_level() == log::LevelFilter::Off {
                 eprintln!("{}", failure.message);
@@ -580,6 +590,18 @@ pub(crate) async fn run_inner(
             }
             logs::close_file();
             failure.status
+        }
+    }
+}
+
+/// Starts the updated program with this one's arguments.
+fn relaunched(file: &std::path::Path, status: u8) -> u8 {
+    let arguments = std::env::args_os().skip(1);
+    match std::process::Command::new(file).args(arguments).spawn() {
+        Ok(_) => status,
+        Err(why) => {
+            eprintln!("{} can't be started: {why}", file.display());
+            EXIT_FAILED
         }
     }
 }
@@ -594,7 +616,7 @@ async fn start(
     engine: Option<EngineCommand>,
     registry: Option<Registry>,
     capture: Option<CaptureCommand>,
-    listener: Option<&std::net::TcpListener>,
+    args: &RunArgs,
 ) -> Result<(Arc<Node>, Vec<TcpListener>, lock::HomeLock), Failure> {
     let place = locate(location, &flags, launch)?;
     let folders = &place.folders;
@@ -630,18 +652,23 @@ async fn start(
     let engine = engine.unwrap_or_else(|| EngineCommand::find(&place.exe_dir));
     std::fs::create_dir_all(&folders.data)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", folders.data.display())))?;
+    // First of all: a new version that can't even read the documents is on trial by then
+    let updates = update_service(&place, args.demo);
     // Before the first-run check and the documents: a restore may be half done
-    finish_restore(&folders.data)?;
+    finish_restore(&folders.data).map_err(|e| after_update(&updates, e))?;
     if !folders.data.join(Doc::Zones.file()).exists() {
         import::first_run(&engine, &folders.home, &place.cwd, &folders.data);
     }
-    let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
-    let identity = Arc::new(ensure_identity(&store)?);
-    let secrets = load_secrets(&store)?;
+    let store = Store::open(&folders.data)
+        .map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))
+        .map_err(|e| after_update(&updates, e))?;
+    let identity = ensure_identity(&store).map_err(|e| after_update(&updates, e))?;
+    let identity = Arc::new(identity);
+    let secrets = load_secrets(&store).map_err(|e| after_update(&updates, e))?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
     let role = role_of(&place.layered);
     access::ensure_master(&role, &place.folders.data);
-    let (listeners, listen) = bind(&place.layered, listener).await?;
+    let (listeners, listen) = bind(&place.layered, args.listener.as_deref()).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
     let supervisor = Supervisor::start(engine, url, Arc::new(EngineLog), wanted);
@@ -674,6 +701,7 @@ async fn start(
         role,
         listen,
         flags,
+        updates,
         settings: Settings::new(place.layered.clone()),
         library: Arc::new(Library::open(
             place.folders.data.join("library"),
@@ -698,6 +726,31 @@ async fn start(
         node.role
     );
     Ok((node, listeners, home_lock))
+}
+
+/// Updates for the node at `place`. The demo runs from a real install, but
+/// takes no updates and leaves that install's alone.
+fn update_service(place: &Place, demo: bool) -> updates::Updates {
+    let updates = updates::Updates::new(&place.folders.data, &place.exe_dir);
+    if demo {
+        updates.hold("The demo takes no updates.");
+        return updates;
+    }
+    let folders = &place.folders;
+    match updates::adapter::here(&folders.home, &folders.data, place.service) {
+        Some(applier) => updates.applying(applier),
+        None => updates,
+    }
+}
+
+/// Why the node can't start, and after a failed update also what to do about
+/// it: the new version may have saved documents this one can't read, and
+/// without the node nobody can look that up in the UI.
+fn after_update(updates: &updates::Updates, failure: Failure) -> Failure {
+    match updates.last_failure() {
+        Some(what) => Failure::new(failure.status, format!("{}\n{what}", failure.message)),
+        None => failure,
+    }
 }
 
 /// The role the settings give the node.
@@ -845,18 +898,21 @@ async fn bind(
     Ok((listeners, addresses[0]))
 }
 
-/// Serves until `stop`, then stops the output, the engine, the server and the store.
+/// Serves until `stop` or an update's restart, then stops the output, the
+/// engine, the server and the store. Returns the exit status, and the program
+/// to start instead of this one.
 async fn serve_until(
     node: Arc<Node>,
     listeners: Vec<TcpListener>,
     stop: impl Future<Output = ()> + Send,
-) -> u8 {
+) -> (u8, Option<PathBuf>) {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
     let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
     let output_task = tokio::spawn(output::Output::run(Arc::clone(&node), output_halted));
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
+    let updates_task = tokio::spawn(updates::run(Arc::clone(&node), halted.clone()));
     let mut servers = tokio::task::JoinSet::new();
     let advertiser = discovery::advertise(&node);
     for listener in listeners {
@@ -866,8 +922,17 @@ async fn serve_until(
         }));
     }
     let mut status = EXIT_OK;
+    let mut relaunch = None;
     tokio::select! {
         () = stop => log::info!("stopping"),
+        next = node.updates.leaving() => {
+            log::info!("stopping for an update");
+            match next {
+                Next::Exit(code) => status = code,
+                Next::Relaunch(file) => relaunch = Some(file),
+                Next::Installer => {}
+            }
+        }
         ended = servers.join_next() => {
             log::error!("the server stopped: {ended:?}");
             status = EXIT_FAILED;
@@ -890,6 +955,7 @@ async fn serve_until(
     node.capture.shutdown().await;
     tokio::join!(node.supervisor.shutdown(), node.output.shutdown());
     let _ = halt.send(true);
+    let _ = updates_task.await;
     if tokio::time::timeout(SERVER_STOP, async {
         while servers.join_next().await.is_some() {}
     })
@@ -905,7 +971,7 @@ async fn serve_until(
     }
     log::info!("stopped");
     logs::close_file();
-    status
+    (status, relaunch)
 }
 
 /// Completes on SIGINT or SIGTERM, or on the Windows console's Ctrl+C,

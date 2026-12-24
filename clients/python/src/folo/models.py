@@ -43,6 +43,22 @@ class ApproveRequest(TypedDict):
     scope: NotRequired[Literal['control', 'admin']]
 
 
+class ApproveUpdateRequest(TypedDict):
+    # The version the client showed; another one is refused.
+    version: NotRequired[str]
+
+
+class ApproveUpdatesRequest(TypedDict):
+    # The nodes, each with the version the client showed. Left out: every node with an update that
+    # can be approved and was neither skipped nor has failed.
+    updates: NotRequired[list[ShownUpdate]]
+
+
+class ApprovedUpdates(TypedDict):
+    approved: list[str]
+    refused: list[RefusedUpdate]
+
+
 # A controller to ask, as it advertises itself.
 class AskController(TypedDict):
     # host:port, or [IPv6]:port.
@@ -599,6 +615,15 @@ class MacroTarget(TypedDict):
     max: float
 
 
+# The time of day in which updates may start installing. It may cross midnight.
+class MaintenanceWindow(TypedDict):
+    enabled: bool
+    start: str
+    end: str
+    # An IANA name such as Europe/Paris. Empty for the controller's own.
+    time_zone: str
+
+
 # Cells of the surface onto elements of the target, optionally reversed.
 class ManualRange(TypedDict):
     cells: Span
@@ -741,7 +766,37 @@ class NodeUpdate(TypedDict):
     # Empty when up to date.
     available: str
     state: Literal['idle', 'available', 'downloading', 'ready', 'installing', 'failed']
+    # By a person or by the policy.
     approved: bool
+    skipped: bool
+    # What an approved update waits for: the controller's own update, the maintenance window or the
+    # node's link. Empty for nothing.
+    waiting: Literal['', 'controller', 'window', 'offline']
+    # Of the download.
+    progress: float
+    # The release's page. Empty when up to date.
+    release_url: str
+    # The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.
+    install_type: Literal[
+        '',
+        'windows-installer',
+        'windows-portable',
+        'windows-headless',
+        'linux-headless',
+        'appimage',
+        'deb',
+        'rpm',
+        'aur',
+        'docker',
+    ]
+    # Whether the node installs its update itself once approved. Otherwise a person does, and
+    # message says how.
+    installs: bool
+    # For a person: why the last check or update failed, why the node takes no updates, or how to
+    # update it by hand. Empty when there is nothing to say.
+    message: str
+    # When the node last checked, in Unix seconds; 0 for never.
+    checked: int
 
 
 # How on/off targets switch: a threshold with hysteresis and a minimum interval between changes.
@@ -923,6 +978,11 @@ class ReferenceSize(TypedDict):
     height: float
 
 
+class RefusedUpdate(TypedDict):
+    node: str
+    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable', 'cuts_off_sources']
+
+
 # Where a layer sits on its surface.
 type Region = CellsRegion | RelativeRegion | RectRegion
 
@@ -1076,6 +1136,12 @@ class ShowResetRequest(TypedDict):
     zones: NotRequired[list[str]]
 
 
+class ShownUpdate(TypedDict):
+    node: str
+    # Another one is refused.
+    version: str
+
+
 class Source(TypedDict):
     id: Id
     name: Name
@@ -1206,8 +1272,10 @@ class Unsubscribe(TypedDict):
 
 class UpdatePolicy(TypedDict):
     channel: Literal['stable', 'beta']
-    # What happens when an update is found.
+    # What happens when an update is found: it is only shown, it waits for an admin, or patch
+    # releases install by themselves and the rest waits.
     mode: Literal['notify', 'approve', 'automatic']
+    window: MaintenanceWindow
 
 
 class UpdateStatus(TypedDict):
