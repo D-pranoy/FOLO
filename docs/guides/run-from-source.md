@@ -5,10 +5,12 @@ Status: Accepted
 How to run the rebuild's node (`folo`) with the new UI from a checkout of `v1`, and how to bring over the settings of the FOLO studio. There are no installers yet ([M8](../runbooks/m8-release.md)).
 
 **Where this stands:**
-- The new UI is partial ([RB-11](../runbooks/m4-interface.md) has the status). The studio (`studio.py`) stays the complete interface until the UI reaches parity.
+- The new UI is partial ([RB-11](../runbooks/m4-interface.md) has the status). The studio (`studio.py`) stays the complete interface until the UI reaches parity. Where the UI has no screen yet, the other guides give [the request to send](api-requests.md).
 - The Hyperion, WLED and Hue outputs are tested against fake devices. Read the [live-device safety rules](../process/testing-policy.md#live-device-safety-rules) before pointing the node at real lights.
 
-> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns, which can trigger seizures in some people. The flash limiter is a setting of each zone and is **off by default** ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)).
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
+
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
 ## What you need
 
@@ -56,35 +58,29 @@ uv run cargo run -p folo-node -- status --home <folder> --port 8778
 
 ## Move from `studio.json`
 
-The node reads a studio configuration once and writes its own documents. It never changes `studio.json`, and it leaves a copy beside it as `studio.json.v1.bak`. What becomes what is in the [configuration model](../specs/config-model.md#migration-from-the-current-studiojson-version-1).
+The node reads a studio configuration once and writes its own documents. It never changes `studio.json`. The steps, what you get and how to go back are in [Move from the studio](../operations/migrate-from-studio.md).
 
 **Before you start:**
 - **Close the studio.** The studio and the node would both drive the same strip.
-- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as it runs. To look first, import a copy of `studio.json` in which `hyperion.enabled` is `false`.
-- **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from. Started from the root of a studio checkout, that is your live file.
+- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as it runs.
+- **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from.
 
-To import on purpose, with the node stopped:
+The imported zone has the flash limiter **off**. If anyone needs it, use [the safe order](../operations/migrate-from-studio.md#the-safe-order-with-the-lights-off-first) instead.
+
+To import on purpose, with the node stopped, and after a [checked backup](../operations/backup-and-restore.md#check-a-backup) if the node has settings already:
 
 ```
 uv run cargo run -p folo-node -- config import <path to studio.json> --home <folder>
 ```
 
-Then run the node as above. Importing again replaces `zones.json`, `show.json`, `providers.json`, `sources.json` and the imported presets with what the file says, so changes made in the node since are lost.
-
-| From the studio | In the node |
-|---|---|
-| The strip and its segments | Zone "Default", with a scene named "From the studio" |
-| Saved presets | Scenes in the "My presets" pack (their descriptions are not carried over) |
-| Hyperion host, port, priority and rate | Provider `hyperion`. The priority is the studio's, so only one of the two should run |
-| Audio input, ambient light, beat timing, album colours | The local source and the zone's settings |
-
-The flash limiter is off after an import, as for any zone.
-
-**Going back:** stop the node and start the studio. Its `studio.json` is as you left it. To start over in the node, delete its home folder.
-
 ## Lights
 
-The migrated zone drives Hyperion. Other devices are added as providers through the [client API](../specs/client-api.md); the UI has no screens for this yet. WLED is in [WLED](../integrations/wled.md). A Hue bridge can't be paired from the node yet ([Hue](../integrations/hue.md)).
+The migrated zone drives Hyperion. Add other devices on the page's **Devices** section:
+- [Set up WLED and Hyperion](wled-and-hyperion.md)
+- [Set up Philips Hue](hue.md)
+- [Zones, scenes and presets](zones-and-scenes.md)
+
+To try FOLO without any lights, run `uv run cargo run -p folo-node -- run --demo`. It makes up its own music and devices, listens on port 8778, and can't reach real ones ([demo mode](../process/testing-policy.md#demo-mode)).
 
 ## If something is wrong
 
@@ -94,4 +90,4 @@ The migrated zone drives Hyperion. Other devices are added as providers through 
 | The status shows no `folo-source` | Start the node with `uv run`, so the engine is on the `PATH` |
 | Exit status 3 | Another node holds that home folder |
 | The port is taken | The studio or another node is running: pick another `--port` |
-| A dark strip | Is sound playing, and is the zone's reactive mode on or auto? |
+| A dark strip | [Troubleshooting](troubleshooting.md#a-dark-strip-and-everything-else-works) |

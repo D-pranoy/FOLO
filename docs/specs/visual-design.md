@@ -1,6 +1,6 @@
 # Visual design
 
-Status: Accepted · Implementation: Partial (the current studio implements the visual language; the new UI implements this whole specification)
+Status: Accepted · Implementation: Partial (the current studio implements the visual language; the new UI follows this specification in what it has; its phone and tablet layouts aren't built)
 
 The visual language of every FOLO screen. Decided in [ADR-0029](../decisions/ADR-0029-visual-design-language.md). Layout and navigation are in [user interface](../architecture/ui.md). Behaviour is in the [UI parity checklist](ui-parity-checklist.md).
 

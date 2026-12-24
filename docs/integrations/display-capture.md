@@ -1,6 +1,6 @@
 # Display capture (screen sync)
 
-Status: Accepted · Implementation: Partial (the core crate, the Windows backend, the Linux portal backend, the capture link and the agent's link client; see [RB-14](../runbooks/m6-screen.md))
+Status: Accepted · Implementation: Partial ([RB-14](../runbooks/m6-screen.md) steps 1 to 7 and 9: the agent with its Windows and Linux backends and the bar detector, the capture link, the node's side and the Screen effect; no wizard or tray indicator, and the live verification is pending)
 
 Decided in [ADR-0015](../decisions/ADR-0015-display-capture.md) and [ADR-0037](../decisions/ADR-0037-display-capture-agent.md).
 
@@ -40,7 +40,7 @@ Decided in [ADR-0037](../decisions/ADR-0037-display-capture-agent.md); the messa
 - **Link:** the agent dials its node at `ws://127.0.0.1:<port>/api/v1/capture-link`. Its launch token and the link's URL are in its environment (`FOLO_CAPTURE_TOKEN`, `FOLO_CAPTURE_LINK`), never on its command line. The node forwards the frames unchanged to the engine over the local source link.
 - **Lifecycle:** the node starts the agent while capture is **wanted**: a screen input is enabled and an enabled Screen layer is in the active scene of one of the source's surfaces. It then asks for a capture (`capture.start`) and, when capture isn't wanted any more, stops it and the agent.
   - **Several screens:** one capture runs at a time. Of several enabled `inputs.screens[]` entries the first is captured.
-  - **Who asks:** the node asks only in the controller role while its own engine runs: the engine draws the Screen effect, and a source node gets its configuration from its controller (RB-16).
+  - **Who asks:** the node asks only while its own engine runs, because the engine draws the Screen effect. A controller decides from its documents, for the source `local`; a source node decides from the configuration its controller sent.
   - **No session:** a node launched with `--service` starts no agent. While capture is wanted its `SourceLive.screen` is `unavailable` and says why, and the screen list is empty.
   - **What clients see:** `off` while capture isn't wanted. While it is: `starting` until the agent has linked and reported; the agent's own status after that (without the restore token); `error`, with the agent's reason, when the agent refused `capture.start` (an unknown screen, say); `unavailable` while the agent can't run (it can't be started, or it exits again and again) until the node has started it again.
   - **Losing the link:** an agent that loses its node stops capturing, and captures again only when its node asks (the node asks again after the handshake). An agent in `error` stays so until the wish changes or the agent is started again.

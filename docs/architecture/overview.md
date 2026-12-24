@@ -1,6 +1,6 @@
 # Architecture overview
 
-Status: Accepted · Implementation: Partial (the node in both roles, but for join requests and sending a source its configuration, the effect engine, the capture agent and part of the UI; no desktop app, installers or updates)
+Status: Accepted · Implementation: Partial (the node in both roles, the effect engine, the capture agent and part of the UI; no desktop app, installers or updates)
 
 ## Components
 

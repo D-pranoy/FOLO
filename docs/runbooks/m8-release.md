@@ -1,6 +1,6 @@
 # M8 Release
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (RB-23: freezing the effect engine, in step 1; RB-24 as noted there)
 
 ## RB-19: Desktop app
 
@@ -136,6 +136,7 @@ Status: Accepted · Implementation: Not started
 
 **Goal:** documentation matches the implementation, and users can install and operate FOLO from it alone.
 **Depends on:** all previous run books.
+**Status:** on `v1` as it is now, and to be repeated as run books land: step 1 for the architecture, specification and integration documents; step 2's `AGENTS.md` as a [draft](../process/agents-draft.md), which replaces the studio parts when RB-11 step 15 lands; step 3 in [guides](../guides/troubleshooting.md); step 4 in [operations](../operations/README.md). `README.md` waits for installers.
 
 1. Update every document's `Implementation:` status. Reconcile any drift found during implementation, through ADRs where decisions changed.
 2. Rewrite `AGENTS.md` for the new architecture (commands, demo mode, fakes, safety rules) and `README.md`:

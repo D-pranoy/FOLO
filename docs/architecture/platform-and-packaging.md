@@ -1,6 +1,6 @@
 # Platform and packaging
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (the frozen effect engine, `packaging/folo-source.spec`, and the capture agent's reserved user unit; no desktop app, services, installers, packages or Docker image)
 
 Decided in [ADR-0017](../decisions/ADR-0017-desktop-app-tray-autostart-and-service.md) and [ADR-0018](../decisions/ADR-0018-packaging-and-supported-platforms.md). Release automation is in [ADR-0019](../decisions/ADR-0019-ci-cd-versioning-and-releases.md).
 
