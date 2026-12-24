@@ -3,9 +3,10 @@
 //! controller's pinned key, and reconnecting with backoff. The invite's code
 //! never goes to the log or into an error.
 
+use std::collections::HashMap;
 use std::io::{BufRead as _, IsTerminal as _, Read as _};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, State};
@@ -148,6 +149,37 @@ const FOUND_LIMIT: Duration = Duration::from_secs(30);
 /// Found addresses are dialled side by side, each this long after the one before.
 const FOUND_APART: Duration = Duration::from_millis(100);
 
+/// A link that ends sooner than this counts against its address.
+const SHORT_LINK: Duration = Duration::from_secs(30);
+/// So many short links in a row put an address behind the others. One is most
+/// often a restart.
+const SHORT_LINKS: u32 = 2;
+/// How long an address stays behind the others after the last time.
+const DOUBT_TIME: Duration = Duration::from_secs(600);
+
+/// The addresses that proved the controller's key and then let the source down,
+/// with how often and when last. Someone who passes a connection on to the
+/// controller can do that, so these are tried after all others. Only in memory:
+/// the pairing keeps its addresses and their order.
+#[derive(Default)]
+struct Doubts(HashMap<String, (u32, Instant)>);
+
+impl Doubts {
+    fn add(&mut self, address: &str, times: u32, now: Instant) {
+        self.0
+            .retain(|_, (_, last)| now.duration_since(*last) < DOUBT_TIME);
+        let (count, last) = self.0.entry(address.to_owned()).or_insert((0, now));
+        *count = count.saturating_add(times);
+        *last = now;
+    }
+
+    fn holds(&self, address: &str, now: Instant) -> bool {
+        self.0.get(address).is_some_and(|(count, last)| {
+            *count >= SHORT_LINKS && now.duration_since(*last) < DOUBT_TIME
+        })
+    }
+}
+
 /// A connection on which the controller has proved its key.
 type Proven = (Socket, Channel);
 
@@ -191,6 +223,7 @@ pub struct Joiner {
     state: watch::Sender<(u64, LinkState)>,
     /// The request to join without an invite (ADR-0045).
     pub(crate) asking: Asking,
+    doubts: Mutex<Doubts>,
 }
 
 impl Joiner {
@@ -203,6 +236,7 @@ impl Joiner {
             joins: watch::Sender::new(0),
             state: watch::Sender::new((0, LinkState::Idle)),
             asking: Asking::default(),
+            doubts: Mutex::default(),
         }
     }
 
@@ -281,6 +315,28 @@ impl Joiner {
         }
     }
 
+    /// Notes that an address proved the key and then let the source down.
+    fn doubt(&self, address: &str, times: u32) {
+        let mut doubts = self.doubts.lock().unwrap_or_else(PoisonError::into_inner);
+        doubts.add(address, times, Instant::now());
+    }
+
+    /// Notes how long the link at an address lasted.
+    fn lasted(&self, address: &str, time: Duration) {
+        if time < SHORT_LINK {
+            self.doubt(address, 1);
+        } else {
+            let mut doubts = self.doubts.lock().unwrap_or_else(PoisonError::into_inner);
+            doubts.0.remove(address);
+        }
+    }
+
+    /// Whether an address is tried after the others.
+    fn doubted(&self, address: &str) -> bool {
+        let doubts = self.doubts.lock().unwrap_or_else(PoisonError::into_inner);
+        doubts.holds(address, Instant::now())
+    }
+
     /// Changes the stored pairing, off the async threads.
     async fn store(&self, change: impl FnOnce(&mut Value) + Send + 'static) {
         let secrets = Arc::clone(&self.secrets);
@@ -327,17 +383,17 @@ impl Joiner {
                 self.state.send_replace((join, LinkState::Connecting));
             }
             let controller = fingerprint(&target.id());
-            let mut ended = None;
-            for address in &target.addresses {
-                ended = self.reached(node, &target, address, join, None).await;
-                if ended.is_some() {
-                    break;
-                }
-            }
+            let known = target.addresses.iter();
+            let (doubted, known): (Vec<_>, Vec<_>) = known.partition(|a| self.doubted(a));
+            let mut ended = self.dial_known(node, &target, &known, join).await;
             // It may have another address now. Not at once: most often it only restarts
-            if ended.is_none() && attempt > 0 && node.settings().settings.discovery.enabled {
+            let search = attempt > 0 || !doubted.is_empty();
+            if ended.is_none() && search && node.settings().settings.discovery.enabled {
                 let found = discovery::addresses_of(target.key, &target.addresses).await;
                 ended = self.dial_found(node, &target, found, join).await;
+            }
+            if ended.is_none() {
+                ended = self.dial_known(node, &target, &doubted, join).await;
             }
             match ended {
                 Some(Reached::Linked) => {
@@ -365,6 +421,23 @@ impl Joiner {
         }
     }
 
+    /// Dials known addresses one after another, until one is the controller's.
+    async fn dial_known(
+        &self,
+        node: &Arc<Node>,
+        target: &Target,
+        addresses: &[&String],
+        join: u64,
+    ) -> Option<Reached> {
+        for address in addresses {
+            let ended = self.reached(node, target, address, join, None).await;
+            if ended.is_some() {
+                return ended;
+            }
+        }
+        None
+    }
+
     /// Dials the addresses a search found, until one is the controller's. All
     /// are dialled side by side and for a limited time, so one that stays silent
     /// holds up no other. The controller's address is kept, before those known
@@ -380,7 +453,8 @@ impl Joiner {
         let limit = Instant::now() + FOUND_LIMIT;
         let mut until = Instant::now() + FOUND_TIME;
         let mut left = found;
-        while let Some(found) = first_proven(node, target.key, &left, until.min(limit)).await {
+        left.sort_by_key(|address| self.doubted(address));
+        while let Some(found) = first_proven(node, target, &left, until.min(limit)).await {
             let proven_at = Instant::now();
             left.retain(|other| *other != found.given);
             let address = found.address;
@@ -401,8 +475,10 @@ impl Joiner {
             if ended.is_some() {
                 return ended;
             }
-            // Someone who passes the handshake on and then says nothing doesn't
-            // use up the time of the others
+            // Someone who passes the handshake on and then says nothing goes last
+            // in the next search, and doesn't use up the time of the others
+            self.doubt(&found.given, SHORT_LINKS);
+            self.doubt(&address, SHORT_LINKS);
             until += proven_at.elapsed();
         }
         None
@@ -514,8 +590,10 @@ impl Joiner {
             fingerprint(&target.id())
         );
         self.state.send_replace((join, LinkState::Connected));
+        let linked = Instant::now();
         let why = source_session::session(node, &mut socket, &mut channel).await;
         log::info!("the controller's link: {why}");
+        self.lasted(address, linked.elapsed());
         self.state.send_replace((join, LinkState::Connecting));
         Ended::Lost
     }
@@ -537,12 +615,13 @@ impl Joiner {
     }
 
     /// [`connect`](Self::connect) for an address that a search found, which
-    /// anyone can have sent: only to what [`discovery::places`] leaves of it.
-    /// With the address that was dialled.
+    /// anyone can have sent: only to what [`discovery::places`] leaves of it and
+    /// isn't `known`. With the address that was dialled.
     async fn connect_found<F>(
         &self,
         key: &[u8; 32],
         address: &str,
+        known: &[String],
         network: Network,
         look_up: impl FnOnce(String) -> F,
     ) -> Result<(String, Proven), String>
@@ -550,7 +629,12 @@ impl Joiner {
         F: Future<Output = std::io::Result<Vec<IpAddr>>>,
     {
         let dialled = async {
-            let places = discovery::places(address, network, look_up).await?;
+            let mut places = discovery::places(address, network, look_up).await?;
+            // Those have their own turn, before or after the search
+            places.retain(|place| !known.contains(&place.to_string()));
+            if places.is_empty() {
+                return Err("it leads only to addresses known already".into());
+            }
             let stream = TcpStream::connect(&places[..]).await;
             let stream = stream.map_err(|error| error.to_string())?;
             stream.set_nodelay(true).map_err(|e| e.to_string())?;
@@ -614,18 +698,20 @@ fn opening(address: &str) -> Result<(ClientRequest, WebSocketConfig), String> {
 /// there is none by `until`.
 async fn first_proven(
     node: &Arc<Node>,
-    key: [u8; 32],
+    target: &Target,
     addresses: &[String],
     until: Instant,
 ) -> Option<Found> {
     let mut dials = JoinSet::new();
     let mut wait = Duration::ZERO;
+    let (key, known) = (target.key, Arc::new(target.addresses.clone()));
     for address in addresses {
         let (node, given) = (Arc::clone(node), address.clone());
+        let known = Arc::clone(&known);
         dials.spawn(async move {
             tokio::time::sleep(wait).await;
             let (joiner, network) = (&node.joiner, discovery::NETWORK);
-            let dialled = joiner.connect_found(&key, &given, network, discovery::look_up);
+            let dialled = joiner.connect_found(&key, &given, &known, network, discovery::look_up);
             match dialled.await {
                 Ok((address, proven)) => Some(Found {
                     given,
@@ -1192,13 +1278,75 @@ mod tests {
             while !take(&door, &me).await {}
             drop(silent);
         });
+        let relays = [one.clone(), two.clone()];
         let started = Instant::now();
         let ended = node
             .joiner
             .dial_found(&node, &target, vec![one, two, real], 0);
         assert_eq!(ended.await, Some(Reached::Linked));
         assert!(started.elapsed() < FOUND_LIMIT, "{:?}", started.elapsed());
+        assert!(relays.iter().all(|relay| node.joiner.doubted(relay)));
         served.await.unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_address_goes_behind_the_others_after_two_short_links_and_for_a_while() {
+        let (mut doubts, start) = (Doubts::default(), Instant::now());
+        doubts.add("tv:1", 1, start);
+        assert!(!doubts.holds("tv:1", start), "most often a restart");
+        doubts.add("tv:1", 1, start + Duration::from_secs(5));
+        assert!(doubts.holds("tv:1", start + Duration::from_secs(6)));
+        assert!(!doubts.holds("tv:2", start));
+        let later = start + Duration::from_secs(5) + DOUBT_TIME;
+        assert!(!doubts.holds("tv:1", later));
+        // What is over is forgotten, so a new count starts
+        doubts.add("tv:1", 1, later);
+        assert!(!doubts.holds("tv:1", later));
+        doubts.add("tv:3", 1, later + DOUBT_TIME);
+        assert_eq!(doubts.0.len(), 1);
+    }
+
+    /// Someone in between lets the source link and cuts the link, again and
+    /// again. The controller is back at an older address, and gets its turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_relay_that_keeps_cutting_the_link_goes_behind_the_older_addresses() {
+        let dir = std::env::temp_dir().join(format!("folo-cuts-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = "role = \"source\"\n[discovery]\nenabled = false\n";
+        let node = crate::node::for_tests(&dir, toml);
+        let me = Identity::generate().unwrap();
+        let again = Identity::from_stored(&me.private_key(), &me.public_key()).unwrap();
+        let (cutting, relay) = listen().await;
+        let (door, old) = listen().await;
+        let owner = json!({
+            "id": me.node_id(), "name": "TV", "public_key": me.public_key(),
+            "addresses": [relay, old],
+        });
+        node.joiner
+            .store(move |secrets| secrets["pairing"] = json!({"owner": owner}))
+            .await;
+        let cutter = tokio::spawn(async move {
+            loop {
+                take(&cutting, &again).await;
+            }
+        });
+        let (halt, halted) = watch::channel(false);
+        let run = tokio::spawn(Joiner::run(Arc::clone(&node), halted));
+        // Two short links at the relay, and the pauses after them
+        let back = async { while !take(&door, &me).await {} };
+        let back = timeout(Duration::from_secs(30), back).await;
+        assert!(back.is_ok(), "the older address got no turn");
+        assert!(node.joiner.doubted(&relay) && !node.joiner.doubted(&old));
+        let secrets = node.joiner.secrets.try_read().unwrap();
+        let kept = &secrets["pairing"]["owner"]["addresses"];
+        assert_eq!(*kept, json!([relay, old]), "their order is kept");
+        halt.send_replace(true);
+        run.await.unwrap();
+        cutter.abort();
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
         drop(node);
@@ -1239,9 +1387,12 @@ mod tests {
         let (door, real) = listen().await;
         let port = real.rsplit(':').next().unwrap().to_owned();
         let name = format!("evil.local:{port}");
+        let known = ["127.0.0.1:1".to_owned()];
         let dial = async |network, names: &Fickle| {
             let look_up = |host| names.look_up(host);
-            let dialled = node.joiner.connect_found(&key, &name, network, look_up);
+            let dialled = node
+                .joiner
+                .connect_found(&key, &name, &known, network, look_up);
             dialled.await.map(|(place, _)| place)
         };
 
