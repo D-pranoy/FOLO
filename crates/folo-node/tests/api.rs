@@ -1490,7 +1490,9 @@ async fn no_light_is_driven_until_the_warning_is_answered() {
     let mut added = node.get(&path).await.json();
     assert_eq!(added["flash_limiter"]["enabled"], true);
     added["flash_limiter"]["enabled"] = json!(false);
-    assert_eq!(node.send_json("PUT", &path, &added).await.status, 200);
+    let revision = zones_revision(&node).await;
+    let off = put_zone_at(&node, &path, &added, Some(revision)).await;
+    assert_eq!(off.status, 200);
     assert_eq!(node.stop().await, 0);
 
     // The next start neither asks again nor limits it again
@@ -1498,6 +1500,107 @@ async fn no_light_is_driven_until_the_warning_is_answered() {
     assert_eq!(node.get(FLASH_WARNING).await.json(), answer);
     let kept = node.get(&path).await.json();
     assert_eq!(kept["flash_limiter"]["enabled"], false);
+    assert_eq!(node.stop().await, 0);
+}
+
+async fn zones_revision(node: &Running) -> u64 {
+    let zones = node.get("/api/v1/zones").await.json();
+    zones["revision"].as_u64().unwrap()
+}
+
+/// `PUT` of a zone, with `If-Match` when there is a revision.
+async fn put_zone_at(node: &Running, path: &str, zone: &Value, revision: Option<u64>) -> Answer {
+    let revision = revision.map(|revision| revision.to_string());
+    let mut headers = vec![("Content-Type", "application/json")];
+    if let Some(revision) = &revision {
+        headers.push(("If-Match", revision));
+    }
+    node.call("PUT", path, &headers, Some(&zone.to_string()))
+        .await
+}
+
+/// No write turns a zone's flash limiter off by an oversight (ADR-0033 D6, ADR-0049 D21 and
+/// D22): not a body without it, not an old copy, not a scene apply and not Reset all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limiter_is_turned_off_on_purpose_only() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::lit();
+    let node = Running::start(&home, true).await;
+    let path = format!("/api/v1/zones/{}", assign_lamp(&node).await);
+    let limited = async || {
+        let zone = node.get(&path).await.json();
+        zone["flash_limiter"]["enabled"].as_bool().unwrap()
+    };
+    // As an old page has it
+    let old = node.get(&path).await.json();
+    assert_eq!(old["flash_limiter"]["enabled"], false);
+    let before = zones_revision(&node).await;
+    let mut on = old.clone();
+    on["flash_limiter"]["enabled"] = json!(true);
+    assert_eq!(put_zone_at(&node, &path, &on, None).await.status, 200);
+    assert!(limited().await);
+
+    // A body that doesn't say, in whatever way, keeps it and changes the rest
+    for (i, unsaid) in [
+        None,
+        Some(json!(null)),
+        Some(json!({})),
+        Some(json!({"enabled": null})),
+        Some(json!({"enabled": "false"})),
+        Some(json!({"enabled": 0})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut zone = old.clone();
+        zone["name"] = json!(format!("Desk {i}"));
+        zone.as_object_mut().unwrap().remove("flash_limiter");
+        if let Some(unsaid) = &unsaid {
+            zone["flash_limiter"] = unsaid.clone();
+        }
+        let answer = put_zone_at(&node, &path, &zone, None).await;
+        assert_eq!(answer.status, 200, "{unsaid:?}");
+        assert_eq!(answer.json()["name"], zone["name"]);
+        assert!(limited().await, "{unsaid:?}");
+    }
+
+    // The old copy says off: refused whole, without a revision and with the one it had
+    let now = zones_revision(&node).await;
+    for revision in [None, Some(before)] {
+        let refused = put_zone_at(&node, &path, &old, revision).await;
+        assert_eq!(refused.status, 412, "{revision:?}");
+        assert_eq!(refused.code(), "revision_mismatch");
+        assert_eq!(refused.json()["error"]["details"]["revision"], now);
+        assert_eq!(zones_revision(&node).await, now);
+        assert!(limited().await);
+    }
+
+    // Applying a scene, and Reset all with a surface to put back
+    let zone = node.get(&path).await.json();
+    let apply = json!({"zone": zone["id"]});
+    let scene = "/api/v1/scenes/folo%2Fcore%3Adefault/apply";
+    assert_eq!(node.send_json("POST", scene, &apply).await.status, 200);
+    assert!(limited().await);
+    let mut dimmed = zone.clone();
+    dimmed["surfaces"][0]["master"] = json!(0.5);
+    assert_eq!(put_zone_at(&node, &path, &dimmed, None).await.status, 200);
+    let reset = node
+        .send_json("POST", "/api/v1/show/reset", &json!({}))
+        .await;
+    assert_eq!(reset.status, 200);
+    let after = node.get(&path).await.json();
+    assert_eq!(after["surfaces"][0]["master"].as_f64(), Some(1.0));
+    assert_eq!(after["flash_limiter"]["enabled"], true);
+
+    // On purpose, with the current revision
+    let mut off = after.clone();
+    off["flash_limiter"]["enabled"] = json!(false);
+    let current = zones_revision(&node).await;
+    let answer = put_zone_at(&node, &path, &off, Some(current)).await;
+    assert_eq!(answer.status, 200);
+    assert!(!limited().await);
+    // Off already: nothing to protect, so no revision is asked for
+    assert_eq!(put_zone_at(&node, &path, &off, None).await.status, 200);
     assert_eq!(node.stop().await, 0);
 }
 

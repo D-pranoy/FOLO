@@ -22,6 +22,8 @@
   const session = createSession({
     onNotice: ({ reason }) =>
       toast(reason === "restarted" ? "Reloaded: the controller restarted" : "Reloaded: changed elsewhere"),
+    onLimiterKept: () =>
+      toast("The flash limiter is still on: the zones changed elsewhere. Switch it again if you want."),
   });
   const { app, live, saveState } = session;
 

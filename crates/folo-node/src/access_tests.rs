@@ -263,7 +263,12 @@ async fn control_keys_reach_everyday_use_only() {
         answer.is(403, "insufficient_scope");
         let answer = setup.with_key(&admin, "PUT", &path, &changed).await;
         assert_eq!(answer.status, StatusCode::OK);
-        setup.with_key(&admin, "PUT", &path, &zone).await;
+        // Back, the limiter off again too, which takes the zones' revision (ADR-0049 D22)
+        let revision = setup.node.store.get(folo_store::Doc::Zones)["revision"].to_string();
+        let bearer = format!("Bearer {admin}");
+        let headers = [("authorization", &*bearer), ("if-match", &*revision)];
+        let answer = setup.ask(LAN, "PUT", &path, &headers, &zone).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
     setup.stop().await;
 }

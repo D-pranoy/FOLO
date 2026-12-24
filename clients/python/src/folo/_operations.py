@@ -98,7 +98,7 @@ class Operations(Transport):
         if_match: int | None = None,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> models.Zone:
-        """Replace a zone (clamped)."""
+        """Replace a zone (clamped); turning its flash limiter off needs If-Match (ADR-0049 D22)."""
         return await self._fetch_json(
             'PUT',
             (

@@ -49,6 +49,11 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 ### The limiter never turns off by itself (ADR-0033 D6)
 
 - **D13.** No answer turns a limiter off.
+- **D21.** **A zone write that doesn't say, doesn't turn one off.** `PUT /zones/{id}` replaces the zone, and the default of `flash_limiter.enabled` is false. So a body without a `true` or `false` there keeps the zone's own.
+- **D22.** **Turning a limiter off takes the current revision (provisional).** Zone writes have a conflict rule, `If-Match`, but it is optional, and the interface sends none: the last writer wins. An old page or a script that writes back a zone it read before the limiter was turned on would turn it off, with nobody deciding that.
+  - So `PUT /zones/{id}` with `flash_limiter.enabled: false` for a zone whose limiter is on is refused with `412 revision_mismatch`, unless `If-Match` names the current revision of the zones.
+  - Nothing else about zone writes changes: turning a limiter on, and every other field, still work without `If-Match`.
+  - The interface sends a zone's limiter only when the person switched it. When it is refused it keeps the person's other edits, shows the limiter as on, and says so.
 - **D14.** **A restore never turns one off.** A zone that is limited now stays limited when the backup has it, by its id, without. A restored zone that isn't there now is limited when the choice is "all zones".
 - **D15.** **`folo config import` follows the same rule** as a restore. When the imported zones can't be limited, the answer is forgotten and the output is held again.
 - **D16.** Turning a zone's limiter off stays possible, by an admin, in that zone. The node doesn't turn it on again. A document edited by hand and reloaded is taken as it is written.
@@ -69,13 +74,15 @@ This adds to ADR-0033 D4 and D6, and changes neither.
 | Hold only until the limiter is on | No question to answer | Turns the limiter on by default, which ADR-0033 decided against |
 | The answer in `node.toml`, a variable or a flag | Easy for Docker | Copied with the file, so it answers for people who never saw the warning |
 | The answer in `zones.json` | No new file | Goes into backups and through every zone write; a restore would answer for another home |
+| `If-Match` on every zone write | One rule, and no edit is ever lost to an older page | Breaks every client that writes zones without it, for fields where the last writer may win |
+| Refuse to turn a limiter off in `PUT /zones/{id}`, with a request of its own for it | The clearest | A new request, and a zone no longer round-trips |
 | Let `control` keys answer | Anyone in the home can start the lights | They would change every zone's limiter, which they may not |
 
 ## Consequences
 
 - A new node with zones stays dark until someone answers. Scripts that set up a node, and tests that drive a provider, have to answer first.
 - The contract gets `FlashWarning`, `FlashWarningAnswer`, the two requests, and `flash_warning` in the state and the node's status. The client API goes to 1.10.0.
-- A page that loaded zones before the answer and saves one afterwards can still write its old limiter setting, as with any edit of the same zone in two places. The interface that answers saves its edits first and reads the zones back.
+- A client that turns a limiter off has to send `If-Match`. One that writes whole zones without it is refused where it would have turned a limiter off, and works as before otherwise.
 - Someone who removes `flash-warning.json` from a set-up node by hand gets D7's reminder in place of the hold.
 - Documents that change: [client API](../specs/client-api.md), [configuration model](../specs/config-model.md), [control plane](../architecture/control-plane.md), [providers](../architecture/providers.md), [user interface](../architecture/ui.md), [capabilities](../architecture/capabilities.md), [security](../architecture/security.md), [testing policy](../process/testing-policy.md) and [run from source](../guides/run-from-source.md).
-- To verify: no provider gets a frame while held; the first frame after an answer with the limiter is limited; each start of D6 and D7; that a damaged file holds; that no restore, import or answer turns a limiter off.
+- To verify: no provider gets a frame while held; the first frame after an answer with the limiter is limited; each start of D6 and D7; that a damaged file holds; that no restore, import, answer, scene apply or Reset all turns a limiter off, nor a zone write without the field or with an old revision.

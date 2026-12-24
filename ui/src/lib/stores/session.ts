@@ -22,6 +22,7 @@ import type {
   ShowDocument,
   SourcesDocument,
   State,
+  Zone,
   ZonesDocument,
 } from "../api/types";
 import { DocumentStore, type DocumentHooks, type ReloadReason, type SaveState, type Stamped } from "./document";
@@ -56,12 +57,17 @@ export interface LiveSnapshot {
   levels: Record<string, Levels>;
 }
 
+/** The part of the zones an edit names when it switches a zone's flash limiter. */
+export const limiterOf = (zoneId: string): string => `flash_limiter ${zoneId}`;
+
 export interface SessionOptions {
   client?: Client;
   live?: (handlers: LiveHandlers) => LiveClient;
   onNotice?: (notice: Notice) => void;
   onEvent?: (event: LiveEvent) => void;
   onConfigChanged?: (change: ConfigChanged) => void;
+  /** A flash limiter wasn't switched off, because the zones had changed elsewhere. */
+  onLimiterKept?: () => void;
 }
 
 export function createSession(options: SessionOptions = {}) {
@@ -108,12 +114,44 @@ export function createSession(options: SessionOptions = {}) {
 
   // The list documents save item by item, then read the whole document back
   // for its new revision
+  /** What this page's own writes made of the revision it has. */
+  let moved = { server_id: "", from: 0, to: 0 };
   const zones = documentStore<ZonesDocument>({
     async write(doc, changed) {
-      for (const item of doc.zones.filter((z) => changed.has(z.id))) {
-        await client.put("/zones/{id}", { path: { id: item.id }, body: item });
+      const own = moved.server_id === doc.server_id && moved.from === doc.revision;
+      let revision = own ? moved.to : doc.revision;
+      let kept = false;
+      const put = async (body: Zone, ifMatch?: number): Promise<void> => {
+        await client.put("/zones/{id}", {
+          path: { id: body.id },
+          body,
+          ...(ifMatch === undefined ? {} : { ifMatch }),
+        });
+        revision++;
+      };
+      for (const item of doc.zones) {
+        const switched = changed.has(limiterOf(item.id));
+        if (!switched && !changed.has(item.id)) continue;
+        // Left out, the node keeps its own: a copy from before someone
+        // turned it on can't turn it off (ADR-0049 D21, D22)
+        const rest = { ...item, flash_limiter: undefined } as unknown as Zone;
+        if (!switched) await put(rest);
+        else if (item.flash_limiter.enabled) await put(item);
+        else {
+          try {
+            await put(item, revision);
+          } catch (cause) {
+            if (!(cause instanceof ApiError && cause.code === "revision_mismatch")) throw cause;
+            kept = true;
+            await put(rest);
+          }
+        }
       }
-      return client.get("/zones");
+      const answer = await client.get("/zones");
+      // Another revision than these writes give means that someone else wrote
+      if (answer.revision === revision) moved = { server_id: doc.server_id, from: doc.revision, to: revision };
+      if (kept) options.onLimiterKept?.();
+      return answer;
     },
     read: () => client.get("/zones"),
   });

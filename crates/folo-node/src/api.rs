@@ -263,6 +263,8 @@ pub(crate) enum Refused {
     Store(StoreError),
     /// `If-Match` named another revision than the document's.
     Stale(u64),
+    /// Turning a zone's flash limiter off without naming the current revision, which is this.
+    LimiterOff(u64),
     NotFound,
     /// The list holds as many items as its schema allows.
     Full,
@@ -301,13 +303,12 @@ impl Refused {
                 &why.to_string(),
             ),
             Self::Stale(revision) => {
-                let body = json!({"error": {
-                    "code": "revision_mismatch",
-                    "message": "the document changed since that revision",
-                    "details": {"revision": revision},
-                }});
-                (StatusCode::PRECONDITION_FAILED, Json(body)).into_response()
+                revision_mismatch(revision, "the document changed since that revision")
             }
+            Self::LimiterOff(revision) => revision_mismatch(
+                revision,
+                "turning a flash limiter off needs If-Match with the zones' current revision",
+            ),
             Self::NotFound => error(StatusCode::NOT_FOUND, "not_found", "no such item"),
             Self::Answered(body) => Json(body).into_response(),
             Self::Full => error(
@@ -340,6 +341,16 @@ impl Refused {
             Self::Raw(response) => *response,
         }
     }
+}
+
+/// `412`, with the document's revision.
+fn revision_mismatch(revision: u64, message: &str) -> Response {
+    let body = json!({"error": {
+        "code": "revision_mismatch",
+        "message": message,
+        "details": {"revision": revision},
+    }});
+    (StatusCode::PRECONDITION_FAILED, Json(body)).into_response()
 }
 
 /// The longest `If-Match` the API reads (`IfMatch` in specs/openapi.yaml).
@@ -511,6 +522,28 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
 /// the limiter that protects people (docs/specs/client-api.md#scopes).
 const ADMIN_FIELDS: [&str; 3] = ["targets", "hue_sync", "flash_limiter"];
 
+/// Keeps `zone`, a clamped `sent` that replaces `stored`, from turning the flash limiter off by an
+/// oversight (ADR-0049 D21, D22): a body that doesn't say keeps the zone's own, and one that turns
+/// it off needs `If-Match`. [`check_revision`] has refused an outdated one before.
+fn keep_limiter(
+    headers: &HeaderMap,
+    document: &Value,
+    stored: &Value,
+    sent: &Value,
+    zone: &mut Value,
+) -> Result<(), Refused> {
+    if !sent["flash_limiter"]["enabled"].is_boolean() {
+        zone["flash_limiter"] = stored["flash_limiter"].clone();
+    }
+    let on = |zone: &Value| zone["flash_limiter"]["enabled"] == true;
+    if on(stored) && !on(zone) && if_match(headers) == IfMatch::Absent {
+        return Err(Refused::LimiterOff(
+            document["revision"].as_u64().unwrap_or(0),
+        ));
+    }
+    Ok(())
+}
+
 /// `PUT`: replaces the item with that id, which keeps the id in the path.
 /// `add` adds it when there is none. Without `admin`, [`ADMIN_FIELDS`] must stay as they are.
 fn put_item(
@@ -522,7 +555,7 @@ fn put_item(
     add: bool,
     admin: bool,
 ) -> Response {
-    let body = match read_json(body) {
+    let sent = match read_json(body) {
         Ok(body) => body,
         Err(refused) => return *refused,
     };
@@ -530,7 +563,7 @@ fn put_item(
         check_revision(headers, document)?;
         // Clamped as an item first, so a body that isn't one is refused
         // rather than dropped from the list with the item it replaces
-        let mut body = clamp(items.definition, &body, &mut folo_store::new_id).map_err(|e| {
+        let mut body = clamp(items.definition, &sent, &mut folo_store::new_id).map_err(|e| {
             StoreError::Structural {
                 file: items.doc.file().into(),
                 why: e.to_string(),
@@ -543,11 +576,20 @@ fn put_item(
             body["public_key"] = pinned.unwrap_or_else(|| Value::String(String::new()));
         }
         let mut all = list(document, items).to_vec();
-        match all.iter().position(|item| item["id"] == id) {
+        let place = all.iter().position(|item| item["id"] == id);
+        let mut limiter = Ok(());
+        if let Some(at) = place.filter(|_| items.doc == Doc::Zones) {
+            limiter = keep_limiter(headers, document, &all[at], &sent, &mut body);
+        }
+        match place {
             Some(at) if !admin && ADMIN_FIELDS.iter().any(|f| all[at][*f] != body[*f]) => {
                 return Err(Refused::Raw(Box::new(access::insufficient_scope())));
             }
-            Some(at) => all[at] = body,
+            Some(at) => {
+                // After the scope: a control key can't do it with any revision
+                limiter?;
+                all[at] = body;
+            }
             None if add && all.len() >= room(items) => return Err(Refused::Full),
             None if add => all.push(body),
             None => return Err(Refused::NotFound),

@@ -83,7 +83,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getZone"];
-        /** Replace a zone (clamped) */
+        /** Replace a zone (clamped); turning its flash limiter off needs If-Match (ADR-0049 D22) */
         put: operations["putZone"];
         post?: never;
         delete: operations["deleteZone"];

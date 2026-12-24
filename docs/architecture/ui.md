@@ -97,6 +97,7 @@ The flash limiter is off by default ([ADR-0033](../decisions/ADR-0033-flash-limi
   - While it is unanswered, the interface opens at the warning, whatever the browser remembers. Once it is answered, no other browser asks.
   - **Output held:** while the node holds its output, every page says "Light output is off until the photosensitivity warning is answered."
   - Someone without an admin key can't answer. They are told so, and can leave it to an admin; the note stays, with a button that opens the warning again.
+- **Switching a limiter off** sends the revision this page has. When the zones changed elsewhere, the limiter stays on and the interface says so; no other edit of a zone sends the limiter at all (ADR-0049 D22).
 - **Zone settings:** the flash limiter switch, with a short warning and a link to the full text beside it while it's off.
 - **Settings:** the full warning and a switch that turns the limiter on or off for all zones.
 - **Effects menu:** a "Flashing" badge on built-in effects that flash quickly: the beat trigger on half beats or every beat, Strobe, Bar and similar. The badge links to the warning.

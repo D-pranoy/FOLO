@@ -4,14 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClient } from "../api/client";
 import type { LiveClient, LiveHandlers } from "../api/live";
 import type { State } from "../api/types";
-import { createSession, RETRY_MS, type Notice } from "./session";
+import { createSession, limiterOf, RETRY_MS, type Notice } from "./session";
 import { SAVE_DEBOUNCE_MS } from "./document";
 
 /** A node's documents over a fake fetch: clamps `master`, counts revisions. */
 function fakeNode() {
   const state = {
     info: { id: "n" },
-    zones: { schema_version: 2, revision: 1, server_id: "a", zones: [{ id: "z", name: "Desk" }] },
+    zones: {
+      schema_version: 2,
+      revision: 1,
+      server_id: "a",
+      zones: [{ id: "z", name: "Desk", flash_limiter: { enabled: true } }],
+    },
     show: { schema_version: 2, revision: 1, server_id: "a", active: {}, default_scene: "", scenes: [] },
     providers: { schema_version: 2, revision: 1, server_id: "a", providers: [] },
     sources: { schema_version: 2, revision: 1, server_id: "a", sources: [] },
@@ -54,8 +59,15 @@ function fakeNode() {
         answer = state.show;
       } else if (path === "/zones") answer = state.zones;
       else if (path === "/zones/z" && method === "PUT") {
-        state.zones = { ...state.zones, revision: state.zones.revision + 1, zones: [body] };
-        answer = body;
+        // As the node does it (ADR-0049 D21, D22)
+        const stored = state.zones.zones[0]?.flash_limiter ?? { enabled: false };
+        const ifMatch = new Headers(init?.headers).get("If-Match");
+        const off = stored.enabled && body.flash_limiter?.enabled === false;
+        if (ifMatch === null ? off : Number(ifMatch) !== state.zones.revision)
+          return json({ error: { code: "revision_mismatch", message: "no", details: {} } }, 412);
+        const zone = { ...body, flash_limiter: body.flash_limiter ?? stored };
+        state.zones = { ...state.zones, revision: state.zones.revision + 1, zones: [zone] };
+        answer = zone;
       } else if (path === "/system/flash-warning") {
         state.flash_warning = { answered: true, held: false, limiter: body.limiter, answered_at: 1 };
         answer = state.flash_warning;
@@ -84,7 +96,9 @@ async function setup() {
   const notices: Notice[] = [];
   let handlers: LiveHandlers = {};
   const live: LiveClient = { start: vi.fn(), stop: vi.fn(), subscribe: vi.fn(() => () => undefined) };
+  const limiterKept = vi.fn();
   const session = createSession({
+    onLimiterKept: limiterKept,
     client: createClient({ fetch: node.fetch }),
     live: (given) => {
       handlers = given;
@@ -100,7 +114,7 @@ async function setup() {
       show.default_scene = text;
     });
   const scene = (): string | undefined => session.show.value?.default_scene;
-  return { node, session, notices, live, handlers, name, scene };
+  return { node, session, notices, live, handlers, name, scene, limiterKept };
 }
 
 /** Another client writes the show. */
@@ -520,5 +534,59 @@ describe("the photosensitivity warning", () => {
     handlers.configChanged?.({ document: "system", revision: 1 });
     await settle();
     expect(get(session.app).flashWarning?.answered).toBe(true);
+  });
+});
+
+describe("a zone's flash limiter", () => {
+  const rename = ({ session }: Awaited<ReturnType<typeof setup>>, name: string): void =>
+    session.zones.edit("z", (doc) => {
+      if (doc.zones[0]) doc.zones[0].name = name;
+    });
+  const limit = ({ session }: Awaited<ReturnType<typeof setup>>, enabled: boolean): void =>
+    session.zones.edit(limiterOf("z"), (doc) => {
+      if (doc.zones[0]) doc.zones[0].flash_limiter.enabled = enabled;
+    });
+  const stored = ({ node }: Awaited<ReturnType<typeof setup>>) => node.state.zones.zones[0];
+
+  it("isn't sent with other edits, so an old page can't turn it off", async () => {
+    const page = await setup();
+    limit(page, false);
+    await page.session.zones.flush();
+    // Turned on elsewhere; this page hasn't heard of it
+    const zone = stored(page);
+    if (zone)
+      page.node.state.zones = {
+        ...page.node.state.zones,
+        revision: 9,
+        zones: [{ ...zone, flash_limiter: { enabled: true } }],
+      };
+    rename(page, "Shelf");
+    expect(await page.session.zones.flush()).toBe(true);
+    expect(stored(page)).toMatchObject({ name: "Shelf", flash_limiter: { enabled: true } });
+    expect(page.session.zones.value?.zones[0]?.flash_limiter.enabled).toBe(true);
+  });
+
+  it("is switched off by the person, also after this page's own edits", async () => {
+    const page = await setup();
+    rename(page, "Shelf");
+    await page.session.zones.flush();
+    limit(page, false);
+    expect(await page.session.zones.flush()).toBe(true);
+    expect(stored(page)?.flash_limiter.enabled).toBe(false);
+    limit(page, true);
+    await page.session.zones.flush();
+    expect(stored(page)?.flash_limiter.enabled).toBe(true);
+    expect(page.limiterKept).not.toHaveBeenCalled();
+  });
+
+  it("stays on when the zones changed elsewhere, and the other edits are kept", async () => {
+    const page = await setup();
+    page.node.state.zones = { ...page.node.state.zones, revision: 9 };
+    rename(page, "Shelf");
+    limit(page, false);
+    expect(await page.session.zones.flush()).toBe(true);
+    expect(stored(page)).toMatchObject({ name: "Shelf", flash_limiter: { enabled: true } });
+    expect(page.session.zones.value?.zones[0]?.flash_limiter.enabled).toBe(true);
+    expect(page.limiterKept).toHaveBeenCalledTimes(1);
   });
 });

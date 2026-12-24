@@ -103,7 +103,7 @@ paths:
     put:
       tags: [zones]
       operationId: putZone
-      summary: Replace a zone (clamped)
+      summary: Replace a zone (clamped); turning its flash limiter off needs If-Match (ADR-0049 D22)
       parameters: [{$ref: '#/components/parameters/IfMatch'}]
       requestBody: {$ref: '#/components/requestBodies/Zone'}
       responses:
