@@ -17,7 +17,7 @@
 <style>
   .place {
     position: fixed;
-    inset: auto 0 calc(16px + env(safe-area-inset-bottom, 0px));
+    inset: auto 0 calc(16px + max(var(--dock, 0px), env(safe-area-inset-bottom, 0px)));
     z-index: 20;
     display: flex;
     justify-content: center;

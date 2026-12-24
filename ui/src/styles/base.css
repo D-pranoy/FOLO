@@ -1,4 +1,6 @@
 @import "./tokens.css";
+@import "./layout.css";
+@import "./touch.css";
 
 *,
 *::before,
@@ -124,8 +126,10 @@ a {
   color: var(--err-text);
 }
 
+/* A link has no height of its own to grow */
 @media (pointer: coarse) {
   .btn {
+    min-width: 48px;
     min-height: 48px;
   }
 }

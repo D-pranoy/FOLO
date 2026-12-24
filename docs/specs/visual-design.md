@@ -158,15 +158,17 @@ The visual language is the same at every size. The new UI's layouts follow [ADR-
 
 | Width | Layout | Panels |
 |---|---|---|
-| Under 600 px | One column, bottom navigation | Inspectors and cards open as glass bottom sheets |
-| 600–1024 px | Two panes | |
-| Over 1024 px | Three columns: navigation or library 290 px, editor fluid, inspector 380 px, maximum 1960 px | As today |
+| Under 600 px | One column, bottom navigation | The inspector and the editor's tool cards (colours by range, reactive presets) open as glass bottom sheets; other cards fold in place |
+| 600–1024 px | Two panes, navigation in a row above them | In place |
+| Over 1024 px | Three columns: navigation up to 290 px, editor fluid, inspector up to 380 px, maximum 1960 px. The outer two narrow with the window, to 200 px and 320 px. | In place; the inspector stays in view and scrolls by itself |
 
 These replace the current studio's breakpoints (1500, 1100 and 640 px) in the new UI.
 
+**Bottom sheets** are modal: they take the focus, dim the page and close by their button, Escape, a tap beside them or a pull down on their handle. They are never placed inside a panel, so that no backdrop filter is nested. Messages show inside an open sheet, where their Undo can be reached. From 600 px up, menus and info sheets take the same form, at most 480 px wide.
+
 **Touch adaptations:**
 - Touch targets are at least 48 dp. Visual sizes may stay compact if the hit area is padded.
-- Hover styles also apply to pressed states, and nothing is reachable only by hover. Remove buttons are always visible on touch.
+- Hover styles also apply to pressed states, and nothing is reachable only by hover. Remove buttons are always visible on touch, beside what they remove.
 - **Double-click resets** (gain, beat timing) get an explicit reset button or long-press menu entry.
 - Tooltips become long-press info sheets.
 

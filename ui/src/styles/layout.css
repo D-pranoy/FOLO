@@ -1,0 +1,53 @@
+/*
+ * The page layouts (docs/architecture/ui.md#responsive-and-touch-rules): one
+ * column under 600px, two panes up to 1024px, three columns above. The first
+ * of the three is the navigation, which App.svelte lays out.
+ */
+:root {
+  --gap: 14px;
+
+  /* What the bottom navigation takes from the foot of the page */
+  --dock: 0px;
+}
+
+@media (max-width: 599.98px) {
+  :root {
+    --dock: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Two panes: the content, and what goes beside it. A .wide child spans both. */
+.panes,
+.cards,
+.pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  align-items: start;
+}
+
+@media (min-width: 600px) {
+  .panes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .panes > .wide {
+    grid-column: 1 / -1;
+  }
+
+  /* Panels of equal standing, side by side as they fit */
+  .cards {
+    grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+  }
+}
+
+@media (min-width: 1024.02px) {
+  .panes {
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 27vw, 380px);
+  }
+}
+
+/* An open sheet keeps the page behind it still */
+:root:has(dialog[open]) {
+  overflow: hidden;
+}

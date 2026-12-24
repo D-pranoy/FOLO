@@ -89,6 +89,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
   - edges snap to LEDs; moving keeps the length
   - vertical position picks the row; other segments don't move during the drag
   - readout "name · LED a–b (len) · row r"
+  - **New:** [pinch and pan](../architecture/ui.md#responsive-and-touch-rules); drags work the same at any zoom
 - [ ] Dragging on empty space creates a segment on that row (at least 2 LEDs). A click without movement deselects.
 - [ ] **Lane algorithms:**
   - `computeLanes`, `settleLanes` and `pinLanes`, as today
