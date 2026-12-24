@@ -1,6 +1,7 @@
 // Where focus goes when what had it is gone (docs/architecture/ui.md#accessibility).
 import { tick } from "svelte";
 import type { Attachment } from "svelte/attachments";
+import { on } from "svelte/events";
 
 /**
  * The start of what the page shows, marked `data-page-start`: the open section
@@ -47,7 +48,8 @@ export function focusHeading(root: ParentNode | null | undefined): void {
 /**
  * For something that opens in place: focus goes to what `first` finds in it,
  * and back to what had it before once it closes, unless it went elsewhere.
- * Escape anywhere in it closes it.
+ * Escape anywhere in it closes it, unless something inside took the key: `on`
+ * keeps the order of Svelte's own handlers, which `addEventListener` runs before.
  */
 export function opened(first: string, close: () => void): Attachment<HTMLElement> {
   return (element) => {
@@ -58,9 +60,9 @@ export function opened(first: string, close: () => void): Attachment<HTMLElement
       event.preventDefault();
       close();
     };
-    element.addEventListener("keydown", key);
+    const unlisten = on(element, "keydown", key);
     return () => {
-      element.removeEventListener("keydown", key);
+      unlisten();
       const had = element.contains(document.activeElement);
       void tick().then(() => {
         if ((had || focusLost()) && opener?.isConnected) opener.focus();

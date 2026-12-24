@@ -51,7 +51,7 @@ const strip = {
 };
 
 /** A node that keeps the show and the zone it is sent, and can be told to refuse them. */
-async function node(page: Page) {
+async function node(page: Page, presets: object[] = []) {
   const now = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
   now.providers = { ...now.providers, providers: [wled] };
   const zone = now.zones.zones[0];
@@ -81,6 +81,7 @@ async function node(page: Page) {
       return route.fulfill({ json: { name: "Desk strip", on: true, bri: 128, leds: { count: 60 }, segments: [] } });
     }
     if (path.startsWith("/providers/w1/admin/")) return route.fulfill({ json: { current: {}, changes: [] } });
+    if (path === "/library/items" && request.url().includes("type=scenes")) return route.fulfill({ json: presets });
     if (path.startsWith("/library") || path === "/sources") return route.fulfill({ json: [] });
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
   });
@@ -251,6 +252,28 @@ test("a confirmation takes focus, Escape cancels it, and what opened it has focu
   await expect(dialog).toHaveCount(0);
   await expect(remove).toBeFocused();
   expect(server.posts).toEqual([]);
+});
+
+test("one Escape disarms Delete, and only the next closes the form around it", async ({ page }) => {
+  const item = JSON.parse(
+    readFileSync(new URL("../../packs/folo/effects/scenes/vu-meter.json", import.meta.url), "utf8"),
+  ) as object;
+  await node(page, [{ ref: "local/my-presets:vu-meter", pack: "local/my-presets", item }]);
+  await page.goto("/#/scenes");
+  await page.getByRole("button", { name: /^Details for / }).click();
+  await button(page, "Edit").click();
+  const name = page.getByLabel("Preset name");
+  await expect(name).toBeFocused();
+  await name.fill("Evening");
+  await button(page, "Delete").focus();
+  await page.keyboard.press("Enter");
+  await expect(button(page, "Confirm delete")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(button(page, "Delete")).toBeFocused();
+  await expect(name).toHaveValue("Evening");
+  await page.keyboard.press("Escape");
+  await expect(name).toHaveCount(0);
+  await expect(button(page, "Edit")).toBeFocused();
 });
 
 test("each step of zone setup starts at its title, and the list at what led away", async ({ page }) => {

@@ -110,6 +110,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 - **Another section:** focus goes to the start of the page, and the document's title names the section. "Go to the page", which skips the header and the sections, is the first tab stop.
 - **A step of a wizard or of zone setup:** its title. When the first run closes: the start of the page.
 - **A confirmation or a form that opens in place:** its Cancel button or its first field. Escape cancels it. Closing returns focus to what opened it.
+- **One Escape does one thing, the innermost:** in a form with an armed confirm button, the first one disarms the button and the next one closes the form.
 - **A segment deleted or duplicated:** the row of the segment that is now selected, or **Add segment** when none is left.
 - **A message's button that vanishes on use:** what had focus before it. A message stays while it is hovered or focused.
 - An armed confirm button stays armed while it has focus when it was pressed by keyboard; otherwise it disarms after 3 s.
