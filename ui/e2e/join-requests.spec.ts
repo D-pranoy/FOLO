@@ -1,7 +1,7 @@
 // Pairing without an invite (ADR-0045), against a mocked node on either side.
 import { readFileSync } from "node:fs";
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 interface State {
   info: { role: string };
@@ -50,6 +50,15 @@ async function node(page: Page, role: string, serve: (method: string, path: stri
   return { state, problems };
 }
 
+/** Confirms as a person does: the button counts a press only once it has stayed in one place. */
+async function press(confirming: Locator): Promise<void> {
+  await confirming.scrollIntoViewIfNeeded();
+  // Longer than it takes to notice the move
+  await confirming.page().waitForTimeout(300);
+  await expect(confirming).toBeEnabled();
+  await confirming.click();
+}
+
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
 test("an admin compares the code and lets a source in", async ({ page }, info) => {
@@ -91,7 +100,7 @@ test("an admin compares the code and lets a source in", async ({ page }, info) =
   await other.getByRole("button", { name: "Reject" }).click();
   await expect(other).toContainText("Rejected. Nothing was paired.");
 
-  await allow.click();
+  await press(allow);
   await expect(desk).toContainText("Now confirm the code on the other computer");
   expect(sent).toEqual([
     ["b2yz/reject", null],
@@ -126,7 +135,7 @@ test("the last answer pairs it, whichever side gives it, also after a reload", a
   await page.goto("/#/sources");
   const desk = page.getByRole("group", { name: /k3xq-2mfa-q7tc-4pzr/ });
   // Confirmed there first: the approval ends the request before the source is listed
-  await desk.getByRole("button", { name: "The codes match, let it in" }).click();
+  await press(desk.getByRole("button", { name: "The codes match, let it in" }));
   await expect(desk).toContainText("Looking for the result");
   pair("k3xq2mfaq7tc4pzr", "Desk PC");
   await expect(desk).toContainText("Paired.");
@@ -134,7 +143,7 @@ test("the last answer pairs it, whichever side gives it, also after a reload", a
   // Approved here first, and the page opened anew before the other side confirms
   requests = [asks("b2yz", "Other PC", "777777")];
   const other = page.getByRole("group", { name: /b2yz-2mfa-q7tc-4pzr/ });
-  await other.getByRole("button", { name: "The codes match, let it in" }).click();
+  await press(other.getByRole("button", { name: "The codes match, let it in" }));
   await expect(other).toContainText("Now confirm the code on the other computer");
   await page.reload();
   await expect(other).toContainText("Now confirm the code on the other computer");
@@ -175,7 +184,7 @@ test("a request keeps its place when others end, and nothing that moves can appr
   await expect(allow).toBeDisabled();
   expect(sent).toEqual([]);
   // Once it has stayed, it does
-  await allow.click();
+  await press(allow);
   await expect.poll(() => sent).toEqual(["/sources/join-requests/b2yz/approve"]);
 });
 
@@ -289,7 +298,7 @@ test("a person at the source confirms the code, once", async ({ page }, info) =>
   await page.screenshot({ path: `screenshots/${info.project.name}-ask-to-join.png`, fullPage: true });
   // A reload shows the same request, and asks no second time
   await page.reload();
-  await button(page, "The codes match").click();
+  await press(button(page, "The codes match"));
   await expect(page.getByText(/confirmed here\. Now approve it on the controller/)).toBeVisible();
   server.set({ state: "connected", verification_code: undefined, expires: undefined });
   await expect(page.getByText(/^Paired\./)).toBeVisible();
