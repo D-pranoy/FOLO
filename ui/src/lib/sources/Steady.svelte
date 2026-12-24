@@ -10,14 +10,16 @@
 
   let { label, children }: Props = $props();
 
-  let height = $state(0);
+  // In fractions of a pixel: `offsetHeight` is rounded, and would let the row shrink by the rest
+  let size = $state<ResizeObserverSize[]>();
   let greatest = $state(0);
   $effect(() => {
+    const height = size?.[0]?.blockSize ?? 0;
     if (height > greatest) greatest = height;
   });
 </script>
 
-<div class="steady" role="group" aria-label={label} bind:offsetHeight={height} style:min-height={`${greatest}px`}>
+<div class="steady" role="group" aria-label={label} bind:borderBoxSize={size} style:min-height={`${greatest}px`}>
   {@render children()}
 </div>
 
