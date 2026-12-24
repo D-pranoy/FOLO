@@ -37,6 +37,8 @@ async function controller(page: Page) {
   const state = read();
   const made = state.zones.zones[0] as Zone;
   const sent: [string, unknown][] = [];
+  let invites: { id: string; uses: number; expires: number }[] = [];
+  let count = 0;
   const problems: string[] = [];
   let tell: (document: string, revision: number) => void = () => undefined;
   page.on("pageerror", (error) => problems.push(error.message));
@@ -81,8 +83,16 @@ async function controller(page: Page) {
     if (path === "/sources") return route.fulfill({ json: state.sources });
     if (path === "/sources/invites" && method === "POST") {
       const expires = Math.floor(Date.now() / 1000) + 600;
-      return route.fulfill({ status: 201, json: { id: "one", code: "made-up-invite-code", expires } });
+      const id = `invite-${++count}`;
+      invites.push({ id, uses: 1, expires });
+      return route.fulfill({ status: 201, json: { id, code: `made-up-${id}`, expires } });
     }
+    if (path === "/sources/invites") return route.fulfill({ json: invites });
+    if (path.startsWith("/sources/invites/")) {
+      invites = invites.filter((each) => !path.endsWith(each.id));
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/sources/join-requests") return route.fulfill({ json: { requests: [] } });
     if (path.startsWith("/scenes/")) {
       const zone = (body as { zone: string }).zone;
       state.show.scenes.push({
@@ -114,10 +124,15 @@ async function controller(page: Page) {
     state,
     sent,
     problems,
-    join() {
-      state.sources = { ...state.sources, revision: state.sources.revision + 1, sources: [desk] };
+    /** The node lists another source; `invite` is the one it used, if it is ours. */
+    join(source: { id: string; name: string } = desk, invite = "") {
+      invites = invites.filter((each) => each.id !== invite);
+      const list = [...state.sources.sources, { ...desk, ...source }];
+      state.sources = { ...state.sources, revision: state.sources.revision + 1, sources: list };
       tell("sources", state.sources.revision);
     },
+    /** An invite's time is over. */
+    expire: () => (invites = []),
   };
 }
 
@@ -184,11 +199,16 @@ test("a source is added with an invite", async ({ page }) => {
   await button(page, "Continue").click();
   await button(page, "Create an invite").click();
   const code = page.getByRole("textbox", { name: "Invite for a source, as a link" });
-  await expect(code).toHaveValue("made-up-invite-code");
+  await expect(code).toHaveValue("made-up-invite-1");
   // It is as good as a password: it stays out of the browser's storage
-  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("made-up-invite-code");
-  server.join();
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("made-up-invite-1");
+  // The node's own engine is listed, once something of it was saved
+  server.join({ id: "local", name: "Source" });
+  await page.waitForTimeout(2500);
+  await expect(code).toBeVisible();
+  server.join(desk, "invite-1");
   await expect(page.getByText("Desk PC joined.")).toBeVisible();
+  await expect(page.getByText("k3xq-2mfa-q7tc-4pzr")).toBeVisible();
   await expect(code).toHaveCount(0);
   await button(page, "Continue").click();
   await expect(page.getByLabel("Source name")).toHaveValue("Desk PC");
@@ -198,4 +218,25 @@ test("a source is added with an invite", async ({ page }) => {
   await button(page, "Finish").click();
   await expect(page).toHaveURL(/#\/sources$/);
   expect(server.problems).toEqual([]);
+});
+
+test("a source that joined some other way is never taken for the invited one", async ({ page }) => {
+  const server = await controller(page);
+  await page.goto("/#/setup/add-source");
+  await button(page, "Continue").click();
+  await button(page, "Create an invite").click();
+  const code = page.getByRole("textbox", { name: "Invite for a source, as a link" });
+  await expect(code).toBeVisible();
+  // By another invite: this one is still open
+  server.join({ id: "b2yz2mfaq7tc4pzr", name: "Other PC" });
+  await page.waitForTimeout(2500);
+  await expect(code).toBeVisible();
+  await expect(page.getByText(/joined\./)).toHaveCount(0);
+  // Now this one is used: it could be either, so a person says which
+  server.join(desk, "invite-1");
+  await expect(page.getByText(/Which computer did you add/)).toBeVisible();
+  await page.getByRole("button", { name: /k3xq-2mfa-q7tc-4pzr/ }).click();
+  await expect(page.getByText("Desk PC joined.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Desk PC joined.")).toBeVisible();
 });

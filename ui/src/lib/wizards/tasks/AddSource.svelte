@@ -1,12 +1,17 @@
 <!-- Add a source: by invite or by its own request, then its name and the zones it drives. -->
 <script lang="ts">
   import CodeCard from "../../codes/CodeCard.svelte";
+  import { fingerprint } from "../../codes/link";
   import Pill from "../../components/Pill.svelte";
   import Row from "../../components/Row.svelte";
+  import Fingerprint from "../../sources/Fingerprint.svelte";
   import Reach from "../../sources/Reach.svelte";
   import Requests from "../../sources/Requests.svelte";
+  import { repeat } from "../../sources/requests";
   import { link } from "../../sources/sources";
+  import { words } from "../../sources/words";
   import { writeSource } from "../../stores/source";
+  import { newcomers, usedBy } from "../joined";
   import type { TaskProps } from "../registry";
   import Task from "../Task.svelte";
   import { ADD_SOURCE } from "../tasks";
@@ -20,15 +25,42 @@
   const live = session.live;
 
   const DRAFT = "add-source-draft";
-  const EMPTY = { how: "invite", source: "", before: [] as string[], looking: false };
+  const EMPTY = {
+    how: "invite",
+    /** The one that joined. */
+    source: "",
+    // Since when it looks (joined.ts), and for whom: the invite's id, or the source approved here
+    looking: false,
+    before: [] as string[],
+    away: [] as string[],
+    invite: "",
+    expires: 0,
+    approved: "",
+  };
   let draft = $state.raw(wizard.load(DRAFT, EMPTY));
   let problem = $state("");
   let busy = $state(false);
   // Like a password: never kept in the browser
-  let invite = $state("");
+  let code = $state("");
+  /** The node has the invite no more, and `ids` are its sources after that. */
+  let gone = $state.raw<{ early: boolean; ids: readonly string[] } | null>(null);
+  /** Paired by a request that wasn't approved here. */
+  let others = $state.raw<readonly string[]>([]);
 
   const all = $derived($sources.doc?.sources ?? []);
   const source = $derived(all.find((s) => s.id === draft.source));
+  const now = $derived({
+    ids: all.map((s) => s.id),
+    linked: (id: string) => $live.status?.sources[id]?.state === "connected",
+  });
+  /** Those a person has to choose from. */
+  const candidates = $derived(
+    draft.how === "invite"
+      ? gone
+        ? newcomers(draft, { ...now, ids: gone.ids })
+        : []
+      : others.filter((id) => now.ids.includes(id)),
+  );
   const linked = $derived(link($live.status?.sources[draft.source]?.state));
 
   function keep(change: Partial<typeof draft>): void {
@@ -36,20 +68,67 @@
     wizard.store(DRAFT, draft);
   }
 
-  // The one that is new since the wizard began to look, however it joined
+  // Known ones that lost their link: a new link says that they joined again
   $effect(() => {
-    if (!draft.looking || source) return;
-    const joined = all.find((s) => !draft.before.includes(s.id));
-    if (joined) {
-      invite = "";
-      keep({ source: joined.id });
-    }
+    const status = $live.status;
+    if (!draft.looking || source || !status) return;
+    const left = draft.before.filter((id) => !now.linked(id) && !draft.away.includes(id));
+    if (left.length) keep({ away: [...draft.away, ...left] });
   });
 
-  function look(forward: () => void): void {
+  // The one that answered this invite or this request, and no other
+  $effect(() => {
+    if (!draft.looking || source) return;
+    const joined =
+      draft.how === "invite"
+        ? usedBy(!!gone?.early, draft, { ...now, ids: gone?.ids ?? [] })
+        : newcomers(draft, now).find((id) => id === draft.approved);
+    if (joined) take(joined);
+  });
+
+  function take(id: string): void {
+    code = "";
+    keep({ source: id });
+  }
+
+  /** It was another one: go on looking, for a new invite or request. */
+  function another(): void {
+    look();
+    others = [];
+  }
+
+  // Whether the invite was used is the node's to say. It uses one up right
+  // before it lists the source, so its sources count from the second look on
+  const waiting = $derived(draft.how === "invite" && !source ? draft.invite : "");
+  $effect(() => {
+    const id = waiting;
+    if (!id) return;
+    let missed = 0;
+    async function look(): Promise<void> {
+      const open = await session.client.get("/sources/invites");
+      missed = open.some((each) => each.id === id) ? 0 : missed + 1;
+      if (missed < 2) return;
+      const { sources: listed } = await session.client.get("/sources");
+      // One whose time was over anyway may not have been used at all
+      const early = gone?.early ?? Date.now() / 1000 < draft.expires - 10;
+      if (id === waiting) gone = { early, ids: listed.map((s) => s.id) };
+    }
+    // Without an answer it goes on waiting
+    return repeat(
+      () => look().catch(() => undefined),
+      () => 2000,
+    ).stop;
+  });
+
+  function look(): void {
+    code = "";
+    gone = null;
+    keep({ looking: true, source: "", before: now.ids, away: [], invite: "", expires: 0, approved: "" });
+  }
+
+  function start(forward: () => void): void {
     // Coming back to this step takes nothing back
-    if (source) return forward();
-    keep({ looking: true, source: "", before: all.map((s) => s.id) });
+    if (!source) look();
     forward();
   }
 
@@ -57,7 +136,11 @@
     busy = true;
     problem = "";
     try {
-      invite = (await session.client.post("/sources/invites", { body: {} })).code;
+      const made = await session.client.post("/sources/invites", { body: {} });
+      // Only what comes after this invite can have used it
+      look();
+      keep({ invite: made.id, expires: made.expires });
+      code = made.code;
     } catch (cause) {
       problem = `Couldn't create an invite: ${(cause as Error).message}`;
     }
@@ -81,11 +164,17 @@
   onfinish={() => keep(EMPTY)}
   {onclose}
   answers={(step, forward) => {
-    if (step === "how") return { primary: { label: "Continue", onclick: () => look(forward) } };
+    if (step === "how") return { primary: { label: "Continue", onclick: () => start(forward) } };
     if (step === "join" && !source) {
-      return draft.how === "invite" && !invite
+      return draft.how === "invite" && !code
         ? { primary: { label: "Create an invite", onclick: () => void create(), disabled: busy } }
         : {};
+    }
+    if (step === "join") {
+      return {
+        primary: { label: "Continue", onclick: () => forward() },
+        secondary: { label: "It is another computer", onclick: another },
+      };
     }
     return { primary: { label: step === "zones" ? "Finish" : "Continue", onclick: () => forward() } };
   }}
@@ -100,10 +189,11 @@
       {/each}
     {:else if step === "join"}
       {#if source}
-        <p role="status">{source.name} joined. <Pill label={linked.label} status={linked.status} /></p>
+        <p role="status">{words(source.name)} joined. <Pill label={linked.label} status={linked.status} /></p>
+        <Fingerprint id={source.id} />
       {:else if draft.how === "invite"}
-        {#if invite}
-          <CodeCard label="Invite for a source" code={invite} />
+        {#if code}
+          <CodeCard label="Invite for a source" {code} />
           <p role="status">
             On the other computer, open FOLO, then Sources, and paste it under Join a controller. Waiting for it…
           </p>
@@ -111,7 +201,22 @@
           <p>The invite is as good as a password for 10 minutes. Send it only to the computer that should join.</p>
         {/if}
       {:else}
-        <Requests {session} onpaired={(id) => keep({ source: id })} />
+        <Requests
+          {session}
+          onapproving={(id) => keep({ approved: id })}
+          onpaired={(id) => (id === draft.approved ? take(id) : (others = [...others, id]))}
+        />
+      {/if}
+      {#if !source && candidates.length}
+        <p role="status">Which computer did you add? Compare the fingerprint with the one it shows.</p>
+        {#each candidates as id (id)}
+          <Row onclick={() => take(id)}>
+            <span class="choice">
+              <strong><bdi>{words(all.find((s) => s.id === id)?.name ?? "")}</bdi></strong>
+              <span class="note mono">{fingerprint(id)}</span>
+            </span>
+          </Row>
+        {/each}
       {/if}
     {:else if !source}
       <p>That source isn't there any more.</p>

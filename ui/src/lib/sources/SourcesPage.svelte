@@ -7,6 +7,7 @@
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
   import Ask from "./Ask.svelte";
+  import Fingerprint from "./Fingerprint.svelte";
   import Invite from "./Invite.svelte";
   import Join from "./Join.svelte";
   import Priority from "./Priority.svelte";
@@ -62,6 +63,8 @@
   </Card>
 {:else if $app.info?.role === "source"}
   <Card title="Join a controller" key="source-join">
+    <!-- What the controller shows of this one -->
+    <Fingerprint id={$app.info.id} />
     <Join {session} />
   </Card>
   <Card title="Join without an invite" key="source-ask">

@@ -26,9 +26,11 @@
     session: Session;
     /** A source was paired: its node id. */
     onpaired?: (id: string) => void;
+    /** A person here says that the codes match: the source's node id, before the node has the answer. */
+    onapproving?: (id: string) => void;
   }
 
-  let { session, onpaired }: Props = $props();
+  let { session, onpaired, onapproving }: Props = $props();
 
   const WAITING_MS = 2000;
   const IDLE_MS = 5000;
@@ -107,6 +109,7 @@
   const approve = (each: Shown, code: string): Promise<void> =>
     answer(each, async () => {
       const { id } = each.request;
+      onapproving?.(each.request.node.id);
       await session.client.post("/sources/join-requests/{id}/approve", {
         path: { id },
         body: { verification_code: code },
