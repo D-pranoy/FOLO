@@ -423,6 +423,40 @@ test("a failed save is said, and so is its recovery", async ({ page }) => {
   await expect(said(page, "Changes saved")).toHaveCount(1);
 });
 
+test("the zone bar says what changes, not what it opens with", async ({ page }) => {
+  const { zone } = await node(page);
+  let send = (_label: string): void => undefined;
+  await page.routeWebSocket("**/api/v1/live", (ws) => {
+    send = (label) => {
+      const input = {
+        state: "ok",
+        label,
+        rate: 48000,
+        channels: 2,
+        packets_per_s: 100,
+        delay_ms: 10,
+        glitches: 0,
+        peaks_db: [-6, -9],
+        clip: false,
+        gain_db: 0,
+        auto_gain_db: 0,
+      };
+      const id = (zone.surfaces[0] as { sources?: string[] }).sources?.[0] ?? "local";
+      const data = { sources: { [id]: { state: "connected", input } }, zones: {}, providers: {} };
+      ws.send(JSON.stringify({ type: "status", data }));
+    };
+    ws.onMessage((message) => {
+      if (String(message).includes("input:")) send("Speakers");
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByText("Speakers", { exact: true })).toHaveCount(1);
+  await page.waitForTimeout(2000);
+  await expect(said(page, /Speakers|Output on|No audio/)).toHaveCount(0);
+  send("Microphone");
+  await expect(said(page, "Microphone")).toHaveCount(1);
+});
+
 test("everything that can be pressed has a name, and what folds says what it folds", async ({ page }) => {
   await node(page);
   for (const section of ["", "scenes", "scenes/edit", "zones", "sources", "devices", "system"]) {

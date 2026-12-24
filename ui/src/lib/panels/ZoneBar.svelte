@@ -83,7 +83,9 @@
   <div class="pills">
     <Pill label={audio.label} status={audio.status} />
     <Pill label={output.label} status={output.status} />
-    <Live text={`${audio.label}. ${output.label}`} delay={1500} />
+    <!-- From their first news on, so that opening the page says nothing; PageStatus says "Offline" -->
+    {#if input}<Live text={audio.label} delay={1500} />{/if}
+    {#if $live.status}<Live text={output.label} delay={1500} />{/if}
     {#if media && (media.state === "playing" || media.state === "paused")}
       <button type="button" class={["btn", "playing", { paused: media.state === "paused" }]} onclick={onmusic}>
         <span class="sign" aria-hidden="true">{media.state === "paused" ? "⏸" : "♪"}</span>
