@@ -4,9 +4,13 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 // The layouts and touch rules of docs/architecture/ui.md#responsive-and-touch-rules
 // against a simulated node. The sizes are set here, so one project an engine is enough.
-// eslint-disable-next-line no-empty-pattern
-test.beforeEach(({}, info) => {
+test.beforeEach(async ({ page, browserName }, info) => {
   test.skip(!["desktop-chromium", "tablet-webkit"].includes(info.project.name), "the sizes are set here");
+  if (browserName !== "chromium") return;
+  // Glass, whatever this machine's own setting is, which Chromium would take
+  const session = await page.context().newCDPSession(page);
+  const features = [{ name: "prefers-reduced-transparency", value: "no-preference" }];
+  await session.send("Emulation.setEmulatedMedia", { features });
 });
 
 const read = (path: string): unknown => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -619,4 +623,106 @@ test("a zoomed track lets the page scroll, and pans by a sideways turn", async (
   expect(await taken({ deltaX: -4, deltaY: 60 })).toBe(false);
   expect(await taken({ deltaX: 40, deltaY: 6 })).toBe(true);
   expect(await taken({ deltaY: 60, shiftKey: true })).toBe(true);
+});
+
+/** The texts in view that fall short of 4.5:1 against what is really behind them, blurred glass and all. */
+async function faint(page: Page, root = "body"): Promise<string[]> {
+  const bare = await page.addStyleTag({
+    content: "*, ::before, ::after, ::placeholder { color: transparent !important; text-shadow: none !important }",
+  });
+  const picture = (await page.screenshot()).toString("base64");
+  await bare.evaluate((style) => (style as HTMLElement).remove());
+  return page.evaluate(
+    async ([data, root]) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = innerWidth;
+      canvas.height = innerHeight;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D;
+      ctx.drawImage(image, 0, 0, innerWidth, innerHeight);
+      const linear = (c: number): number => (c <= 10.31475 ? c / 3294.6 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+      const luminance = ([r = 0, g = 0, b = 0]: number[]): number =>
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+      const found: string[] = [];
+      const texts = document.createTreeWalker(document.querySelector(root) as Element, NodeFilter.SHOW_TEXT);
+      for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+        const of = text.parentElement;
+        // Controls that can't be used are exempt, and so is what only screen readers get
+        if (of && of.getBoundingClientRect().width <= 1) continue;
+        if (!of?.checkVisibility() || !text.textContent?.trim() || of.closest(":disabled, [aria-hidden], style"))
+          continue;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const { x, y, width, height } = range.getBoundingClientRect();
+        if (width < 4 || x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight) continue;
+        const seen = document.elementFromPoint(x + width / 2, y + height / 2);
+        if (!seen || !(of.contains(seen) || seen.contains(of))) continue;
+        let alpha = 1;
+        for (let up: Element | null = of; up; up = up.parentElement) alpha *= Number(getComputedStyle(up).opacity);
+        const [r = 0, g = 0, b = 0, a = 1] = (getComputedStyle(of).color.match(/[\d.]+/g) ?? []).map(Number);
+        const { data: pixels } = ctx.getImageData(x, y, Math.ceil(width), Math.ceil(height));
+        const ratios: number[] = [];
+        for (let i = 0; i < pixels.length; i += 4) {
+          const under = [...pixels.slice(i, i + 3)];
+          const over = [r, g, b].map((c, j) => c * a * alpha + (under[j] ?? 0) * (1 - a * alpha));
+          const [dark = 0, light = 0] = [luminance(under), luminance(over)].sort((one, other) => one - other);
+          ratios.push((light + 0.05) / (dark + 0.05));
+        }
+        // The worst twentieth, so that a border a glyph's box touches isn't it
+        const ratio = ratios.sort((one, other) => one - other)[Math.floor(ratios.length / 20)] ?? 21;
+        if (ratio < 4.5)
+          found.push(`"${text.textContent.trim().slice(0, 30)}" ${ratio.toFixed(2)} at ${Math.round(y)}`);
+      }
+      return found;
+    },
+    [picture, root] as const,
+  );
+}
+
+test.describe("text on the glass", () => {
+  test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
+  test.skip(({ browserName }) => browserName !== "chromium", "only Chromium can be told to show the glass");
+
+  test("is readable over the page's brightest colours", async ({ page }, info) => {
+    await node(page);
+    const shot = (name: string) =>
+      page.screenshot({ path: `screenshots/responsive/${info.project.name}-phone-glass-${name}.png` });
+
+    // The bottom bar, over the ambient light's swatches
+    await settled(page, "zone-setup");
+    const pink = page.getByRole("button", { name: "Pink" });
+    await pink.evaluate((swatch) => {
+      const { top, height } = swatch.getBoundingClientRect();
+      scrollTo(0, scrollY + top + height / 2 - (innerHeight - 32));
+    });
+    await shot("bar");
+    expect.soft(await faint(page), "the bar").toEqual([]);
+
+    // And over white, which a cover can be
+    const whiten = () => page.locator("main").evaluate((main) => (main.style.background = "#fff"));
+    await whiten();
+    expect.soft(await faint(page, "nav"), "the bar over white").toEqual([]);
+
+    await page.reload();
+    await settled(page, "home");
+    expect.soft(await faint(page), "Home").toEqual([]);
+    await settled(page, "gallery");
+    expect.soft(await faint(page), "the gallery").toEqual([]);
+
+    await settled(page, "editor");
+    expect.soft(await faint(page), "the editor").toEqual([]);
+    await page.getByRole("button", { name: "Select Mids" }).tap();
+    await page.waitForTimeout(300);
+    await shot("inspector");
+    expect.soft(await faint(page), "the inspector").toEqual([]);
+    await whiten();
+    expect.soft(await faint(page, "dialog[open]"), "the inspector over white").toEqual([]);
+    await page.getByRole("button", { name: "Close" }).tap();
+    await page.getByRole("button", { name: "Select Highs" }).click({ button: "right" });
+    await page.waitForTimeout(300);
+    await shot("menu");
+    expect.soft(await faint(page), "the menu").toEqual([]);
+  });
 });

@@ -232,7 +232,9 @@
   }
 
   @media (max-width: 599.98px) {
+    /* Darker than a panel, and its names in the text colour: anything may scroll past under it */
     nav {
+      background: linear-gradient(rgba(14, 10, 28, 0.6), rgba(14, 10, 28, 0.6)), var(--glass);
       position: fixed;
       inset: auto 0 0;
       z-index: 10;
@@ -248,6 +250,7 @@
       gap: 2px;
       min-height: 55px;
       padding: 4px 0;
+      color: var(--text);
       font-size: 11px;
     }
   }

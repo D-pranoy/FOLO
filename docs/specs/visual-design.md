@@ -166,6 +166,8 @@ These replace the current studio's breakpoints (1500, 1100 and 640 px) in the ne
 
 **Bottom sheets** are modal: they take the focus, dim the page and close by their button, Escape, a tap beside them or a pull down on their handle. They are never placed inside a panel, so that no backdrop filter is nested. Messages show inside an open sheet, where their Undo can be reached. From 600 px up, menus and info sheets take the same form, at most 480 px wide.
 
+**Over other content:** the bottom navigation and the sheets lie over whatever is on the page, a white album cover included, and their text must still meet 4.5:1. The navigation puts a dark layer (`rgba(14,10,28,.6)`) over its glass and writes its labels in `--text`; a sheet dims the page by 75%.
+
 **Touch adaptations:**
 - Touch targets are at least 48 dp. Visual sizes may stay compact if the hit area is padded.
 - Hover styles also apply to pressed states, and nothing is reachable only by hover. Remove buttons are always visible on touch, beside what they remove.

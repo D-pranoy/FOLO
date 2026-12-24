@@ -125,7 +125,7 @@
   }
 
   dialog::backdrop {
-    background: rgba(6, 4, 14, 0.6);
+    background: rgba(6, 4, 14, 0.75);
   }
 
   .glass {
