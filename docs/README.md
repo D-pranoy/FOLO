@@ -25,7 +25,7 @@ When documents conflict, the higher entry wins. Fix the lower one.
 | Decisions | [register and ADRs](decisions/README.md) |
 | Run books | [index](runbooks/README.md) |
 | Process | [workflow](process/workflow.md) · [testing policy](process/testing-policy.md) · [governance](process/governance.md) · [merge-train nits](process/merge-train-nits.md) |
-| Guides | [Run FOLO from source](guides/run-from-source.md) |
+| Guides | [Run FOLO from source](guides/run-from-source.md), [Run the controller in Docker](guides/docker.md) |
 
 ## Document conventions
 

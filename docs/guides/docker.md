@@ -1,0 +1,129 @@
+# Run the controller in Docker
+
+Status: Accepted
+
+How to run a FOLO controller in a container, let your computers and phones reach it, and add the computers whose sound and screens your lights should follow. The image is for `linux/amd64` and `linux/arm64`. Why it is built the way it is: [ADR-0055](../decisions/ADR-0055-controller-image.md).
+
+**Where this stands:** no image is published yet ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline)). The commands below build it from a checkout of this repository.
+
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns, which can trigger seizures in some people. The flash limiter is a setting of each zone and is **off by default** ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)).
+
+## What the container does
+
+The container is a **controller**: it owns zones, scenes and lights, and serves the UI. It hears and sees nothing itself, because it has no effect engine and no screen capture. Every computer that plays music or shows something runs FOLO as a **source** and joins the controller with an invite ([roles](../architecture/control-plane.md#roles)).
+
+## Start it
+
+You need Docker Engine 25 or newer with Compose. In the root of the checkout:
+
+```
+docker compose -f docker/compose.yaml up -d --build
+docker compose -f docker/compose.yaml ps
+```
+
+The status becomes `healthy` after a few seconds. FOLO listens on port `8777` of this machine.
+
+`docker/compose.yaml` uses **host networking**, which is the right choice on a Linux machine: finding Hue bridges and WLED devices, and being found by sources, need multicast, and that doesn't pass a bridge network. If you can't use host networking, see [on a bridge network](#on-a-bridge-network).
+
+## The admin key
+
+Requests from other machines need a key. The first start makes the **admin key**, which may do everything. The log says that it exists and never shows it, because logs get copied and collected. Read it with:
+
+```
+docker compose -f docker/compose.yaml exec folo folo token show
+```
+
+- Open `http://<address of this machine>:8777/` and use the key there.
+- Treat it like a password. FOLO is plain HTTP on your LAN, so don't use the key on a network you don't trust, and don't forward the port to the internet ([security](../architecture/security.md)).
+- `folo token rotate` in place of `folo token show` replaces the key at once.
+
+For a program, make a key of its own that can be revoked ([client API](../specs/client-api.md)).
+
+## Add a computer
+
+1. On the **Sources** page, create an invite. It works once, for 10 minutes. Without the UI, with the admin key in the variable `FOLO_KEY`:
+
+   ```
+   curl -X POST -H "Authorization: Bearer $FOLO_KEY" -H "Content-Type: application/json" http://<address>:8777/api/v1/sources/invites
+   ```
+
+2. On the computer, run FOLO as a source and give it the invite's code:
+
+   ```
+   folo --role source
+   folo join
+   ```
+
+   `folo join` reads the code from its input, which keeps it out of the shell's history.
+
+The computer needs no open port: it connects to the controller. The link is encrypted.
+
+## On a bridge network
+
+For Docker Desktop, and for hosts where host networking isn't possible:
+
+```
+FOLO_HOST=192.168.1.10 docker compose -f docker/compose.bridge.yaml up -d --build
+```
+
+- **`FOLO_HOST`** is the address or name of the Docker machine on your LAN. The container only knows its own address, so invites would otherwise lead nowhere. Give the machine a fixed address in your router.
+- **Another port:** set `FOLO_PORT`. The container and the host must use the same number, because invites hold it. Don't change only one side of `ports`.
+- **Nothing is found by itself:** add Hue bridges and WLED devices by their address, and pair sources by invite.
+- **Clients may all look alike:** Docker Desktop, and some setups on Linux, hide each client's address behind the network's gateway. FOLO's rule that only LAN clients may connect can't tell them apart then, so make sure that the port can't be reached from outside your LAN.
+
+## Settings
+
+Set them as variables in the compose file ([all of them](../architecture/control-plane.md#settings-layering)). The UI shows them locked.
+
+| Variable | In the image | In the compose files |
+|---|---|---|
+| `FOLO_REMOTE_ACCESS_ENABLED` | not set, so `off` | `on` |
+| `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` | not set | `FOLO_HOST`, on the bridge network |
+| `FOLO_LISTEN_PORT` | not set, so `8777` | `FOLO_PORT`, on the bridge network |
+| `FOLO_HOME` | `/data` | |
+| `FOLO_ROLE` | `controller`, the only role the image can take | |
+| `FOLO_LOCAL_SOURCE_ENABLED` | `off`; the image can't turn it on | |
+
+Set the port with the variable and not with `--port`: the health check reads the variable.
+
+With plain `docker run`, remote access is off until you turn it on:
+
+```
+docker build -f docker/Dockerfile -t folo .
+docker run -d --name folo --network host -e FOLO_REMOTE_ACCESS_ENABLED=on -v folo-data:/data folo
+```
+
+## Data and backups
+
+Everything is in the volume at `/data`: settings, zones, scenes, packs, logs, the node's identity and the keys.
+
+- **A folder instead of a volume** must belong to user and group `65532`, as which the node runs: `sudo chown 65532:65532 <folder>`.
+- **A copy of the volume holds secrets:** the node's private key, the admin key and the credentials of your lights. Keep it as safe as a password. The backup that FOLO makes itself holds none of them ([client API](../specs/client-api.md)).
+- **One container for each volume.** A second one on the same volume exits with status 3.
+- **Coming from the studio:** the image can't import a `studio.json`. Import it on a computer with a full FOLO, make a backup there and restore it in the controller.
+
+## Update
+
+The image is updated by Docker, not by FOLO. From a checkout:
+
+```
+git pull
+docker compose -f docker/compose.yaml up -d --build
+```
+
+The volume stays. Make a backup first: an older FOLO refuses documents that a newer one has written.
+
+## If something is wrong
+
+`docker compose -f docker/compose.yaml logs folo` shows the log, and `docker compose -f docker/compose.yaml exec folo folo status` the state. The image has no shell; `folo` is the only program in it.
+
+| What you see | Check |
+|---|---|
+| Other machines can't connect | Is `FOLO_REMOTE_ACCESS_ENABLED` `on`? The status shows `listen 127.0.0.1` when it isn't. Is the port open in the machine's firewall? |
+| `403` in the browser | The name in the address bar must be the machine's host name, that name with `.local`, a private IP address or a name in `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` |
+| `401` on the same machine | On a bridge network that is normal: requests come from outside the container, so they need the key |
+| `/data` can't be written | A mounted folder doesn't belong to `65532:65532` |
+| "this controller-only build can't be a source" | `FOLO_ROLE` is `source`. Run a full FOLO on that computer |
+| A source keeps trying to connect | On a bridge network: `FOLO_HOST` is wrong, or `ports` has two different numbers. Make a new invite after correcting it |
+| `unhealthy` | The log, and whether something else uses the port |
+| No Hue bridge or WLED device is found | Host networking is needed for that; otherwise add them by address |
