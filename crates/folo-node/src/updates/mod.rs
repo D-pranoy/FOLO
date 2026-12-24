@@ -274,7 +274,7 @@ impl Updates {
     #[must_use]
     pub fn table(&self, node: &Node) -> Value {
         let kept = self.kept.now();
-        let order = self.order(&kept);
+        let order = self.order(node, &kept);
         let rows = self.rows(node);
         let rows = rows
             .iter()
@@ -290,8 +290,8 @@ impl Updates {
     }
 
     /// Numbers what has changed in the table since the last time, for the live channel.
-    fn tell_changes(&self, rows: &[Row], kept: &Kept) {
-        let order = self.order(kept);
+    fn tell_changes(&self, node: &Node, rows: &[Row], kept: &Kept) {
+        let order = self.order(node, kept);
         let mut state = self.state();
         let State { told, changes, .. } = &mut *state;
         told.retain(|node, _| rows.iter().any(|row| row.node == *node));
@@ -307,8 +307,25 @@ impl Updates {
         }
     }
 
+    /// A source has no policy or approvals of its own: its owner decides. What
+    /// it kept from a time as a controller goes (ADR-0052 D11).
+    async fn forget_policy(node: &Arc<Node>) {
+        if node.role != "source" {
+            return;
+        }
+        let work = Arc::clone(node);
+        let forget = move || {
+            work.updates.kept.change_anyway(|kept| {
+                kept.policy = policy::Policy::default();
+                kept.approved.clear();
+                kept.skipped.clear();
+            });
+        };
+        let _ = tokio::task::spawn_blocking(forget).await;
+    }
+
     /// What approved updates wait for now.
-    fn order(&self, kept: &Kept) -> Order {
+    fn order(&self, node: &Node, kept: &Kept) -> Order {
         let (found, settled) = {
             let state = self.state();
             let well = state.trial.is_none() && state.unwell.is_none();
@@ -317,7 +334,9 @@ impl Updates {
         let window = &kept.policy.window;
         Order {
             settled,
-            window_open: window.open(Timestamp::now(), &TimeZone::system()),
+            // A source's owner has looked at the window already
+            window_open: node.role == "source"
+                || window.open(Timestamp::now(), &TimeZone::system()),
             running: self.own.version.clone(),
             found: found.map(|found| (found.version, found.source_link)),
             speaks: speaks(),
@@ -500,6 +519,7 @@ pub async fn run(node: Arc<Node>, mut halted: watch::Receiver<bool>) {
     if let Some(why) = updates.why_not() {
         log::info!("{why}");
     }
+    Updates::forget_policy(&node).await;
     Updates::after_start(&node).await;
     let mut due = Instant::now() + first_check(random());
     let mut tick = interval(TICK);
@@ -542,10 +562,10 @@ async fn step(node: &Arc<Node>) {
     if !Updates::on_trial(node).await {
         let (own, kept) = (updates.own_row(node), updates.kept.now());
         let approved = own.approved(&kept);
-        let may_install = updates.order(&kept).waits_for(&own, &kept).is_empty();
+        let may_install = updates.order(node, &kept).waits_for(&own, &kept).is_empty();
         Updates::own_update(node, approved, may_install).await;
     }
     let (rows, kept) = (updates.rows(node), updates.kept.now());
-    Updates::tell(node, &rows, &kept, &updates.order(&kept));
-    updates.tell_changes(&updates.rows(node), &updates.kept.now());
+    Updates::tell(node, &rows, &kept, &updates.order(node, &kept));
+    updates.tell_changes(node, &updates.rows(node), &updates.kept.now());
 }

@@ -766,7 +766,13 @@ async fn a_new_version_proves_itself_or_the_admin_hears_of_it() {
         });
         let setup = Setup::updating(toml, |dir| releases.service(dir, "1.1.0").applying(applier));
         Updates::after_start(&setup.node).await;
-        let settled = || setup.node.updates.order(&Kept::default()).settled;
+        let settled = || {
+            setup
+                .node
+                .updates
+                .order(&setup.node, &Kept::default())
+                .settled
+        };
         assert!(!settled(), "on trial");
         step(&setup.node).await;
         assert_eq!(settled(), result == "installed");
@@ -802,5 +808,50 @@ async fn a_source_whose_link_ends_waits_for_its_owners_word_again() {
     assert_eq!(own(&setup).await["state"], "available");
     assert!(applier.installed.lock().unwrap().is_empty());
     assert!(node.updates.state().job.is_none());
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_controller_that_becomes_a_source_leaves_its_policy_behind() {
+    let releases = Releases::new().await;
+    releases.publish("1.1.1", "1.7");
+    let applier = Arc::new(FakeApplier::default());
+    let installs: Arc<dyn Applier> = applier.clone();
+    let setup = Setup::updating("role = \"source\"\n", |dir| {
+        let mut before = shut();
+        before["mode"] = json!("automatic");
+        let kept = json!({"policy": before, "approved": {OWN: "1.1.1"}});
+        std::fs::write(dir.join("updates.json"), kept.to_string()).unwrap();
+        releases.service(dir, "1.1.0").applying(installs)
+    });
+    let node = &setup.node;
+    assert_eq!(node.updates.kept.now().approved.len(), 1);
+    node.updates.check(Channel::Stable).await;
+    step(node).await;
+    let row = own(&setup).await;
+    assert_eq!(
+        (&row["state"], &row["approved"]),
+        (&json!("available"), &json!(false))
+    );
+    Updates::forget_policy(node).await;
+    assert_eq!(KeptFile::open(node.store.dir()).now(), Kept::default());
+    assert!(applier.urls.lock().unwrap().is_empty());
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn an_old_window_doesnt_hold_back_what_the_owner_approved() {
+    let (setup, _releases) = source(Arc::default()).await;
+    let node = &setup.node;
+    let policy = policy::Policy::read(shut()).unwrap();
+    node.updates
+        .kept
+        .change(|kept| kept.policy = policy)
+        .unwrap();
+    let approve = json!({"version": "1.2.0"});
+    link::answer(node, "update.approve", &approve)
+        .await
+        .unwrap();
+    until(&setup, "installing").await;
     setup.stop().await;
 }

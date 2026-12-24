@@ -87,8 +87,9 @@ impl Row {
         if self.available.is_none() || !self.installs {
             return false;
         }
-        if self.ordered {
-            return true;
+        // What this node keeps from a time as a controller says nothing now
+        if self.role == "source" && !self.remote {
+            return self.ordered;
         }
         let version = self.version();
         let is = |other: Option<&String>| other == Some(&version);
@@ -289,6 +290,17 @@ mod tests {
             ..row()
         };
         assert!(ordered.approved(&Kept::default()));
+        // And by nothing it kept itself
+        let mut kept = Kept {
+            approved: with("1.2.0"),
+            ..Kept::default()
+        };
+        kept.policy.mode = Mode::Automatic;
+        let own = Row {
+            ordered: false,
+            ..ordered
+        };
+        assert!(!own.approved(&kept));
     }
 
     #[test]
