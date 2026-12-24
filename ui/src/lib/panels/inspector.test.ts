@@ -78,6 +78,10 @@ describe("the inspector", () => {
     expect(has(inspector({ mode: "spectrum" }), "Speed")).toBe(false);
   });
 
+  it("is headed by the segment's own colours", () => {
+    expect(inspector({ palette: ["#FF0000", "#00FF00"] })).toMatch(/linear-gradient\(135deg, ?#FF0000, ?#00FF00\)/);
+  });
+
   it("says how many LEDs it covers, and caps the name", () => {
     expect(words(inspector({ start: 10, end: 19 }))).toContain("10 of 60 LEDs");
     expect(inspector()).toMatch(/maxlength="40"[^>]*aria-label="Segment name"/);

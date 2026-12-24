@@ -53,7 +53,9 @@
   const params = $derived(drivable(layers, effects));
   const labelOf = (param: string): string => params.find((p) => p.param === param)?.label ?? param;
   let chosen = $state("");
-  const picked = $derived(params.find((p) => p.param === chosen) ?? params[0]);
+  const picked = $derived(
+    params.find((p) => p.param === chosen) ?? params.find((p) => p.param === "gain") ?? params[0],
+  );
 
   const isOut = (macro: Macro, target: MacroTarget): boolean => out.has(`${macro.id}/${targetKey(target)}`);
   const write = (id: string, change: Partial<Macro>, said?: string): void =>

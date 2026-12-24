@@ -1,6 +1,7 @@
 <!-- Zones and their setup: type, lights, placement, test (docs/architecture/ui.md#zone-setup). -->
 <script lang="ts">
   import type { Zone } from "../api/types";
+  import Card from "../components/Card.svelte";
   import Choice from "../components/Choice.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
   import Panel from "../components/Panel.svelte";
@@ -41,6 +42,16 @@
   let conflicts = $state.raw<string[]>([]);
   /** Lights to add to the zone that is open; `null` while none are being picked. */
   let more = $state.raw<Candidate[] | null>(null);
+
+  // Home's ambient indicator leads here, to a card that shows its settings
+  let ambientCard = $state<ReturnType<typeof Card>>();
+  // svelte-ignore state_referenced_locally
+  let arriving = initial !== "";
+  $effect(() => {
+    if (!arriving || !ambientCard) return;
+    arriving = false;
+    ambientCard.open();
+  });
 
   const all = $derived($zones.doc?.zones ?? []);
   const zone = $derived(all.find((z) => z.id === editing));
@@ -206,11 +217,11 @@
         </div>
       {/if}
     </Panel>
-    <Panel title="Ambient light">
+    <Card bind:this={ambientCard} title="Ambient light" key="ambient">
       {#key zone.id}
         <ZoneLight {session} {zone} />
       {/key}
-    </Panel>
+    </Card>
     <Panel title="Test">
       {#key zone.id}
         <TestPatterns {session} {zone} />

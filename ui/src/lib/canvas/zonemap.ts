@@ -203,10 +203,13 @@ export function drawRoom(ctx: CanvasRenderingContext2D, v: View, reference: Refe
   const [x, y] = toScreen(v, reference.position);
   const depth = REFERENCE_DEPTH[reference.kind] * v.scale;
   const width = reference.kind === "listening" ? depth : reference.size.width * v.scale;
+  const yaw = reference.kind === "listening" ? 0 : (reference.orientation.yaw * Math.PI) / 180;
+  // How far down it reaches as it is turned
+  const half = (Math.abs(width * Math.sin(yaw)) + Math.abs(depth * Math.cos(yaw))) / 2;
   ctx.save();
   ctx.translate(x, y);
   // Counter-clockwise from above, and the screen's y runs down
-  ctx.rotate((-reference.orientation.yaw * Math.PI) / 180);
+  ctx.rotate(-yaw);
   ctx.fillStyle = "rgba(255,255,255,0.14)";
   roundRect(ctx, -width / 2, -depth / 2, width, depth, reference.kind === "listening" ? depth / 2 : 4);
   ctx.fill();
@@ -215,7 +218,7 @@ export function drawRoom(ctx: CanvasRenderingContext2D, v: View, reference: Refe
   ctx.font = "11px system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.fillText({ tv: "TV", desk: "Desk", listening: "You" }[reference.kind], x, y + depth / 2 + 4);
+  ctx.fillText({ tv: "TV", desk: "Desk", listening: "You" }[reference.kind], x, y + half + 4);
 }
 
 export function drawTargets(

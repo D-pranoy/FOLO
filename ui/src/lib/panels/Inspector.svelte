@@ -2,7 +2,7 @@
 <script lang="ts">
   import { dbBase, DB_MAX, DB_MIN } from "../canvas/analyzer";
   import type { Feed } from "../canvas/feed";
-  import { accentOf, fmtHz, rgba } from "../canvas/paint";
+  import { accentOf, fmtHz, rgba, swatchOf } from "../canvas/paint";
   import type { StartDrag } from "../canvas/pointer";
   import ConfirmButton from "../components/ConfirmButton.svelte";
   import RangeField from "../components/RangeField.svelte";
@@ -90,6 +90,7 @@
 
 <div class="inspector" style:--seg={rgba(accentOf(segment.palette), 1)}>
   <div class="head">
+    <span class="swatch" aria-hidden="true" style:background={swatchOf(segment.palette)}></span>
     <input
       type="text"
       maxlength="40"
@@ -214,6 +215,14 @@
 
   .foot {
     justify-content: space-between;
+  }
+
+  .swatch {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-control);
   }
 
   input[type="text"] {

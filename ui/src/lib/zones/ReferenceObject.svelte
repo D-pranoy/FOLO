@@ -34,6 +34,7 @@
     onchange({ ...reference, size: { ...reference.size, ...change } });
 </script>
 
+<h3 class="section-label">The room is arranged around</h3>
 <Choice label="The room is arranged around" options={KINDS} value={reference.kind} onchange={pick} />
 {#if reference.kind === "tv" || reference.kind === "desk"}
   <RangeField

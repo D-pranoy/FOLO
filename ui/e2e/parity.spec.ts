@@ -485,7 +485,15 @@ test("a change that can't be saved says so, and is sent again", async ({ page })
 
 test("the ambient light takes any colour, a style and a brightness", async ({ page }) => {
   const node = await parityNode(page);
-  await page.goto(`/#/zones/${(node.zone() as { id: string }).id}`);
+  // Its card folds like the others, and opens again for Home's indicator
+  await page.goto("/#/zones");
+  await page.getByRole("button", { name: "Edit" }).click();
+  const card = page.getByRole("button", { name: "Ambient light", exact: true });
+  await card.click();
+  await expect(card).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Home" }).click();
+  await page.getByRole("button", { name: "Ambient light settings" }).click();
+  await expect(card).toHaveAttribute("aria-expanded", "true");
   const ambient = () => node.zone().ambient;
   await page.getByLabel("Custom ambient color").fill("#123456");
   await page.getByRole("button", { name: "Breathe" }).click();
