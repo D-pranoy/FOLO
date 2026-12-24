@@ -1425,6 +1425,9 @@ async fn test_patterns_reach_the_provider_and_busy_targets_are_refused() {
         .await;
     assert_eq!(identify.status, 202, "identify takes no other pattern");
     for (body, status) in [
+        (json!({"pattern": "left_right"}), 202),
+        (json!({"pattern": "front_back"}), 202),
+        (json!({"pattern": "floor_ceiling"}), 202),
         (json!({"pattern": "strobe"}), 400),
         (json!({"seconds": 0.5}), 400),
         (json!({"seconds": 61}), 400),

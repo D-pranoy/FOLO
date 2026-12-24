@@ -47,7 +47,7 @@ Modelled on the Hue app's entertainment area setup:
    - A **live position test pattern** runs on the real lights while placing.
 4. **Test:**
    - **Identify** blinks each light.
-   - **Sweeps** run left→right, front→back and floor→ceiling.
+   - **Sweeps** run left→right, front→back and floor→ceiling by the lights' places on the map, and along each light as it is wired ([test patterns](../specs/client-api.md#test-patterns)).
    - **Quick fixes** reverse or rotate a strip.
 5. **Save**, then choose a scene.
 

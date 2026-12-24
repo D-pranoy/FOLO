@@ -20090,6 +20090,12 @@ pub enum TestRequestPattern {
     Identify,
     #[serde(rename = "sweep")]
     Sweep,
+    #[serde(rename = "left_right")]
+    LeftRight,
+    #[serde(rename = "front_back")]
+    FrontBack,
+    #[serde(rename = "floor_ceiling")]
+    FloorCeiling,
     #[serde(rename = "position")]
     Position,
 }
@@ -20098,6 +20104,9 @@ impl ::std::fmt::Display for TestRequestPattern {
         match *self {
             Self::Identify => f.write_str("identify"),
             Self::Sweep => f.write_str("sweep"),
+            Self::LeftRight => f.write_str("left_right"),
+            Self::FrontBack => f.write_str("front_back"),
+            Self::FloorCeiling => f.write_str("floor_ceiling"),
             Self::Position => f.write_str("position"),
         }
     }
@@ -20110,6 +20119,9 @@ impl ::std::str::FromStr for TestRequestPattern {
         match value {
             "identify" => Ok(Self::Identify),
             "sweep" => Ok(Self::Sweep),
+            "left_right" => Ok(Self::LeftRight),
+            "front_back" => Ok(Self::FrontBack),
+            "floor_ceiling" => Ok(Self::FloorCeiling),
             "position" => Ok(Self::Position),
             _ => Err("invalid value".into()),
         }
