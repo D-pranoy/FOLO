@@ -359,15 +359,25 @@ fn shown(request: &Request) -> Value {
     out
 }
 
+/// Whether an address has an mDNS name, which anyone on the LAN can answer for.
+fn is_by_mdns(address: &str) -> bool {
+    let host = address.rsplit_once(':').map_or(address, |(host, _)| host);
+    let last = host.trim_end_matches('.').rsplit_once('.');
+    last.is_some_and(|(_, label)| label.eq_ignore_ascii_case("local"))
+}
+
 /// The controller a request names: `{address, public_key, name?}` as a person
 /// typed it, or with `addresses` as a search found it, also when that is empty.
+/// A `.local` name counts as found either way: a client that leaves the field out
+/// doesn't take the LAN rule off a stranger's name. A search's other addresses
+/// are IP addresses that it has checked.
 fn wanted_of(body: &Value) -> Option<Wanted> {
     let fields = body.as_object()?;
     let known = ["address", "addresses", "public_key", "name"];
     let text = |key: &str| fields.get(key).map(|value| value.as_str());
     let name = text("name").unwrap_or(Some(""))?;
     let address = text("address")??.to_owned();
-    let (typed, mut found) = if fields.contains_key("addresses") {
+    let (typed, mut found) = if fields.contains_key("addresses") || is_by_mdns(&address) {
         (Vec::new(), vec![address])
     } else {
         (vec![address], Vec::new())
@@ -593,10 +603,10 @@ mod tests {
     #[test]
     fn requests_name_a_controller_and_nothing_else() {
         let key = URL_SAFE_NO_PAD.encode([7; 32]);
-        let good = json!({"address": "tv.local:8777", "public_key": key, "name": "TV"});
+        let good = json!({"address": "tv.example:8777", "public_key": key, "name": "TV"});
         let typed = wanted_of(&good).unwrap();
         assert_eq!(typed.target.key, [7; 32]);
-        assert_eq!(typed.target.addresses, ["tv.local:8777"]);
+        assert_eq!(typed.target.addresses, ["tv.example:8777"]);
         assert_eq!(typed.found, Vec::<String>::new());
         let with = |addresses: Value| {
             let mut body = good.clone();
@@ -608,10 +618,10 @@ mod tests {
             })
         };
         assert_eq!(
-            with(json!(["10.0.0.5:8777", "tv.local:8777"])).unwrap(),
-            ["tv.local:8777", "10.0.0.5:8777"]
+            with(json!(["10.0.0.5:8777", "tv.example:8777"])).unwrap(),
+            ["tv.example:8777", "10.0.0.5:8777"]
         );
-        assert_eq!(with(json!([])).unwrap(), ["tv.local:8777"]);
+        assert_eq!(with(json!([])).unwrap(), ["tv.example:8777"]);
         let many = |count: usize| json!(vec!["10.0.0.5:8777"; count]);
         assert!(with(many(MAX_OTHERS)).is_some());
         for bad in [
@@ -632,6 +642,35 @@ mod tests {
             json!(null),
         ] {
             assert!(wanted_of(&bad).is_none(), "{bad}");
+        }
+    }
+
+    /// D1 of the delta review: a client that forgets `addresses` sends a
+    /// stranger's `.local` name, which is held to the LAN all the same.
+    #[test]
+    fn an_mdns_name_never_counts_as_typed() {
+        let key = URL_SAFE_NO_PAD.encode([7; 32]);
+        let read = |address: &str| {
+            let wanted = wanted_of(&json!({"address": address, "public_key": key})).unwrap();
+            (wanted.target.addresses, wanted.found)
+        };
+        let nothing = Vec::<String>::new();
+        for name in [
+            "evil.local:80",
+            "EVIL.Local:80",
+            "evil.local.:80",
+            "a.b.local:80",
+        ] {
+            assert_eq!(read(name), (nothing.clone(), vec![name.to_owned()]));
+        }
+        for typed in [
+            "192.168.1.5:80",
+            "127.0.0.1:80",
+            "[fd00::5]:80",
+            "tv:80",
+            "tv.local.example:80",
+        ] {
+            assert_eq!(read(typed), (vec![typed.to_owned()], nothing.clone()));
         }
     }
 

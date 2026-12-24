@@ -326,14 +326,16 @@ fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut dyn Person) -> Result
         .map_or(&[][..], Vec::as_slice);
     if let Some(id) = wanted {
         let controller = controllers.iter().find(|c| c["id"] == id.as_str());
+        // All answers of this search are for the one entry, however many came
+        if controller.is_some_and(|c| c["more"] == true) || found["more"] == true {
+            person.tell(
+                "Many claim to be this controller, so its real address may be missing. If asking fails,\n\
+                 use --address and --public-key as `folo identity` shows them there, or an invite.\n",
+            );
+        }
         return controller.map(request_for).ok_or_else(|| {
-            let crowded = if found["more"] == true {
-                " (too many others claimed to be it, so it may have been crowded out)"
-            } else {
-                ""
-            };
             format!(
-                "no controller with the fingerprint {} answered{crowded}; try again, or use --address and --public-key",
+                "no controller with the fingerprint {} answered; try again, or use --address and --public-key",
                 fingerprint(&id)
             )
         });
@@ -792,6 +794,26 @@ mod tests {
                 pick(call, Some(typed), person).map(|_| ())
             });
             assert!(ended.is_err() && sent.is_empty(), "{typed}");
+        }
+    }
+
+    /// D2 of the delta review: a flood for the one fingerprint is told, whichever
+    /// of its two marks says so, and the controller is asked all the same.
+    #[test]
+    fn a_flood_for_one_fingerprint_is_told() {
+        for (full, cut) in [(false, false), (true, false), (false, true)] {
+            let mut entry = controller(ID, "TV");
+            entry["more"] = json!(cut);
+            let found = json!({"controllers": [entry], "more": full});
+            let (ended, sent, seen) = play(vec![Ok(found)], "", |call, person| {
+                pick(call, Some(ID), person).map(|_| ())
+            });
+            assert_eq!(ended, Ok(()));
+            assert!(
+                sent[0].ends_with(&format!("{{\"id\":\"{ID}\"}}")),
+                "{sent:?}"
+            );
+            assert_eq!(seen.contains("Many claim to be"), full || cut, "{seen}");
         }
     }
 
