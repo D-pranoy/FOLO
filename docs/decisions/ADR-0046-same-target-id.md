@@ -28,6 +28,19 @@ Supersedes ADR-0036 D4. Its other decisions stand.
 ## Consequences
 
 - Two WLED devices, or a migrated Hyperion strip and a WLED one, run side by side in zones of their own.
-- Zones the old check kept inactive only because of a shared id come on after the update, since their stored flag is still active.
+- Zones the old check kept inactive only because of a shared id come on after the update, since their stored flag is still active. Nobody has to press anything for that, and it can surprise people in homes that work today:
+  - **A zone that works today can go dark.** The zone that comes on may come earlier in `zones.json` and share a light with it, and the first one in the file keeps a shared light. Example: A and B each have a WLED `strip`, on two devices, and B and C share a Hue channel. Today A holds B back, so C runs. Afterwards B runs and holds C back.
+  - **One WLED device can be driven twice.** If it is set up both through Hyperion and directly, both targets may be called `strip`, and until now that shared id kept one of the two zones off by luck. Afterwards both zones send to the same LEDs, which will probably flicker. FOLO can't see that the two are one device (D1), so the person has to turn one zone off.
+  - **A screen can start to be captured.** When the zone that comes on has a Screen layer and its screen input is on, capture starts with it, on Linux perhaps with the system's question for consent.
+- The release notes have to say these three things.
 - Within one zone a mapping still names its target by id alone, so one zone can't hold two targets with the same id. Two WLED strips in one zone, and a topic that names the instance, need a contract change.
 - The spatial model, the client API and the capabilities document say the new rule.
+
+## Proposal: tell people once, after the update
+
+Not decided and not built. Today only the log names a zone that is held back: the Zones page shows the stored switch, so such a zone says "On" while its lights are off.
+
+- **What changed can be worked out at the start,** without knowing how the last start went: the node runs the check on `zones.json` with the old rule and with the new one. The zones whose result differs are those that come on or go dark.
+- **Told once:** the node stores that the person has seen it, and gives the list to the UI until then. The UI shows a card: "After the update, these zones are on: ... These are off, because another zone uses the same light: ...", with a link to each zone.
+- **Cost:** small in the node (the old rule kept as one function, one stored mark), but it needs a new field in the client API and a card in the UI, and the old rule can go again some versions later.
+- **What it can't tell:** that a strip is driven twice, since FOLO doesn't know it is one device. The card can only ask people to look, when a zone that comes on has a WLED target and another a Hyperion one.
