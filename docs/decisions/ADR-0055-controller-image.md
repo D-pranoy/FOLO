@@ -46,6 +46,8 @@ Date: 2026-12-24
   - **A source link in the handshake loses its place to a newer one** from the same address when the address has its share (four). A paired source sends its first message at once and is done in a moment, so the place goes from those that only hold connections open.
   - **What remains:** while a stranger keeps guessing, a client that is new, or the first one after a restart, may have to try again for up to a minute at a time. A stranger that opens connections very fast can still delay a source, and two waiting approval requests still fill the address's share. `docker compose exec folo folo status` works throughout: inside the container the address is another one.
 
+- **D12. A new zone names the paired sources.** Its surfaces list them in the order of `sources.json`, not `local`, which this build can't have. Without a paired source the list is empty, and the zone shows its background until somebody chooses a source for it. Zones that a backup or a client brings keep the sources they name, `local` included.
+
 ## Alternatives considered
 
 | Option | Pros | Cons |

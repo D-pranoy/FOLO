@@ -68,6 +68,8 @@ For a program, make a key of its own that can be revoked ([client API](../specs/
 
 The computer needs no open port: it connects to the controller. The link is encrypted.
 
+3. Now create your zones. A new zone follows the computers that are paired **at that moment**, the first one first. A zone that is older than its computer, or that comes from the backup of a FOLO on a desktop (it names the source `local`, which the image doesn't have), stays at its background colour. Choose its sources on the Sources page.
+
 ## On a bridge network
 
 For Linux machines where host networking isn't possible. It isn't a way to run FOLO on Docker Desktop, which [isn't supported](#before-you-start-keep-it-inside-your-lan).

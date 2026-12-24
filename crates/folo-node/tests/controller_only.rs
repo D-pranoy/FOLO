@@ -127,6 +127,11 @@ fn it_runs_as_a_controller_and_starts_no_worker() {
         assert_eq!(status["workers"][worker]["restarts"], 0, "{status}");
     }
     assert_eq!(node.call("GET", "/sources/local", Some(&key), None).0, 404);
+    // A new zone doesn't wait for a source this node can't have (ADR-0055 D12)
+    let (code, zone) = node.call("POST", "/zones", Some(&key), Some(r#"{"name": "Desk"}"#));
+    assert_eq!(code, 201, "{zone}");
+    assert_eq!(zone["surfaces"][0]["role"], "canvas.room");
+    assert_eq!(zone["surfaces"][0]["sources"], json!([]), "{zone}");
 
     let log = std::fs::read_to_string(home.0.join("logs/folo.log")).unwrap();
     assert!(log.contains("local_source.enabled is ignored"), "{log}");
