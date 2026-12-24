@@ -1,6 +1,6 @@
 # M7 Network
 
-Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1 to 3 and 5, but for the parts noted there; RB-18 step 2)
+Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1 to 3, 5 and 9, but for the parts noted there; RB-18 step 2)
 
 ## RB-15: Client access
 
@@ -27,7 +27,7 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
 **Goal:** remote sources joining by invite or join request, over Noise-encrypted links, managed centrally.
 **Depends on:** RB-06, RB-07, RB-08.
 **Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), [ADR-0041](../decisions/ADR-0041-source-link-hardening.md) and [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
-**Status:** step 5 is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`). Of step 6, each source gets its own configuration; keeping it over a restart, packs and consumer controllers remain. Steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled, and a source unpaired (`DELETE /sources/{id}`, the controller's half of step 7's release). Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
+**Status:** step 5 is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`). Of step 6, each source gets its own configuration; keeping it over a restart, packs and consumer controllers remain. Step 9 is done (`folo pair reset`, with the node stopped). Steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled, and a source unpaired (`DELETE /sources/{id}`, the controller's half of step 7's release). Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
 
 1. **Invites:** `POST /sources/invites` issues one-time codes ([format](../specs/pairing-and-connect.md#source-invite)); multi-use handover invites; expiry.
 2. **Source side:**
