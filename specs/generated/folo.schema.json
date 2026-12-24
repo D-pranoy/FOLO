@@ -2029,6 +2029,10 @@
      "description": "When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.",
      "type": "string",
      "pattern": "^[0-9a-f]{64}$"
+    },
+    "certificate_changed": {
+     "description": "With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place.",
+     "type": "boolean"
     }
    },
    "required": [

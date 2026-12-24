@@ -155,6 +155,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 `POST /providers/{id}/hue/pair` pairs the Hue instance `{id}` with the bridge in its settings. The answer is a `HuePairing`: `state` (`waiting`, `paired`, `failed` or `timeout`), a `message` for the person and, where they apply, two fields for a program:
 - `seconds_left`, while the link button is waited for
 - `certificate_sha256`, when `failed` only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, 64 lowercase hexadecimal digits), to confirm and send back
+- `certificate_changed`, with `certificate_sha256`: `true` when FOLO trusted this bridge before, by another confirmed certificate or because the instance is paired already. That isn't the first meeting with an older bridge: something changed on it, or another device answers in its place. A client warns about it clearly and never confirms by itself.
 
 A client never reads either out of the `message`, whose wording may change.
 

@@ -99,16 +99,19 @@ The pairing wizard opens from **Devices**, and a zone's Hue sync is set in the z
 - **Pairing**, one decision per screen ([wizards](../architecture/ui.md#wizards)):
   1. **Find the bridge:** search (`/providers/discover`), or type its address. The node then asks that address which bridge it is (`/providers/hue/probe`) and the person confirms its name and id, because what an address says of itself is only a claim. Choosing a bridge adds its instance; one that is already added is used again, at the address just found.
   2. **Press the link button:** the request is repeated once a second, with the seconds the node says are left (`seconds_left`).
-     - **An unsigned certificate** gets its own screen with the fingerprint (`certificate_sha256`). The confirmed fingerprint is sent **once**: a repeated request that carries it would start a new pairing.
+     - **An unsigned certificate** gets its own screen with the fingerprint (`certificate_sha256`). The screen names the bridge, its address and its id, says what to compare and where, and takes the last four characters typed as the confirmation. No button that pairs stands where Start was. The confirmed fingerprint is sent **once**: a repeated request that carries it would start a new pairing.
+     - **A changed certificate** (`certificate_changed`) has a warning of its own: FOLO trusted this bridge with another certificate before, so this is not the normal case of an older bridge.
      - **Trying again** after a timeout or a failure waits until the node has let go of the last result (10 s).
   3. **Ready**, or **in use by another app** with the areas it streams to. Taking over is a separate button that states what stops and asks for a confirmation (`entertainment_take_over`, [ADR-0013](../decisions/ADR-0013-hue-provider-and-zone-sync.md) D5).
 
   Leaving the wizard keeps the instance: its **Pair** button on the Devices page opens the wizard at step 2.
 - **Zone sync** in the zone editor:
   - A mode other than Off leads through the area (an area another linked zone syncs can't be chosen; an export can make a new one) and a **preview** (`zone_sync` with `dry_run`), which lists what changes in the zone and on the bridge. Only its button stores `hue_sync` and runs the sync.
-  - **Conflicts** come before the preview: each shows both sides, and nothing is chosen in advance. Once each has a side, the preview is asked for again with the `resolutions`.
-  - A linked zone is checked with a dry run by `zone_id` when its editor opens, so conflicts found by the node's own sync are shown there.
-  - Changing the mode or the area of a linked zone means switching it off first. The node then forgets the zone's `base`, so what the preview shows is what the sync does.
+  - **Nothing is written that the preview didn't show.** For an area that exists it lists the new name and type and every light added, removed or moved, which an `import` dry run of the area gives. Any changed choice throws the preview away, one still loading too. Right before writing, the dry run is repeated; when it differs from what was shown, the new one is shown instead. A change on the bridge in the moment between that and the write can still slip in.
+  - **Conflicts** come before the preview: each shows both sides, and nothing is chosen in advance. Once each has a side, the preview is asked for again with the `resolutions`. The node reports only the unsettled ones, so the screen keeps those already settled beside new ones.
+  - A linked zone is checked with a dry run by `zone_id` when its editor opens, so conflicts found by the node's own sync are shown there. A zone whose area an earlier linked zone syncs isn't checked or synced: Off is all it offers.
+  - When the first sync fails, the zone stays linked, and "Try again" leads through a new preview. The node doesn't repeat a failed creation of an area by itself.
+  - Changing the mode or the area of a linked zone means switching it off first. A write that links a zone again makes the node forget the zone's old `base` first, so the preview, which has none, is of the same merge.
   - Off keeps the area on the bridge and its id in the zone.
 
 ## Implementation notes

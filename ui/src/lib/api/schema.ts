@@ -3130,6 +3130,8 @@ export interface components {
             seconds_left?: number;
             /** @description When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send. */
             certificate_sha256?: string;
+            /** @description With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place. */
+            certificate_changed?: boolean;
         };
         AudioDevice: {
             name: string;
