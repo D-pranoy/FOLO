@@ -40,12 +40,21 @@ fn fake_node() {
         .unwrap();
     writeln!(log, "{version}").unwrap();
     let start = || {
-        let installed = Installed::detect(root.join("data"), v(version), false);
+        let (home, data) = (root.join("home"), root.join("data"));
+        let installed = Installed::detect(home, data, v(version), false);
         startup(&installed.unwrap().unwrap()).unwrap()
     };
     let behaviour = fs::read_to_string(folder.join("behaviour")).unwrap();
     let status = match behaviour.as_str() {
         "crash" => 9,
+        "newer documents, then crash" => {
+            // As a first start of a version with new schemas would
+            assert_eq!(fs::read(root.join("data/zones.json")).unwrap(), b"old");
+            fs::write(root.join("data/zones.json"), "newer").unwrap();
+            fs::write(root.join("data/sources.json"), "newer").unwrap();
+            fs::write(root.join("home/node.toml"), "newer").unwrap();
+            9
+        }
         "crash on trial" => {
             assert!(matches!(start(), Startup::Trial(_)));
             9
@@ -104,7 +113,10 @@ fn place(from: &Path, to: &Path) {
 
 /// An install whose versions behave as told.
 fn install(state: &serde_json::Value, versions: &[(&str, &str)]) -> Folder {
-    let root = Folder::new();
+    install_in(Folder::new(), state, versions)
+}
+
+fn install_in(root: Folder, state: &serde_json::Value, versions: &[(&str, &str)]) -> Folder {
     let this = std::env::current_exe().unwrap();
     for (version, behaviour) in versions {
         let folder = root.join("versions").join(version);
@@ -201,6 +213,40 @@ fn an_unhealthy_version_is_rolled_back_once() {
         assert_eq!(launch(&root), 6, "{behaviour}");
         assert_eq!(starts(&root), ["1.2.0", "1.1.0"], "{behaviour}");
         assert_rolled_back(&root);
+    }
+}
+
+/// The old version finds its documents as it left them, whichever way the
+/// trial ended.
+#[test]
+fn a_rollback_brings_the_documents_back() {
+    for no_copy in [false, true] {
+        let root = Folder::new();
+        let (home, data) = (root.join("home"), root.join("data"));
+        let mut state = on_trial(false);
+        state["trial"]["documents"] = json!({"home": home, "data": data});
+        let behaviour = "newer documents, then crash";
+        let root = install_in(root, &state, &[("1.1.0", "report"), ("1.2.0", behaviour)]);
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(home.join("node.toml"), "old").unwrap();
+        fs::write(data.join("zones.json"), "old").unwrap();
+        if no_copy {
+            // No room for the copy: the new version doesn't even start
+            fs::create_dir(data.join("updates")).unwrap();
+            fs::write(data.join("updates/before-update"), "in the way").unwrap();
+        }
+        assert_eq!(launch(&root), 6);
+        let expected: &[&str] = if no_copy {
+            &["1.1.0"]
+        } else {
+            &["1.2.0", "1.1.0"]
+        };
+        assert_eq!(starts(&root), expected);
+        assert_rolled_back(&root);
+        assert_eq!(fs::read(data.join("zones.json")).unwrap(), b"old");
+        assert_eq!(fs::read(home.join("node.toml")).unwrap(), b"old");
+        assert!(!data.join("sources.json").exists());
     }
 }
 

@@ -40,7 +40,7 @@ impl AppImage {
         }
         Ok(Self {
             file,
-            updates: installed.updates.clone(),
+            updates: installed.updates(),
             running: installed.running.clone(),
         })
     }
@@ -224,7 +224,8 @@ mod tests {
             install_type: KIND,
             executable: folder.join("mounted/folo"),
             appimage: Some(file),
-            updates: folder.join("data"),
+            home: folder.join("home"),
+            data: folder.join("data"),
             running: v(running),
             launched: false,
             service: false,
@@ -244,7 +245,7 @@ mod tests {
         let installed = installed(folder, "1.1.0");
         // From an update that was interrupted
         fs::write(folder.join(".FOLO.AppImage.update-1234"), "half").unwrap();
-        let package = verified(&update(KIND, "1.2.0", bytes), &installed.updates, bytes);
+        let package = verified(&update(KIND, "1.2.0", bytes), &installed.updates(), bytes);
         installed.strategy().unwrap().apply(&package).unwrap()
     }
 
@@ -280,8 +281,8 @@ mod tests {
     fn one_update_of_a_file_at_a_time() {
         let folder = Folder::new();
         let mut second = installed(&folder, "1.1.0");
-        second.updates = folder.join("data-2");
-        let package = verified(&update(KIND, "1.2.0", b"new"), &second.updates, b"new");
+        second.data = folder.join("data-2");
+        let package = verified(&update(KIND, "1.2.0", b"new"), &second.updates(), b"new");
         let first_lock = lock(&folder.join(".FOLO.AppImage.lock")).unwrap().unwrap();
         let first_copy = folder.join(".FOLO.AppImage.update-first");
         fs::write(&first_copy, "half").unwrap();
@@ -291,7 +292,7 @@ mod tests {
         assert_eq!(fs::read(&first_copy).unwrap(), b"half");
         let file = fs::read(folder.join("FOLO.AppImage")).unwrap();
         assert_eq!(file, b"the old app");
-        assert!(!record(&second.updates).exists());
+        assert!(!record(&second.updates()).exists());
         drop(first_lock);
         strategy.apply(&package).unwrap();
         assert!(!first_copy.exists());
@@ -329,7 +330,7 @@ mod tests {
     fn a_replacement_that_never_happened_is_reported() {
         let folder = Folder::new();
         let old = installed(&folder, "1.1.0");
-        begin_trial(&old.updates, &v("1.1.0"), &v("1.2.0")).unwrap();
+        begin_trial(&old.updates(), &v("1.1.0"), &v("1.2.0")).unwrap();
         let Startup::Failed(failed) = startup(&old).unwrap() else {
             panic!("the update didn't happen");
         };
@@ -344,14 +345,14 @@ mod tests {
         let folder = Folder::new();
         let installed = installed(&folder, "1.1.0");
         let bytes = noise(1000);
-        let package = verified(&update(KIND, "1.2.0", &bytes), &installed.updates, &bytes);
+        let package = verified(&update(KIND, "1.2.0", &bytes), &installed.updates(), &bytes);
         fs::write(package.path(), noise(999)).unwrap();
         let result = installed.strategy().unwrap().apply(&package);
         assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
         let file = fs::read(folder.join("FOLO.AppImage")).unwrap();
         assert_eq!(file, b"the old app");
         assert_eq!(names(&folder), LEFT);
-        assert!(!record(&installed.updates).exists());
+        assert!(!record(&installed.updates()).exists());
     }
 
     #[cfg(unix)]
@@ -380,7 +381,7 @@ mod tests {
         let link = folder.join("link");
         std::os::unix::fs::symlink(folder.join("FOLO.AppImage"), &link).unwrap();
         installed.appimage = Some(link.clone());
-        let package = verified(&update(KIND, "1.2.0", b"new"), &installed.updates, b"new");
+        let package = verified(&update(KIND, "1.2.0", b"new"), &installed.updates(), b"new");
         installed.strategy().unwrap().apply(&package).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::read(&link).unwrap(), b"new");

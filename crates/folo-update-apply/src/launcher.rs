@@ -215,6 +215,17 @@ impl Launcher {
         let Some(trial) = &mut state.trial else {
             return Begun::No;
         };
+        if let Some(documents) = &trial.documents
+            && let Err(why) = documents.back_up()
+        {
+            // Without the copy there would be no way back
+            log::error!("launcher: the documents can't be copied: {why}");
+            self.go_back(state);
+            if let Err(why) = self.save(state) {
+                log::error!("launcher: the rollback can't be noted: {why}");
+            }
+            return Begun::Impossible;
+        }
         trial.started = true;
         if let Err(why) = self.save(state) {
             log::error!(
@@ -234,7 +245,17 @@ impl Launcher {
     /// for example. Then the old version runs now, and the next start comes
     /// back here. A computer without any FOLO is worse than an old notice.
     fn end_trial(&self, state: &mut State) {
+        let documents = state.trial.as_ref().and_then(|t| t.documents.clone());
         self.go_back(state);
+        // Before the note: after an interruption it goes on here
+        if state.trial.is_none()
+            && state.failed.as_ref() != Some(&state.current)
+            && let Some(documents) = documents
+            && let Err(why) = documents.restore()
+        {
+            log::error!("launcher: not all documents are back, so this is tried again: {why}");
+            return;
+        }
         if let Err(why) = self.save(state) {
             log::error!("launcher: the rollback can't be noted: {why}");
         }

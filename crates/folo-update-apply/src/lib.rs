@@ -14,6 +14,7 @@
 
 mod appimage;
 mod archive;
+mod documents;
 mod download;
 mod error;
 mod fetch;

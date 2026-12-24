@@ -135,7 +135,7 @@ impl Downloader {
     pub fn new(fetch: Arc<dyn Fetch>, installed: Installed) -> Self {
         Self {
             fetch,
-            folder: installed.updates.join(FOLDER),
+            folder: installed.updates().join(FOLDER),
             installed,
             patience: Patience::default(),
             one: tokio::sync::Mutex::new(()),
@@ -220,7 +220,7 @@ impl Downloader {
     /// Makes sure that only the node can write to its folders.
     fn private(&self) -> Result<(), ApplyError> {
         let needed = self.installed.install_type == InstallType::WindowsInstaller;
-        private::folder(&self.installed.updates, needed)?;
+        private::folder(&self.installed.updates(), needed)?;
         private::folder(&self.folder, needed)?;
         Ok(())
     }
@@ -462,6 +462,7 @@ mod tests {
 
     use super::*;
     use crate::Answer;
+    use crate::documents::UPDATES;
     use crate::testing::{Claims, Folder, archive_install, claimed, noise, update, v, write_state};
 
     /// The one that needs nothing on the disk to be ready for an update.
@@ -551,7 +552,8 @@ mod tests {
             install_type: KIND,
             executable: folder.join("folo"),
             appimage: None,
-            updates: folder.join("updates"),
+            home: folder.join("home"),
+            data: folder.join("data"),
             running: v("1.1.0"),
             launched: false,
             service: false,
@@ -573,7 +575,7 @@ mod tests {
     }
 
     fn downloads(folder: &Path) -> PathBuf {
-        folder.join("updates").join(FOLDER)
+        folder.join("data").join(UPDATES).join(FOLDER)
     }
 
     /// The names in the download folder.
@@ -680,7 +682,7 @@ mod tests {
         let (folder, bytes) = (Folder::new(), noise(10_000));
         let update = update(KIND, "1.2.0", &bytes);
         let downloads = downloads(&folder);
-        private::folder(&folder.join("updates"), true).unwrap();
+        private::folder(&folder.join("data").join(UPDATES), true).unwrap();
         private::folder(&downloads, true).unwrap();
         fs::write(downloads.join(format!("{NAME}.part")), [0; 5000]).unwrap();
         fs::write(downloads.join("something-older"), "x").unwrap();
@@ -819,7 +821,8 @@ mod tests {
             install_type: kind,
             executable: archive_install(&folder, kind),
             appimage: None,
-            updates: folder.join("data"),
+            home: folder.join("home"),
+            data: folder.join("data"),
             running: v("1.1.0"),
             launched: false,
             service: true,
@@ -872,8 +875,8 @@ mod tests {
     async fn a_folder_of_someone_else_s_gets_no_download() {
         let (folder, bytes) = (Folder::new(), noise(100));
         let update = update(KIND, "1.2.0", &bytes);
-        let updates = folder.join("updates");
-        fs::create_dir(&updates).unwrap();
+        let updates = folder.join("data").join(UPDATES);
+        fs::create_dir_all(&updates).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;

@@ -31,7 +31,11 @@ versions/
   "format": 1,
   "program": "folo",
   "current": "1.2.0",
-  "trial": { "previous": "1.1.0", "started": false },
+  "trial": {
+    "previous": "1.1.0",
+    "started": false,
+    "documents": { "home": "/home/ada/.config/folo", "data": "/home/ada/.local/share/folo" }
+  },
   "failed": "1.1.5"
 }
 ```
@@ -41,7 +45,7 @@ versions/
 | `format` | `1` |
 | `program` | The plain name of the file in the version's folder that the launcher starts |
 | `current` | The version it starts: a release version, and so the folder's name |
-| `trial` | Only while `current` hasn't reported healthy. `previous` is the version to go back to; `started` says whether the one trial has begun |
+| `trial` | Only while `current` hasn't reported healthy. `previous` is the version to go back to; `started` says whether the one trial has begun. `documents` names the home and the data folder of the node that applied the update, whose documents are kept for a rollback |
 | `failed` | Only after an update failed: the version that isn't applied again by itself |
 
 - The file is only ever replaced as a whole: written beside it, flushed, renamed.
@@ -51,8 +55,8 @@ versions/
 ## The launcher
 
 1. If the command isn't one that runs the node (`folo status`, `folo --version`), it starts the current version with the same arguments and does nothing else. Otherwise it takes `launcher.lock`. If another launcher keeps that for two seconds, or the install is another user's, it also starts the current version and does nothing else, with a warning: that node isn't watched and doesn't update itself.
-2. If a trial has already started, it ended without a healthy report: the launcher goes back to `previous` and records `failed`.
-3. If a trial hasn't started, it notes that it has, and starts the new version.
+2. If a trial has already started, it ended without a healthy report: the launcher puts the documents back, goes back to `previous` and records `failed`.
+3. If a trial hasn't started, it copies the documents, notes that the trial has started, and starts the new version.
 4. It starts `versions/<current>/<program>` with its own arguments and `FOLO_LAUNCHER=1`, and waits for it.
 5. During a trial it goes back to `previous` when the program ends, or is still not healthy 130 seconds after its start. It then starts the previous version, unless the program was stopped on purpose (status 0, or a stop signal).
 6. When the program exits with status 75 and `launcher.json` names another version than before, it starts again at step 2. Otherwise it exits with the program's status.

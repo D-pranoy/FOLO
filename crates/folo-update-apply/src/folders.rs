@@ -8,6 +8,7 @@ use folo_store::files::sync_dir;
 use folo_update::{InstallType, ReleaseVersion};
 
 use crate::archive::{self, Kind, LIMITS, Limits};
+use crate::documents::Documents;
 use crate::notify::{Reason, read_only};
 use crate::state::{LAUNCHER_FILE, State, retry};
 use crate::{ApplyError, Installed, Next, Plan, Strategy, Verified};
@@ -57,22 +58,29 @@ pub(crate) struct Folders {
     root: PathBuf,
     install_type: InstallType,
     running: ReleaseVersion,
+    documents: Option<Documents>,
     limits: Limits,
 }
 
 impl Folders {
     pub(crate) fn new(installed: &Installed, root: PathBuf) -> Result<Self, ApplyError> {
-        // Updates delete old versions, and the data must not go with them
-        if installed.updates.starts_with(root.join(VERSIONS)) {
-            return Err(ApplyError::BadInstall(format!(
-                "its data is in the folder of a version, {}",
-                installed.updates.display()
-            )));
+        // Updates delete old versions, and the data must not go with them. A
+        // rollback puts all of the data back, and FOLO itself isn't data.
+        let place = real(&root);
+        for folder in [&installed.home, &installed.data] {
+            let folder = real(folder);
+            if folder.starts_with(place.join(VERSIONS)) || place.starts_with(&folder) {
+                return Err(ApplyError::BadInstall(format!(
+                    "its data and its program share the folder {}",
+                    folder.display()
+                )));
+            }
         }
         Ok(Self {
             root,
             install_type: installed.install_type,
             running: installed.running.clone(),
+            documents: installed.documents(),
             limits: LIMITS,
         })
     }
@@ -163,6 +171,23 @@ impl Folders {
     }
 }
 
+/// The path without links, and with Windows' own spelling, as far as it exists.
+fn real(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut there = path;
+    loop {
+        if let Ok(mut real) = fs::canonicalize(there) {
+            real.extend(missing.iter().rev());
+            return real;
+        }
+        let (Some(parent), Some(name)) = (there.parent(), there.file_name()) else {
+            return path.to_owned();
+        };
+        missing.push(name);
+        there = parent;
+    }
+}
+
 /// Whether the launcher can start it.
 pub(crate) fn is_program(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
@@ -224,7 +249,7 @@ impl Strategy for Folders {
         unpacked?;
         sync_dir(&versions);
         // Until here the old version is current; this one step switches
-        state.switch(package.version().clone());
+        state.switch(package.version().clone(), self.documents.clone());
         state.save(&self.root.join(LAUNCHER_FILE))?;
         Ok(Next::Restart)
     }
@@ -247,7 +272,8 @@ mod tests {
             install_type,
             executable: archive_install(root, install_type),
             appimage: None,
-            updates: root.join("data"),
+            home: root.join("home"),
+            data: root.join("data"),
             running: v("1.1.0"),
             launched: true,
             service: false,
@@ -256,7 +282,7 @@ mod tests {
 
     fn apply(installed: &Installed, version: &str, archive: &[u8]) -> Result<Next, ApplyError> {
         let update = update(installed.install_type, version, archive);
-        let package = verified(&update, &installed.updates, archive);
+        let package = verified(&update, &installed.updates(), archive);
         installed.strategy()?.apply(&package)
     }
 
@@ -288,7 +314,11 @@ mod tests {
             assert_eq!(fs::read(new.join("lib/engine.bin")).unwrap(), b"the engine");
             assert_eq!(
                 read_state(&root)["trial"],
-                json!({"previous": "1.1.0", "started": false})
+                json!({
+                    "previous": "1.1.0",
+                    "started": false,
+                    "documents": {"home": installed.home, "data": installed.data},
+                })
             );
             assert_eq!(read_state(&root)["current"], "1.2.0");
             assert!(!new.join("portable.ini").exists());
@@ -384,7 +414,7 @@ mod tests {
             let installed = installed(&root, KIND);
             let archive = package(KIND, b"new");
             let update = update(KIND, "1.2.0", &archive);
-            let package = verified(&update, &installed.updates, &archive);
+            let package = verified(&update, &installed.updates(), &archive);
             let folder = root.join(locked);
             let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
             mode(0o555).unwrap();
@@ -408,11 +438,18 @@ mod tests {
     fn data_inside_a_version_is_never_deleted() {
         let root = Folder::new();
         let mut installed = installed(&root, KIND);
-        installed.updates = root.join("versions/1.1.0/data/updates");
-        assert!(matches!(
-            installed.strategy(),
-            Err(ApplyError::BadInstall(_))
-        ));
+        let mut inside = vec![root.join("versions/1.1.0/data"), root.to_path_buf()];
+        if cfg!(windows) {
+            inside.push(root.join("VERSIONS/1.1.0/Data"));
+        }
+        for data in inside {
+            installed.data = data;
+            assert!(
+                matches!(installed.strategy(), Err(ApplyError::BadInstall(_))),
+                "{}",
+                installed.data.display()
+            );
+        }
     }
 
     #[test]

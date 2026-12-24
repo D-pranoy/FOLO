@@ -60,7 +60,7 @@ fn path(installed: &Installed) -> Option<PathBuf> {
     if installed.has_launcher() {
         launcher_folder(&installed.executable).map(|root| root.join(LAUNCHER_FILE))
     } else {
-        Some(record(&installed.updates))
+        Some(record(&installed.updates()))
     }
 }
 
@@ -88,6 +88,13 @@ pub fn startup(installed: &Installed) -> Result<Startup, ApplyError> {
         return Ok(Startup::Normal);
     }
     let Some(trial) = state.trial.clone() else {
+        // Left when the power went right after a healthy report
+        if installed.launched
+            && let Some(documents) = installed.documents()
+            && let Err(why) = documents.forget()
+        {
+            log::warn!("updates: an old copy of the documents stays: {why}");
+        }
         return Ok(match &state.failed {
             // An older one is history: something newer was installed since
             Some(version) if version >= running => {
@@ -134,7 +141,7 @@ pub fn startup(installed: &Installed) -> Result<Startup, ApplyError> {
 
 fn failed(installed: &Installed, version: ReleaseVersion) -> FailedUpdate {
     let rolled_back = version != installed.running;
-    let previous = installed.updates.join(PREVIOUS);
+    let previous = installed.updates().join(PREVIOUS);
     let keep = installed.install_type == InstallType::AppImage && !rolled_back && previous.exists();
     FailedUpdate {
         version,
@@ -169,8 +176,13 @@ impl Trial {
             state.trial = None;
             state.save(&self.path)?;
         }
+        if let Some(documents) = self.installed.documents()
+            && let Err(why) = documents.forget()
+        {
+            log::warn!("updates: the copy of the documents stays: {why}");
+        }
         if self.installed.install_type == InstallType::AppImage {
-            let _ = std::fs::remove_file(self.installed.updates.join(PREVIOUS));
+            let _ = std::fs::remove_file(self.installed.updates().join(PREVIOUS));
         }
         Ok(())
     }
@@ -241,7 +253,7 @@ pub(crate) fn begin_trial(
     let path = record(updates);
     let before = State::load(&path)?;
     let mut state = State::new(None, running.clone());
-    state.switch(to.clone());
+    state.switch(to.clone(), None);
     state.save(&path)?;
     Ok(before)
 }

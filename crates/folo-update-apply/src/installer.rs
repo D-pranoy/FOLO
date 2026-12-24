@@ -70,7 +70,7 @@ pub(crate) struct Installer<R> {
 impl<R: Run> Installer<R> {
     pub(crate) fn new(installed: &Installed, run: R) -> Self {
         Self {
-            updates: installed.updates.clone(),
+            updates: installed.updates(),
             running: installed.running.clone(),
             service: installed.service,
             run,
@@ -160,7 +160,8 @@ mod tests {
             install_type: KIND,
             executable: folder.join("folo.exe"),
             appimage: None,
-            updates: folder.join("data"),
+            home: folder.join("home"),
+            data: folder.join("data"),
             running: v(running),
             launched: false,
             service: false,
@@ -174,7 +175,7 @@ mod tests {
         };
         let package = verified(
             &update(KIND, "1.2.0", b"setup"),
-            &installed.updates,
+            &installed.updates(),
             b"setup",
         );
         Installer::new(&installed, noted).apply(&package)
@@ -192,7 +193,7 @@ mod tests {
             let commands = noted.commands.lock().unwrap();
             assert_eq!(commands.len(), 1);
             assert_eq!(commands[0].args, args);
-            let expected = folder.join("data/download/FOLO_x64-setup.exe");
+            let expected = folder.join("data/updates/download/FOLO_x64-setup.exe");
             assert_eq!(
                 std::fs::canonicalize(&commands[0].program).unwrap(),
                 std::fs::canonicalize(expected).unwrap()
@@ -200,13 +201,14 @@ mod tests {
         }
     }
 
-    /// `updates` was a junction to a folder of another user's, who points it
+    /// `data/updates` was a junction to a folder of another user's, who points it
     /// elsewhere after the check: the checked file starts, or none.
     #[cfg(windows)]
     #[test]
     fn a_junction_changed_after_the_check_changes_nothing() {
         let (folder, noted) = (Folder::new(), Noted::default());
-        let (real, link) = (folder.join("real"), folder.join("link"));
+        let (real, link) = (folder.join("real"), folder.join("data/updates"));
+        std::fs::create_dir(folder.join("data")).unwrap();
         let package = verified(&update(KIND, "1.2.0", b"setup"), &real, b"setup");
         let junction = |to: &std::path::Path| {
             let _ = std::fs::remove_dir(&link);
@@ -222,8 +224,7 @@ mod tests {
         std::fs::create_dir_all(evil.join("download")).unwrap();
         std::fs::write(evil.join("download/FOLO_x64-setup.exe"), "evil").unwrap();
         junction(&evil);
-        let mut installed = installed(&folder, "1.1.0");
-        installed.updates = link;
+        let installed = installed(&folder, "1.1.0");
         let result = Installer::new(&installed, &noted).apply(&package);
         // The record would go through the junction, so nothing starts at all
         assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
@@ -240,11 +241,11 @@ mod tests {
         let installed = installed(&folder, "1.1.0");
         let package = verified(
             &update(KIND, "1.2.0", b"setup"),
-            &installed.updates,
+            &installed.updates(),
             b"setup",
         );
         let granted = std::process::Command::new("icacls")
-            .arg(installed.updates.join("download"))
+            .arg(installed.updates().join("download"))
             .args(["/grant", "*S-1-5-32-545:(OI)(CI)(M)", "/Q"]) // BUILTIN\Users
             .output()
             .unwrap();
@@ -252,7 +253,7 @@ mod tests {
         let result = Installer::new(&installed, &noted).apply(&package);
         assert!(matches!(result, Err(ApplyError::Unsafe(_))), "{result:?}");
         assert!(noted.commands.lock().unwrap().is_empty());
-        assert!(!record(&installed.updates).exists());
+        assert!(!record(&installed.updates()).exists());
     }
 
     #[test]
@@ -322,6 +323,6 @@ mod tests {
         apply(&folder, &noted, true).unwrap();
         let newer = installed(&folder, "1.3.0");
         assert!(matches!(startup(&newer).unwrap(), Startup::Normal));
-        assert!(!record(&newer.updates).exists());
+        assert!(!record(&newer.updates()).exists());
     }
 }

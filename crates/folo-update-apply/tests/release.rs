@@ -300,7 +300,8 @@ fn installed(folder: &Path, install_type: InstallType) -> Installed {
         install_type,
         executable,
         appimage: (install_type == InstallType::AppImage).then_some(appimage),
-        updates: folder.join("data"),
+        home: folder.join("home"),
+        data: folder.join("data"),
         running: v("1.1.0"),
         launched: true,
         service: false,
@@ -368,7 +369,7 @@ async fn a_tampered_artifact_never_reaches_the_install() {
     let result = downloader.download(&update, &url, |_| ()).await;
     assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
     assert_eq!(
-        fs::read_dir(installed.updates.join("download"))
+        fs::read_dir(installed.updates().join("download"))
             .unwrap()
             .count(),
         0
@@ -452,7 +453,7 @@ fn every_install_type_has_a_plan() {
             }
             (install_type, plan) => panic!("{install_type:?} plans {plan:?}"),
         }
-        assert!(!installed.updates.exists(), "{install_type:?}");
+        assert!(!installed.updates().exists(), "{install_type:?}");
         let left = fs::read_dir(folder.join("install")).unwrap();
         for entry in left {
             let name = entry.unwrap().file_name().into_string().unwrap();

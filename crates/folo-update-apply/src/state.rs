@@ -13,6 +13,7 @@ use folo_update::ReleaseVersion;
 use serde::{Deserialize, Serialize};
 
 use crate::ApplyError;
+use crate::documents::Documents;
 
 /// The state file of an archive install, beside the launcher.
 pub const LAUNCHER_FILE: &str = "launcher.json";
@@ -39,6 +40,8 @@ struct Written {
 struct WrittenTrial {
     previous: String,
     started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    documents: Option<Documents>,
 }
 
 /// `current` hasn't reported healthy yet.
@@ -48,6 +51,8 @@ pub(crate) struct Unconfirmed {
     pub previous: ReleaseVersion,
     /// Whether the one trial has begun.
     pub started: bool,
+    /// What the launcher keeps as it was. Only in `launcher.json`.
+    pub documents: Option<Documents>,
 }
 
 /// What the state file says.
@@ -77,11 +82,12 @@ impl State {
     }
 
     /// Makes `to` current, on trial.
-    pub(crate) fn switch(&mut self, to: ReleaseVersion) {
+    pub(crate) fn switch(&mut self, to: ReleaseVersion, documents: Option<Documents>) {
         let previous = std::mem::replace(&mut self.current, to);
         self.trial = Some(Unconfirmed {
             previous,
             started: false,
+            documents,
         });
         self.failed = None;
     }
@@ -136,6 +142,7 @@ impl State {
                     Ok::<_, ApplyError>(Unconfirmed {
                         previous: version(&trial.previous)?,
                         started: trial.started,
+                        documents: trial.documents,
                     })
                 })
                 .transpose()?,
@@ -157,6 +164,7 @@ impl State {
             trial: self.trial.as_ref().map(|trial| WrittenTrial {
                 previous: trial.previous.to_string(),
                 started: trial.started,
+                documents: trial.documents.clone(),
             }),
             failed: self.failed.as_ref().map(ToString::to_string),
             rest: self.rest.clone(),
@@ -214,7 +222,7 @@ mod tests {
     #[test]
     fn a_switch_and_its_ends() {
         let mut state = State::new(Some("folo".to_owned()), v("1.1.0"));
-        state.switch(v("1.2.0"));
+        state.switch(v("1.2.0"), None);
         assert_eq!(state.current, v("1.2.0"));
         let trial = state.trial.clone().unwrap();
         assert_eq!((trial.previous, trial.started), (v("1.1.0"), false));
@@ -224,7 +232,7 @@ mod tests {
         assert_eq!(state.trial, None);
         state.roll_back(); // nothing left to go back from
         assert_eq!(state.current, v("1.1.0"));
-        state.switch(v("1.3.0"));
+        state.switch(v("1.3.0"), None);
         assert_eq!(state.failed, None);
     }
 
@@ -234,7 +242,11 @@ mod tests {
         let path = folder.join(LAUNCHER_FILE);
         assert_eq!(State::load(&path).unwrap(), None);
         let mut state = State::new(Some("folo".to_owned()), v("1.1.0"));
-        state.switch(v("1.2.0-beta.1"));
+        let documents = Documents {
+            home: folder.join("home"),
+            data: folder.join("data"),
+        };
+        state.switch(v("1.2.0-beta.1"), Some(documents));
         state.save(&path).unwrap();
         assert_eq!(State::load(&path).unwrap(), Some(state));
         assert_eq!(std::fs::read_dir(&*folder).unwrap().count(), 1);
@@ -247,7 +259,7 @@ mod tests {
         let text = r#"{"format": 1, "program": "folo", "current": "1.1.0", "later": {"a": 1}}"#;
         std::fs::write(&path, text).unwrap();
         let mut state = State::load(&path).unwrap().unwrap();
-        state.switch(v("1.2.0"));
+        state.switch(v("1.2.0"), None);
         state.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let written: serde_json::Value = serde_json::from_str(&text).unwrap();

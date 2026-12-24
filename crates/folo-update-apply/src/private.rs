@@ -93,6 +93,11 @@ mod system {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn is_owner_only(file: &Path) -> io::Result<bool> {
+    system::is_owner_only(file)
+}
+
 /// Where an open file really is: without links or junctions on the way, which
 /// could lead somewhere else the next time.
 #[cfg(windows)]

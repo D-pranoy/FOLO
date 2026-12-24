@@ -43,6 +43,12 @@ Date: 2026-12-24
 - **D10. deb, rpm, AUR and Docker** get a text, the commands and the release's page. Nothing is downloaded or run.
 - **D11. An install the node can't replace is treated like D10**, before anything is downloaded: an archive install that its launcher didn't start, and an archive or AppImage in a folder the node can't write to. The node tries to write there, because a service's sandbox doesn't show in the file's rights.
   - This is so for `folo-controller.service`, which runs as a user that may only read `/usr/lib/folo`. The versions aren't moved to its data folder: the service could then replace the program it runs.
+- **D12. A rollback also puts the documents back.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so without this an old version might not start after a new one has rewritten them.
+  - Before the first start of the new version, when no node runs, the launcher copies `node.toml` and everything in the data folder but `updates/`, `logs/` and the lock into `updates/before-update/`. If that fails, the new version isn't started and the update has failed.
+  - When it goes back, it moves the copies into place and removes files that are new. This needs no free space, and goes on after an interruption. If it can't finish, the old version starts all the same and the next start tries again.
+  - What was changed during the trial, two minutes at most, is lost with the failed version. After a healthy report the copy is deleted.
+  - There is one trial per install, so only the documents of the node that applied the update are copied.
+  - This is for archive installs. With the installer and the AppImage nothing rolls back (D9). **Someone who puts their old version back by hand may find that it refuses the documents**, and needs a backup from before the update.
 
 ## Alternatives considered
 
@@ -62,8 +68,7 @@ Date: 2026-12-24
 ## Consequences
 
 - **Packaging** (RB-19 to RB-23) builds the archives to the [specification](../specs/archive-install.md): the launcher, `launcher.json` and the version's folder. Until then an archive holds only the version's files: nodes can update from it, but an install made from it has no launcher and is updated by hand (D11).
-- **Portable mode:** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. The node looks for them there ([folders](../architecture/control-plane.md#folders)).
-- **Rolling back doesn't undo what the new version did to the documents.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so a version that changes a document's schema must keep the old files until it is healthy, or a rollback ends in a node that doesn't start. No released version does that yet; the first one that does has to solve it.
+- **The data folder** may not be in `versions/`, and may not contain the program: an install like that is refused. The copy of D12 takes as much space as the library, 128 MB at most, and the documents.
 - On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).
 - New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0).
 - To verify with real packages: the NSIS flags with the real installer, how the AppImage's mount is named, and a power cut during a switch on NTFS, ext4 and Btrfs.

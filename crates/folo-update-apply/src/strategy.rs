@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use folo_update::{InstallType, ReleaseVersion};
 
 use crate::appimage::AppImage;
+use crate::documents::{Documents, UPDATES};
 use crate::folders::{Folders, launcher_folder};
 use crate::installer::{Installer, SystemRun};
 use crate::launcher::LAUNCHER_ENV;
@@ -20,8 +21,10 @@ pub struct Installed {
     /// The `AppImage` file the node runs from, if that is certain:
     /// `$APPIMAGE` alone may be another program's.
     pub appimage: Option<PathBuf>,
-    /// A folder of the node's own, in its data folder.
-    pub updates: PathBuf,
+    /// The node's home, where `node.toml` is, and its data folder. Both as
+    /// absolute paths.
+    pub home: PathBuf,
+    pub data: PathBuf,
     /// The version that runs.
     pub running: ReleaseVersion,
     /// Whether the launcher started this process.
@@ -38,7 +41,8 @@ impl Installed {
     ///
     /// When the marker can't be read, or the executable can't be found.
     pub fn detect(
-        updates: PathBuf,
+        home: PathBuf,
+        data: PathBuf,
         running: ReleaseVersion,
         service: bool,
     ) -> Result<Option<Self>, ApplyError> {
@@ -53,11 +57,18 @@ impl Installed {
             install_type,
             appimage: crate::appimage::running_image(&executable),
             executable,
-            updates,
+            home,
+            data,
             running,
             launched: std::env::var_os(LAUNCHER_ENV).is_some(),
             service,
         }))
+    }
+
+    /// The folder for downloads and records, in the data folder.
+    #[must_use]
+    pub fn updates(&self) -> PathBuf {
+        self.data.join(UPDATES)
     }
 
     /// How this install is updated.
@@ -84,6 +95,15 @@ impl Installed {
     /// The folder of the launcher that started this node.
     fn launcher(&self) -> Option<PathBuf> {
         launcher_folder(&self.executable).filter(|_| self.launched)
+    }
+
+    /// What the launcher puts back when it goes back. Nothing goes back from
+    /// the installer or the `AppImage`.
+    pub(crate) fn documents(&self) -> Option<Documents> {
+        self.has_launcher().then(|| Documents {
+            home: self.home.clone(),
+            data: self.data.clone(),
+        })
     }
 
     /// Whether the launcher looks after this install's trial and rollback.
