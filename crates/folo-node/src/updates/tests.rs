@@ -337,6 +337,8 @@ async fn bodies_that_break_the_contract_are_refused() {
 #[derive(Default)]
 struct FakeApplier {
     refuses_download: bool,
+    /// The download goes on until it is stopped.
+    never_done: bool,
     by_hand: Option<String>,
     /// This start is on trial until then.
     trial: Option<std::time::Instant>,
@@ -362,6 +364,9 @@ impl Applier for FakeApplier {
             self.urls.lock().unwrap().push(url);
             self.approved.lock().unwrap().push(approved);
             progress(0.5);
+            if self.never_done {
+                std::future::pending::<()>().await;
+            }
             if self.refuses_download {
                 return Err("its checksum is wrong".into());
             }
@@ -771,4 +776,31 @@ async fn a_new_version_proves_itself_or_the_admin_hears_of_it() {
         assert_eq!(ended["version"], "1.1.0");
         setup.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_source_whose_link_ends_waits_for_its_owners_word_again() {
+    let applier = Arc::new(FakeApplier {
+        never_done: true,
+        ..FakeApplier::default()
+    });
+    let (setup, _releases) = source(Arc::clone(&applier)).await;
+    let node = &setup.node;
+    let link = link::Owned(&node.updates);
+    let approve = json!({"version": "1.2.0"});
+    link::answer(node, "update.approve", &approve)
+        .await
+        .unwrap();
+    until(&setup, "downloading").await;
+    // The admin may skip it while the link is down
+    drop(link);
+    let row = until(&setup, "available").await;
+    assert_eq!(row["approved"], false);
+    for _ in 0..5 {
+        step(node).await;
+    }
+    assert_eq!(own(&setup).await["state"], "available");
+    assert!(applier.installed.lock().unwrap().is_empty());
+    assert!(node.updates.state().job.is_none());
+    setup.stop().await;
 }

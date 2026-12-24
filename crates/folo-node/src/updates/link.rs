@@ -144,9 +144,9 @@ impl Updates {
             if remote.told == wanted || remote.activity == Activity::Installing {
                 continue;
             }
-            if remote.told.take().is_some() {
+            if let Some(before) = remote.told.take() {
                 remote.activity = Activity::None;
-                ask(node, &row.node, "update.cancel", Value::Null, None);
+                ask(node, &row.node, "update.cancel", Value::Null, Some(before));
             } else if let Some(version) = wanted {
                 if kept.approved.get(&row.node) != Some(&version.to_string()) {
                     let line = format!("policy approved FOLO {version} for {}", row.node);
@@ -206,7 +206,7 @@ impl Remote {
 }
 
 /// Sends a source a request. When it can't be delivered, it is due again;
-/// `version` is what an approval is about.
+/// `version` is what an approval, or taking it back, is about.
 fn ask(
     node: &Arc<Node>,
     id: &str,
@@ -225,7 +225,7 @@ fn ask(
             Ok(_) => {}
             Err(RequestError::Rpc(error)) => {
                 log::warn!("source {id} refused {method}: {}", error.message);
-                if let Some(version) = version {
+                if let Some(version) = version.filter(|_| method == "update.approve") {
                     // Noted first: otherwise it would be told again at once
                     let why = plain(&json!(error.message), usize::MAX);
                     Updates::failed(&node, &id, &version, &why).await;
@@ -247,7 +247,10 @@ fn ask(
                         } else {
                             remote.channel = None;
                         }
-                    } else if version.is_some() && remote.told == version {
+                    } else if method == "update.cancel" {
+                        // Nobody knows whether it stopped: it is told again
+                        remote.told = remote.told.take().or(version);
+                    } else if remote.told == version {
                         remote.told = None;
                         remote.activity = Activity::None;
                     }
@@ -259,6 +262,18 @@ fn ask(
 }
 
 // ---------------------------------------------------------------- the source
+
+/// A source's link to its owner. What the owner approved holds only as long as
+/// the link does: it may have been taken back, or its window closed, while the
+/// source couldn't hear of it. The owner approves again on the next link.
+pub struct Owned<'a>(pub &'a Updates);
+
+impl Drop for Owned<'_> {
+    fn drop(&mut self) {
+        self.0.state().ordered = None;
+        self.0.wake.notify_one();
+    }
+}
 
 /// Answers its owner's `update.*` requests.
 ///

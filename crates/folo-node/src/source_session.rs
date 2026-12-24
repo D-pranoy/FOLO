@@ -22,7 +22,10 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::api::with_screens;
 use crate::node::Node;
-use crate::updates::{self, link::Reported};
+use crate::updates::{
+    self,
+    link::{Owned, Reported},
+};
 
 /// What the engine sent is passed on at most this often.
 const PASS_ON_EVERY: Duration = Duration::from_micros(16_667);
@@ -66,6 +69,7 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
     let mut status = interval(STATUS_EVERY);
     let mut pass_on = interval(PASS_ON_EVERY);
     let mut reported = Reported::default();
+    let _owned = Owned(&node.updates);
     pass_on.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         // What waits goes out first, in order: frames under one numbering

@@ -41,7 +41,7 @@ Date: 2026-12-24
 
 - **D15.** `update.check` gets an optional `channel`, which the source keeps. The controller sends it when an admin asks for a check, when the channel changes, and on a source's first link since the controller started. The notifications get the source's `install_type`. This is source link 1.7.
 - **D16.** `update.available` is the outcome of a check: the version, or an empty one with the reason in `message` when there is none. A source sends it again on every new link.
-- **D17.** A source installs only the version its own check has verified. `update.approve` for another one is refused. The controller's word can't make a source install anything FOLO didn't sign.
+- **D17.** An approval holds only as long as the source's link. The controller keeps it and gives it again on the next link, unless it was taken back or its window has closed meanwhile. A source installs only the version its own check has verified. `update.approve` for another one is refused. The controller's word can't make a source install anything FOLO didn't sign.
 
 ### In the API
 
