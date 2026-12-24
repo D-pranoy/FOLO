@@ -464,6 +464,12 @@ impl Joiner {
             fingerprint(&target.id())
         );
         self.state.send_replace((join, LinkState::Connected));
+        // However this ends, also when it is cut off
+        let _resting = RestsAtTheEnd(node);
+        if let Some(kept) = node.kept.newest(&target.key) {
+            // At once: the controller's own follows, and replaces it
+            self.if_trusted(&target.key, || node.take_config(kept));
+        }
         let why = source_session::session(node, &mut socket, &mut channel).await;
         log::info!("the controller's link: {why}");
         self.state.send_replace((join, LinkState::Connecting));
@@ -580,6 +586,15 @@ impl Joiner {
             },
             "purpose": purpose,
         })
+    }
+}
+
+/// Without a link to its controller a source captures nothing (ADR-0051 D1).
+struct RestsAtTheEnd<'a>(&'a Node);
+
+impl Drop for RestsAtTheEnd<'_> {
+    fn drop(&mut self) {
+        self.0.rest();
     }
 }
 

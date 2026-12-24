@@ -1,6 +1,6 @@
-//! The configuration a source keeps for its next start (RB-16 step 6,
+//! The configuration a source keeps for its next link (RB-16 step 6,
 //! ADR-0051). It belongs to the controller whose key the link proved, and is
-//! used only while that one is the source's owner.
+//! used only while that one is the source's owner and linked.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -61,45 +61,45 @@ impl KeptConfig {
         })
     }
 
-    /// The configuration kept from the owner that `secrets` names, checked as
-    /// if it had just arrived. One of anybody else, or one that can't be read,
-    /// is removed.
-    #[must_use]
-    pub fn load(&self, secrets: &Value) -> Option<Value> {
+    /// Reads the configuration kept from the owner that `secrets` names,
+    /// checked as if it had just arrived, for [`newest`](Self::newest). One of
+    /// anybody else, or one that can't be read, is removed.
+    pub fn load(&self, secrets: &Value) {
         let _file = locked(&self.file);
         let kept = match source_config::read(&self.dir) {
-            Ok(kept) => kept?,
+            Ok(Some(kept)) => kept,
+            Ok(None) => return,
             Err(why @ StoreError::Io { .. }) => {
                 log::error!("the kept configuration can't be read: {why}");
-                return None;
+                return;
             }
             Err(why) => {
                 log::error!("the kept configuration is dropped: {why}");
                 self.remove();
-                return None;
+                return;
             }
         };
         let owner = secrets["pairing"]["owner"]["public_key"].as_str();
         if owner.is_none_or(|key| key.is_empty() || key != kept.controller) {
             log::warn!("the kept configuration is dropped: it isn't from this source's controller");
             self.remove();
-            return None;
+            return;
         }
         match config_of(&kept.config) {
-            Ok((_, config)) => {
-                log::info!(
-                    "using the configuration kept from the controller (its revision {})",
-                    kept.revision
-                );
-                locked(&self.state).stored = Some(kept);
-                Some(config)
-            }
+            Ok((_, config)) => locked(&self.state).stored = Some(SourceConfig { config, ..kept }),
             Err(why) => {
                 log::error!("the kept configuration is dropped: {}", why.message);
                 self.remove();
-                None
             }
         }
+    }
+
+    /// The newest configuration of the controller with `key`, if one is kept.
+    #[must_use]
+    pub fn newest(&self, key: &[u8; 32]) -> Option<Value> {
+        let state = locked(&self.state);
+        let newest = state.waiting.as_ref().or(state.stored.as_ref())?;
+        (newest.controller == URL_SAFE_NO_PAD.encode(key)).then(|| newest.config.clone())
     }
 
     /// Keeps a configuration of the controller with `key`, shortly. Never waits
@@ -142,7 +142,12 @@ impl KeptConfig {
         };
         match source_config::write(&self.dir, &waiting) {
             Ok(()) => locked(&self.state).stored = Some(waiting),
-            Err(why) => log::error!("the configuration can't be kept: {why}"),
+            Err(why) => {
+                log::error!("the configuration can't be kept: {why}");
+                // Better none than an older one, which may capture what the
+                // controller has turned off since
+                self.remove();
+            }
         }
     }
 
@@ -206,18 +211,23 @@ mod tests {
         let dir = Dir::new();
         let (own, other) = ([1; 32], [2; 32]);
         let kept = KeptConfig::in_dir(&dir.0);
-        assert_eq!(kept.load(&owner(&own)), None);
+        let loaded = |kept: &KeptConfig, secrets: &Value, key: &[u8; 32]| {
+            kept.load(secrets);
+            kept.newest(key)
+        };
+        assert_eq!(loaded(&kept, &owner(&own), &own), None);
         kept.keep(&own, 3, &config(&[]));
         kept.flush();
         // As after a restart, each time
         let again = || KeptConfig::in_dir(&dir.0);
-        assert_eq!(again().load(&owner(&own)), Some(config(&[])));
+        assert_eq!(loaded(&again(), &owner(&own), &own), Some(config(&[])));
+        assert_eq!(loaded(&again(), &owner(&own), &other), None);
         for stranger in [json!({}), json!({"pairing": {}}), owner(&other)] {
             kept.keep(&other, 3, &config(&[]));
             kept.keep(&own, 3, &config(&[]));
             kept.flush();
             assert!(dir.file().exists());
-            assert_eq!(again().load(&stranger), None, "{stranger}");
+            assert_eq!(loaded(&again(), &stranger, &own), None, "{stranger}");
             assert!(!dir.file().exists(), "{stranger}: it is gone");
             // This process didn't see it go
             kept.forget();
@@ -226,7 +236,7 @@ mod tests {
         let nobody = json!({"format": 1, "controller": "", "revision": 1, "config": config(&[])});
         std::fs::write(dir.file(), nobody.to_string()).unwrap();
         let no_key = json!({"pairing": {"owner": {"public_key": ""}}});
-        assert_eq!(again().load(&no_key), None);
+        assert_eq!(loaded(&again(), &no_key, &own), None);
     }
 
     #[tokio::test]
@@ -237,7 +247,9 @@ mod tests {
             "revision": 1, "config": {}});
         for broken in ["{".to_owned(), no_lists.to_string()] {
             std::fs::write(dir.file(), &broken).unwrap();
-            assert_eq!(KeptConfig::in_dir(&dir.0).load(&owner(&key)), None);
+            let kept = KeptConfig::in_dir(&dir.0);
+            kept.load(&owner(&key));
+            assert_eq!(kept.newest(&key), None);
             assert!(!dir.file().exists(), "{broken}");
         }
     }

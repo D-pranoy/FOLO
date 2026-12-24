@@ -347,8 +347,9 @@ async fn engine_config(source: &Node, what: &str, fits: impl Fn(usize) -> bool) 
     }
 }
 
-/// ADR-0051: the source has its controller's configuration over a restart,
-/// without the controller, until that one says that it isn't paired any more.
+/// ADR-0051: the source keeps its controller's configuration over a restart,
+/// uses it only while that one is linked, and forgets it once it is told that
+/// it isn't paired any more.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_keeps_its_configuration_until_it_is_unpaired() {
     let homes = [Home::new(), Home::new()];
@@ -359,17 +360,26 @@ async fn a_source_keeps_its_configuration_until_it_is_unpaired() {
     let large = |length| length > 65_535;
     engine_config(&source, "the configuration arrives", large).await;
 
+    // Without its controller it does nothing: no configuration means no input
+    // is open, and no capture runs
     let port = controller.port;
     controller.stop().await;
+    engine_config(&source, "it rests when the link ends", |length| {
+        !large(length)
+    })
+    .await;
     source.stop().await;
     let kept = homes[1].0.join("source-config.json");
     assert!(kept.exists());
     let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
-    engine_config(&source, "it is there without the controller", large).await;
+    engine_config(&source, "it rests after a restart", |length| !large(length)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    engine_config(&source, "and goes on resting", |length| !large(length)).await;
+    let controller = Node::start_at(port, &homes[0], None, recorder()).await;
+    engine_config(&source, "it works again for its controller", large).await;
 
     // Away, so that it only hears of it by being refused
     source.stop().await;
-    let controller = Node::start_at(port, &homes[0], None, recorder()).await;
     let path = format!("/sources/{id}");
     assert_eq!(
         controller.call("DELETE", &path, Some(json!({}))).await.0,
@@ -381,7 +391,12 @@ async fn a_source_keeps_its_configuration_until_it_is_unpaired() {
         !large(length)
     })
     .await;
-    assert!(!kept.exists());
+    let deadline = Instant::now() + WAIT;
+    while kept.exists() {
+        assert!(Instant::now() < deadline, "it doesn't forget");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    engine_config(&source, "nor afterwards", |length| !large(length)).await;
     source.stop().await;
     controller.stop().await;
     assert!(!kept.exists(), "not even after it stopped");

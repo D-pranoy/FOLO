@@ -83,7 +83,7 @@ Recovery: `folo pair reset` or the local UI. You must be at the machine; it can'
   - source-to-controller status, activity, metrics and update progress
   - binary surface frames
 - Specified in [source link](../specs/source-link.md).
-- **Central management:** the controller stores every source's configuration (inputs, assigned surfaces, scenes, packs) and pushes it by revision. A source keeps the last configuration it applied, with its owner's key, and renders from it after a restart until its controller is back. It forgets it when its controller refuses it as unpaired, and with `folo pair reset` ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
+- **Central management:** the controller stores every source's configuration (inputs, assigned surfaces, scenes, packs) and pushes it by revision. A source keeps the last configuration it applied, with its owner's key, and starts from it as soon as its controller is linked. Without that link it captures neither the screen nor sound and renders nothing. It forgets the configuration when its controller refuses it as unpaired, and with `folo pair reset` ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
 
 ## Settings layering
 
@@ -157,7 +157,7 @@ A usage error exits with status 2.
   - **Stopping:** it shuts down cleanly on SIGINT, SIGTERM and Windows console control events (Ctrl+C, Ctrl+Break, closing its console), and joins its threads with timeouts.
 - **Starting the engine** ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D9):
   - The node runs `folo-source` from its own executable's folder, or else from the `PATH`, with its own environment minus the `FOLO_*` variables, plus the link's URL and launch token.
-  - It runs in the controller role while `local_source.enabled` is on. In the source role it always runs, and it gets the configuration the source kept from its owner controller, or none until that sends one ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
+  - It runs in the controller role while `local_source.enabled` is on. In the source role it always runs, and it has a configuration only while the owner controller is linked; when that link ends, the node starts the engine again without one, which closes its inputs ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
   - **Restarts:** when it exits without being asked to, or is hung (5 s without a message or without reading one, or 30 s without linking after it starts or its link ends), the node starts a new one after 1 s, doubling up to 60 s, each delay cut by up to 25% at random. The delay starts over once the engine has stayed linked for 60 s. A hung engine is killed first.
   - **Stopping:** the node sends `restart {component: engine}`, which ends the engine with status 0, and kills it if it hasn't exited after 5 s.
 - **The engine's configuration** is the `config.apply` the node builds from its documents. It sends it after the handshake, and again when a document it comes from changes or a zone is activated or deactivated:

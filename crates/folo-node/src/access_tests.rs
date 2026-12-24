@@ -211,6 +211,23 @@ async fn bad_requests_for_a_key_are_refused() {
     source.stop().await;
 }
 
+/// Nobody can undo these from afar, so an admin's key isn't enough (ADR-0056).
+#[tokio::test]
+async fn switching_takes_somebody_at_the_computer() {
+    let setup = Setup::new(REMOTE);
+    let (_, admin) = setup.issue("admin").await;
+    let code = json!({"code": "folo://join?v=1"});
+    for (path, body) in [
+        ("/sources/handover", &code),
+        ("/system/join", &code),
+        ("/system/leave", &json!({})),
+    ] {
+        let refused = setup.with_key(&admin, "POST", path, body).await;
+        refused.is(403, "loopback_only");
+    }
+    setup.stop().await;
+}
+
 #[tokio::test]
 async fn control_keys_reach_everyday_use_only() {
     let setup = Setup::new(REMOTE);

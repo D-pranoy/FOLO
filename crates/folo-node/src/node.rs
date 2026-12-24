@@ -25,7 +25,7 @@ use crate::cli::{
 };
 use crate::{
     access, auth_api, discovery, hue_sync, import, join, kept_config, live, lock, logs, output,
-    pairing, providers, restore, server, source_links, source_session, switching, zones,
+    pairing, providers, restore, server, source_links, switching, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
@@ -100,6 +100,9 @@ pub struct Node {
     pub joiner: join::Joiner,
     /// In the source role: the configuration kept for its next start (ADR-0051).
     pub kept: Arc<kept_config::KeptConfig>,
+    /// Held while the engine's and the sources' configurations and the wanted
+    /// capture are worked out and set, so an older wish can't win.
+    configuring: Mutex<()>,
     /// Changes of the role and of who owns a source (ADR-0056).
     pub switching: switching::Switching,
 }
@@ -150,6 +153,7 @@ impl Node {
     /// So does every paired source. In the source role the controller's
     /// configuration stays.
     pub fn refresh_engine(&self) {
+        let _order = locked(&self.configuring);
         if self.role == "controller" {
             self.supervisor.set_config(self.engine_config());
             self.sources.configure(self);
@@ -157,26 +161,28 @@ impl Node {
         self.capture.set_wanted(self.capture_wanted());
     }
 
-    /// Takes the configuration this source's controller sent (ADR-0043 D3).
+    /// Takes the configuration this source's controller sent (ADR-0043 D3), or
+    /// the one kept from it, while it is linked.
     pub fn take_config(&self, config: Value) {
+        let _order = locked(&self.configuring);
         self.supervisor.set_config(Some(config));
         self.capture.set_wanted(self.capture_wanted());
     }
 
+    /// Ends what this source does for its controller: without a link to it, it
+    /// captures neither the screen nor sound (ADR-0051 D1).
+    pub fn rest(&self) {
+        let _order = locked(&self.configuring);
+        self.supervisor.rest();
+        self.capture.set_wanted(None);
+    }
+
     /// Forgets the configuration this source's controller sent, on disk too,
-    /// and ends what the engine and the capture agent do with it (ADR-0051 D6).
-    /// It writes the disk: call it off the async threads.
+    /// and ends what is done with it (ADR-0051 D6). It writes the disk: call it
+    /// off the async threads.
     pub fn forget_config(&self) {
+        self.rest();
         self.kept.forget();
-        if self.supervisor.with_config(|config| config.is_none()) {
-            return;
-        }
-        let nothing = json!({"inputs": {}, "surfaces": [], "scenes": [],
-            "publish": {"surfaces": [], "signals": [], "levels": []}});
-        match source_session::config_of(&nothing) {
-            Ok((_, nothing)) => self.take_config(nothing),
-            Err(why) => log::error!("the engine can't be given nothing to do: {}", why.message),
-        }
     }
 
     /// The node's end of a source's link: its own engine's, while it runs one,
@@ -409,6 +415,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
         kept: kept_config::KeptConfig::in_dir(dir),
+        configuring: Mutex::default(),
         switching: switching::Switching::default(),
         sources: source_links::SourceLinks::default(),
         identity,
@@ -741,6 +748,7 @@ async fn start(
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         kept: kept_config::KeptConfig::in_dir(&place.folders.data),
+        configuring: Mutex::default(),
         switching: switching::Switching::default(),
         sources: source_links::SourceLinks::default(),
         identity,
@@ -764,10 +772,9 @@ async fn start(
         pairings: pairing::Pairings::default(),
     });
     node.check_zones();
-    if node.role == "source"
-        && let Some(config) = node.kept.load(&ensure_secrets(&node.store)?)
-    {
-        node.take_config(config);
+    if node.role == "source" {
+        // Ready for its controller, and not used before that one is linked
+        node.kept.load(&ensure_secrets(&node.store)?);
     }
     node.refresh_engine();
     use_folo_join(&node, launch);
@@ -1049,6 +1056,32 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A source captures while its controller is linked, and only then.
+    #[tokio::test]
+    async fn without_its_controller_a_source_wants_no_capture() {
+        let dir = std::env::temp_dir().join(format!("folo-rest-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, "role = \"source\"\n");
+        let layer = json!({"id": "l", "effect": "screen", "enabled": true});
+        let config = json!({
+            "inputs": {"screens": [{"id": "one", "enabled": true}]},
+            "surfaces": [{"index": 0, "scene": "s", "role": "canvas.screen"}],
+            "scenes": [{"id": "s", "layers_by_role": {"canvas.screen": [layer]}}],
+            "publish": {"surfaces": [{"index": 0, "width": 16, "height": 9}]},
+        });
+        node.take_config(config);
+        assert!(node.capture_wanted().is_some());
+        node.rest();
+        assert_eq!(node.capture_wanted(), None);
+        assert!(node.supervisor.with_config(|config| config.is_none()));
+        node.refresh_engine();
+        assert_eq!(node.capture.screen_live()["state"], "off");
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn capture_token_waits_for_a_provider_transaction_and_both_survive() {

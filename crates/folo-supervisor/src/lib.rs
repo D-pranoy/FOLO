@@ -327,6 +327,9 @@ impl Shared {
 struct Control {
     wanted: bool,
     shutdown: bool,
+    /// How often the engine was to be stopped and started again without a
+    /// configuration.
+    rests: u64,
 }
 
 /// A handle the node's server uses to serve the link's endpoint.
@@ -375,6 +378,7 @@ impl Supervisor {
         let (control, control_rx) = watch::channel(Control {
             wanted,
             shutdown: false,
+            rests: 0,
         });
         let events = shared.take_events();
         let task = tokio::spawn(supervise(
@@ -405,6 +409,17 @@ impl Supervisor {
     #[must_use]
     pub fn screen_frames(&self) -> ScreenFrames {
         self.shared.screen.clone()
+    }
+
+    /// Takes the configuration away. An engine that had one is stopped, and
+    /// started again without it: it opens its inputs with the first one it
+    /// gets and has no way to close them, so only its end stops it listening.
+    pub fn rest(&self) {
+        if self.shared.config.borrow().is_none() {
+            return;
+        }
+        self.set_config(None);
+        self.control.send_modify(|c| c.rests += 1);
     }
 
     /// Starts or stops the engine (`local_source.enabled`, the role).
@@ -610,6 +625,7 @@ async fn watch_run(
     child: &mut Child,
     pid: u32,
     control: &mut watch::Receiver<Control>,
+    rests: u64,
     events: &mut mpsc::UnboundedReceiver<(u64, Event)>,
 ) -> (Ending, bool) {
     let mut linked_at: Option<Instant> = None;
@@ -645,7 +661,7 @@ async fn watch_run(
             },
             changed = control.changed() => {
                 let now = *control.borrow_and_update();
-                if changed.is_err() || now.shutdown || !now.wanted {
+                if changed.is_err() || now.shutdown || !now.wanted || now.rests != rests {
                     break Ending::Stop { shutdown: changed.is_err() || now.shutdown };
                 }
             }
@@ -666,19 +682,19 @@ async fn supervise(
     let mut attempt = 0u32;
     loop {
         // Wait until the engine is wanted.
-        loop {
+        let rests = loop {
             let now = *control.borrow_and_update();
             if now.shutdown {
                 return;
             }
             if now.wanted {
-                break;
+                break now.rests;
             }
             shared.set_status(WorkerState::Stopped, 0);
             if control.changed().await.is_err() {
                 return;
             }
-        }
+        };
         while events.try_recv().is_ok() {}
         let token = launch_token();
         shared.lock().token = Some(token.clone());
@@ -700,7 +716,7 @@ async fn supervise(
         shared.set_status(WorkerState::Starting, pid);
         log::info!("started the effect engine (process {pid})");
         let (ending, healthy) =
-            watch_run(&shared, &mut child, pid, &mut control, &mut events).await;
+            watch_run(&shared, &mut child, pid, &mut control, rests, &mut events).await;
         match ending {
             Ending::Stop { shutdown } => {
                 stop(&shared, &mut child).await;
