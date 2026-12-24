@@ -39,7 +39,7 @@ const SETTING = "ms-settings:privacy-graphicscaptureprogrammatic";
 const NO_BARS = { top: 0, bottom: 0, left: 0, right: 0 };
 
 /** The wizard's saves; `answer` is the screen's, stored although its answer is an error. */
-const SAVES = ["zone", "order", "assignment", "scene", "screen", "answer"] as const;
+const SAVES = ["zone", "order", "scene", "screen", "answer"] as const;
 type Save = (typeof SAVES)[number];
 
 /** A node with a music zone and a TV zone that is off; `report` is what its capture agent says. */
@@ -108,7 +108,7 @@ async function node(page: Page, paired: string[] = []) {
     const shown =
       tv().active &&
       !zone(music.id).active &&
-      source()?.surfaces.includes("panel") &&
+      tv().surfaces[0]?.sources.includes("local") &&
       scene()?.layers_by_role["canvas.screen"]?.some((l) => l.effect.id === "screen");
     return shown ? source()?.inputs.screens.find((s) => s.enabled)?.id : undefined;
   };
@@ -142,10 +142,7 @@ async function node(page: Page, paired: string[] = []) {
         .filter((each) => each.enabled)
         .map((each) => each.id)
         .join();
-    return [
-      ...(next.surfaces.join() === now.surfaces.join() ? [] : ["assignment" as const]),
-      ...(on(next) === on(now) ? [] : ["screen" as const, "answer" as const]),
-    ];
+    return on(next) === on(now) ? [] : ["screen", "answer"];
   };
 
   await page.route("**/api/v1/**", async (route) => {
@@ -314,7 +311,8 @@ test("screen sync is set up, from the screen to its black bars", async ({ page }
       ?.inputs.screens.filter((s) => s.enabled)
       .map((s) => s.id),
   ).toEqual(["two"]);
-  expect(server.source()?.surfaces).toEqual(["s1", "panel"]);
+  // The node works out what the source renders from the zone alone (ADR-0057)
+  expect(server.source()?.surfaces).toEqual(["s1"]);
   expect(server.scene()?.layers_by_role["canvas.screen"]?.map((l) => l.effect.id)).toEqual(["screen"]);
   const next = page.getByRole("button", { name: "Continue" });
   await expect(page.getByText("Waiting for permission")).toBeVisible();
@@ -440,7 +438,7 @@ test("a failed save says what was saved and what wasn't", async ({ page }) => {
   server.switchScreens("two");
   await failAt(page, server, "scene");
   const alert = page.getByRole("alert");
-  await expect(alert).toContainText("Saved: TV is on, and Music off; This computer drives its screen surface.");
+  await expect(alert).toContainText("Saved: TV is on, and Music off.");
   await expect(alert).toContainText("Not saved: its scene with the screen; switching Desk display");
   await expect(alert).toContainText("No screen of This computer was switched.");
   // It fails still, but the node never had the scene, so all of it can be undone
@@ -478,7 +476,8 @@ test("Undo after a failed switch leaves a screen that was chosen elsewhere since
 test("the zone step names another computer whose screen is captured too", async ({ page }) => {
   const server = await node(page, ["desk"]);
   server.switchScreens("one");
-  server.source()?.surfaces.push("panel");
+  // The zone names it, which is enough (ADR-0057)
+  expect(server.source()?.surfaces).toEqual(["s1"]);
   await page.goto("/#/sources/screen/desk");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Use this screen" }).click();

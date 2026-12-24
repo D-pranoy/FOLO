@@ -52,13 +52,10 @@ export const newSetup = (zone: { id: string; name: string }, source: string): Se
 const switchedOn = (source: Source | undefined): string[] =>
   (source?.inputs.screens ?? []).filter((s) => s.enabled).map((s) => s.id);
 
-/** Whether the source has the zone's surface: first on it, and assigned to it. */
-function placed({ zones, sources }: Session, change: Change, surface: string): boolean {
+/** Whether the source comes first on the zone's surface. */
+function placed({ zones }: Session, change: Change, surface: string): boolean {
   const zone = zones.value?.zones.find((z) => z.id === change.zone.id);
-  const source = sources.value?.sources.find((s) => s.id === change.source);
-  return (
-    zone?.surfaces.find((s) => s.id === surface)?.sources[0] === change.source && !!source?.surfaces.includes(surface)
-  );
+  return zone?.surfaces.find((s) => s.id === surface)?.sources[0] === change.source;
 }
 
 /** Notes that the zone was turned on; what an earlier try noted stays. */
@@ -88,7 +85,7 @@ async function turnOn(session: Session, { change, stored }: Setup, agreed: reado
       return activate(client, id, true);
     });
     // It saved what an earlier try couldn't
-    if ((change.order || change.assigned) && placed(session, change, change.surface)) stored.add("place");
+    if (change.order) stored.add("place");
     if (change.scene) stored.add("scene");
     if (blocked.length) return blocked;
     const after = arrangement(await client.get("/zones"));
@@ -149,12 +146,7 @@ export async function save(session: Session, setup: Setup, plan: Plan, here: () 
     });
     await keep(zones);
   }
-  if (!own().surfaces.includes(surface.id)) {
-    change.assigned = true;
-    writeSource(session, plan.source, (s) => s.surfaces.push(surface.id));
-    await keep(sources);
-  }
-  if (change.order || change.assigned) stored.add("place");
+  if (change.order) stored.add("place");
 
   const before = show.value;
   const scene = before?.active[zoneId];
@@ -238,7 +230,7 @@ export async function report(session: Session, setup: Setup, plan: Plan, cause: 
   const at = zones.value?.zones.find((z) => z.id === zone.id);
   const surface = at && show.value ? surfaceFor(at, show.value) : undefined;
   if (stored.has("place")) saved.push(`${plan.sourceName} drives its screen surface`);
-  else if (change.order || change.assigned || !surface || !placed(session, change, surface.id)) {
+  else if (change.order || !surface || !placed(session, change, surface.id)) {
     not.push(`giving its screen surface to ${plan.sourceName}`);
   }
 
