@@ -56,31 +56,18 @@ uv run cargo run -p folo-node -- status --home <folder> --port 8778
 
 ## Move from `studio.json`
 
-The node reads a studio configuration once and writes its own documents. It never changes `studio.json`, and it leaves a copy beside it as `studio.json.v1.bak`. What becomes what is in the [configuration model](../specs/config-model.md#migration-from-the-current-studiojson-version-1).
+The node reads a studio configuration once and writes its own documents. It never changes `studio.json`. The steps, what you get and how to go back are in [Move from the studio](../operations/migrate-from-studio.md).
 
 **Before you start:**
 - **Close the studio.** The studio and the node would both drive the same strip.
-- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as it runs. To look first, import a copy of `studio.json` in which `hyperion.enabled` is `false`.
-- **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from. Started from the root of a studio checkout, that is your live file.
+- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as it runs.
+- **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from.
 
 To import on purpose, with the node stopped:
 
 ```
 uv run cargo run -p folo-node -- config import <path to studio.json> --home <folder>
 ```
-
-Then run the node as above. Importing again replaces `zones.json`, `show.json`, `providers.json`, `sources.json` and the imported presets with what the file says, so changes made in the node since are lost.
-
-| From the studio | In the node |
-|---|---|
-| The strip and its segments | Zone "Default", with a scene named "From the studio" |
-| Saved presets | Scenes in the "My presets" pack (their descriptions are not carried over) |
-| Hyperion host, port, priority and rate | Provider `hyperion`. The priority is the studio's, so only one of the two should run |
-| Audio input, ambient light, beat timing, album colours | The local source and the zone's settings |
-
-The flash limiter is off after an import, as for any zone.
-
-**Going back:** stop the node and start the studio. Its `studio.json` is as you left it. To start over in the node, delete its home folder.
 
 ## Lights
 
