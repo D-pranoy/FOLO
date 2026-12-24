@@ -1657,6 +1657,47 @@ async fn an_import_that_was_killed_leaves_the_output_held() {
     }
 }
 
+/// The answer, a save of the zone and a change of its provider at the same moment: whichever
+/// comes first, the output isn't left held and the provider that stays gets its frames.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_beside_other_writes_releases_the_output() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let (kind, registry) = recorders();
+    let node = Running::start_with(&home, true, registry).await;
+    let path = format!("/api/v1/zones/{}", assign_lamp(&node).await);
+    let first = recorder(&kind).await;
+    let mut zone = node.get(&path).await.json();
+    zone["name"] = json!("Shelf");
+    let changed = json!({"id": "rec", "name": "Recorder", "kind": "hyperion", "rate_hz": 30, "settings": {"kind": "hyperion"}});
+    let answer = json!({"limiter": true});
+    let (answered, saved, put) = tokio::join!(
+        node.send_json("POST", FLASH_WARNING, &answer),
+        node.send_json("PUT", &path, &zone),
+        node.send_json("PUT", "/api/v1/providers/rec", &changed),
+    );
+    // A zone save that was sent with the limiter off, after the answer turned it on, is refused
+    assert_eq!((answered.status, put.status), (200, 200));
+    assert!([200, 412].contains(&saved.status), "{}", saved.status);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let second = loop {
+        if let [_, second] = &kind.created()[..] {
+            break std::sync::Arc::clone(second);
+        }
+        assert!(Instant::now() < deadline, "no second provider");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    recorded(&second, "the lights", lit).await;
+    recorded(&first, "the first provider's end", |events| {
+        events.last() == Some(&Event::Disconnect)
+    })
+    .await;
+    let now = node.get(&path).await.json();
+    assert_eq!(now["flash_limiter"]["enabled"], true);
+    assert_eq!(node.get(FLASH_WARNING).await.json()["held"], false);
+    assert_eq!(node.stop().await, 0);
+}
+
 /// Nothing an earlier version left says that it drove lights, so its setup is held once too
 /// (ADR-0049 D7), and an answer brings the lights back.
 #[tokio::test(flavor = "multi_thread")]
@@ -1950,7 +1991,7 @@ async fn discovery_and_administration_go_through_the_registry() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_or_disabled_provider_releases_its_targets_first() {
     let _serial = ONE_AT_A_TIME.lock().await;
-    let home = Home::new();
+    let home = Home::lit();
     let kind = std::sync::Arc::new(RecordingKind::new(
         ProviderInstanceKind::Hyperion,
         Vec::new(),
