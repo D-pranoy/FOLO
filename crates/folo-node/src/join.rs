@@ -349,10 +349,11 @@ impl Joiner {
         }
     }
 
-    /// Dials the addresses a search found, until one is the controller's. Those
-    /// who only answered the search can't hold up the others: all are dialled
-    /// side by side, and for a limited time. The controller's address is kept, before those known already, once the handshake has proved
-    /// the pinned key there; what else was found isn't.
+    /// Dials the addresses a search found, until one is the controller's. All
+    /// are dialled side by side and for a limited time, so one that stays silent
+    /// holds up no other. The controller's address is kept, before those known
+    /// already, once the handshake has proved the pinned key there; what else
+    /// was found isn't.
     async fn dial_found(
         &self,
         node: &Arc<Node>,
@@ -887,8 +888,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Accepts one source as the owner of `me`, takes it and waits for the end.
-    async fn controller(listener: tokio::net::TcpListener, me: Identity) {
+    /// Accepts one source and proves the key of `me` to it; `None` when the source
+    /// leaves before that, or pinned another key.
+    async fn prove(
+        listener: &tokio::net::TcpListener,
+        me: &Identity,
+    ) -> Option<(tokio_tungstenite::WebSocketStream<TcpStream>, Channel)> {
         use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
         let (stream, _) = listener.accept().await.unwrap();
         #[allow(clippy::result_large_err)] // the callback's own type
@@ -897,24 +902,37 @@ mod tests {
             headers.insert("Sec-WebSocket-Protocol", SUBPROTOCOL.parse().unwrap());
             Ok(response)
         };
-        let mut socket = tokio_tungstenite::accept_hdr_async(stream, agree)
-            .await
-            .unwrap();
-        let first = socket.next().await.unwrap().unwrap().into_data();
+        let accepted = tokio_tungstenite::accept_hdr_async(stream, agree).await;
+        let mut socket = accepted.ok()?;
+        let first = socket.next().await?.ok()?.into_data();
         // A source that pinned another key is noticed here, or by the source
-        let Ok((mut channel, answer)) = folo_pairing::noise::respond(me.secret_key(), &first)
-        else {
-            return;
+        let (channel, answer) = folo_pairing::noise::respond(me.secret_key(), &first).ok()?;
+        socket.send(Message::binary(answer)).await.ok()?;
+        Some((socket, channel))
+    }
+
+    /// Accepts one source as the owner of `me`, takes it and waits for the end.
+    /// Whether it came that far.
+    async fn take(listener: &tokio::net::TcpListener, me: &Identity) -> bool {
+        let Some((mut socket, mut channel)) = prove(listener, me).await else {
+            return false;
         };
-        socket.send(Message::binary(answer)).await.unwrap();
         let Some(Ok(hello)) = socket.next().await else {
-            return;
+            return false;
         };
-        channel.open(&hello.into_data()).unwrap();
+        if channel.open(&hello.into_data()).is_err() {
+            return false;
+        }
         let welcome = json!({"version": VERSIONS[0], "result": "ok"}).to_string();
         let sealed = channel.seal(welcome.as_bytes()).unwrap();
         socket.send(Message::binary(sealed)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
+        true
+    }
+
+    /// Accepts one source, as [`take`] does.
+    async fn controller(listener: tokio::net::TcpListener, me: Identity) {
+        take(&listener, &me).await;
     }
 
     async fn listen() -> (tokio::net::TcpListener, String) {
@@ -983,9 +1001,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The limit of low finding 1 in the review of #174: those who accept a
-    /// connection and then say nothing hold up neither the controller nor the
-    /// next round with the known addresses.
+    /// Those who accept a connection and then say nothing hold up neither the
+    /// controller nor the next round with the known addresses.
     #[tokio::test]
     async fn silent_impostors_dont_delay_the_controller() {
         let dir = std::env::temp_dir().join(format!("folo-silent-{}", folo_store::new_id()));
@@ -1025,6 +1042,44 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+        served.await.unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Someone who passes the handshake on to the controller proves its key too.
+    /// Cutting that link only makes the source go on with the other addresses.
+    #[tokio::test]
+    async fn an_address_that_proves_the_key_and_then_cuts_the_link_isnt_kept() {
+        let dir = std::env::temp_dir().join(format!("folo-cut-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let me = Identity::generate().unwrap();
+        let old = "127.0.0.1:1";
+        let owner = json!({
+            "id": me.node_id(), "name": "TV", "public_key": me.public_key(), "addresses": [old],
+        });
+        node.joiner
+            .store(move |secrets| secrets["pairing"] = json!({"owner": owner}))
+            .await;
+        let target = node.joiner.target().await.unwrap().unwrap();
+        let (cutting, relay) = listen().await;
+        let (door, real) = listen().await;
+        let served = tokio::spawn(async move {
+            let proven = prove(&cutting, &me).await;
+            assert!(proven.is_some(), "the source got as far as the proof");
+            drop(proven);
+            // Only now, so that the relay is first. The source may have given up
+            // a dial of its first round here
+            while !take(&door, &me).await {}
+        });
+        let found = vec![relay, real.clone()];
+        let ended = node.joiner.dial_found(&node, &target, found, 0).await;
+        assert_eq!(ended, Some(Reached::Linked));
+        let secrets = node.joiner.secrets.try_read().unwrap();
+        assert_eq!(secrets["pairing"]["owner"]["addresses"], json!([real, old]));
         served.await.unwrap();
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
