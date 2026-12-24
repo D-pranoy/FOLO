@@ -102,7 +102,7 @@
   }
 
   .grow {
-    flex: 1;
+    flex: 1 1 140px;
     min-width: 0;
     overflow-wrap: anywhere;
   }

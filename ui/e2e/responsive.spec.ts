@@ -4,10 +4,10 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 // The layouts and touch rules of docs/architecture/ui.md#responsive-and-touch-rules
 // against a simulated node. The sizes are set here, so one project an engine is enough.
-test.skip(
-  ({}, info) => !["desktop-chromium", "tablet-webkit"].includes(info.project.name), // eslint-disable-line no-empty-pattern
-  "the sizes are set here",
-);
+// eslint-disable-next-line no-empty-pattern
+test.beforeEach(({}, info) => {
+  test.skip(!["desktop-chromium", "tablet-webkit"].includes(info.project.name), "the sizes are set here");
+});
 
 const read = (path: string): unknown => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 const pack = (path: string): unknown => read(`../../packs/folo/${path}`);
@@ -169,17 +169,20 @@ const small = (root: Locator): Promise<string[]> =>
     return found;
   });
 
-/** Opens every fold, so that what they hold is measured too. */
+/** Opens every card and group of effects, so that what they hold is measured too. */
 async function unfold(page: Page): Promise<void> {
   const folds = page.locator('main h2 button[aria-expanded="false"]');
   while (await folds.count()) await folds.first().click();
+  const groups = page.locator("main details:not([open]) > summary");
+  while (await groups.count()) await groups.first().click();
 }
 
 async function settled(page: Page, name: keyof typeof PAGES): Promise<void> {
   await page.goto(PAGES[name]);
   await expect(page.getByRole("navigation", { name: "Sections" })).toBeVisible();
   await expect(page.getByText("Connecting…")).toHaveCount(0);
-  if (name === "gallery") await expect(page.getByRole("button", { name: /^Apply / }).first()).toBeAttached();
+  if (name === "gallery")
+    await expect(page.getByRole("button", { name: /^Apply /, includeHidden: true }).first()).toBeAttached();
 }
 
 const box = async (locator: Locator) => {
@@ -242,6 +245,14 @@ test.describe("on a phone", () => {
     await row.tap();
     const sheet = page.getByRole("dialog", { name: "Selected segment" });
     await expect(sheet.getByLabel("Segment name")).toHaveValue("Mids");
+    // Its glass is not inside a panel's: backdrop filters are never nested
+    const nested = await sheet.evaluate((dialog) => {
+      for (let up = dialog.parentElement; up; up = up.parentElement) {
+        if (getComputedStyle(up).backdropFilter !== "none") return true;
+      }
+      return false;
+    });
+    expect(nested).toBe(false);
     await page.waitForTimeout(300);
     await page.screenshot({ path: `screenshots/responsive/${info.project.name}-phone-inspector.png` });
     expect(await small(sheet)).toEqual([]);

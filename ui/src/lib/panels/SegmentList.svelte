@@ -125,7 +125,9 @@
 </ul>
 
 <style>
+  /* A row is as narrow in a tablet's pane as on a phone */
   ul {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -216,7 +218,7 @@
     transform-origin: left;
   }
 
-  @media (max-width: 599.98px) {
+  @container (max-width: 480px) {
     .pick {
       grid-template-columns: 26px minmax(0, 1fr) 28px;
       gap: 8px;

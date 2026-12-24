@@ -183,6 +183,20 @@
     accent-color: var(--seg);
   }
 
+  .idle .note {
+    white-space: nowrap;
+  }
+
+  @media (pointer: coarse) {
+    .idle {
+      flex-wrap: wrap;
+    }
+
+    .idle .note:first-child {
+      flex: 1 0 100%;
+    }
+  }
+
   .now {
     font-size: 12.5px;
   }
