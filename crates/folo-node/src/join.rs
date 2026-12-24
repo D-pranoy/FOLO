@@ -441,19 +441,23 @@ impl Joiner {
         if let Some((code, _)) = &target.invite {
             let (owner, code) = (target.as_owner(), code.clone());
             let given_up = Arc::new(AtomicBool::new(false));
-            let told = Arc::clone(&given_up);
+            let another = Arc::new(AtomicBool::new(false));
+            let (told, new) = (Arc::clone(&given_up), Arc::clone(&another));
             self.store(move |secrets| {
                 // Forgotten, or handed over, while the controller was answering
                 if secrets["pairing"]["invite"] != code.as_str() {
                     told.store(true, Ordering::Relaxed);
                     return;
                 }
-                set(secrets, "owner", owner);
+                new.store(switching::set_owner(secrets, owner), Ordering::Relaxed);
                 forget_invite(secrets, &code);
             })
             .await;
             if given_up.load(Ordering::Relaxed) {
                 return Ended::Lost;
+            }
+            if another.load(Ordering::Relaxed) {
+                node.forget_consent();
             }
         }
         // Closed is looked at first: whoever leaves closes, and then lets go

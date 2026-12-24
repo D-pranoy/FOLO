@@ -27,6 +27,7 @@ use crate::join_requests::{compared, other_code};
 use crate::node::Node;
 use crate::server::error;
 use crate::source_links::unix_now;
+use crate::switching;
 
 /// How long `POST /system/join-request` waits for the code.
 const CODE_WAIT: Duration = Duration::from_secs(10);
@@ -249,7 +250,7 @@ async fn own(node: &Arc<Node>, target: &Target) -> Result<(), String> {
         let stored = secrets.update(|secrets| {
             late = taken(secrets);
             if !late {
-                secrets["pairing"] = json!({"owner": owner});
+                switching::set_owner(secrets, owner);
             }
         });
         stored.map(|()| late)
@@ -260,6 +261,8 @@ async fn own(node: &Arc<Node>, target: &Target) -> Result<(), String> {
         Ok(Err(why)) => return Err(format!("the pairing can't be saved: {why}")),
         Err(_) => return Err("the pairing can't be saved".into()),
     }
+    // Given for whoever there was before (ADR-0056 D14)
+    node.forget_consent();
     node.joiner.start_over();
     Ok(())
 }

@@ -222,6 +222,20 @@ pub(crate) fn forget_consent(secrets: &mut Value) {
     }
 }
 
+/// Writes `owner` as the owner. True when it is another one than before, whose
+/// consent is removed then: the caller forgets it in memory too.
+pub(crate) fn set_owner(secrets: &mut Value, owner: Value) -> bool {
+    let other = secrets["pairing"]["owner"]["public_key"] != owner["public_key"];
+    if !secrets["pairing"].is_object() {
+        secrets["pairing"] = json!({});
+    }
+    secrets["pairing"]["owner"] = owner;
+    if other {
+        forget_consent(secrets);
+    }
+    other
+}
+
 /// `POST /system/leave` (ADR-0056 D6).
 pub async fn leave(
     State(node): State<Arc<Node>>,
@@ -698,5 +712,21 @@ mod tests {
         assert!(node.switching.begin().is_none(), "nothing begins after it");
         node.capture.shutdown().await;
         node.supervisor.shutdown().await;
+    }
+
+    /// Consent is for one controller: another owner doesn't get it, and an
+    /// invite of the same one doesn't cost it.
+    #[test]
+    fn another_owner_gets_no_consent() {
+        let of = |key: &str| json!({"id": key, "public_key": key});
+        let mut secrets = json!({"capture": {"restore_token": "t"}});
+        assert!(set_owner(&mut secrets, of("a")), "the first one");
+        assert!(secrets.get("capture").is_none());
+        secrets["capture"] = json!({"restore_token": "t"});
+        assert!(!set_owner(&mut secrets, of("a")));
+        assert_eq!(secrets["capture"]["restore_token"], "t");
+        assert!(set_owner(&mut secrets, of("b")));
+        assert!(secrets.get("capture").is_none());
+        assert_eq!(secrets["pairing"], json!({"owner": of("b")}));
     }
 }
