@@ -67,6 +67,16 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 - **First run on a source:** join a controller (scan or paste an invite, or pick a discovered controller and approve there); check inputs.
 - **First run on a client:** scan or paste a controller's connect code.
 - **Task wizards:** add WLED, pair Hue, add a source, create a zone, add a device, enable screen sync. The screen-sync wizard includes picking the screen, the operating system's consent step, a black-bar preview, and turning on start at sign-in. The preview is drawn from the black bars the capture agent reports, over the zone's surface; the UI never receives screen frames ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D9). A zone using screen sync shows a banner while the source reports protected content, and a link to the Windows privacy setting when that is what refuses capture.
+- **The screen-sync wizard**, opened from a source's Screens, has these steps:
+  1. **Source**, only when there are several.
+  2. **Screen.** One screen per source is captured in v1, so choosing one turns the source's others off.
+  3. **Zone.** Capture is wanted only while an active zone shows the screen ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D3), so without this step the operating system would never be asked. The wizard takes the zone's `canvas.screen` surface, or else another canvas. It puts the source first on that surface, assigns the surface to the source and gives the zone a copy of its scene in which that surface has one Screen layer. The scene it had is kept, and the change can be undone. A zone that is off is turned on; taking lights over from another zone is confirmed first.
+  4. **Permission.** Follows the source's `screen` state: `waiting_consent` says to answer on that computer, `paused` with a `settings_uri` shows the privacy setting, and an error or `unavailable` shows its message. It goes on once the screen is captured, or can be skipped. A paired source's state isn't reported to the controller yet; the wizard says so.
+  5. **Black bars.** The presets, and the preview.
+  6. **Done.**
+
+  Turning on start at sign-in joins them with the desktop app ([RB-19](../runbooks/m8-release.md#rb-19-desktop-app)); until then the API [refuses it](../specs/client-api.md#before-their-run-books), so the wizard leaves it out.
+- **The `ms-settings:` link** opens a setting of the computer the browser runs on, so it is a link only in a browser on Windows. Elsewhere the banner names the computer and the setting.
 - **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped.
 
 ## Responsive and touch rules
