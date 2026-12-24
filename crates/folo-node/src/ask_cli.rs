@@ -448,9 +448,11 @@ pub fn ask_command(location: &LocationArgs, args: AskArgs) -> u8 {
             return Ok(());
         }
         let stdin = std::io::stdin();
-        // A script can't compare two screens (ADR-0058 D7)
-        if !stdin.is_terminal() {
-            return Err("`folo ask` needs a terminal, for a person who compares the code; `folo join` takes an invite without one".into());
+        // So that a person is asked, and sees the code: a pipe or a file is most
+        // likely a mistake. A program that wants to can confirm anyway, as with
+        // a pseudo-terminal or the loopback API (ADR-0058 D7)
+        if !(stdin.is_terminal() && std::io::stdout().is_terminal()) {
+            return Err("`folo ask` needs a terminal for its input and output, as it asks a person to compare the code; `folo join` takes an invite without one".into());
         }
         let mut person = Terminal;
         // Known before anyone is asked: the code's question depends on it
