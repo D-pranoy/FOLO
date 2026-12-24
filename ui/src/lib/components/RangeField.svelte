@@ -56,20 +56,20 @@
     return position / scale;
   }
 
-  let slider: HTMLInputElement;
-  let field: HTMLInputElement;
-  const shown = $derived(String(Number((value * scale).toFixed(digits))));
+  let range: HTMLInputElement;
+  let number: HTMLInputElement;
+  const shown = $derived(Number((value * scale).toFixed(digits)));
   const share = $derived(curved ? position(value) / STEPS : (within(value) - min) / (max - min));
 
   // The one that has focus is being used: a change from elsewhere reaches it when it is left
-  function sync(input: HTMLInputElement, to: string): void {
-    if (document.activeElement !== input) input.value = to;
+  function sync(input: HTMLInputElement, to: number): void {
+    if (document.activeElement !== input) input.value = String(to);
   }
   function follow(): void {
     // The browser fits a slider's value to these
     void [min, max, step];
-    sync(slider, String(position(value)));
-    sync(field, shown);
+    sync(range, position(value));
+    sync(number, shown);
   }
   $effect(follow);
 
@@ -91,19 +91,19 @@
   }
   $effect(() => stop);
 
-  async function typed(): Promise<void> {
-    const v = field.valueAsNumber;
+  async function typed(input: HTMLInputElement): Promise<void> {
+    const v = input.valueAsNumber;
     if (Number.isFinite(v)) onchange(within(v / scale));
     // Shows what was taken, which may not be what was typed
     await tick();
-    field.value = shown;
+    input.value = String(shown);
   }
 </script>
 
 <div class="field">
   <span class="label" aria-hidden="true">{label}</span>
   <input
-    bind:this={slider}
+    bind:this={range}
     type="range"
     class={{ gradient }}
     style:--pct={gradient ? `${(share * 100).toFixed(1)}%` : undefined}
@@ -112,17 +112,17 @@
     max={curved ? STEPS : max * scale}
     step={curved ? 1 : step * scale}
     onpointerdown={begin}
-    oninput={() => onchange(within(at(slider.valueAsNumber)))}
+    oninput={(event) => onchange(within(at(event.currentTarget.valueAsNumber)))}
     onblur={follow}
   />
   <input
-    bind:this={field}
+    bind:this={number}
     type="number"
     aria-label={`${label}, ${unit || "value"}`}
     min={min * scale}
     max={max * scale}
     step={step * scale}
-    onchange={() => void typed()}
+    onchange={(event) => void typed(event.currentTarget)}
     onblur={follow}
   />
   <span class="unit">{unit}</span>

@@ -52,13 +52,13 @@ test("the brightness is one value in two places, clamped, and never written over
   await page.getByRole("heading", { name: "FOLO" }).click();
   await page.keyboard.press("]");
   await expect(number).toHaveValue("100");
+  await expect(page.getByText("Unsaved")).toHaveCount(0);
 
   // The one in use keeps what is in it; the other follows, and it does too once left
   await number.fill("7");
-  node.state.zones.revision += 5;
   node.zone().surfaces[0].master = 0.2176;
-  node.live({});
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  node.changed("zones");
+  await expect(slider).toHaveValue("50");
   await expect(number).toHaveValue("7");
   await number.press("Enter");
   await expect(slider).toHaveValue("7");
@@ -66,6 +66,27 @@ test("the brightness is one value in two places, clamped, and never written over
   await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Home" }).click();
   await expect(page.getByLabel("Brightness, %")).toHaveValue("7");
   expect(problems).toEqual([]);
+});
+
+test("a number typed past its limit shows the limit, also when that is what it was", async ({ page }) => {
+  const node = await parityNode(page);
+  await page.goto("/#/scenes/edit");
+  const idle = page.getByLabel("Idle glow, %");
+  await expect(idle).toHaveValue("0");
+  // -99999 is taken as 0, which it is already: nothing changes but the field
+  for (const leave of [() => idle.press("Enter"), () => idle.blur()]) {
+    await idle.fill("-99999");
+    await leave();
+    await expect(idle).toHaveValue("0");
+  }
+  // What isn't a number puts back what was there
+  await idle.fill("");
+  await idle.press("Enter");
+  await expect(idle).toHaveValue("0");
+  await idle.fill("250");
+  await idle.press("Enter");
+  await expect(idle).toHaveValue("100");
+  await expect.poll(() => node.layers()[0].params.floor as number).toBe(1);
 });
 
 test("a knob drives every segment, and leaves what was set by hand", async ({ page }) => {
@@ -100,7 +121,7 @@ test("a knob drives every segment, and leaves what was set by hand", async ({ pa
   expect(problems).toEqual([]);
 });
 
-test("a strip takes layers of other effects, with controls from their schema", async ({ page }) => {
+test("a strip takes layers of other effects, with controls from their schema", async ({ page }, info) => {
   const problems = problemsOf(page);
   const node = await parityNode(page);
   const effects = (): string[] => node.layers().map((l) => (l as { effect: { id: string } }).effect.id);
@@ -115,6 +136,8 @@ test("a strip takes layers of other effects, with controls from their schema", a
   // A new segment goes under it, so it is blurred too
   await page.getByRole("button", { name: "Add segment" }).click();
   await expect.poll(effects).toHaveLength(5);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `screenshots/${info.project.name}-parity-editor.png`, fullPage: true });
   expect(effects()[4]).toBe("blur");
   await blur.getByRole("button", { name: "Remove Blur" }).click();
   await blur.getByRole("button", { name: "Confirm Blur" }).click();
@@ -124,7 +147,7 @@ test("a strip takes layers of other effects, with controls from their schema", a
   expect(problems).toEqual([]);
 });
 
-test("a provider's connection is changed, checked and taken back", async ({ page }) => {
+test("a provider's connection is changed, checked and taken back", async ({ page }, info) => {
   const problems = problemsOf(page);
   const node = await parityNode(page, { tweak: (state) => (state.providers.providers = [wled]) });
   const saved = () => node.state.providers.providers[0];
@@ -134,6 +157,7 @@ test("a provider's connection is changed, checked and taken back", async ({ page
   await page.getByLabel("Timeout").fill("0");
   await expect(page.getByRole("alert")).toContainText("Timeout: a whole number from 1 to 255");
   await expect(save).toBeDisabled();
+  await page.screenshot({ path: `screenshots/${info.project.name}-parity-connection.png`, fullPage: true });
   await page.getByLabel("Timeout").fill("3");
   await page.getByRole("textbox", { name: "Address", exact: true }).first().fill("other.test");
   await page.getByLabel("Sent with").selectOption("dnrgb");
@@ -200,7 +224,7 @@ test("a zone that exists takes a light, has it drawn, and gives it up", async ({
   expect(problems).toEqual([]);
 });
 
-test("the reference object is chosen, dragged and turned, and the room swept", async ({ page }) => {
+test("the reference object is chosen, dragged and turned, and the room swept", async ({ page }, info) => {
   const problems = problemsOf(page);
   const node = await parityNode(page);
   await page.goto(`/#/zones/${(node.zone() as { id: string }).id}`);
@@ -226,6 +250,8 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
   await page.getByLabel("Turned, °").fill("90");
   await page.getByLabel("Turned, °").press("Enter");
   await expect.poll(() => reference().orientation.yaw).toBe(90);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `screenshots/${info.project.name}-parity-placement.png`, fullPage: true });
 
   await page.getByRole("button", { name: "Test on the lights…" }).click();
   await page.getByRole("button", { name: "Light them" }).click();
@@ -499,7 +525,7 @@ test("the input is listed again on request, and its gain is reset", async ({ pag
   await expect.poll(() => saved()?.auto_level as boolean).toBe(true);
 });
 
-test("nothing on the page moves at rest, and previews stand still under reduced motion", async ({ page }) => {
+test("nothing on the page moves at rest, and previews stand still under reduced motion", async ({ page, isMobile }) => {
   await parityNode(page);
   for (const route of ["/", "/#/scenes", "/#/scenes/edit", "/#/zones", "/#/devices"]) {
     await page.goto(route);
@@ -509,9 +535,8 @@ test("nothing on the page moves at rest, and previews stand still under reduced 
       .poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length))
       .toBe(0);
   }
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/#/scenes/edit");
-  await page.getByRole("button", { name: /Bass strobe/ }).hover();
+  const tile = page.getByRole("button", { name: /Bass strobe/ });
   const running = () =>
     page.evaluate(
       () =>
@@ -520,5 +545,11 @@ test("nothing on the page moves at rest, and previews stand still under reduced 
           return a.playState === "running" && Number(time?.duration) > 1;
         }).length,
     );
-  expect(await running()).toBe(0);
+  if (!isMobile) {
+    await tile.hover();
+    await expect.poll(running).toBeGreaterThan(0);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await tile.hover();
+  await expect.poll(running).toBe(0);
 });

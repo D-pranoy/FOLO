@@ -103,6 +103,11 @@ export async function parityNode(page: Page, { tweak, answer }: Options = {}) {
       status = { sources: {}, zones: {}, providers: {}, ...data };
       for (const ws of sockets) ws.send(JSON.stringify({ type: "status", data: status }));
     },
+    /** A document changed on the node: another page's edit, already in `state`. */
+    changed(document: "zones" | "show" | "providers" | "sources"): void {
+      const data = { document, revision: ++now[document].revision };
+      for (const ws of sockets) ws.send(JSON.stringify({ type: "config_changed", data }));
+    },
     /** The levels of the strip's layers: [dB, value, average]. */
     levels(layers: Record<string, number[]>): void {
       const data = { source: "local", surface: now.zones.zones[0].surfaces[0].id, layers };
