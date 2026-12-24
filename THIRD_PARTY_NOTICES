@@ -68,7 +68,7 @@ The crates in FOLO's own programs.
 
 | Part | Version | Licence | Ships in | Texts |
 |---|---|---|---|---|
-| adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | windows-x64, linux-x64, linux-arm64 | a21c914647d3, 3c160092b803, 30fefc3a7d6a |
+| adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | all | a21c914647d3, 3c160092b803, 30fefc3a7d6a |
 | aead | 0.6.1 | MIT OR Apache-2.0 | all | 59013a5c8d3a, 1aed52f3af3d |
 | anstream | 1.0.0 | MIT OR Apache-2.0 | all | c5accbbd8546, 4498464c2864 |
 | anstyle | 1.0.14 | MIT OR Apache-2.0 | all | c5accbbd8546, 4498464c2864 |
@@ -122,7 +122,7 @@ The crates in FOLO's own programs.
 | event-listener | 5.4.2 | Apache-2.0 OR MIT | linux-x64, linux-arm64 | 769f80b5bcb4, 30fefc3a7d6a |
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | linux-x64, linux-arm64 | 769f80b5bcb4, 30fefc3a7d6a |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | all | 769f80b5bcb4, 30fefc3a7d6a |
-| filetime | 0.2.30 | MIT/Apache-2.0 | windows-x64, linux-x64, linux-arm64 | 769f80b5bcb4, 84e1bbfebd74 |
+| filetime | 0.2.30 | MIT/Apache-2.0 | all | 769f80b5bcb4, 84e1bbfebd74 |
 | flate2 | 1.1.10 | MIT OR Apache-2.0 | all | 769f80b5bcb4, 1b7402ea003f |
 | flume | 0.12.0 | Apache-2.0/MIT | all | d8621ec2eee5, 30fefc3a7d6a |
 | foldhash | 0.2.0 | Zlib | all | b1181a40b2a7 |
@@ -170,6 +170,9 @@ The crates in FOLO's own programs.
 | ipnet | 2.12.2 | MIT OR Apache-2.0 | all | 66b593f9d328, c935506fff2e |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 | all | c5accbbd8546, 4498464c2864 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | all | 95bd3988beee, 30fefc3a7d6a |
+| jiff | 1.1.1 | Unlicense OR MIT | all | 65314a6c9668, 154c1af2b38e, ca2abdf69588 |
+| jiff-core | 1.1.1 | Unlicense OR MIT | all | 65314a6c9668, 154c1af2b38e, ca2abdf69588 |
+| jiff-tzdb | 1.0.0 | Unlicense OR MIT | all | 65314a6c9668, 154c1af2b38e, ca2abdf69588 |
 | khronos-egl | 6.0.0 | MIT/Apache-2.0 | linux-x64, linux-arm64 | 769f80b5bcb4, 30fefc3a7d6a |
 | libc | 0.2.191 | MIT OR Apache-2.0 | all | 95bd3988beee, c96302294382 |
 | libloading | 0.8.9 | ISC | linux-x64, linux-arm64 | bbf1ea3140c4 |
@@ -183,8 +186,8 @@ The crates in FOLO's own programs.
 | mdns-sd | 0.21.6 | Apache-2.0 OR MIT | all | 148564005368, 2a365b163366 |
 | memchr | 2.8.3 | Unlicense OR MIT | all | 65314a6c9668, 154c1af2b38e, ca2abdf69588 |
 | mime | 0.3.17 | MIT OR Apache-2.0 | all | 769f80b5bcb4, a302dc760d97 |
-| minisign-verify | 0.3.2 | MIT | windows-x64, linux-x64, linux-arm64 | 593d2f6e823c |
-| miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | windows-x64, linux-x64, linux-arm64 | 7427abc63036, 59899c6091b5, ac9859ce4e9a, eac3911cc3d4 |
+| minisign-verify | 0.3.2 | MIT | all | 593d2f6e823c |
+| miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | all | 7427abc63036, 59899c6091b5, ac9859ce4e9a, eac3911cc3d4 |
 | mio | 1.2.6 | MIT | all | c804065b0956 |
 | nom | 8.0.0 | MIT | linux-x64, linux-arm64 | e9f8a16f9ed6 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | all | 769f80b5bcb4, 30fefc3a7d6a |
@@ -244,7 +247,7 @@ The crates in FOLO's own programs.
 | subtle | 2.6.1 | BSD-3-Clause | all | 24fa06d8eae3 |
 | syn | 3.0.9 | MIT OR Apache-2.0 | linux-x64, linux-arm64 | 95bd3988beee, 30fefc3a7d6a |
 | sync_wrapper | 1.0.2 | Apache-2.0 | all | 59899c6091b5 |
-| tar | 0.4.47 | MIT OR Apache-2.0 | windows-x64, linux-x64, linux-arm64 | 769f80b5bcb4, e6e853531994 |
+| tar | 0.4.47 | MIT OR Apache-2.0 | all | 769f80b5bcb4, e6e853531994 |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | all | 95bd3988beee, 30fefc3a7d6a |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | all | 95bd3988beee, 30fefc3a7d6a |
 | tinystr | 0.8.5 | Unicode-3.0 | all | cde87abe221f |
@@ -10821,6 +10824,75 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~~~
 
+### Text 154c1af2b38e
+
+For jiff 1.1.1, jiff-core 1.1.1, jiff-tzdb 1.0.0, memchr 2.8.3.
+
+~~~~~~text
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+~~~~~~
+
+### Text 65314a6c9668
+
+For jiff 1.1.1, jiff-core 1.1.1, jiff-tzdb 1.0.0, memchr 2.8.3.
+
+~~~~~~text
+This project is dual-licensed under the Unlicense and MIT licenses.
+
+You may use this code under the terms of either license.
+~~~~~~
+
+### Text ca2abdf69588
+
+For jiff 1.1.1, jiff-core 1.1.1, jiff-tzdb 1.0.0, memchr 2.8.3.
+
+~~~~~~text
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+~~~~~~
+
 ### Text c96302294382
 
 For libc 0.2.189, libc 0.2.191.
@@ -13951,75 +14023,6 @@ Copyright: public-domain
 License: ad-hoc
  This package contains public information compiled from around the 'net and
  many people.
-~~~~~~
-
-### Text 154c1af2b38e
-
-For memchr 2.8.3.
-
-~~~~~~text
-The MIT License (MIT)
-
-Copyright (c) 2015 Andrew Gallant
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-~~~~~~
-
-### Text 65314a6c9668
-
-For memchr 2.8.3.
-
-~~~~~~text
-This project is dual-licensed under the Unlicense and MIT licenses.
-
-You may use this code under the terms of either license.
-~~~~~~
-
-### Text ca2abdf69588
-
-For memchr 2.8.3.
-
-~~~~~~text
-This is free and unencumbered software released into the public domain.
-
-Anyone is free to copy, modify, publish, use, compile, sell, or
-distribute this software, either in source code form or as a compiled
-binary, for any purpose, commercial or non-commercial, and by any
-means.
-
-In jurisdictions that recognize copyright laws, the author or authors
-of this software dedicate any and all copyright interest in the
-software to the public domain. We make this dedication for the benefit
-of the public at large and to the detriment of our heirs and
-successors. We intend this dedication to be an overt act of
-relinquishment in perpetuity of all present and future rights to this
-software under copyright law.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
-OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-
-For more information, please refer to <http://unlicense.org/>
 ~~~~~~
 
 ### Text bb781ea93506
