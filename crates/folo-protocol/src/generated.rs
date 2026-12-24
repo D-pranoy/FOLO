@@ -6655,14 +6655,14 @@ impl<'de> ::serde::Deserialize<'de> for HueBridgeName {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct HuePairRequest {
-    ///Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded.
+    ///Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub address: ::std::option::Option<HuePairRequestAddress>,
-    ///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).
+    ///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub certificate_sha256: ::std::option::Option<HuePairRequestCertificateSha256>,
 }
-///Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded.
+///Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct HuePairRequestAddress(::std::string::String);
@@ -6685,8 +6685,18 @@ impl ::std::str::FromStr for HuePairRequestAddress {
         if value.chars().count() > 255usize {
             return Err("longer than 255 characters".into());
         }
-        if value.chars().count() < 1usize {
-            return Err("shorter than 1 characters".into());
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        {
+            ::regress::Regex::new(
+                    "^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$",
+                )
+                .unwrap()
+        });
+        if PATTERN.find(value).is_none() {
+            return Err(
+                "doesn't match pattern \"^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$\""
+                    .into(),
+            );
         }
         Ok(Self(value.to_string()))
     }
@@ -6719,7 +6729,7 @@ impl<'de> ::serde::Deserialize<'de> for HuePairRequestAddress {
             })
     }
 }
-///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).
+///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct HuePairRequestCertificateSha256(::std::string::String);
@@ -6739,8 +6749,18 @@ impl ::std::str::FromStr for HuePairRequestCertificateSha256 {
     fn from_str(
         value: &str,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        if value.chars().count() > 95usize {
-            return Err("longer than 95 characters".into());
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        {
+            ::regress::Regex::new(
+                    "^(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})$",
+                )
+                .unwrap()
+        });
+        if PATTERN.find(value).is_none() {
+            return Err(
+                "doesn't match pattern \"^(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})$\""
+                    .into(),
+            );
         }
         Ok(Self(value.to_string()))
     }
@@ -6966,10 +6986,10 @@ impl ::std::convert::TryFrom<::std::string::String> for HuePairingState {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct HueProbeRequest {
-    ///Where to look, as in a Hue instance's settings: host or host:port.
+    ///Where to look: host, host:port or an IPv6 address, in brackets when it has a port.
     pub address: HueProbeRequestAddress,
 }
-///Where to look, as in a Hue instance's settings: host or host:port.
+///Where to look: host, host:port or an IPv6 address, in brackets when it has a port.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct HueProbeRequestAddress(::std::string::String);
@@ -6992,8 +7012,18 @@ impl ::std::str::FromStr for HueProbeRequestAddress {
         if value.chars().count() > 255usize {
             return Err("longer than 255 characters".into());
         }
-        if value.chars().count() < 1usize {
-            return Err("shorter than 1 characters".into());
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        {
+            ::regress::Regex::new(
+                    "^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$",
+                )
+                .unwrap()
+        });
+        if PATTERN.find(value).is_none() {
+            return Err(
+                "doesn't match pattern \"^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$\""
+                    .into(),
+            );
         }
         Ok(Self(value.to_string()))
     }
