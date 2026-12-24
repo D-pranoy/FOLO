@@ -213,9 +213,10 @@
     if (!current || hold.busy) return;
     const segment = nudgeTrack(Math.max(1, ledCount), current, "move", { x: by, y: 0, coarse: false });
     const base = computeLanes(segments);
-    const at = rowOf(base, segment.id);
-    if (segment.start !== current.start) oncommit(settle(segments, base, segment, at));
-    said = describeTrack(segment, "move", at);
+    const next = settle(segments, base, segment, rowOf(base, segment.id));
+    if (segment.start !== current.start) oncommit(next);
+    // Over another segment it goes to a row of its own
+    said = describeTrack(segment, "move", rowOf(computeLanes(next), segment.id));
   }
 
   /** The next row up (-1) or down (1) where the segment fits. */

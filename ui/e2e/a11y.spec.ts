@@ -60,6 +60,9 @@ const strip = {
   calibration: {},
 };
 
+const packFile = (path: string): object =>
+  JSON.parse(readFileSync(new URL(`../../packs/folo/${path}`, import.meta.url), "utf8")) as object;
+
 /** A node that keeps the show and the zone it is sent, and can be told to refuse them. */
 async function node(page: Page, presets: object[] = []) {
   const now = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
@@ -100,6 +103,7 @@ async function node(page: Page, presets: object[] = []) {
     if (path.startsWith("/providers/h1/admin/")) return route.fulfill({ json: {} });
     if (path.startsWith("/providers/w1/admin/")) return route.fulfill({ json: { current: {}, changes: [] } });
     if (path === "/library/items" && request.url().includes("type=scenes")) return route.fulfill({ json: presets });
+    if (path === "/library/packs/folo%2Fcore") return route.fulfill({ json: packFile("core/folo-pack.json") });
     if (path.startsWith("/library") || path === "/sources") return route.fulfill({ json: [] });
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
   });
@@ -141,11 +145,16 @@ test("the arrow keys edit a segment on the spectrum and the track, and are saved
 
   await track(page).focus();
   await page.keyboard.press("Shift+ArrowRight");
-  await expect(said(page, "Mids: LED 30 to 49, row 1")).toHaveCount(1);
+  // Over Highs by then, so on a row of its own
+  await expect(said(page, "Mids: LED 30 to 49, row 2")).toHaveCount(1);
   await expect(page.getByLabel("First LED, value")).toHaveValue("30");
-  await page.keyboard.press("ArrowDown");
-  await expect.poll(() => layer(1)?.lane).toBe(1);
   await expect.poll(() => layers().map((l) => l.lane)).toEqual([0, 1, 0]);
+  await page.keyboard.press("ArrowUp");
+  await expect(said(page, "Mids: no row to go to, row 2")).toHaveCount(1);
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("ArrowUp");
+  await expect(said(page, "Mids: LED 20 to 39, row 1")).toHaveCount(1);
+  await expect.poll(() => layers().map((l) => l.lane)).toEqual([0, 0, 0]);
 
   // Escape lets go of the segment, and Delete then has nothing to delete
   await page.keyboard.press("Escape");
@@ -237,15 +246,16 @@ test("buttons move a segment too, and keep focus where they can't", async ({ pag
   await moves.getByRole("button", { name: "Right" }).click();
   await expect(left).toHaveAttribute("aria-disabled", "false");
   await expect.poll(() => layer(0)?.region.start).toBe(1);
+  await expect(said(page, "Bass: LED 1 to 20, row 2")).toHaveCount(1);
   await left.focus();
   await page.keyboard.press("Enter");
   await expect(left).toHaveAttribute("aria-disabled", "true");
   await expect(left).toBeFocused();
 
   // A row by button is said, and leaves nothing on the canvas that would go stale
-  await moves.getByRole("button", { name: "Row down" }).click();
-  await expect(said(page, "Bass: LED 0 to 19, row 2")).toHaveCount(1);
-  await expect(page.getByText("Bass: LED 0 to 19, row 2")).toHaveCount(1);
+  await moves.getByRole("button", { name: "Row up" }).click();
+  await expect(said(page, "Bass: LED 0 to 19, row 1")).toHaveCount(1);
+  await expect(page.getByText("Bass: LED 0 to 19, row 1")).toHaveCount(1);
 });
 
 test("a light is placed by key and by number, inside the room", async ({ page }) => {
@@ -324,9 +334,7 @@ test("a list of instances keeps the focus, and its button asks", async ({ page }
 });
 
 test("one Escape disarms Delete, and only the next closes the form around it", async ({ page }) => {
-  const item = JSON.parse(
-    readFileSync(new URL("../../packs/folo/effects/scenes/vu-meter.json", import.meta.url), "utf8"),
-  ) as object;
+  const item = packFile("effects/scenes/vu-meter.json");
   await node(page, [{ ref: "local/my-presets:vu-meter", pack: "local/my-presets", item }]);
   await page.goto("/#/scenes");
   await page.getByRole("button", { name: /^Details for / }).click();
@@ -409,7 +417,7 @@ test("Delete removes a segment only from its row or a canvas", async ({ page }) 
   for (const elsewhere of [
     page.getByRole("slider", { name: "Gain" }),
     page.getByRole("switch", { name: "Bass on" }),
-    page.getByLabel("Color 1 of 3"),
+    page.getByLabel("Color 1 of 3", { exact: true }),
     button(page, "Solo Bass"),
     button(page, "Fill"),
   ]) {
