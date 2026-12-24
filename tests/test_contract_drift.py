@@ -400,6 +400,7 @@ def test_client_api_resources_match_openapi() -> None:
         '/library/packs/{pack}/export',
         '/live',
         '/ingest/surfaces',
+        '/ingest/local',
         '/source-link',
         '/capture-link',
     }

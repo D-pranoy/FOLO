@@ -347,6 +347,46 @@ impl OutputCore {
         zone.compositor.frame(surface, source, frame, now_us)
     }
 
+    /// The compositor of the zone `zone`, while it is active and has the surface `surface`.
+    fn compositor_in(&mut self, zone: &str, surface: &str) -> Option<&mut Compositor> {
+        let found = self.zones.iter_mut().find(|z| z.id == zone && z.active)?;
+        let has = found.surfaces.iter().any(|s| s.id == surface);
+        has.then_some(&mut found.compositor)
+    }
+
+    /// Takes a frame for a surface of one zone, from a source that is allowed there only: a
+    /// program that ingests it (ADR-0050 D4). Unlike [`frame`](Self::frame) it never reaches
+    /// another zone's surface with the same id. The surface's `master` is applied, which such
+    /// a frame comes without (D15), and the source counts as active on the surface.
+    ///
+    /// # Errors
+    /// As [`frame`](Self::frame), for this zone.
+    pub fn frame_in(
+        &mut self,
+        zone: &str,
+        surface: &str,
+        source: &str,
+        mut frame: SurfaceFrame,
+        now_us: u64,
+    ) -> Result<FrameOutcome, FrameRefused> {
+        let compositor = self
+            .compositor_in(zone, surface)
+            .ok_or(FrameRefused::UnknownSurface)?;
+        frame.apply_master(compositor.master(surface).unwrap_or(0.0));
+        let outcome = compositor.frame(surface, source, &frame, now_us)?;
+        if outcome == FrameOutcome::Accepted {
+            compositor.activity(source, Some(surface), true, now_us);
+        }
+        Ok(outcome)
+    }
+
+    /// Ends the activity of a source of [`frame_in`](Self::frame_in) on a surface.
+    pub fn quiet_in(&mut self, zone: &str, surface: &str, source: &str, now_us: u64) {
+        if let Some(compositor) = self.compositor_in(zone, surface) {
+            compositor.activity(source, Some(surface), false, now_us);
+        }
+    }
+
     /// Takes a source's `activity` report: `surface` is the notification's, `None` for the
     /// whole source.
     pub fn activity(&mut self, source: &str, surface: Option<&str>, active: bool, now_us: u64) {

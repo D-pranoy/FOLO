@@ -32,7 +32,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.9.0";
+pub const CLIENT_API_VERSION: &str = "1.10.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -401,6 +401,12 @@ pub(crate) const CLIENTS: Items = Items {
     definition: "Client",
     defaults: None,
 };
+pub(crate) const INGEST_TOKENS: Items = Items {
+    doc: Doc::Clients,
+    key: "ingest_tokens",
+    definition: "IngestToken",
+    defaults: None,
+};
 pub(crate) const PROVIDERS: Items = Items {
     doc: Doc::Providers,
     key: "providers",
@@ -577,6 +583,38 @@ pub(crate) fn delete_item(node: &Node, items: Items, id: &str) -> Response {
         }
         Err(refused) => refused.response(),
     }
+}
+
+/// Takes a key or token out of `clients.json`, on disk too before the answer: a
+/// crash right after must not bring it back (ADR-0050 D17). `ended` runs once
+/// it is gone from the running node.
+pub(crate) async fn revoke(
+    node: Arc<Node>,
+    items: Items,
+    id: String,
+    ended: impl FnOnce(&Node, &str) + Send + 'static,
+) -> Response {
+    let done = tokio::task::spawn_blocking(move || {
+        let answer = delete_item(&node, items, &id);
+        if answer.status() == StatusCode::NO_CONTENT {
+            ended(&node, &id);
+        }
+        // Also when it is gone already: the disk may still have it, after a
+        // revocation that couldn't be saved
+        if let Err(why) = node.store.save(items.doc) {
+            log::error!("{} can't be written yet: {why}", items.doc.file());
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "it is revoked, but this isn't saved yet: try again",
+            );
+        }
+        answer
+    });
+    done.await.unwrap_or_else(|_| {
+        let why = "it can't be revoked";
+        error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why)
+    })
 }
 
 pub async fn zones(State(node): Shared) -> Json<Value> {

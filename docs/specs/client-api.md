@@ -12,6 +12,7 @@ The controller's API for clients: the UI, the desktop app, the Android app later
   - A session cookie (HttpOnly, SameSite=Strict) after browser login.
   - Loopback requests need no key, when `Host`, and `Origin` if there is one, are loopback names.
   - Unauthenticated: `/api/v1/health`, static UI files and the pairing endpoints, which use their own proofs.
+  - The [ingest endpoints](#ingest) take an ingest token and nothing else, from loopback too.
 - **Scopes:** `control` (everyday use) and `admin` (configuration, pairing, packs, updates): [which requests need which](#scopes).
 - **Errors:** `{"error": {"code": "<machine code>", "message": "<text>", "details": {...}}}` with an appropriate HTTP status. A method a path doesn't support gets 405 with an `Allow` header ([RFC 9110, section 15.5.6](https://www.rfc-editor.org/rfc/rfc9110#name-405-method-not-allowed)).
 - **Ids in paths:** a path parameter (`{id}`, `{node}`, `{action}`) is 1–64 characters. (Ids in documents are different: an empty one, `.` or `..` gets a new id, so no item has one. A client that sends `.` or `..` in a path without removing it gets the answer for an id that isn't there, except that an item write refuses it as a bad body.) An empty one names no resource: an empty segment anywhere in a path (`/zones//identify`) gets 404 `not_found`, like any id that isn't there. A client that leaves the segment out sends a different path (`/zones/identify` is the zone `identify`, and `POST` to it is a 405).
@@ -35,7 +36,7 @@ Every request goes through these checks in order. The first that fails answers:
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
 | The body fits the limit | 413 `body_too_large` |
 
-Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`) answer others with 403 `loopback_only`.
+Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`, `/ingest/local`) answer others with 403 `loopback_only`.
 
 ### Documents
 
@@ -55,7 +56,6 @@ An endpoint whose subsystem arrives with a later run book answers 501 `not_imple
 
 | Endpoints | Run book |
 |---|---|
-| `/ingest/surfaces` | [RB-16](../runbooks/m7-network.md#rb-16-source-pairing-and-link) |
 | `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
 
 Until then:
@@ -69,7 +69,7 @@ Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built i
 ### Scopes
 
 Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
-- every `GET`, except `/clients...`, `/auth/requests`, `/sources/join-requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
+- every `GET`, except `/clients...`, `/ingest/tokens`, `/auth/requests`, `/sources/join-requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
 - `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
@@ -80,7 +80,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 ### Keys and sessions
 
 - **`POST /clients`** with `{name, scope}` answers 201 with the client, its key and its [connect code](pairing-and-connect.md#client-connect-code), shown this once. Errors: 400 `bad_body`; 409 `list_full` with 256 clients; 409 `no_address`, as for [invites](#source-invites-and-joining); 409 `not_a_controller` on a source.
-- **`DELETE /clients/{id}`** revokes the key at once: its sessions end, and its live connections close within a second.
+- **`DELETE /clients/{id}`** revokes the key at once: its sessions end, and its live connections close within a second. It answers after `clients.json` is on disk. Should that fail, it answers 500 `internal`, with the key revoked in the running node; asking again tries to save it, and answers 404 `not_found` once it has.
 - **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204. Sessions end with their key, after 30 days without use, and when the node restarts. An answer to a session in use sets its cookie again, once a day.
 - **A request that relies on a session** and has an `Origin` must come from the node's own origin, port included: 403 `origin_not_allowed`.
 - **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s.
@@ -131,6 +131,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/library/packs/{pack}/previews/{file}` | GET | A preview image of the pack |
 | `/library/items` | GET | Every item of a type in the installed packs, for the gallery |
 | `/clients`, `/clients/{id}` | GET, POST (issue key and connect code), DELETE (revoke) | Client keys |
+| `/ingest/tokens`, `/ingest/tokens/{id}` | GET, POST, DELETE | [Ingest tokens](#external-surface-ingest) |
 | `/updates` | GET | Update status for every node |
 | `/updates/{node}/approve`, `/skip` | POST | Approvals |
 | `/updates/policy` | GET, PUT | The update policy |
@@ -312,6 +313,38 @@ The node serves the UI's files outside `/api/`, with no key ([ADR-0035](../decis
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/ingest/surfaces` (WebSocket) | Third parties stream surface frames to the controller using a scoped ingest token. Framing as in the [source link](source-link.md#surface-frames). Appears as a source in the compositor. |
+| `GET /api/v1/ingest/surfaces` (WebSocket) | Programs outside FOLO stream surface frames to the controller with an ingest token ([below](#external-surface-ingest)) |
+| `GET /api/v1/ingest/local` (WebSocket) | The same on a source, for programs on its own machine ([source link](source-link.md#local-ingest)) |
 | `GET /api/v1/capture-link` (WebSocket) | The node's own capture agent, on loopback only, with its launch token in the handshake ([source link](source-link.md#the-capture-link)). No key; the Host, Origin and client-address checks apply before the upgrade, and other machines get 403 `loopback_only`. Served by the node from [RB-14](../runbooks/m6-screen.md) step 6. |
 | `GET /api/v1/source-link` (WebSocket) | Source nodes ([source link](source-link.md)). The `local` purpose is taken from loopback clients only; other machines come in with the Noise handshake, on a controller with remote access on. On a source they get 403 `not_a_controller`, and 503 `busy` while 16 others, or 4 from the same address, are in the handshake. |
+
+### External surface ingest
+
+Decided in [ADR-0050](../decisions/ADR-0050-external-surface-ingest.md).
+
+**Tokens** (`admin`):
+- **`POST /ingest/tokens`** answers 201 with `{info, token}`. The token (`folo_i_...`) is shown this once.
+  - On a controller the body is `{name, surfaces}`, with 1 to 16 surfaces as `{zone, surface}` ids. A surface of the same id in another zone isn't meant. The token's id is added at the end of each surface's `sources`: it is the source id to move in the priority list. On a surface with `blend_sources` every active source shows, whatever its place. Errors: 400 `bad_body`; 404 `not_found` with `details.what` `surface`; 409 `list_full` with 64 tokens, or 32 sources on a surface.
+  - On a source the body is `{name}`, for [local ingest](source-link.md#local-ingest).
+- **`GET /ingest/tokens`** lists them: `{id, name, kind, surfaces, created, last_used, connected}`. `kind` is `surfaces` or `local`. Each of the `surfaces` is `{zone, surface, exists}`: one that was renamed, moved or deleted has `exists` false, and the token reaches nothing there.
+- **`DELETE /ingest/tokens/{id}`** revokes one (204): its connection ends at once, and its id leaves the surfaces' `sources`. It answers after `clients.json` is on disk, as for client keys. 404 `not_found` when there is none.
+
+**Connecting:** a WebSocket upgrade with `Authorization: Bearer <ingest token>`. Errors before the upgrade: 403 `not_a_controller` on a source; 401 `unauthorized` without a token that counts; 429 `too_many_attempts`, as for [wrong keys](#keys-and-sessions); 400 `websocket_required`. A second connection with the same token closes the first.
+
+**Node → program:** one kind of message, `{"type": "surfaces", "data": {...}}`, sent first and whenever something in it changes:
+
+| Field | Meaning |
+|---|---|
+| `surfaces[]` | `{index, zone, id, width, height, active}` for each of the token's surfaces that exists (without `zone` on a source). `index` is the one to put in frames and stays the same. `width` and `height` are the size frames must have. `active` tells whether the surface's zone is. |
+| `stale_ms` | A surface without a new frame for this long goes to its next source (500) |
+| `max_fps` | More frames a second for a surface than this gain nothing (60) |
+
+**Program → node:** each binary message is one [surface frame](source-link.md#surface-frames), without a type byte.
+- **Refused, and the connection closed:** anything but a version 1 frame with exactly the key frame flag, zeros in the reserved fields, a payload of the size its header gives, and an index of the token. LZ4, signal frames and text messages are refused too.
+- **Dropped:** a frame of another size than the surface's. The node sends `surfaces` again, at most once a second.
+- **Newest wins.** Give each surface growing sequence numbers. They may start over with each connection.
+- The node applies the surface's `master`, so send full brightness. The program counts as active while it sends, however dark its frames are: stop sending to give the surface back.
+
+**Limits:** 110,620 bytes a message; 120 messages a second for each surface of the token, with up to 10 s' worth saved up. The count is the token's, across connections, and connecting counts as 60 messages. The node pings every 10 s and closes a connection that is silent for 30 s.
+
+**Close codes:** 1008 when the token was revoked, another connection took over, a message was refused or the program sent too fast (the reason says which; don't reconnect by itself), 1009 for a message that is too large, 1001 when the node stops.

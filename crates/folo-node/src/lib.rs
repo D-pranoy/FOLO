@@ -21,10 +21,15 @@ pub mod demo;
 mod discovery;
 pub mod hue_sync;
 pub mod import;
+pub mod ingest;
+pub mod ingest_api;
+#[cfg(test)]
+mod ingest_tests;
 pub mod join;
 pub mod join_requests;
 pub mod library_api;
 pub mod live;
+mod local_ingest;
 pub mod lock;
 pub mod logs;
 pub mod node;

@@ -774,6 +774,125 @@ class Info(BaseModel):
     ]
 
 
+class IngestPlace(BaseModel):
+    """
+    A surface by its zone's id and its own: surface ids are unique within a zone only.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64, min_length=1)]
+    surface: Annotated[str, Field(max_length=64, min_length=1)]
+
+
+class IngestPlaceInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64)]
+    surface: Annotated[str, Field(max_length=64)]
+    exists: Annotated[
+        bool,
+        Field(
+            description='False once the zone has no such surface: the token reaches nothing there.'
+        ),
+    ]
+
+
+class IngestSurface(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    index: Annotated[
+        int,
+        Field(
+            description='The surface index to put in frames. It stays the same for the connection.',
+            ge=0,
+            le=65535,
+        ),
+    ]
+    zone: Annotated[
+        str | None,
+        Field(description="The surface's zone. Left out on a source.", max_length=64),
+    ] = None
+    id: Annotated[str, Field(max_length=64)]
+    width: Annotated[
+        int, Field(description='Cells across that frames must have.', ge=1, le=2000)
+    ]
+    height: Annotated[
+        int, Field(description='Cells down (1 for strips).', ge=1, le=1024)
+    ]
+    active: Annotated[
+        bool,
+        Field(
+            description="Whether the surface's zone is active. Frames for one that isn't show nowhere."
+        ),
+    ]
+
+
+class IngestSurfaces(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    surfaces: list[IngestSurface]
+    stale_ms: Annotated[
+        int,
+        Field(
+            description='A surface without a new frame for this long goes to its next source.',
+            ge=1,
+        ),
+    ]
+    max_fps: Annotated[
+        int,
+        Field(
+            description='More frames a second for a surface than this gain nothing.',
+            ge=1,
+        ),
+    ]
+
+
+class IngestSurfacesMessage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    type: Literal['surfaces']
+    data: IngestSurfaces
+
+
+class IngestTokenInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description="Also the source id in its surfaces' `sources`.", max_length=64
+        ),
+    ]
+    name: Annotated[str, Field(max_length=64)]
+    kind: Literal['surfaces', 'local']
+    surfaces: Annotated[list[IngestPlaceInfo], Field(max_length=16)]
+    created: Annotated[int, Field(ge=0)]
+    last_used: Annotated[int, Field(ge=0)]
+    connected: Annotated[bool, Field(description='A program is connected with it now.')]
+
+
+class IngestTokenRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    name: Annotated[str, Field(max_length=64)]
+    surfaces: Annotated[
+        list[IngestPlace],
+        Field(
+            description='On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.',
+            max_length=16,
+            validate_default=True,
+        ),
+    ] = []
+
+
 class InputStatus(BaseModel):
     """
     The audio input: format, packets/s, delay, glitches, meters, gain.
@@ -860,6 +979,24 @@ class IssuedClient(BaseModel):
         Field(
             description='folo://connect?... (docs/specs/pairing-and-connect.md#client-connect-code).',
             max_length=2048,
+        ),
+    ]
+
+
+class IssuedIngestToken(BaseModel):
+    """
+    Shown once: the token isn't stored.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    info: IngestTokenInfo
+    token: Annotated[
+        str,
+        Field(
+            description='folo_i_ + 32 random bytes, base64url.',
+            pattern='^folo_i_[A-Za-z0-9_-]{43}$',
         ),
     ]
 
@@ -2566,33 +2703,6 @@ class Client(BaseModel):
     ] = 0
 
 
-class ClientsDocument(BaseModel):
-    """
-    clients.json: client keys, stored hashed (docs/specs/config-model.md, docs/specs/pairing-and-connect.md).
-    """
-
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    schema_version: Annotated[
-        int,
-        Field(
-            description='The document format version. A newer one than the reader knows is a structural error.',
-            ge=2,
-            le=2,
-        ),
-    ] = 2
-    revision: Annotated[int, Field(ge=0, le=9007199254740991)] = 0
-    server_id: Annotated[
-        str,
-        Field(
-            description='Changes when the controller starts, so clients notice a restart.',
-            max_length=64,
-        ),
-    ] = ''
-    clients: Annotated[list[Client], Field(max_length=256, validate_default=True)] = []
-
-
 class Gamut(BaseModel):
     """
     Primaries as CIE xy; the defaults are sRGB's.
@@ -2620,6 +2730,69 @@ class Hello(BaseModel):
     ]
     node: NodeSummary
     purpose: Purpose1 | Purpose2 | Purpose3 | Purpose4
+
+
+class IngestBinding(BaseModel):
+    """
+    A surface of one zone. One that can't be read names nothing.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+    surface: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+
+
+class IngestToken(BaseModel):
+    """
+    What lets a program outside FOLO send surface frames (ADR-0050).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
+            max_length=64,
+        ),
+    ] = ''
+    name: Annotated[str, Field(max_length=64)] = 'Program'
+    kind: Annotated[
+        Literal['surfaces', 'local'],
+        Field(
+            description='surfaces: external ingest on a controller. local: local ingest on a source.'
+        ),
+    ] = 'surfaces'
+    surfaces: Annotated[
+        list[IngestBinding],
+        Field(
+            description='The surfaces it may draw on, in the order of their frame indices. None for a local token.',
+            max_length=16,
+            validate_default=True,
+        ),
+    ] = []
+    key_hash: Annotated[
+        str,
+        Field(
+            description="The token's hash; the token itself is never stored.",
+            max_length=128,
+        ),
+    ] = ''
+    created: Annotated[
+        int, Field(description='Unix seconds.', ge=0, le=9007199254740991)
+    ] = 0
+    last_used: Annotated[
+        int, Field(description='Unix seconds; 0 for never.', ge=0, le=9007199254740991)
+    ] = 0
 
 
 class InputList(BaseModel):
@@ -3272,6 +3445,36 @@ class CapabilityOverrides(BaseModel):
     addressing: Literal['single', 'zoned', 'pixel'] | None = None
     delivery: Literal['streaming', 'state'] | None = None
     limits: CapabilityLimits | None = None
+
+
+class ClientsDocument(BaseModel):
+    """
+    clients.json: client keys and ingest tokens, stored hashed (docs/specs/config-model.md, docs/specs/pairing-and-connect.md).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    schema_version: Annotated[
+        int,
+        Field(
+            description='The document format version. A newer one than the reader knows is a structural error.',
+            ge=2,
+            le=2,
+        ),
+    ] = 2
+    revision: Annotated[int, Field(ge=0, le=9007199254740991)] = 0
+    server_id: Annotated[
+        str,
+        Field(
+            description='Changes when the controller starts, so clients notice a restart.',
+            max_length=64,
+        ),
+    ] = ''
+    clients: Annotated[list[Client], Field(max_length=256, validate_default=True)] = []
+    ingest_tokens: Annotated[
+        list[IngestToken], Field(max_length=64, validate_default=True)
+    ] = []
 
 
 class DisplayGeometry(BaseModel):

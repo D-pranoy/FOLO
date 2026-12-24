@@ -397,6 +397,65 @@
       "required": ["client", "key", "connect_code"],
       "additionalProperties": false
     },
+    "IngestPlace": {
+      "description": "A surface by its zone's id and its own: surface ids are unique within a zone only.",
+      "type": "object",
+      "properties": {
+        "zone": {"type": "string", "minLength": 1, "maxLength": 64},
+        "surface": {"type": "string", "minLength": 1, "maxLength": 64}
+      },
+      "required": ["zone", "surface"],
+      "additionalProperties": false
+    },
+    "IngestPlaceInfo": {
+      "type": "object",
+      "properties": {
+        "zone": {"type": "string", "maxLength": 64},
+        "surface": {"type": "string", "maxLength": 64},
+        "exists": {"description": "False once the zone has no such surface: the token reaches nothing there.", "type": "boolean"}
+      },
+      "required": ["zone", "surface", "exists"],
+      "additionalProperties": false
+    },
+    "IngestTokenRequest": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "maxLength": 64},
+        "surfaces": {
+          "description": "On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/IngestPlace"},
+          "maxItems": 16,
+          "default": []
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "IngestTokenInfo": {
+      "type": "object",
+      "properties": {
+        "id": {"description": "Also the source id in its surfaces' `sources`.", "type": "string", "maxLength": 64},
+        "name": {"type": "string", "maxLength": 64},
+        "kind": {"enum": ["surfaces", "local"]},
+        "surfaces": {"type": "array", "items": {"$ref": "#/$defs/IngestPlaceInfo"}, "maxItems": 16},
+        "created": {"type": "integer", "minimum": 0},
+        "last_used": {"type": "integer", "minimum": 0},
+        "connected": {"description": "A program is connected with it now.", "type": "boolean"}
+      },
+      "required": ["id", "name", "kind", "surfaces", "created", "last_used", "connected"],
+      "additionalProperties": false
+    },
+    "IssuedIngestToken": {
+      "description": "Shown once: the token isn't stored.",
+      "type": "object",
+      "properties": {
+        "info": {"$ref": "#/$defs/IngestTokenInfo"},
+        "token": {"description": "folo_i_ + 32 random bytes, base64url.", "type": "string", "pattern": "^folo_i_[A-Za-z0-9_-]{43}$"}
+      },
+      "required": ["info", "token"],
+      "additionalProperties": false
+    },
     "PackInfo": {
       "type": "object",
       "properties": {

@@ -514,7 +514,7 @@ async fn the_node_and_its_catalog(node: &Running) {
     conforms::<Info>(&info, "/info");
     assert_eq!(
         info["contracts"],
-        json!({"client_api": "1.9.0", "source_link": "1.6", "config": 2})
+        json!({"client_api": "1.10.0", "source_link": "1.6", "config": 2})
     );
 
     let effects = node.get("/api/v1/effects").await.json();
@@ -655,9 +655,9 @@ async fn the_rest(node: &Running) {
     assert_eq!(node.get("/api/v1/sources/local").await.status, 404);
     assert_eq!(node.get("/api/v1/sources/local/media").await.status, 404);
 
-    let later = node.get("/api/v1/ingest/surfaces").await;
-    assert_eq!(later.status, 501);
-    assert_eq!(later.json()["error"]["details"]["runbook"], "RB-16");
+    // Ingest needs a token of its own, on loopback too
+    let ingest = node.get("/api/v1/ingest/surfaces").await;
+    assert_eq!((ingest.status, ingest.code()), (401, json!("unauthorized")));
     let logs = node.get("/api/v1/system/logs?lines=3").await.json();
     conforms::<LogLines>(&logs, "/system/logs");
     assert_eq!(logs["lines"].as_array().unwrap().len(), 3);

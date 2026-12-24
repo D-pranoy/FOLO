@@ -924,6 +924,55 @@ class Operations(Transport):
             timeout=timeout,
         )
 
+    async def get_ingest_tokens(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> list[models.IngestTokenInfo]:
+        """The ingest tokens (admin; ADR-0050)."""
+        return await self._fetch_json(
+            'GET',
+            (
+                'ingest',
+                'tokens',
+            ),
+            timeout=timeout,
+        )
+
+    async def issue_ingest_token(
+        self,
+        body: models.IngestTokenRequest,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.IssuedIngestToken:
+        """Make a token for a program that sends surface frames (admin)."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'ingest',
+                'tokens',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def revoke_ingest_token(
+        self,
+        id: str,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Revoke a token; its connection ends at once (admin)."""
+        await self._send(
+            'DELETE',
+            (
+                'ingest',
+                'tokens',
+                id,
+            ),
+            timeout=timeout,
+        )
+
     async def get_updates(
         self,
         *,

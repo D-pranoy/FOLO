@@ -368,6 +368,37 @@ class Info(TypedDict):
     capabilities: list[str]
 
 
+# A surface by its zone's id and its own: surface ids are unique within a zone only.
+class IngestPlace(TypedDict):
+    zone: str
+    surface: str
+
+
+class IngestPlaceInfo(TypedDict):
+    zone: str
+    surface: str
+    # False once the zone has no such surface: the token reaches nothing there.
+    exists: bool
+
+
+class IngestTokenInfo(TypedDict):
+    # Also the source id in its surfaces' `sources`.
+    id: str
+    name: str
+    kind: Literal['surfaces', 'local']
+    surfaces: list[IngestPlaceInfo]
+    created: int
+    last_used: int
+    # A program is connected with it now.
+    connected: bool
+
+
+class IngestTokenRequest(TypedDict):
+    name: str
+    # On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.
+    surfaces: NotRequired[list[IngestPlace]]
+
+
 # The inputs available on a source.
 class InputList(TypedDict):
     default_output: str
@@ -426,6 +457,13 @@ class IssuedClient(TypedDict):
     key: str
     # folo://connect?... (docs/specs/pairing-and-connect.md#client-connect-code).
     connect_code: str
+
+
+# Shown once: the token isn't stored.
+class IssuedIngestToken(TypedDict):
+    info: IngestTokenInfo
+    # folo_i_ + 32 random bytes, base64url.
+    token: str
 
 
 # A pack item type, as its folder is named.

@@ -233,4 +233,10 @@ The capture agent's frames, on the [capture link](#the-capture-link) and forward
 
 ## Local ingest
 
-Programs on a source machine may push signals or frames to the local node over loopback (`ws://127.0.0.1:<port>/api/v1/ingest/local`, with a local token), using the same frame formats. Local ingest never listens on the LAN.
+Programs on a source machine may push surface frames to the local node over loopback (`ws://127.0.0.1:<port>/api/v1/ingest/local`). It works like [external ingest](client-api.md#external-surface-ingest) on a controller, with the same messages, checks and limits, and these differences ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md) D18 to D21):
+- **Loopback only.** A client on another machine, or one that uses another name than a loopback one, gets 403 `loopback_only`, whatever token it has. On a controller loopback clients get 403 `not_a_source`.
+- **The token** is a `local` one, made on the source with `POST /api/v1/ingest/tokens` and `{name}`. It tells programs apart and doesn't keep them out: that request needs no key on the source's own computer, like the rest of its API.
+- **The surfaces** are those the controller has assigned to this source. Without any, the list in `surfaces` is empty. An index keeps its surface for the length of a connection, and a surface assigned later gets the next one.
+- **What becomes of a frame:** while a surface has a local frame less than 500 ms old, the node sends that on in place of the engine's, renumbered so that the sequence goes on. It then reports the source as active. With several programs on a surface, the token made first wins.
+
+Signals aren't taken yet.

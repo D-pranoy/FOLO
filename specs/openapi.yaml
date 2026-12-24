@@ -1,14 +1,14 @@
 openapi: 3.1.0
 info:
   title: FOLO client API
-  version: 1.9.0
+  version: 1.10.0
   summary: The controller's API for the UI, the desktop app, scripts and the Home Assistant client library.
   description: |
     Machine-readable form of docs/specs/client-api.md, which it must agree with.
     Mutating requests must send Content-Type application/json. Documents carry
     `revision` and `server_id`; writers may send `If-Match: <revision>`. The body
     limit is 1 MB. Errors are `{"error": {"code", "message", "details"}}`.
-    Loopback requests need no key. WebSockets (live, ingest, source link) are
+    Loopback requests need no key, but for ingest. WebSockets (live, ingest, source link) are
     described in specs/asyncapi.yaml.
   license:
     name: MIT
@@ -661,6 +661,48 @@ paths:
       responses:
         '204': {description: Revoked.}
         default: {$ref: '#/components/responses/Error'}
+  /ingest/tokens:
+    get:
+      tags: [clients]
+      operationId: getIngestTokens
+      summary: The ingest tokens (admin; ADR-0050)
+      responses:
+        '200':
+          description: What is known of each token (never the tokens themselves).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: 'schema/api.json#/$defs/IngestTokenInfo'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [clients]
+      operationId: issueIngestToken
+      summary: Make a token for a program that sends surface frames (admin)
+      description: >-
+        On a controller it is bound to the surfaces named, and becomes the last
+        of their sources. On a source it is for local ingest, and names none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/IngestTokenRequest'}
+      responses:
+        '201':
+          description: The token, shown once.
+          content:
+            application/json:
+              schema: {$ref: 'schema/api.json#/$defs/IssuedIngestToken'}
+        default: {$ref: '#/components/responses/Error'}
+  /ingest/tokens/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    delete:
+      tags: [clients]
+      operationId: revokeIngestToken
+      summary: Revoke a token; its connection ends at once (admin)
+      responses:
+        '204': {description: Revoked.}
+        default: {$ref: '#/components/responses/Error'}
   /updates:
     get:
       tags: [updates]
@@ -950,7 +992,19 @@ paths:
     get:
       tags: [websockets]
       operationId: ingestSurfaces
-      summary: Third-party surface frames with a scoped ingest token (specs/asyncapi.yaml, channel ingest)
+      summary: Surface frames from programs outside FOLO (specs/asyncapi.yaml, channel ingest); needs an ingest token, from loopback too
+      security:
+        - ingest: []
+      responses:
+        '101': {description: Switching to the WebSocket protocol.}
+        default: {$ref: '#/components/responses/Error'}
+  /ingest/local:
+    get:
+      tags: [websockets]
+      operationId: ingestLocal
+      summary: The same on a source, loopback only (specs/asyncapi.yaml, channel localIngest); needs a local ingest token
+      security:
+        - ingest: []
       responses:
         '101': {description: Switching to the WebSocket protocol.}
         default: {$ref: '#/components/responses/Error'}
@@ -983,6 +1037,10 @@ components:
       type: http
       scheme: bearer
       description: A client key (folo_c_...), scope control or admin.
+    ingest:
+      type: http
+      scheme: bearer
+      description: An ingest token (folo_i_...), for the ingest endpoints only (ADR-0050).
     session:
       type: apiKey
       in: cookie
