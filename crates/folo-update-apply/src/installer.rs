@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use folo_update::ReleaseVersion;
 
-use crate::folders::may_apply;
+use crate::folders::{lock, may_apply};
 use crate::health::{begin_trial, undo_trial};
+use crate::private;
 use crate::state::{State, record};
 use crate::{ApplyError, Installed, Next, Plan, Strategy, Verified};
 
@@ -102,6 +103,10 @@ impl<R: Run> Strategy for Installer<R> {
     }
 
     fn apply(&self, package: &Verified) -> Result<Next, ApplyError> {
+        private::folder(&self.updates, true)?;
+        let Some(_lock) = lock(&self.updates.join("update.lock"))? else {
+            return Err(ApplyError::Busy);
+        };
         self.check(package.version())?;
         // Held until the installer has started, like the file in `package`:
         // what starts is what was checked, and nothing was put beside it

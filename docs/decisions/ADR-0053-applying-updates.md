@@ -62,4 +62,5 @@ Date: 2026-12-24
 - **Portable mode:** `portable.ini` and `data` are beside the launcher, not in the version's folder, which an update replaces. The node looks for them there ([folders](../architecture/control-plane.md#folders)).
 - **Rolling back doesn't undo what the new version did to the documents.** A node refuses documents of a newer FOLO ([ADR-0034](ADR-0034-the-node-process.md) D11), so a version that changes a document's schema must keep the old files until it is healthy, or a rollback ends in a node that doesn't start. No released version does that yet; the first one that does has to solve it.
 - On Windows, stopping an unhealthy node by force doesn't stop its own child processes. They end when their link to it closes ([ADR-0032](ADR-0032-local-source-link.md)).
-- New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0
+- New dependencies: `tar` (MIT or Apache-2.0) and, through it, `filetime` (MIT or Apache-2.0).
+- To verify with real packages: the NSIS flags with the real installer, and a power cut during a switch on NTFS, ext4 and Btrfs.

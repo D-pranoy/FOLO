@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use folo_store::files::sync_dir;
 use folo_update::ReleaseVersion;
 
-use crate::folders::may_apply;
+use crate::folders::{lock, may_apply};
 use crate::health::{begin_trial, undo_trial};
 use crate::notify::{Reason, read_only};
 use crate::state::{State, record, retry};
@@ -15,6 +15,8 @@ use crate::{ApplyError, Installed, Next, Plan, Strategy, Verified};
 
 /// The old file, in the updates folder until the new one is healthy.
 pub(crate) const PREVIOUS: &str = "previous.AppImage";
+/// The start of the new file's name while it is written.
+const STAGING: &str = "update-";
 
 pub(crate) struct AppImage {
     /// The file itself, not a link to it.
@@ -57,18 +59,28 @@ impl AppImage {
         Ok(read_only(&[folder])?.map(|folder| Reason::ReadOnly(folder.to_owned())))
     }
 
-    /// Where the new file is written: the same folder, so that the rename
-    /// stays on one file system.
-    fn staging(&self) -> PathBuf {
+    /// A hidden file beside the AppImage.
+    fn beside(&self, what: &str) -> PathBuf {
         let name = self.file.file_name().unwrap_or_default().to_string_lossy();
-        self.file.with_file_name(format!(".{name}.update"))
+        self.file.with_file_name(format!(".{name}.{what}"))
+    }
+
+    /// Where the new file is written: the same folder, so that the rename
+    /// stays on one file system, under a name that no other update uses. What
+    /// interrupted updates left goes; the lock says that none is running.
+    fn staging(&self) -> Result<PathBuf, ApplyError> {
+        let staging = self.beside(STAGING);
+        let start = staging.file_name().unwrap_or_default().to_string_lossy();
+        for entry in fs::read_dir(self.file.parent().unwrap_or(Path::new("/")))? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(&*start) {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(self.beside(&format!("{STAGING}{}", folo_store::new_id())))
     }
 
     fn replace(&self, package: &Verified, staging: &Path) -> Result<(), ApplyError> {
-        // From an interrupted update
-        if fs::symlink_metadata(staging).is_ok() {
-            fs::remove_file(staging)?;
-        }
         let mut new = File::create_new(staging)?;
         let mut from = package.file();
         from.seek(SeekFrom::Start(0))?;
@@ -82,7 +94,8 @@ impl AppImage {
         }
         new.sync_all()?;
         drop(new);
-        fs::copy(&self.file, self.updates.join(PREVIOUS))?;
+        // Whole on the disk before the original goes
+        crate::private::copy(&self.file, &self.updates.join(PREVIOUS))?;
         retry(|| fs::rename(staging, &self.file))?;
         if let Some(folder) = self.file.parent() {
             sync_dir(folder);
@@ -106,11 +119,15 @@ impl Strategy for AppImage {
         if let Some(reason) = self.by_hand()? {
             return Err(ApplyError::ByHand(reason.instructions(package.version())));
         }
+        // Nodes with other homes may run from the same file
+        let Some(_lock) = lock(&self.beside("lock"))? else {
+            return Err(ApplyError::Busy);
+        };
         self.check(package.version())?;
+        let staging = self.staging()?;
         // Noted before the file changes: after a power loss in between, the
         // old version starts and sees that the update didn't happen
         let before = begin_trial(&self.updates, &self.running, package.version())?;
-        let staging = self.staging();
         if let Err(why) = self.replace(package, &staging) {
             let _ = fs::remove_file(&staging);
             undo_trial(&self.updates, before.as_ref())?;
@@ -144,6 +161,8 @@ mod tests {
     use crate::{Startup, forget_failure, startup};
 
     const KIND: InstallType = InstallType::AppImage;
+    /// The app's folder after an update: nothing half done.
+    const LEFT: [&str; 3] = [".FOLO.AppImage.lock", "FOLO.AppImage", "data"];
 
     fn installed(folder: &Path, running: &str) -> Installed {
         let file = folder.join("FOLO.AppImage");
@@ -173,7 +192,7 @@ mod tests {
     fn apply(folder: &Path, bytes: &[u8]) -> Next {
         let installed = installed(folder, "1.1.0");
         // From an update that was interrupted
-        fs::write(folder.join(".FOLO.AppImage.update"), "half").unwrap();
+        fs::write(folder.join(".FOLO.AppImage.update-1234"), "half").unwrap();
         let package = verified(&update(KIND, "1.2.0", bytes), &installed.updates, bytes);
         installed.strategy().unwrap().apply(&package).unwrap()
     }
@@ -185,7 +204,7 @@ mod tests {
             panic!("the app must start again");
         };
         assert_eq!(fs::read(&file).unwrap(), bytes);
-        assert_eq!(names(&folder), ["FOLO.AppImage", "data"]);
+        assert_eq!(names(&folder), LEFT);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -202,6 +221,29 @@ mod tests {
         trial.healthy().unwrap();
         assert!(!previous.exists());
         assert!(matches!(startup(&new).unwrap(), Startup::Normal));
+    }
+
+    /// Two nodes with homes of their own, from one file: the second waits for
+    /// its next try, and touches neither the file nor the first one's copy.
+    #[test]
+    fn one_update_of_a_file_at_a_time() {
+        let folder = Folder::new();
+        let mut second = installed(&folder, "1.1.0");
+        second.updates = folder.join("data-2");
+        let package = verified(&update(KIND, "1.2.0", b"new"), &second.updates, b"new");
+        let first_lock = lock(&folder.join(".FOLO.AppImage.lock")).unwrap().unwrap();
+        let first_copy = folder.join(".FOLO.AppImage.update-first");
+        fs::write(&first_copy, "half").unwrap();
+        let strategy = second.strategy().unwrap();
+        let result = strategy.apply(&package);
+        assert!(matches!(result, Err(ApplyError::Busy)), "{result:?}");
+        assert_eq!(fs::read(&first_copy).unwrap(), b"half");
+        let file = fs::read(folder.join("FOLO.AppImage")).unwrap();
+        assert_eq!(file, b"the old app");
+        assert!(!record(&second.updates).exists());
+        drop(first_lock);
+        strategy.apply(&package).unwrap();
+        assert!(!first_copy.exists());
     }
 
     #[test]
@@ -257,7 +299,7 @@ mod tests {
         assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
         let file = fs::read(folder.join("FOLO.AppImage")).unwrap();
         assert_eq!(file, b"the old app");
-        assert_eq!(names(&folder), ["FOLO.AppImage", "data"]);
+        assert_eq!(names(&folder), LEFT);
         assert!(!record(&installed.updates).exists());
     }
 
