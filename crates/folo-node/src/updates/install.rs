@@ -95,6 +95,13 @@ impl Updates {
         node.updates.finished(version, result, message, Some(at));
     }
 
+    /// `version` runs, but not properly: an admin may see that it does.
+    fn doubt(&self, version: &ReleaseVersion, why: &str) {
+        let mut state = self.state();
+        state.unwell = Some(limited(why));
+        state.doubted = Some(version.clone());
+    }
+
     /// Takes up what the last update left, once at the start.
     pub(super) async fn after_start(node: &Arc<Node>) {
         // The demo mustn't take a real install's trial
@@ -114,7 +121,10 @@ impl Updates {
             }) => {
                 if !rolled_back {
                     // It runs all the same, at every start
-                    node.updates.state().unwell = Some(limited(&message));
+                    if node.updates.kept.now().accepted == version.to_string() {
+                        return;
+                    }
+                    node.updates.doubt(&version, &message);
                 }
                 // Told at every start: once is enough
                 let kept = node.updates.kept.now();
@@ -163,12 +173,12 @@ impl Updates {
                 }
                 Ok(Err(why)) => {
                     // It keeps running, so the table has to say it from now on
-                    node.updates.state().unwell = Some(limited(&why));
+                    node.updates.doubt(&trial.version, &why);
                     Self::own_failed(node, &trial.version, &why, false).await;
                 }
                 Err(_) => {
                     let why = "It doesn't run properly.";
-                    node.updates.state().unwell = Some(why.into());
+                    node.updates.doubt(&trial.version, why);
                     Self::own_failed(node, &trial.version, why, false).await;
                 }
             }

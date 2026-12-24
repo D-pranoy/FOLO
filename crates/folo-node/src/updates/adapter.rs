@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use folo_update::{ReleaseVersion, Update};
 use folo_update_apply::{
     AfterTrial, ApplyError, Downloader, EXIT_RESTART, Https, HttpsUrl, Installed, Instructions,
-    Plan, Startup, Trial, Verified, did_not_happen, forget_failure, startup,
+    Plan, Startup, Trial, Verified, did_not_happen, forget_failure, launcher_folder, startup,
 };
 
 use super::apply::{Applier, Doing, Next, Started};
@@ -73,8 +73,13 @@ fn begin(installed: &Installed) -> (Started, Option<Trial>) {
             (failed, None)
         }
         Err(error) => {
+            let what = if launcher_folder(&installed.executable).is_some() {
+                "Unpack this version's archive over it again"
+            } else {
+                "Remove that file, and start FOLO again"
+            };
             let message = format!(
-                "It isn't known how the last update ended, since its record can't be read: {}.",
+                "It isn't known how the last update ended: {}. Until then nothing is updated. {what}.",
                 why(&error)
             );
             (Started::Unclear { message }, None)
@@ -270,7 +275,31 @@ mod tests {
     fn a_record_that_cant_be_read_is_no_normal_start() {
         for bad in ["{", r#"{"format": 9, "current": "1.1.0"}"#] {
             let started = Install::with(bad).start().started();
-            assert!(matches!(started, Started::Unclear { .. }), "{started:?}");
+            let Started::Unclear { message } = started else {
+                panic!("{started:?}");
+            };
+            assert!(message.contains("launcher.json"), "{message}");
+            assert!(message.contains("archive over it"), "{message}");
         }
+    }
+
+    /// Without a launcher the record is a file of its own, which may go.
+    #[test]
+    fn the_message_names_the_record_to_remove() {
+        let install = Install::with("{}");
+        let updates = install.0.join("data/updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        std::fs::write(updates.join("update-state.json"), "{").unwrap();
+        let here = Here::new(Installed {
+            install_type: InstallType::WindowsInstaller,
+            executable: install.0.join("folo.exe"),
+            launched: false,
+            ..install.start().installed
+        });
+        let Started::Unclear { message } = here.started() else {
+            panic!("{:?}", here.started());
+        };
+        assert!(message.contains("update-state.json"), "{message}");
+        assert!(message.contains("Remove that file"), "{message}");
     }
 }

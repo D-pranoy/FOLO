@@ -36,6 +36,8 @@ Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md), the manifest and it
 
    The notice of a failed update says that settings saved by the new version may not work in the old one, and where the copy is, if there is one ([ADR-0053](../decisions/ADR-0053-applying-updates.md) D12).
 
+   A version that failed and still runs, where nothing rolls back, holds the updates of the sources back until an admin approves it as it is or a newer one runs. So does a record of the last update that can't be read, since this version may be on trial then. Without a launcher, that is `updates/update-state.json` in the data folder: remove it and start FOLO again. With one it is `launcher.json`: unpack the version's archive over the install again.
+
    There is one attempt: a version that failed isn't applied again until an admin approves it again.
 6. **Report.** Results appear in the update table on the controller.
 

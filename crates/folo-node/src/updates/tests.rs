@@ -859,7 +859,9 @@ async fn a_new_version_proves_itself_or_the_admin_hears_of_it() {
         assert!(!settled(), "on trial");
         step(&setup.node).await;
         assert_eq!(settled(), result == "installed");
-        assert_eq!(own(&setup).await["message"], message);
+        let shown = own(&setup).await["message"].clone();
+        assert!(shown.as_str().unwrap().starts_with(message), "{shown}");
+        assert_eq!(shown == "", message.is_empty());
         let ended = setup.node.updates.state().result.clone().unwrap();
         assert_eq!(ended["result"], result, "{toml}");
         assert_eq!(ended["version"], "1.1.0");
@@ -1190,7 +1192,8 @@ async fn a_start_that_isnt_sound_is_shown_and_holds_the_sources_back() {
             node.updates.state().unwell = None;
             Updates::after_start(node).await;
             step(node).await;
-            assert_eq!(own(&setup).await["message"], message);
+            let shown = own(&setup).await["message"].clone();
+            assert!(shown.as_str().unwrap().starts_with(message), "{shown}");
             assert!(!node.updates.order(node, &Kept::default()).settled);
         }
         setup.stop().await;
@@ -1271,4 +1274,44 @@ async fn a_controller_that_is_far_ahead_still_gets_patches() {
     node.updates.check(basis).await;
     assert_eq!(outcome(&node.updates).0.as_deref(), Some("1.2.0"));
     setup.stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_can_say_that_a_version_that_counts_as_failed_works() {
+    let releases = Releases::new().await;
+    let failed = apply::Started::Failed {
+        version: ReleaseVersion::parse("1.1.0").unwrap(),
+        rolled_back: false,
+        message: "it was slow to start".into(),
+    };
+    let unclear = apply::Started::Unclear {
+        message: "the record can't be read".into(),
+    };
+    let path = format!("/updates/{OWN}/approve");
+    let running = json!({"version": "1.1.0"});
+    for (start, may) in [(failed, true), (unclear, false)] {
+        let applier: Arc<dyn Applier> = Arc::new(FakeApplier {
+            start: Some(start),
+            ..FakeApplier::default()
+        });
+        let setup = Setup::updating("", |dir| releases.service(dir, "1.1.0").applying(applier));
+        let node = &setup.node;
+        let settled = || node.updates.order(node, &Kept::default()).settled;
+        Updates::after_start(node).await;
+        // It has to be named: a click on "approve" alone says nothing about it
+        let unnamed = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+        unnamed.is(409, "up_to_date");
+        let named = setup.ask(LOCAL, "POST", &path, &[], &running).await;
+        if may {
+            assert_eq!(named.status, StatusCode::ACCEPTED);
+            assert_eq!(own(&setup).await["message"], "");
+            // Also after the next start, which still finds the old record
+            Updates::after_start(node).await;
+        } else {
+            // Its launcher may be about to go back: no word of a person helps
+            named.is(409, "up_to_date");
+        }
+        assert_eq!(settled(), may);
+        setup.stop().await;
+    }
 }

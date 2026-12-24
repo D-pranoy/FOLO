@@ -32,6 +32,9 @@ pub struct Kept {
     /// Of a failed version that was approved again: when it had failed. The
     /// node may still report that failure, which ends no approval.
     pub retried: BTreeMap<String, u64>,
+    /// The version of this node that counted as failed, runs all the same, and
+    /// was approved again as it is.
+    pub accepted: String,
     /// The newest source link each source speaks, as it said when it linked
     /// last: one that is switched off must not be cut off either.
     pub speaks: BTreeMap<String, String>,

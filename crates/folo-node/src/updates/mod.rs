@@ -90,6 +90,8 @@ struct State {
     message: String,
     /// What is wrong with the version that runs, since its trial.
     unwell: Option<String>,
+    /// That version, when an admin may say that it works all the same.
+    doubted: Option<ReleaseVersion>,
     /// How a person installs what was found, when this node can't.
     by_hand: Option<String>,
     /// When the last check ended, in Unix seconds.
@@ -377,6 +379,22 @@ impl Updates {
         let _ = tokio::task::spawn_blocking(forget).await;
     }
 
+    /// Whether this node runs `version` although it counts as failed.
+    fn doubts(&self, version: Option<&str>) -> bool {
+        let state = self.state();
+        let doubted = state.doubted.as_ref().map(ToString::to_string);
+        doubted.is_some() && doubted.as_deref() == version
+    }
+
+    /// An admin says that the version that runs works all the same.
+    fn trust_again(&self) {
+        let mut state = self.state();
+        state.doubted = None;
+        state.unwell = None;
+        drop(state);
+        self.wake.notify_one();
+    }
+
     /// What approved updates wait for now.
     fn order(&self, node: &Node, kept: &Kept) -> Order {
         let (found, settled) = {
@@ -557,7 +575,12 @@ impl Updates {
             return why;
         }
         if let Some(why) = &state.unwell {
-            return why.clone();
+            return match &state.doubted {
+                Some(version) => limited(&format!(
+                    "{why}\nUntil this is settled no source is updated. If FOLO {version} works all the same, approve it again through the client API."
+                )),
+                None => why.clone(),
+            };
         }
         if !state.message.is_empty() {
             return state.message.clone();

@@ -169,10 +169,32 @@ async fn approve_one(
     approving_allowed(node)?;
     let members = members(body, &["version"])?;
     let version = shown(&members)?;
+    if id == node.id && node.updates.doubts(version) {
+        return accept(node, caller, version.unwrap_or_default()).await;
+    }
     let row = node.updates.row(node, id).ok_or(Refusal::NotFound);
     let row = row.and_then(|row| row.may_approve(version).map(|()| row));
     let row = row.map_err(|refusal| Box::new(refusal.response()))?;
     approve_all(node, caller.name(), &[row]).await?;
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+/// Approves the version this node runs although it counts as failed, after one
+/// slow start say. Its sources may be updated again from then on.
+async fn accept(
+    node: &Arc<Node>,
+    caller: &Caller,
+    version: &str,
+) -> Result<Response, api::Refusal> {
+    let accepted = version.to_owned();
+    change(node, move |kept| kept.accepted = accepted).await?;
+    node.updates.trust_again();
+    let id = &node.id;
+    let line = format!(
+        "{} approved FOLO {version} for {id} as it runs",
+        caller.name()
+    );
+    node.access.audit(&line);
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
