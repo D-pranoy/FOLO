@@ -147,8 +147,8 @@ jobs:
         run: cargo test -p folo-capture-linux --all-features --locked --test gpu -- --nocapture
 
   # The capture agent as a Linux release needs it: optimised, with the portal
-  # backend that `package-node`'s Ubuntu 22.04 builds leave off. Which host
-  # builds the released one is open (RB-21 step 6).
+  # backend that `package-node`'s Ubuntu 22.04 builds leave off. ADR-0054
+  # (Proposed) makes this the host that builds the released one (RB-21 step 6).
   package-capture-linux:
     name: folo-capture with the portal (${{ matrix.os }})
     strategy:

@@ -106,7 +106,7 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
   - The checksums in the repository are zeros, so it refuses to build until a release's are filled in.
   - A beta's version loses its hyphen, which pacman doesn't allow: `1.2.0-beta.1` becomes `1.2.0beta.1`.
 - **AppImage:** start at sign-in uses an XDG entry with the `$APPIMAGE` path, with a warning if the file moves. It links the system's libpipewire.
-- Desktop builds are compiled on Ubuntu 22.04 runners for a low glibc baseline.
+- Builds are compiled on Ubuntu 22.04 runners for a low glibc baseline. Provisional ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md), Proposed): the capture agent alone is built on Ubuntu 24.04, so screen capture needs glibc 2.39 and PipeWire 1.0. Older systems run FOLO without it.
 
 ## Docker (controller)
 
