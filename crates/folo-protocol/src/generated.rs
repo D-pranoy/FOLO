@@ -6655,9 +6655,69 @@ impl<'de> ::serde::Deserialize<'de> for HueBridgeName {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct HuePairRequest {
+    ///Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub address: ::std::option::Option<HuePairRequestAddress>,
     ///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub certificate_sha256: ::std::option::Option<HuePairRequestCertificateSha256>,
+}
+///Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HuePairRequestAddress(::std::string::String);
+impl ::std::ops::Deref for HuePairRequestAddress {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HuePairRequestAddress> for ::std::string::String {
+    fn from(value: HuePairRequestAddress) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HuePairRequestAddress {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 255usize {
+            return Err("longer than 255 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HuePairRequestAddress {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HuePairRequestAddress {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HuePairRequestAddress {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 ///The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -15928,6 +15988,9 @@ pub struct ProviderSecrets {
     ///Hue application key.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub app_key: ::std::option::Option<ProviderSecretsAppKey>,
+    ///The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub certificate_sha256: ::std::option::Option<ProviderSecretsCertificateSha256>,
     ///Hue entertainment client key (PSK).
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub client_key: ::std::option::Option<ProviderSecretsClientKey>,
@@ -15981,6 +16044,63 @@ impl ::std::convert::TryFrom<::std::string::String> for ProviderSecretsAppKey {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for ProviderSecretsAppKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ProviderSecretsCertificateSha256(::std::string::String);
+impl ::std::ops::Deref for ProviderSecretsCertificateSha256 {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ProviderSecretsCertificateSha256> for ::std::string::String {
+    fn from(value: ProviderSecretsCertificateSha256) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ProviderSecretsCertificateSha256 {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        { ::regress::Regex::new("^[0-9a-f]{64}$").unwrap() });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9a-f]{64}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProviderSecretsCertificateSha256 {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ProviderSecretsCertificateSha256 {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ProviderSecretsCertificateSha256 {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
