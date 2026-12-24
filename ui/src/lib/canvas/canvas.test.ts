@@ -260,7 +260,7 @@ describe("the arrow keys", () => {
   const up: Arrow = { x: 0, y: 1, coarse: false };
   const flip = (arrow: Arrow): Arrow => ({ x: -arrow.x, y: -arrow.y, coarse: arrow.coarse }) as Arrow;
   const big = (arrow: Arrow): Arrow => ({ ...arrow, coarse: true });
-  const key = (name: string, change: Partial<KeyboardEvent> = {}) => {
+  const key = (name: string, change: Partial<KeyboardEvent> = {}, on = true) => {
     let prevented = false;
     const event = {
       key: name,
@@ -278,7 +278,9 @@ describe("the arrow keys", () => {
       calls.push(name);
       return done;
     };
-    canvasKey(event, {
+    const editing = { on, start: () => void did("start") };
+    canvasKey(event, editing, {
+      begin: () => did("begin"),
       arrow: (a) => did(`arrow ${a.x} ${a.y} ${a.coarse}`),
       part: () => did("part"),
       item: (by) => did(`item ${by}`),
@@ -296,6 +298,16 @@ describe("the arrow keys", () => {
     expect(key("Enter", { repeat: true })).toEqual({ calls: [], prevented: true });
     expect(key("Escape")).toEqual({ calls: ["cancel"], prevented: false });
     for (const other of ["Tab", "Delete", "d", "["]) expect(key(other)).toEqual({ calls: [], prevented: false });
+  });
+
+  it("scroll the page after a click, until Enter starts editing", () => {
+    for (const name of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", " "]) {
+      expect(key(name, {}, false)).toEqual({ calls: [], prevented: false });
+      expect(key(name, { shiftKey: true }, false)).toEqual({ calls: [], prevented: false });
+    }
+    // It says which part the keys move, and doesn't go to the next one
+    expect(key("Enter", {}, false)).toEqual({ calls: ["start", "begin"], prevented: true });
+    expect(key("Escape", {}, false).calls).toEqual(["cancel"]);
   });
 
   it("go around a list from its ends", () => {

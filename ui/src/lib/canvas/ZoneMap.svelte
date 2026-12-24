@@ -2,6 +2,7 @@
 <script lang="ts">
   import { createDrawing, fitCanvas } from "../render/canvas";
   import CanvasHelp from "./CanvasHelp.svelte";
+  import { createEditing } from "./editing.svelte";
   import { around, canvasKey, isArrow, KEYS, type Arrow } from "./keys";
   import { tolerance } from "./paint";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
@@ -42,7 +43,7 @@
   const grip = $derived(
     current && picked.id === selected && partsOf(current).includes(picked.point) ? picked.point : -1,
   );
-  let keyed = $state(false);
+  const editing = createEditing();
   let said = $state("");
   const hold = createHold();
   // Leaving the page mid-drag ends it too
@@ -55,12 +56,12 @@
     const v = view(width, height, bounds);
     ctx.clearRect(0, 0, width, height);
     drawRoom(ctx, v, reference);
-    drawTargets(ctx, v, targets, selected, keyed ? grip : -1);
+    drawTargets(ctx, v, targets, selected, editing.on ? grip : -1);
   }
 
   function down(event: PointerEvent): void {
     if (event.button !== 0 || hold.busy) return;
-    keyed = false;
+    editing.stop();
     const { x, y } = localPos(event);
     const v = room();
     const hit = hitZone(v, targets, selected, x, y, tolerance(event.pointerType));
@@ -115,6 +116,12 @@
     hold.drop();
   }
 
+  function begin(): boolean {
+    if (!current) return item(1);
+    said = describePlace(current, grip);
+    return true;
+  }
+
   function part(): boolean {
     release();
     if (!current) return item(1);
@@ -139,7 +146,7 @@
       drag = null;
       element.style.cursor = "default";
       hold.drop();
-    } else if (grip >= 0) {
+    } else if (editing.on && grip >= 0) {
       picked = { id: null, point: -1 };
       said = "Whole light";
     } else if (selected) {
@@ -153,7 +160,7 @@
   const canvas = createDrawing(draw);
   $effect(() => {
     // What the drawing reads
-    void [bounds, reference, targets, selected, grip, keyed];
+    void [bounds, reference, targets, selected, grip, editing.on];
     canvas.invalidate();
   });
 </script>
@@ -163,20 +170,18 @@
   <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
+    class={{ editing: editing.on }}
     tabindex="0"
     role="application"
     aria-label="Map of the zone's lights, seen from above"
     aria-describedby={help}
     {@attach canvas.attach}
-    onfocus={() => (keyed = element.matches(":focus-visible"))}
+    onfocus={() => editing.focus(element)}
     onblur={() => {
       release();
-      keyed = false;
+      editing.blur(element);
     }}
-    onkeydown={(event) => {
-      keyed = true;
-      canvasKey(event, { arrow, part, item, cancel });
-    }}
+    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel })}
     onkeyup={(event) => isArrow(event.key) && release()}
     onpointerdown={down}
     onpointermove={move}
@@ -186,13 +191,19 @@
   ></canvas>
   <CanvasHelp
     id={help}
-    shown={keyed}
+    shown={editing.on}
     {said}
     hint="Arrow keys move the light by 5 cm, Shift by 50 cm. Enter picks a point of a line. Page Up and Page Down change the light."
   />
 </div>
 
 <style>
+  /* Also when Enter started it after a click, which gives no focus ring */
+  .editing {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .wrap {
     position: relative;
   }

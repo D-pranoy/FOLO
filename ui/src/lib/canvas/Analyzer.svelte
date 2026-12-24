@@ -24,6 +24,7 @@
   } from "./analyzer";
   import CanvasHelp from "./CanvasHelp.svelte";
   import type { Feed } from "./feed";
+  import { createEditing } from "./editing.svelte";
   import { around, canvasKey, isArrow, KEYS, type Arrow } from "./keys";
   import { fmtHz, tolerance } from "./paint";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
@@ -49,7 +50,7 @@
   // The part the arrow keys move; another segment starts with its whole box
   let picked = $state.raw<{ id: string | null; part: Part }>({ id: null, part: "move" });
   const grip = $derived(picked.id === selected ? picked.part : "move");
-  let keyed = $state(false);
+  const editing = createEditing();
   let said = $state("");
   let creating = $state.raw<{ sx: number; sy: number; x: number; y: number } | null>(null);
   const hold = createHold();
@@ -76,13 +77,13 @@
       levels: feed.levels(),
       spectrum: feed.spectrum(),
       creating,
-      grip: keyed ? grip : null,
+      grip: editing.on ? grip : null,
     });
   }
 
   function down(event: PointerEvent): void {
     if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
-    keyed = false;
+    editing.stop();
     const { x, y } = localPos(event);
     const hit = hitAnalyzer(sizes(), segments, selected, feed.levels(), x, y, tolerance(event.pointerType));
     capture(event);
@@ -162,6 +163,13 @@
     hold.drop();
   }
 
+  function begin(): boolean {
+    const segment = segments.find((s) => s.id === selected);
+    if (!segment) return item(1);
+    tell(describePart(segment, grip));
+    return true;
+  }
+
   function part(): boolean {
     release();
     const segment = segments.find((s) => s.id === selected);
@@ -190,7 +198,7 @@
       hold.drop();
       return true;
     }
-    if (grip === "move") return false;
+    if (grip === "move" || !editing.on) return false;
     picked = { id: null, part: "move" };
     said = "Whole box";
     readout = { text: "", flip: false };
@@ -201,7 +209,7 @@
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
     // What the drawing reads
-    void [segments, selected, creating, feed, grip, keyed];
+    void [segments, selected, creating, feed, grip, editing.on];
     canvas.invalidate();
   });
 </script>
@@ -211,21 +219,19 @@
   <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
+    class={{ editing: editing.on }}
     tabindex="0"
     role="application"
     aria-label="Spectrum with the segments' frequency and level boxes"
     aria-describedby={help}
     {@attach canvas.attach}
-    onfocus={() => (keyed = element.matches(":focus-visible"))}
+    onfocus={() => editing.focus(element)}
     onblur={() => {
       release();
-      keyed = false;
+      editing.blur(element);
       readout = { text: "", flip: false };
     }}
-    onkeydown={(event) => {
-      keyed = true;
-      canvasKey(event, { arrow, part, item, cancel });
-    }}
+    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel })}
     onkeyup={(event) => isArrow(event.key) && release()}
     onpointerdown={down}
     onpointermove={move}
@@ -237,13 +243,19 @@
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
   <CanvasHelp
     id={help}
-    shown={keyed}
+    shown={editing.on}
     {said}
     hint="Arrow keys move the box, Shift takes bigger steps. Enter picks an edge or line. Page Up and Page Down change the segment."
   />
 </div>
 
 <style>
+  /* Also when Enter started it after a click, which gives no focus ring */
+  .editing {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .wrap {
     position: relative;
     height: 340px;

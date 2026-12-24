@@ -4,6 +4,7 @@
   import type { Segment } from "../logic/segment";
   import CanvasHelp from "./CanvasHelp.svelte";
   import type { Feed } from "./feed";
+  import { createEditing } from "./editing.svelte";
   import { around, canvasKey, isArrow, KEYS, type Arrow } from "./keys";
   import { capture, createHold, localPos, noDrag, type StartDrag } from "./pointer";
   import {
@@ -64,7 +65,7 @@
   // The part the arrow keys move; another segment starts with all of it
   let picked = $state.raw<{ id: string | null; part: Part }>({ id: null, part: "move" });
   const grip = $derived(picked.id === selected ? picked.part : "move");
-  let keyed = $state(false);
+  const editing = createEditing();
   let said = $state("");
   const hold = createHold();
   // Leaving the page mid-drag ends it too
@@ -85,7 +86,7 @@
       lanes,
       dragging: Boolean(dragLanes || creating),
       creating,
-      grip: keyed ? grip : null,
+      grip: editing.on ? grip : null,
     };
     ctx.clearRect(0, 0, width, surface.height);
     ctx.drawImage(
@@ -100,7 +101,7 @@
 
   function down(event: PointerEvent): void {
     if (event.button !== 0 || !hold.take(event.pointerId, startDrag)) return;
-    keyed = false;
+    editing.stop();
     const { x, y } = localPos(event);
     const g = leds();
     const now = computeLanes(segments);
@@ -226,6 +227,12 @@
     said = next ? describeTrack(current, "move", at) : `${current.name}: no row to go to, row ${at + 1}`;
   }
 
+  function begin(): boolean {
+    if (!current) return item(1);
+    tell(describeTrack(current, grip, rowOf(lanes, current.id)));
+    return true;
+  }
+
   function part(): boolean {
     release();
     if (!current) return item(1);
@@ -253,7 +260,7 @@
       hold.drop();
       return true;
     }
-    if (grip === "move") return false;
+    if (grip === "move" || !editing.on) return false;
     picked = { id: null, part: "move" };
     said = "Whole segment";
     clear();
@@ -264,7 +271,7 @@
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
     // What the drawing reads
-    void [segments, selected, ledCount, lanes, creating, height, feed, grip, keyed];
+    void [segments, selected, ledCount, lanes, creating, height, feed, grip, editing.on];
     canvas.invalidate();
   });
 </script>
@@ -274,22 +281,20 @@
   <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
   <canvas
     bind:this={element}
+    class={{ editing: editing.on }}
     style:height={`${height}px`}
     tabindex="0"
     role="application"
     aria-label="Segment track"
     aria-describedby={help}
     {@attach canvas.attach}
-    onfocus={() => (keyed = element.matches(":focus-visible"))}
+    onfocus={() => editing.focus(element)}
     onblur={() => {
       release();
-      keyed = false;
+      editing.blur(element);
       clear();
     }}
-    onkeydown={(event) => {
-      keyed = true;
-      canvasKey(event, { arrow, part, item, cancel });
-    }}
+    onkeydown={(event) => canvasKey(event, editing, { begin, arrow, part, item, cancel })}
     onkeyup={(event) => isArrow(event.key) && release()}
     onpointerdown={down}
     onpointermove={move}
@@ -301,7 +306,7 @@
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
   <CanvasHelp
     id={help}
-    shown={keyed}
+    shown={editing.on}
     {said}
     below
     hint="Left and right move the segment, Shift by 10 LEDs. Up and down change its row. Enter picks an end. Page Up and Page Down change the segment."
@@ -326,6 +331,12 @@
 {/if}
 
 <style>
+  /* Also when Enter started it after a click, which gives no focus ring */
+  .editing {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .wrap {
     position: relative;
   }

@@ -1,4 +1,5 @@
 // The keys of the canvases (docs/architecture/ui.md#accessibility). Pure.
+import type { Editing } from "./editing.svelte";
 
 /** The holder of a drag made with the keys, beside the pointers' own ids. */
 export const KEYS = -1;
@@ -29,6 +30,8 @@ export function arrowOf(event: Key): Arrow | null {
 
 /** Each says whether it did something; a key that did nothing stays the page's. */
 export interface CanvasActions {
+  /** Editing starts: says what the keys will move. */
+  begin: () => boolean;
   arrow: (arrow: Arrow) => boolean;
   /** The next part of the item. */
   part: () => boolean;
@@ -38,11 +41,18 @@ export interface CanvasActions {
   cancel: () => boolean;
 }
 
-export function canvasKey(event: KeyboardEvent, on: CanvasActions): void {
+export function canvasKey(event: KeyboardEvent, editing: Editing, on: CanvasActions): void {
   if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
   const arrow = arrowOf(event);
   let done = false;
-  if (arrow) done = on.arrow(arrow);
+  if (!editing.on) {
+    // After a click every key that scrolls still scrolls
+    if (event.key === "Escape") done = on.cancel();
+    else if (event.key === "Enter" && !event.repeat) {
+      editing.start();
+      done = on.begin();
+    }
+  } else if (arrow) done = on.arrow(arrow);
   else if (event.key === "Enter" || event.key === " ") done = event.repeat || on.part();
   else if (event.key === "PageDown") done = on.item(1);
   else if (event.key === "PageUp") done = on.item(-1);

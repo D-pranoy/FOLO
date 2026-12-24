@@ -177,6 +177,38 @@ test("a held key speaks once, and Escape takes a pointer's drag back", async ({ 
   await expect(first).toHaveValue("15");
 });
 
+test("after a click the arrow and Page keys scroll, until Enter starts editing", async ({ page }) => {
+  const { server, layer } = await node(page);
+  await page.goto("/#/scenes/edit");
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  const at = { x: 60, y: 18 };
+  const hint = page.getByText(/^Left and right move the segment/);
+  const top = () => page.evaluate(() => window.scrollY);
+  await track(page).click({ position: at });
+  await expect(track(page)).toBeFocused();
+  const from = await top();
+  for (const key of ["ArrowDown", "ArrowRight", "PageDown"]) await page.keyboard.press(key);
+  await expect.poll(top).toBeGreaterThan(from);
+  await expect(button(page, "Select Bass")).toHaveAttribute("aria-pressed", "true");
+  await expect(hint).toHaveCSS("clip-path", "inset(50%)");
+  // Longer than an edit takes to be sent
+  await page.waitForTimeout(300);
+  expect(server.saves).toBe(0);
+
+  await page.keyboard.press("Enter");
+  await expect(hint).toHaveCSS("clip-path", "none");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => layer(0)?.region.start).toBe(1);
+
+  const saves = server.saves;
+  // Over Mids by now, so on the second row
+  await track(page).click({ position: { x: 60, y: 52 } });
+  await expect(button(page, "Select Bass")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  expect(server.saves).toBe(saves);
+});
+
 test("buttons move a segment too, and keep focus where they can't", async ({ page }) => {
   const { layer } = await node(page);
   await page.goto("/#/scenes/edit");
