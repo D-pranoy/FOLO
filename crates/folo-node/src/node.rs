@@ -1082,7 +1082,7 @@ mod tests {
             &json!({"sources": [{"id": "desk", "public_key": "a2V5"}, {"id": "old"}]}),
         );
         write(Doc::Zones, &zone(64));
-        assert!(node.newly_left_out().is_empty());
+        assert_eq!(node.newly_left_out(), told(&[], 0));
         write(Doc::Zones, &zone(66));
         assert_eq!(node.newly_left_out(), told(&["desk", "local"], 2));
         assert!(node.newly_left_out().is_empty(), "nothing changed since");
@@ -1091,7 +1091,7 @@ mod tests {
         // Unpaired, then too many again after it was fine
         write(Doc::Sources, &json!({"sources": []}));
         write(Doc::Zones, &zone(10));
-        assert!(node.newly_left_out().is_empty());
+        assert_eq!(node.newly_left_out(), told(&[], 0));
         write(Doc::Zones, &zone(67));
         assert_eq!(node.newly_left_out(), told(&["local"], 3));
         end(dir, node).await;
