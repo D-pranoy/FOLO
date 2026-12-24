@@ -71,4 +71,5 @@ Date: 2026-12-24
 - A setting given by a variable is locked in the UI, so remote access can't be switched off there while the compose file sets it.
 - **The LAN-only filter ([ADR-0009](ADR-0009-client-access.md) D1) works only where the node sees the client's own address.** With host networking on Linux it does, and with a published IPv4 port on Linux too. Behind a proxy or a tunnel, on Docker Desktop, with rootless Docker and over published IPv6 it sees one private or loopback address for everybody, and lets everybody through to the key check. Host networking doesn't help there. D8 keeps the key check in all of them.
 - A command that a later branch adds has to use `client::command`, or it gets 401 in this image.
-- CI builds the controller-only node, and runs the image on both architectures.
+- CI builds the controller-only node, and runs the image on both architectures with both compose files. **To verify there first:** no image has been built yet, so the static musl binary with its own OpenSSL is still a plan on both.
+- Proposed beside this, in branches of their own: a sign-in screen, the surfaces a source renders (ADR-0057) and holding the lights until the flash warning is answered (ADR-0049). The [guide](../guides/docker.md) says what doesn't work without them.

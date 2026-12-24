@@ -4,9 +4,14 @@ Status: Accepted
 
 How to run a FOLO controller in a container, let your computers and phones reach it, and add the computers whose sound and screens your lights should follow. The image is for `linux/amd64` and `linux/arm64`. Why it is built the way it is: [ADR-0055](../decisions/ADR-0055-controller-image.md).
 
-**Where this stands:** no image is published yet ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline)). The commands below build it from a checkout of this repository.
+**Where this stands:**
+- No image is published yet ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline)). The commands below build it from a checkout of this repository. The image hasn't been run on real devices.
+- **FOLO's page can't ask for a key yet.** It loads, and every request then fails, because each one needs a key here. The sign-in screen comes with [RB-15](../runbooks/m7-network.md#rb-15-client-access) step 5. Until then this guide's steps in the browser don't work, and only the `curl` ways do.
+- **Lights follow a joined computer** only with the fix that gives a source the surfaces that name it, which isn't in this version yet.
 
-> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns, which can trigger seizures in some people. The flash limiter is a setting of each zone and is **off by default** ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md)).
+> **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
+
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
 ## Before you start: keep it inside your LAN
 
@@ -50,6 +55,18 @@ docker compose exec folo folo token show
 
 For a program, make a key of its own that can be revoked ([client API](../specs/client-api.md)).
 
+## Answer the flash warning
+
+> **This step needs a version that isn't here yet** (the flash warning hold, a proposed decision). With it, a new controller drives no light until somebody has answered the warning at the top of this guide, and an updated one asks once too. In a version without the command, skip this step.
+
+Read the warning, then answer it in the browser or here, with the flash limiter `on` or `off`:
+
+```
+docker compose exec folo folo flash-warning --limiter on
+```
+
+Without `--limiter` the command only shows the warning and whether it was answered. No setting in the compose file can answer it for you.
+
 ## Add a computer
 
 1. On the **Sources** page, create an invite. It works once, for 10 minutes. Without the UI, with the admin key in the variable `FOLO_KEY`:
@@ -58,10 +75,15 @@ For a program, make a key of its own that can be revoked ([client API](../specs/
    curl -X POST -H "Authorization: Bearer $FOLO_KEY" -H "Content-Type: application/json" http://<address>:8777/api/v1/sources/invites
    ```
 
-2. On the computer, run FOLO as a source and give it the invite's code:
+2. On the computer, run FOLO as a source. It keeps running:
 
    ```
    folo --role source
+   ```
+
+   In a second terminal, give it the invite's code:
+
+   ```
    folo join
    ```
 
@@ -83,7 +105,7 @@ cp bridge.env .env
 
 The `.env` file makes **every** command in this guide use the bridge network, `docker compose up` and updates included. Without it the same commands would move FOLO to host networking.
 
-- **`FOLO_HOST`** is the address or name that others use for this machine. The container only knows its own address, so invites would otherwise lead nowhere. Give the machine a fixed address in your router.
+- **`FOLO_HOST`** is the address or name that others use for this machine. The container only knows its own address, so invites would otherwise lead nowhere. Give the machine a fixed address in your router. Don't use a name that is known on the internet: FOLO accepts requests for the name it is given here, so a proxy could pass strangers on.
 - **Another port:** set `FOLO_PORT` in `.env`. The container and the host must use the same number, because invites hold it. Don't change only one side of `ports`.
 - **Nothing is found by itself:** add Hue bridges and WLED devices by their address, and pair sources by invite.
 - **IPv4 only:** the file publishes on `0.0.0.0`, or on the address in `FOLO_BIND`; the machine's LAN address is the best choice. Don't publish the port on IPv6 or take the address away: Docker hides IPv6 clients from FOLO, and the LAN rule would let the whole internet in.
@@ -108,8 +130,11 @@ With plain `docker run`, remote access is off until you turn it on:
 
 ```
 docker build -f docker/Dockerfile -t folo .
-docker run -d --name folo --network host -e FOLO_REMOTE_ACCESS_ENABLED=on -v folo-data:/data folo
+docker run -d --name folo --network host -e FOLO_REMOTE_ACCESS_ENABLED=on -v folo-data:/data \
+  --stop-timeout 20 --read-only --cap-drop ALL --security-opt no-new-privileges:true folo
 ```
+
+Keep the 20 s: FOLO gives the lights back when it stops, and Docker's own 10 s can be too short for a Hue bridge.
 
 ## Data and backups
 
@@ -141,7 +166,7 @@ Run it in the `docker` folder, as at the start. With a `.env` file from `bridge.
 | `403` in the browser | The name in the address bar must be the machine's host name, that name with `.local`, a private IP address or a name in `FOLO_REMOTE_ACCESS_ALLOWED_HOSTS` |
 | `401` on the same machine | That is normal: every client needs the key. `folo status` and the other commands in the container read it by themselves |
 | `429` with a right key | Somebody at the same address keeps sending wrong keys. On a bridge network many clients can have one address. Keys that have worked there since the start go on working; a new one has to wait up to a minute, and maybe again. `docker compose exec folo folo status` works meanwhile. Look at the log for `audit:` lines, and find out who can reach the port |
-| `/data` can't be written | A mounted folder doesn't belong to `65532:65532` |
+| It restarts again and again, and the log says "the home's lock can't be taken: Permission denied" | A mounted folder doesn't belong to `65532:65532` |
 | "this controller-only build can't be a source" | `FOLO_ROLE` is `source`. Run a full FOLO on that computer |
 | A source keeps trying to connect | On a bridge network: `FOLO_HOST` is wrong, or `ports` has two different numbers. Make a new invite after correcting it |
 | `unhealthy` | The log, and whether something else uses the port |

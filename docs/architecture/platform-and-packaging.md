@@ -87,7 +87,7 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
 
 Decided in [ADR-0055](../decisions/ADR-0055-controller-image.md); how to run it is in the [Docker guide](../guides/docker.md).
 
-- The controller-only node (`cargo build -p folo-node --no-default-features`) starts no effect engine and no capture agent, and has no demo mode. It can't be a source or import a `studio.json`. It is a static musl binary in a distroless image, run as a non-root user.
+- The controller-only node (`cargo build -p folo-node --no-default-features`) starts no effect engine and no capture agent, and has no demo mode. It can't be a source or import a `studio.json`. It is a static musl binary in a distroless image, run as a non-root user (not built yet: CI's `controller-image` job is the first to try). Docker Desktop and rootless Docker aren't supported.
   - volume: `/data`
   - port: `8777`
   - default `FOLO_ROLE=controller`, local source off, and `FOLO_HOME=/data` ([folders](control-plane.md#folders))

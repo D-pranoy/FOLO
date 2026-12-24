@@ -29,7 +29,8 @@ COPY specs/generated/ specs/generated/
 COPY --from=ui /src/ui/dist/ ui/dist/
 RUN cargo build --release --locked --package folo-node --no-default-features
 # A dynamic binary wouldn't start in the last stage
-RUN if readelf --dynamic target/release/folo | grep NEEDED; then echo "folo isn't static" >&2; exit 1; fi
+RUN readelf --dynamic target/release/folo > /tmp/dynamic \
+    && if grep NEEDED /tmp/dynamic; then echo "folo isn't static" >&2; exit 1; fi
 RUN mkdir -p /out/opt/folo /out/data \
     && cp target/release/folo /out/opt/folo/ \
     && echo docker > /out/opt/folo/install-type
