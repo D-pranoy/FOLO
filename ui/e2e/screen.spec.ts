@@ -38,6 +38,10 @@ const fixture = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.
 const SETTING = "ms-settings:privacy-graphicscaptureprogrammatic";
 const NO_BARS = { top: 0, bottom: 0, left: 0, right: 0 };
 
+/** The wizard's saves; `answer` is the screen's, stored although its answer is an error. */
+const SAVES = ["zone", "order", "assignment", "scene", "screen", "answer"] as const;
+type Save = (typeof SAVES)[number];
+
 /** A node with a music zone and a TV zone that is off; `report` is what its capture agent says. */
 async function node(page: Page, paired: string[] = []) {
   const state = structuredClone(fixture);
@@ -84,8 +88,13 @@ async function node(page: Page, paired: string[] = []) {
   let tell: (document: string, revision: number) => void = () => undefined;
   const topics = new Set<string>();
   const activations: unknown[] = [];
-  /** A path whose writes fail; one whose writes wait for `release`. */
-  const trouble = { fail: "", hold: "", unread: "", mute: false };
+  /** The save that fails, and the one that waits for `release`; a path that can't be read. */
+  const trouble: { fail: Save | ""; hold: Save | ""; unread: string; mute: boolean } = {
+    fail: "",
+    hold: "",
+    unread: "",
+    mute: false,
+  };
   let release: () => void = () => undefined;
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
@@ -117,23 +126,54 @@ async function node(page: Page, paired: string[] = []) {
     sockets.forEach((send) => send());
   };
 
+  /** Which of the wizard's saves a request makes. */
+  const savesOf = (path: string, method: string, body: string | null): Save[] => {
+    if (method === "POST") {
+      const taking = path === "/zones/tv/activate" && (JSON.parse(body ?? "{}") as { take_over: boolean }).take_over;
+      return taking ? ["zone"] : [];
+    }
+    if (method !== "PUT") return [];
+    if (path === "/show") return ["scene"];
+    if (path === "/zones/tv") return ["order"];
+    if (path !== "/sources/local") return [];
+    const [next, now] = [JSON.parse(body ?? "{}") as Source, source() ?? (local as Source)];
+    const on = (s: Source): string =>
+      s.inputs.screens
+        .filter((each) => each.enabled)
+        .map((each) => each.id)
+        .join();
+    return [
+      ...(next.surfaces.join() === now.surfaces.join() ? [] : ["assignment" as const]),
+      ...(on(next) === on(now) ? [] : ["screen" as const, "answer" as const]),
+    ];
+  };
+
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1", "");
     const put = request.method() === "PUT";
     if (path === "/state") return route.fulfill({ json: state });
-    if (path === trouble.fail && put) {
-      return route.fulfill({ status: 500, json: { error: { code: "internal", message: "no" } } });
+    const refused = { status: 500, json: { error: { code: "internal", message: "no" } } };
+    const saves = savesOf(path, request.method(), request.postData());
+    if (trouble.fail && saves.includes(trouble.fail)) {
+      // Of these two only the answer is lost
+      if (trouble.fail === "zone") for (const z of state.zones.zones) z.active = z.id === "tv";
+      if (trouble.fail === "answer") {
+        trouble.fail = "";
+        state.sources.sources = [request.postDataJSON() as Source];
+      }
+      return route.fulfill(refused);
     }
     if (path === trouble.unread && !put) {
       return route.fulfill({ status: 500, json: { error: { code: "internal", message: "no" } } });
     }
-    if (path === trouble.hold && request.method() !== "GET") await new Promise<void>((go) => (release = go));
+    if (trouble.hold && saves.includes(trouble.hold)) await new Promise<void>((go) => (release = go));
     if (path === "/library/items") return route.fulfill({ json: [] });
     if (/^\/sources\/[^/]+\/inputs$/.test(path)) {
       const screens = [
         { id: "one", name: "Desk display", width: 2560, height: 1440, primary: true },
         { id: "two", name: "TV", width: 3840, height: 2160, primary: false },
+        { id: "three", name: "Projector", width: 1920, height: 1080, primary: false },
       ];
       return route.fulfill({
         json: { default_output: "Speakers", outputs: [], inputs: [], apps: [], screens, media: true },
@@ -329,27 +369,130 @@ test("Undo leaves nothing of the setup behind", async ({ page }) => {
   expect(server.problems).toEqual([]);
 });
 
-test("a failed save is tried again, not passed over", async ({ page }) => {
+const RETRY = /^(Try again|Continue|Show the screen here)$/;
+
+/** To a failed save, with a screen on that the wizard is to replace. */
+async function failAt(page: Page, server: Awaited<ReturnType<typeof node>>, failing: Save): Promise<void> {
+  await page.goto("/#/sources/screen/local");
+  await page.getByRole("button", { name: /^Desk display/ }).click();
+  await page.getByRole("button", { name: "Use this screen" }).click();
+  await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  server.trouble.fail = failing;
+  await page.getByRole("button", { name: "Take over" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+}
+
+/** What is left to do after a failed save: each ends with an Undo. */
+const NEXT: Record<string, (page: Page, server: Awaited<ReturnType<typeof node>>) => Promise<void>> = {
+  "Undo at once": async () => undefined,
+  async Back(page) {
+    await page.getByRole("button", { name: "Back" }).click();
+    await step(page, "Which screen?");
+  },
+  async Skip(page) {
+    await page.getByRole("button", { name: "Skip this step" }).click();
+    await step(page, "Permission to capture");
+  },
+  async "a retry"(page, server) {
+    await page.getByRole("button", { name: RETRY }).click();
+    await step(page, "Permission to capture");
+    expect(server.on()).toEqual(["one"]);
+  },
+  async "a retry with another screen"(page, server) {
+    await page.getByRole("button", { name: "Back" }).click();
+    await page.getByRole("button", { name: /^Projector/ }).click();
+    await page.getByRole("button", { name: "Use this screen" }).click();
+    await page.getByRole("button", { name: RETRY }).click();
+    await step(page, "Permission to capture");
+    expect(server.on()).toEqual(["three"]);
+  },
+};
+
+for (const failing of SAVES) {
+  for (const [next, go] of Object.entries(NEXT)) {
+    test(`after a failed save (${failing}), ${next}, then Undo: all is back`, async ({ page }) => {
+      const server = await node(page);
+      server.switchScreens("two");
+      (server.tv().surfaces[0] as Surface).sources = ["desk", "local"];
+      const before = structuredClone(server.state);
+      await failAt(page, server, failing);
+      // The screen's switch comes last, so nothing that fails leaves it moved
+      expect(server.on()).toEqual(["two"]);
+
+      server.trouble.fail = "";
+      await go(page, server);
+      if (!next.startsWith("a retry")) expect(server.on()).toEqual(["two"]);
+      await page.getByRole("button", { name: "Undo", exact: true }).first().click();
+      await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+      expect(server.on()).toEqual(["two"]);
+      expect(server.tv().surfaces).toEqual(before.zones.zones[1]?.surfaces);
+      expect(server.source()?.surfaces).toEqual(["s1"]);
+      expect(server.state.show.active).toEqual(before.show.active);
+      expect(server.state.show.scenes).toEqual(before.show.scenes);
+      expect(server.problems).toEqual([]);
+    });
+  }
+}
+
+test("a failed save says what was saved and what wasn't", async ({ page }) => {
   const server = await node(page);
-  server.trouble.fail = "/show";
+  server.switchScreens("two");
+  await failAt(page, server, "scene");
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Saved: TV is on, and Music off; This computer drives its screen surface.");
+  await expect(alert).toContainText("Not saved: its scene with the screen; switching Desk display");
+  await expect(alert).toContainText("No screen of This computer was switched.");
+  // It fails still, but the node never had the scene, so all of it can be undone
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
+  await expect(alert).toHaveCount(0);
+  expect(server.source()?.surfaces).toEqual(["s1"]);
+
+  // The screen's own save
+  server.trouble.fail = "screen";
+  await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  await page.getByRole("button", { name: "Take over" }).click();
+  await expect(alert).toContainText("Not saved: switching Desk display");
+  await expect(alert).toContainText("The screens of This computer are as they were.");
+  expect(server.on()).toEqual(["two"]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a reload after a failed save forgets it, with no screen switched", async ({ page }) => {
+  const server = await node(page);
+  server.switchScreens("two");
+  await failAt(page, server, "scene");
+  await page.reload();
+  await step(page, "Which zone shows it?");
+  expect(server.on()).toEqual(["two"]);
+  server.trouble.fail = "";
+  await page.getByRole("button", { name: RETRY }).click();
+  await step(page, "Permission to capture");
+  expect(server.on()).toEqual(["one"]);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(server.on).toEqual(["two"]);
+  expect(server.problems).toEqual([]);
+});
+
+test("leaving during the last save tells what it came to, once it has", async ({ page }) => {
+  const server = await node(page);
   await page.goto("/#/sources/screen/local");
   await page.getByRole("button", { name: "Use this screen" }).click();
   await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
+  server.trouble.hold = "screen";
   await page.getByRole("button", { name: "Take over" }).click();
-  await expect(page.getByRole("alert")).toContainText("couldn't be saved");
-  await step(page, "Which zone shows it?");
-  // Trying again while it still fails doesn't go on either
-  await page.getByRole("button", { name: /^(Continue|Show the screen here)$/ }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
-  await step(page, "Which zone shows it?");
-  server.trouble.fail = "";
-  await page.getByRole("button", { name: /^(Continue|Show the screen here)$/ }).click();
-  await step(page, "Permission to capture");
-  expect(server.scene()?.layers_by_role["canvas.screen"]?.map((l) => l.effect.id)).toEqual(["screen"]);
-  // Undo still knows of the first try
-  await page.getByRole("button", { name: "Undo" }).click();
-  await expect.poll(() => server.state.zones.zones.map((z) => z.active)).toEqual([true, false]);
-  await expect.poll(() => server.state.show.scenes.map((s) => s.name)).not.toContain("Screen sync");
+  await expect.poll(() => server.scene()?.name).toBe("Screen sync");
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "System" }).click();
+  await expect(page).toHaveURL(/#\/system$/);
+  await expect(page.getByText("TV is only partly set up")).toHaveCount(0);
+  expect(server.on()).toEqual([]);
+  server.trouble.hold = "";
+  await expect(async () => {
+    server.release();
+    await expect(page.getByText("TV shows the screen")).toBeVisible({ timeout: 500 });
+  }).toPass();
+  expect(server.on()).toEqual(["one"]);
   expect(server.problems).toEqual([]);
 });
 
@@ -360,7 +503,7 @@ test("nothing else can be pressed during a save, and leaving stops what follows 
   await page.getByRole("button", { name: "Turn it on and show the screen" }).click();
   // The question is there, so its answer isn't the one held back
   await expect(page.getByRole("alertdialog")).toBeVisible();
-  server.trouble.hold = "/zones/tv/activate";
+  server.trouble.hold = "zone";
   await page.getByRole("button", { name: "Take over" }).click();
   for (const name of ["Back", "Skip this step", "Skip setup", "TV"]) {
     await expect(page.getByRole("group").getByRole("button", { name, exact: true }).first()).toBeDisabled();

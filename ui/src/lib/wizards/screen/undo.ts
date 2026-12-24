@@ -169,71 +169,174 @@ export function activation(
   };
 }
 
-type Store<D> = { value: D | null; edit(key: string, change: (doc: D) => void): void };
+interface Store<D> {
+  value: D | null;
+  pending: boolean;
+  editSequence: number;
+  edit(key: string, change: (doc: D) => void): void;
+  flush(): Promise<boolean>;
+  lock(): Promise<() => void>;
+  respond(answer: D, sent: number): void;
+}
 
-/** Saves nothing when there is nothing to put back. */
-function apply<D>(store: Store<D>, key: string, change: (doc: D) => string[]): string[] {
-  if (!store.value) throw new Error("the documents aren't loaded");
-  const tried = structuredClone(store.value);
-  const left = change(tried);
-  if (canonical(tried) !== canonical(store.value)) store.edit(key, (doc) => void change(doc));
-  return left;
+/** Takes the node's document, unless edits that couldn't be saved are in the way. */
+async function readAnew<D>(store: Store<D>, read: () => Promise<D>): Promise<void> {
+  const release = await store.lock();
+  try {
+    const sent = store.editSequence;
+    const answer = await read();
+    if (!store.pending) store.respond(answer, sent);
+  } finally {
+    release();
+  }
 }
 
 /**
- * Puts back all of it, and answers what couldn't be. It can be run again after
- * a failure: what is back already is passed over.
+ * Takes back what is in one document, and answers what it had to leave; throws
+ * when it isn't taken back. The other documents don't matter to it: one that
+ * can't be saved mustn't keep a screen on.
  */
-export function takeBack(session: Session, change: Change): Promise<string[]> {
+async function undoIn<D>(
+  store: Store<D>,
+  read: () => Promise<D>,
+  key: string,
+  undo: (doc: D) => string[],
+): Promise<string[]> {
+  if (store.pending) await store.flush();
+  await readAnew(store, read);
+  if (!store.value) throw new Error("the document isn't loaded");
+  const tried = structuredClone(store.value);
+  const left = undo(tried);
+  if (canonical(tried) !== canonical(store.value)) store.edit(key, (doc) => void undo(doc));
+  if (await store.flush()) return left;
+  // It may be that the node never had it, and then there is nothing to take back
+  const stored = await read();
+  const without = structuredClone(stored);
+  undo(without);
+  if (canonical(without) !== canonical(stored)) throw new Error("it couldn't be saved");
+  return left;
+}
+
+export interface Undone {
+  /** What moved on elsewhere, and was left alone. */
+  left: string[];
+  /** What couldn't be taken back yet. */
+  failed: string[];
+}
+
+/**
+ * Puts back all of it, in the reverse order of the saves: the screen goes off
+ * first. Each part is tried whatever became of the others, and it can be run
+ * again after a failure: what is back already is passed over.
+ */
+export function takeBack(session: Session, change: Change): Promise<Undone> {
   stopAsking(session);
   return inTurn(session, () => undoNow(session, change));
 }
 
-async function undoNow(session: Session, change: Change): Promise<string[]> {
-  const { zones, show, sources } = session;
+async function undoNow(session: Session, change: Change): Promise<Undone> {
+  const { zones, show, sources, client } = session;
+  const { zone, on } = change;
   const left: string[] = [];
-  // Reads every document anew first, to compare with how things are now
-  await session.run((client) => client.get("/state"));
-
-  if (change.scene?.copy === "") {
-    // Its save had failed, and went through just now
-    change.scene.copy = canonical(show.value?.scenes.find((s) => s.id === change.scene?.now));
-  }
-  // What captures the screen goes first, and is saved before anything else can fail
-  left.push(...apply<SourcesDocument>(sources, change.source, (doc) => undoSources(doc, change)));
-  left.push(...apply<ShowDocument>(show, change.zone.id, (doc) => undoShow(doc, change)));
-  for (const document of [sources, show]) {
-    if (!(await document.flush())) throw new Error("it couldn't be saved");
-  }
-  left.push(...apply<ZonesDocument>(zones, change.zone.id, (doc) => undoOrder(doc, change)));
-
-  const { on, zone } = change;
-  if (on) {
-    // This saves the edits above before it does anything
-    await session.run(async (client) => {
-      const doc = zones.value;
-      const one = (id: string): ZonesDocument["zones"][number] | undefined => doc?.zones.find((z) => z.id === id);
-      if (!doc || !one(zone.id)) return;
-      if (one(zone.id)?.active) await client.post("/zones/{id}/deactivate", { path: { id: zone.id } });
-      for (const id of on.lit) {
-        const other = one(id);
-        if (!other || other.active) continue;
-        // Never takes over: the lights may have found other use
-        const holders = await activate(client, id, false);
-        if (!holders.length) continue;
-        left.push(`${other.name} stays off, as ${holders.map((h) => nameIn(doc, h)).join(", ")} has its lights now`);
-      }
-    });
-    if (zones.value) {
-      const waiting = stillWaiting(zones.value, on);
-      for (const id of waiting.ids) {
-        zones.edit(id, (doc) => {
-          for (const each of doc.zones) if (each.id === id) each.active = true;
-        });
-      }
-      left.push(...waiting.left);
+  const failed: string[] = [];
+  const part = async (undo: () => Promise<string[]>, otherwise: string): Promise<void> => {
+    try {
+      left.push(...(await undo()));
+    } catch {
+      failed.push(otherwise);
     }
+  };
+  const source = sources.value?.sources.find((s) => s.id === change.source);
+  const who = change.source === "local" ? "this computer" : (source?.name ?? "the source");
+
+  if (change.screens) {
+    const only = { ...change, assigned: false };
+    await part(
+      () =>
+        undoIn(
+          sources,
+          () => client.get("/sources"),
+          change.source,
+          (doc) => undoSources(doc, only),
+        ),
+      `the screen of ${who} may still be on`,
+    );
   }
-  if (!(await zones.flush())) throw new Error("it couldn't be saved");
-  return left;
+  if (change.scene) {
+    const { scene } = change;
+    const undo = (doc: ShowDocument): string[] => {
+      // Its save had failed, and may have gone through just now
+      const made = doc.scenes.find((s) => s.id === scene.now);
+      const copy = scene.copy === "" ? canonical(made) : scene.copy;
+      return undoShow(doc, { ...change, scene: { ...scene, ...(copy === undefined ? {} : { copy }) } });
+    };
+    await part(
+      () => undoIn(show, () => client.get("/show"), zone.id, undo),
+      `${zone.name} may still play the added scene`,
+    );
+  }
+  if (change.assigned) {
+    const only: Change = { ...change };
+    delete only.screens;
+    await part(
+      () =>
+        undoIn(
+          sources,
+          () => client.get("/sources"),
+          change.source,
+          (doc) => undoSources(doc, only),
+        ),
+      `the surface of ${zone.name} may still be assigned to ${who}`,
+    );
+  }
+  if (change.order) {
+    await part(
+      () =>
+        undoIn(
+          zones,
+          () => client.get("/zones"),
+          zone.id,
+          (doc) => undoOrder(doc, change),
+        ),
+      `${who} may still drive ${zone.name}`,
+    );
+  }
+  if (on)
+    await part(() => undoOn(session, zone.id, on), `${zone.name} may still be on, or a zone it took lights from off`);
+  return { left, failed };
+}
+
+/** Turns the zone off, and the zones on again that it took lights from. */
+async function undoOn(session: Session, id: string, on: Activation): Promise<string[]> {
+  const { zones, client } = session;
+  const left: string[] = [];
+  const read = (): Promise<ZonesDocument> => client.get("/zones");
+  const doc = await read();
+  const one = (each: string): ZonesDocument["zones"][number] | undefined => doc.zones.find((z) => z.id === each);
+  if (one(id)?.active) await client.post("/zones/{id}/deactivate", { path: { id } });
+  for (const each of on.lit) {
+    const other = one(each);
+    if (!other || other.active) continue;
+    // Never takes over: the lights may have found other use
+    const holders = await activate(client, each, false);
+    if (!holders.length) continue;
+    left.push(`${other.name} stays off, as ${holders.map((h) => nameIn(doc, h)).join(", ")} has its lights now`);
+  }
+  await readAnew(zones, read);
+  if (!zones.value) return left;
+  const waiting = stillWaiting(zones.value, on);
+  for (const each of waiting.ids) {
+    zones.edit(each, (now) => {
+      for (const z of now.zones) if (z.id === each) z.active = true;
+    });
+  }
+  if (waiting.ids.length && !(await zones.flush())) throw new Error("it couldn't be saved");
+  return [...left, ...waiting.left];
+}
+
+/** What an Undo came to, in words; empty when all of it is back. */
+export function undoneText({ left, failed }: Undone): string {
+  const kept = left.length ? ` Left as it is now: ${left.join("; ")}.` : "";
+  if (failed.length) return `Not undone yet: ${failed.join("; ")}.${kept}`;
+  return left.length ? `Undone, except: ${left.join("; ")}.` : "";
 }

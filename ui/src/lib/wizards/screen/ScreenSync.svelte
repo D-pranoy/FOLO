@@ -5,7 +5,6 @@
 -->
 <script lang="ts">
   import { ApiError } from "../../api/client";
-  import type { Zone } from "../../api/types";
   import Choice from "../../components/Choice.svelte";
   import Pill from "../../components/Pill.svelte";
   import ConfirmChange from "../../devices/ConfirmChange.svelte";
@@ -22,7 +21,6 @@
   import { writeSource, type Source } from "../../stores/source";
   import { toast, undoToast } from "../../stores/toasts";
   import { watchSource } from "../../stores/topics";
-  import { activate } from "../../zones/draft";
   import Wizard from "../Wizard.svelte";
   import * as wizard from "../wizard";
   import { captureAgain } from "./again";
@@ -32,9 +30,7 @@
     captureView,
     isOn,
     NOTHING,
-    onlyScreen,
     outcome,
-    putScreen,
     screenZones,
     showsScreen,
     stepsFor,
@@ -44,17 +40,9 @@
     type Choices,
     type Preset,
   } from "./screen";
-  import {
-    activation,
-    arrangement,
-    canonical,
-    changed,
-    noteScreens,
-    takeBack,
-    type Arrangement,
-    type Change,
-  } from "./undo";
+  import { newSetup, report, save, type Plan, type Setup } from "./save";
   import { inTurn } from "./turns";
+  import { changed, takeBack, undoneText, type Change } from "./undo";
 
   interface Props {
     session: Session;
@@ -142,7 +130,8 @@
     wizard.store("screen", progress);
     problem = "";
     conflicts = [];
-    offerUndo();
+    // An unfinished one stays with its message, whatever step is shown
+    if (finished || progress.closed) offerUndo();
     if (progress.closed) onclose();
   }
   const forward = (): void => move(wizard.complete);
@@ -159,7 +148,8 @@
   let left = false;
   $effect(() => () => {
     left = true;
-    offerUndo();
+    // What a save that is still running comes to is told when it ends
+    if (!busy) offerUndo();
   });
 
   /**
@@ -182,12 +172,6 @@
       busy = false;
       // Nobody is there to press on, so what it did is offered back
       if (left) offerUndo();
-    }
-  }
-
-  async function saveAll(): Promise<void> {
-    for (const document of [saved, zones, show]) {
-      if (!(await document.flush())) throw new Error("It couldn't be saved. Try again.");
     }
   }
 
@@ -249,130 +233,89 @@
   let conflicts = $state.raw<string[]>([]);
   const nameOf = (zoneId: string): string => $zones.doc?.zones.find((z) => z.id === zoneId)?.name ?? zoneId;
 
-  const newId = (): string =>
-    Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
-
-  // What the zone's save changed, until its Undo is offered: also what a failed one left behind
-  let done: Change | undefined;
+  // The setup that is under way, with all it has changed: kept over every try, until it is
+  // finished, undone or left. A new one would take the half of it for what was there before
+  let setup = $state.raw<Setup | undefined>(undefined);
+  /** What a failed save has done and not done. */
+  let unfinished = $state("");
   let finished = false;
 
+  /** Hands the Undo over to a message, which outlives this page. */
   function offerUndo(): void {
-    const change = done;
-    const text = finished ? "shows the screen" : "is only partly set up";
-    done = undefined;
+    if (setup && changed(setup.change)) {
+      const { change, stored } = setup;
+      const text = finished
+        ? `${change.zone.name} shows the screen`
+        : stored.size
+          ? `${change.zone.name} is only partly set up`
+          : `The setup of ${change.zone.name} wasn't saved`;
+      offer(change, text);
+    }
+    setup = undefined;
+    unfinished = "";
     finished = false;
-    if (change && changed(change)) offer(change, `${change.zone.name} ${text}`);
   }
 
   function offer(change: Change, message: string): void {
     undoToast(message, () => {
       // Undo ends a retry for good
       halfway = "";
-      takeBack(session, change).then(
-        (left) => {
-          // With a button, as one of those stays long enough to be read
-          if (left.length) toast(`Undone, except: ${left.join("; ")}.`, { label: "OK", run: () => undefined });
-        },
-        (cause: unknown) => offer(change, `Couldn't undo all of it: ${(cause as Error).message}`),
-      );
+      void takeBack(session, change).then((undone) => {
+        const text = undoneText(undone);
+        if (undone.failed.length) offer(change, text);
+        // With a button, as one of those stays long enough to be read
+        else if (text) toast(text, { label: "OK", run: () => undefined });
+      });
     });
   }
 
-  /**
-   * Switches the screen on, gives the zone's surface to the source, and the
-   * scene its Screen effect. It notes what each part was right before.
-   */
-  function give(change: Change, to: Zone, from: Source, surface: Zone["surfaces"][number], screen?: ScreenInput): void {
-    const [zoneId, surfaceId, role, sourceId] = [to.id, surface.id, surface.role, from.id];
-    if (screen) {
-      const inputs = from.inputs.screens;
-      noteScreens(
-        change,
-        inputs.filter((s) => s.enabled).map((s) => s.id),
-        screen.id,
-      );
-      const current = inputs.find((s) => s.id === screen.id) ?? screen;
-      writeSource(session, from, (s) => (s.inputs.screens = onlyScreen(s.inputs.screens, current)));
-    }
-    if (!from.surfaces.includes(surfaceId)) {
-      writeSource(session, from, (s) => s.surfaces.push(surfaceId));
-      change.assigned = true;
-    }
-    const was = [...surface.sources];
-    if (was[0] !== sourceId) {
-      const now = [sourceId, ...was.filter((each) => each !== sourceId)];
-      zones.edit(zoneId, (doc) => {
-        const at = doc.zones.find((z) => z.id === zoneId)?.surfaces.find((s) => s.id === surfaceId);
-        if (at) at.sources = now;
-      });
-      change.order = { was, now };
-    }
-    const before = show.value;
-    const scene = before?.active[zoneId];
-    show.edit(zoneId, (doc) => putScreen(doc, to, role, newId));
-    const now = show.value?.active[zoneId];
-    if (now && now !== scene) {
-      const added = !before?.scenes.some((s) => s.id === now);
-      // A first try may have added it already
-      const mine = change.scene?.now === now && change.scene.copy !== undefined;
-      change.scene = { was: scene, now, ...(added || mine ? { copy: "" } : {}) };
-    }
+  /** Undo of an unfinished setup, on this page. */
+  function undoHere(): void {
+    if (!setup) return;
+    const { change } = setup;
+    void attempt(async () => {
+      const undone = await takeBack(session, change);
+      const text = undoneText(undone);
+      if (undone.failed.length) unfinished = text;
+      else {
+        setup = undefined;
+        unfinished = "";
+        if (text) toast(text, { label: "OK", run: () => undefined });
+      }
+      return false;
+    });
   }
 
-  /** The added scene as the node stored it, to know later whether anyone changed it. */
-  function noteCopy(change: Change): void {
-    if (change.scene?.copy === undefined) return;
-    change.scene.copy = canonical(show.value?.scenes.find((s) => s.id === change.scene?.now));
-  }
-
-  function showHere(takeOver: boolean): void {
+  function showHere(): void {
     if (!zone || !source || !surface) return;
-    const to = zone;
-    const sourceId = source.id;
-    const screen = picked?.input;
-    const agreed = conflicts;
+    if (setup && (setup.change.zone.id !== zone.id || setup.change.source !== source.id)) {
+      problem = `Undo the setup of ${setup.change.zone.name} first.`;
+      return;
+    }
+    const mine = setup ?? newSetup(zone, source.id);
+    const plan: Plan = {
+      source,
+      sourceName: name,
+      takeOver: conflicts,
+      ...(picked ? { screen: { input: picked.input, name: picked.name } } : {}),
+    };
+    choose({ zone: zone.id });
+    conflicts = [];
     void attempt((here) =>
       inTurn(session, async () => {
-        choose({ zone: to.id });
-        conflicts = [];
-        let before: Arrangement = [];
-        let held: string[] = [];
-        // First, as it may be refused: the scene is changed only for a zone that is on. Only the
-        // node knows whether it is, and it changes nothing of one that is.
-        const blocked = await session.run(async (client) => {
-          before = arrangement(await client.get("/zones"));
-          held = await activate(client, to.id, false);
-          // Another zone may have taken the lights since the question
-          if (!held.length || !takeOver || held.some((z) => !agreed.includes(z))) return held;
-          return activate(client, to.id, true);
-        });
-        conflicts = blocked;
-        if (blocked.length) return false;
-
-        // What an earlier try for this zone changed, or else a new note
-        if (done && (done.zone.id !== to.id || done.source !== sourceId)) offerUndo();
-        const change = (done ??= { zone: { id: to.id, name: to.name }, source: sourceId, surface: "" });
-        if (zones.value && canonical(arrangement(zones.value)) !== canonical(before)) {
-          const on = activation(before, zones.value, to.id, held);
-          change.on = {
-            before,
-            lit: [...new Set([...(change.on?.lit ?? []), ...on.lit])],
-            waiting: [...new Set([...(change.on?.waiting ?? []), ...on.waiting])],
-          };
+        try {
+          conflicts = await save(session, mine, plan, here);
+          if (conflicts.length) return false;
+          setup = mine;
+          finished = true;
+          return true;
+        } catch (cause) {
+          const text = await report(session, mine, plan, cause);
+          if (!changed(mine.change)) throw new Error(text, { cause });
+          setup = mine;
+          unfinished = text;
+          return false;
         }
-        if (!here()) {
-          if (left) return false;
-          throw new Error(`${to.name} was changed elsewhere meanwhile. Choose again.`);
-        }
-        // As they are now: the documents were read anew
-        if (!zone || !source || !surface) return false;
-        change.surface = surface.id;
-        give(change, zone, source, surface, screen);
-        // Also when this page has it all already: an earlier save may have failed
-        await saveAll();
-        noteCopy(change);
-        finished = true;
-        return true;
       }),
     );
   }
@@ -428,12 +371,14 @@
       case "zone":
         if (!zone) return undefined;
         return {
-          label: settled
-            ? "Continue"
-            : isOn(zone, $live.status)
-              ? "Show the screen here"
-              : "Turn it on and show the screen",
-          onclick: () => showHere(false),
+          label: setup
+            ? "Try again"
+            : settled
+              ? "Continue"
+              : isOn(zone, $live.status)
+                ? "Show the screen here"
+                : "Turn it on and show the screen",
+          onclick: showHere,
           disabled: disabled || conflicts.length > 0 || !screenName,
         };
       case "consent":
@@ -464,12 +409,14 @@
     >
       {#if step.id === "source"}
         <p>The computer whose screen the lights follow.</p>
-        <Choice
-          label="Computer"
-          options={sources.map((s) => [s.id, sourceName(sources, s.id)] as const)}
-          value={id}
-          onchange={chooseSource}
-        />
+        <fieldset disabled={!!setup}>
+          <Choice
+            label="Computer"
+            options={sources.map((s) => [s.id, sourceName(sources, s.id)] as const)}
+            value={id}
+            onchange={chooseSource}
+          />
+        </fieldset>
       {:else if step.id === "screen"}
         {#if rows.length && row}
           <p>FOLO captures one screen of {name}, and only while a zone shows it.</p>
@@ -502,15 +449,18 @@
               {choices.screen ? "The screen you chose can't be found." : "No screen is chosen."} Go back to choose one.
             </p>
           {/if}
-          <Choice
-            label="Zone"
-            options={candidates.map((z) => [z.id, z.name] as const)}
-            value={zone.id}
-            onchange={(value) => {
-              conflicts = [];
-              choose({ zone: value });
-            }}
-          />
+          <!-- One setup at a time: another zone comes after this one is finished or undone -->
+          <fieldset disabled={!!setup}>
+            <Choice
+              label="Zone"
+              options={candidates.map((z) => [z.id, z.name] as const)}
+              value={zone.id}
+              onchange={(value) => {
+                conflicts = [];
+                choose({ zone: value });
+              }}
+            />
+          </fieldset>
           {#if settled}
             <p class="note">{zone.name} shows it already.</p>
           {:else}
@@ -527,7 +477,7 @@
               summary={`${conflicts.map(nameOf).join(", ")} drives some of these lights. Turning this zone on turns ${conflicts.length === 1 ? "it" : "them"} off.`}
               confirm="Take over"
               {busy}
-              onconfirm={() => showHere(true)}
+              onconfirm={showHere}
               oncancel={() => (conflicts = [])}
             />
           {/if}
@@ -572,6 +522,12 @@
         <p class="note">The screen's settings are in Sources, and the zone's scene is in Scenes.</p>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      {#if unfinished}
+        <div class="unfinished">
+          <p class="problem" role="alert">{unfinished}</p>
+          <button type="button" class="btn again" onclick={undoHere}>Undo</button>
+        </div>
+      {/if}
     </Wizard>
   </fieldset>
 {:else if asked}
@@ -604,6 +560,12 @@
 
   .warning {
     color: var(--warn);
+  }
+
+  .unfinished {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
 
   .problem {

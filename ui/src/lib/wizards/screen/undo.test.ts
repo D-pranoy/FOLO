@@ -4,7 +4,7 @@ import { createClient } from "../../api/client";
 import type { State } from "../../api/types";
 import { createSession, type Session } from "../../stores/session";
 import { captureAgain } from "./again";
-import { activation, arrangement, canonical, noteScreens, takeBack, type Change } from "./undo";
+import { activation, arrangement, canonical, noteScreens, takeBack, undoneText, type Change } from "./undo";
 
 const screen = (id: string, enabled: boolean) => ({ id, enabled, profile: "video", black_bars: { preset: "auto" } });
 
@@ -135,7 +135,7 @@ describe("takeBack", () => {
   it("puts back all the wizard changed, and nothing else", async () => {
     const docs = after();
     const { session } = await load(docs);
-    expect(await takeBack(session, change(docs))).toEqual([]);
+    expect(await takeBack(session, change(docs))).toEqual({ left: [], failed: [] });
     expect(docs.zones.zones.map((z) => [z.id, z.active])).toEqual([
       ["music", true],
       ["tv", false],
@@ -160,7 +160,8 @@ describe("takeBack", () => {
     // Another zone has Music's lamp now
     docs.zones.zones.push({ id: "bar", name: "Bar", active: true, targets: [{ id: "lamp" }], surfaces: [] });
     const { session } = await load(docs);
-    const left = await takeBack(session, noted);
+    const { left, failed } = await takeBack(session, noted);
+    expect(failed).toEqual([]);
     expect(left).toEqual([
       "another screen of this computer was switched on since, and stays on",
       "TV was given another scene since",
@@ -189,7 +190,7 @@ describe("takeBack", () => {
     };
     const docs = after();
     const { session } = await load(docs);
-    expect(await takeBack(session, waited(docs))).toEqual([]);
+    expect(await takeBack(session, waited(docs))).toEqual({ left: [], failed: [] });
     expect([zoneOf(docs, "music")?.active, zoneOf(docs, "tv")?.active]).toEqual([true, true]);
     session.stop();
 
@@ -198,25 +199,36 @@ describe("takeBack", () => {
     const den = zoneOf(moved, "den");
     if (den) den.active = false;
     const second = await load(moved);
-    expect(await takeBack(second.session, noted)).toEqual([
+    expect((await takeBack(second.session, noted)).left).toEqual([
       "TV was waiting for lights another zone had, and is off now",
     ]);
     expect([zoneOf(moved, "tv")?.active, zoneOf(moved, "den")?.active]).toEqual([false, false]);
     second.session.stop();
   });
 
-  it("can be run again after a failure", async () => {
+  it("switches the screen off whatever else fails, and can be run again", async () => {
     const docs = after();
     const noted = change(docs);
-    const fail: { path?: string } = { path: "/zones/music/activate" };
+    const fail: { path?: string } = { path: "/show" };
     const { session } = await load(docs, fail);
-    await expect(takeBack(session, noted)).rejects.toThrow();
-    // The capture's part went first
-    expect(docs.show.active.tv).toBe("calm");
+    // An unsaved edit of the show is in the way of nothing but the show
+    session.show.edit("tv", (doc) => void (doc.default_scene = "calm"));
+    const first = await takeBack(session, noted);
+    expect(first.failed).toEqual(["TV may still play the added scene"]);
+    expect(undoneText(first)).toMatch(/^Not undone yet: TV may/);
+    expect(enabled(docs)).toEqual(["two"]);
     expect(docs.sources.sources[0]?.surfaces).toEqual(["s1"]);
+    expect(zoneOf(docs, "tv")?.active).toBe(false);
     delete fail.path;
-    expect(await takeBack(session, noted)).toEqual([]);
-    expect(zoneOf(docs, "music")?.active).toBe(true);
+    expect(await takeBack(session, noted)).toEqual({ left: [], failed: [] });
+    expect(docs.show.active.tv).toBe("calm");
+    session.stop();
+  });
+
+  it("says that the screen may still be on when its save fails", async () => {
+    const docs = after();
+    const { session } = await load(docs, { path: "/sources/local" });
+    expect((await takeBack(session, change(docs))).failed[0]).toBe("the screen of this computer may still be on");
     session.stop();
   });
 });
@@ -226,7 +238,7 @@ it("switches no screen on when the wizard's is off by now", async () => {
   const noted = change(docs);
   for (const each of docs.sources.sources[0]?.inputs.screens ?? []) each.enabled = false;
   const { session } = await load(docs);
-  expect(await takeBack(session, noted)).toEqual([
+  expect((await takeBack(session, noted)).left).toEqual([
     "the screen of this computer was switched off since, so none is on now",
   ]);
   expect(enabled(docs)).toEqual([]);
