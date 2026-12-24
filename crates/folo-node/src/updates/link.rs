@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::order::{Order, link_version};
+use super::policy::Mode;
 use super::table::{Activity, Row};
 use super::{Kept, Updates, limited};
 use crate::access::unix_now;
@@ -45,6 +46,8 @@ pub(super) struct Remote {
     channel: Option<Channel>,
     /// It didn't answer that: it is told again on its next link, not before.
     unanswered: bool,
+    /// A result has come on this link.
+    heard: bool,
     /// Since when it installs.
     installing: Option<Instant>,
     /// It should check now.
@@ -130,7 +133,8 @@ impl Updates {
                     if let Some((version, why, asked)) = result {
                         // It speaks for what it was told only: anything else
                         // is news of an update nobody here approved
-                        if asked || expects(&kept, &id, &version) {
+                        let first = !std::mem::replace(&mut remote.heard, true);
+                        if asked || expects(&kept, &id, &version, first) {
                             failed.push((id.clone(), version, why));
                         }
                     }
@@ -186,9 +190,13 @@ impl Updates {
     }
 }
 
-/// Whether the controller has approved this version for the source `id`.
-fn expects(kept: &Kept, id: &str, version: &ReleaseVersion) -> bool {
-    kept.approved.get(id) == Some(&version.to_string())
+/// Whether the controller has approved this version for the source `id`. The
+/// automatic mode keeps no list, so the `first` result of a link counts then.
+fn expects(kept: &Kept, id: &str, version: &ReleaseVersion, first: bool) -> bool {
+    let version = version.to_string();
+    let known = kept.failed.get(id).is_some_and(|f| f.version == version);
+    let automatic = kept.policy.mode == Mode::Automatic && first && !known;
+    automatic || kept.approved.get(id) == Some(&version)
 }
 
 impl Remote {
