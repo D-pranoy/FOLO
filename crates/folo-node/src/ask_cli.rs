@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use clap::Args;
 use folo_discovery::{claimed_name, plain};
-use folo_identity::fingerprint;
+use folo_identity::{fingerprint, node_id};
+use folo_pairing::request::decode;
 use serde_json::{Value, json};
 
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
@@ -349,8 +350,10 @@ fn pick(call: Call<'_>, wanted: Option<&str>, person: &mut dyn Person) -> Result
         .ok_or_else(|| "nobody was asked".into())
 }
 
-/// Asks the controller that `body` names, and stays until the request ends.
-fn ask(call: Call<'_>, body: &Value, person: &mut dyn Person) -> Result<(), String> {
+/// Asks the controller that `body` names, whose node id is `wanted`, and stays
+/// until the request ends. Another window can start one of its own meanwhile, and
+/// nobody here is asked about that.
+fn ask(call: Call<'_>, body: &Value, wanted: &str, person: &mut dyn Person) -> Result<(), String> {
     person.tell("Connecting... wait for the code; what is typed before it doesn't count.\n");
     let mut asked = call("POST", REQUEST, body).map_err(|refused| {
         if refused.code == "request_open" {
@@ -362,7 +365,8 @@ fn ask(call: Call<'_>, body: &Value, person: &mut dyn Person) -> Result<(), Stri
     let mut waiting = false;
     loop {
         let code = asked["verification_code"].as_str().map(plain);
-        if code.is_some() && shown.is_some() && code != shown {
+        let other = asked["controller"]["id"] != wanted;
+        if other || (code.is_some() && shown.is_some() && code != shown) {
             return Err("another request was made on this computer meanwhile".into());
         }
         let controller = &asked["controller"];
@@ -459,7 +463,9 @@ pub fn ask_command(location: &LocationArgs, args: AskArgs) -> u8 {
             (Some(address), Some(key)) => json!({"address": address, "public_key": key}),
             _ => pick(call, args.fingerprint.as_deref(), &mut person)?,
         };
-        ask(call, &body, &mut person)
+        let key = decode(body["public_key"].as_str().unwrap_or_default());
+        let id = node_id(&key.ok_or("that isn't a controller's public key")?);
+        ask(call, &body, &id, &mut person)
     })
 }
 
@@ -608,7 +614,9 @@ mod tests {
         answers: Vec<Result<Value, &str>>,
         typed: &str,
     ) -> (Result<(), String>, Vec<String>, String) {
-        play(answers, typed, |call, person| ask(call, &json!({}), person))
+        play(answers, typed, |call, person| {
+            ask(call, &json!({}), ID, person)
+        })
     }
 
     #[test]
@@ -669,7 +677,7 @@ mod tests {
         let (ended, sent, _) = play(
             vec![Ok(asked("pending")), Ok(Value::Null)],
             "",
-            |call, _| ask(call, &json!({}), &mut Stuck),
+            |call, _| ask(call, &json!({}), ID, &mut Stuck),
         );
         assert!(ended.unwrap_err().contains("old input"));
         assert_eq!(sent[1], "DELETE /system/join-request {}");
@@ -735,6 +743,12 @@ mod tests {
         );
         assert!(ended.unwrap_err().contains("another request"));
         assert_eq!(sent.len(), 3);
+        // Also before any code was shown here
+        let mut other = asked("pending");
+        other["controller"]["id"] = json!("aaaaaaaaaaaaaaaa");
+        let (ended, sent, seen) = play_ask(vec![Ok(asked("connecting")), Ok(other)], "yes\n");
+        assert!(ended.unwrap_err().contains("another request"));
+        assert!(sent.len() == 2 && !seen.contains("012 345"));
     }
 
     #[test]
