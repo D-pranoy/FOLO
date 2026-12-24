@@ -21,7 +21,7 @@ export type StepId =
 
 export interface FirstRunStep extends Step<StepId> {
   title: string;
-  /** What it says while the step has no page of its own. */
+  /** What it says, above the step's page. */
   text?: string;
 }
 
@@ -37,19 +37,27 @@ export const FLOWS: Record<Flow, readonly FirstRunStep[]> = {
   controller: [
     welcome,
     warning,
-    { id: "role", title: "This computer's job", text: "This computer is a controller: it drives the lights." },
-    { id: "audio", title: "Audio", text: "Choose what FOLO listens to in Sources." },
-    { id: "lights", title: "Find lights", text: "Add Hyperion, WLED or a Hue bridge in Devices." },
-    { id: "zone", title: "Create a zone", text: "Group your lights into a zone in Zones." },
-    { id: "scene", title: "Pick a scene", text: "Choose how the zone looks in Scenes." },
-    { id: "add", title: "Add a source", text: "Another computer can send its sound to this controller." },
+    { id: "role", title: "This computer's job", text: "What should this computer do?" },
+    { id: "audio", title: "Audio", text: "Choose what FOLO listens to. Play something: the meter should move." },
+    { id: "lights", title: "Find lights", text: "Add everything that drives lights here." },
+    { id: "zone", title: "Create a zone", text: "A zone is a set of lights and where they are in the room." },
+    { id: "scene", title: "Pick a scene", text: "Choose how the zone looks. You can change it at any time." },
+    {
+      id: "add",
+      title: "Add other devices",
+      text: "Another computer can send its sound or screen to this controller.",
+    },
     done,
   ],
   source: [
     welcome,
     warning,
     { id: "join", title: "Join a controller" },
-    { id: "inputs", title: "Check inputs", text: "Choose what this computer sends in Sources." },
+    {
+      id: "inputs",
+      title: "Check inputs",
+      text: "Choose what this computer sends. Play something: the meter should move.",
+    },
     done,
   ],
   client: [welcome, warning, { id: "connect", title: "Connect to a controller" }, done],

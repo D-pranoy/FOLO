@@ -6,10 +6,13 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  import CodeCard from "../codes/CodeCard.svelte";
   import CodePaste from "../codes/CodePaste.svelte";
   import type { ConnectCode } from "../codes/link";
+  import Ask from "../sources/Ask.svelte";
+  import Fingerprint from "../sources/Fingerprint.svelte";
+  import type { AskedHere } from "../sources/requests";
   import type { Session } from "../stores/session";
+  import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
   import { FLOWS, type Flow, type StepId } from "./flows";
   import { limitAll, limitZones, NO_CHOICE, noted, owed, present, type Choice } from "./limiter";
   import { WARNING_TEXT, WARNING_TITLE } from "./warning";
@@ -28,9 +31,22 @@
     onclose?: () => void;
     /** Whether it is showing, for the page to make room. */
     open?: boolean;
+    /** Whether the photosensitivity warning is answered: nothing may light a light before (ADR-0033 D4). */
+    warned?: boolean;
+    /** Shows nothing for now: a task wizard is open over it. */
+    paused?: boolean;
   }
 
-  let { session, flow, pages = {}, onhost, onclose, open = $bindable(false) }: Props = $props();
+  let {
+    session,
+    flow,
+    pages = {},
+    onhost,
+    onclose,
+    open = $bindable(false),
+    warned = $bindable(false),
+    paused = false,
+  }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const { app, zones } = session;
@@ -40,13 +56,14 @@
 
   // What has changed since the page loaded; the rest is read from storage
   let changed = $state.raw<Partial<Record<Flow, wizard.Progress>>>({});
-  const progress = $derived(which ? (changed[which] ?? wizard.load(which, wizard.START)) : undefined);
+  const progress = $derived(which ? wizard.due(steps, changed[which] ?? wizard.load(which, wizard.START)) : undefined);
   const step = $derived(progress && !progress.closed ? wizard.current(steps, progress) : undefined);
   const position = $derived(step ? steps.indexOf(step) : 0);
   const page = $derived(step ? pages[step.id] : undefined);
 
   $effect(() => {
     open = !!step;
+    warned = !!progress && !wizard.owes(steps, progress);
   });
 
   function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress): void {
@@ -127,14 +144,18 @@
     forward();
   }
 
-  let invite = $state("");
-  function createInvite(): void {
-    void attempt(async () => {
-      invite = (await session.client.post("/sources/invites", { body: {} }))?.code ?? "";
-    });
-  }
-
   let joined = $state("");
+  // Without an invite: the source asks, and a code is compared (ADR-0045)
+  let withoutInvite = $state(wizard.load("ask", { on: false }).on);
+  // Kept, so that a reload shows the request that is open
+  function ask(on: boolean): void {
+    withoutInvite = on;
+    wizard.store("ask", { on });
+  }
+  let asked = $state.raw<AskedHere | null>(null);
+  // It only lets the setup go on: how it came to it, and how to undo it, stays Ask's to say
+  const paired = $derived(asked?.state === "connected");
+
   function join(code: string): void {
     void attempt(async () => {
       const result = await session.client.post("/system/join", { body: { code } });
@@ -156,24 +177,35 @@
         ? { label: "Turn on the flash limiter for all zones", onclick: turnOn, disabled: busy || !doc }
         : { label: "Continue", onclick: forward };
     }
-    if (step.id === "join" && !joined && !pages.join) return undefined;
+    if (step.id === "join" && !joined && !paired && !pages.join) return undefined;
     if (step.id === "connect" && !pages.connect) return undefined;
-    if (step.id === "add" && !pages.add && !invite) {
-      return { label: "Create an invite", onclick: createInvite, disabled: busy };
-    }
     const label = step.id === "welcome" ? "Start" : step.id === "done" ? "Finish" : "Continue";
     return { label, onclick: forward };
   });
 
+  // Turned on before, in every zone there is, and only read again: going on
+  // takes nothing back, also in a setup that starts over
+  const kept = $derived(choice.on && !waiting.length && !problem);
   const secondary = $derived(
     step?.id === "warning" && which === "controller"
-      ? { label: "Continue without it", onclick: without, disabled: busy }
+      ? kept
+        ? { label: "Continue", onclick: forward, disabled: busy }
+        : { label: "Continue without it", onclick: without, disabled: busy }
       : undefined,
   );
-  const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
+  // Answered or passed over, the warning and its limiter button stay one press away
+  const warning = $derived(steps.find((s) => s.id === "warning"));
+  const find = $derived(
+    warning && step && step !== warning && warned
+      ? { label: warning.title, onclick: () => move((s, p) => wizard.goTo(s, p, warning.id)) }
+      : undefined,
+  );
+  const skippable = $derived(
+    !!step && !step.required && step.id !== "done" && !(step.id === "join" && (joined || paired)),
+  );
 </script>
 
-{#if step}
+{#if step && !paused}
   <Wizard
     title={step.title}
     step={position + 1}
@@ -181,6 +213,7 @@
     {...primary ? { primary } : {}}
     {...secondary ? { secondary } : {}}
     {...position > 0 ? { onback: () => move(wizard.back) } : {}}
+    {...find ? { find } : {}}
     {...skippable ? { onskip: () => move(wizard.skip) } : {}}
     {...step.id !== "done" && !step.required ? { onskipall: () => move(wizard.skipAll) } : {}}
   >
@@ -188,19 +221,32 @@
       <p class="warning"><strong>{WARNING_TITLE}</strong> {WARNING_TEXT}</p>
       {#if which !== "controller"}
         <p>The flash limiter is in the controller's Settings.</p>
+      {:else if kept}
+        <p>You turned the flash limiter on here before, and new zones get it too.</p>
+        <button type="button" class="btn" disabled={busy} onclick={without}>Don't turn it on in new zones</button>
       {/if}
     {:else}
       {#if step.text}<p>{step.text}</p>{/if}
       {#if page}
         {@render page()}
-      {:else if step.id === "add" && invite}
-        <CodeCard label="Invite for a source" code={invite} />
-        <p>Paste it on the other computer within 10 minutes. It works once.</p>
+      {:else if hasPage(step.id)}
+        <FirstRunPage {session} page={step.id} />
       {:else if step.id === "join"}
+        {#if $app.info}
+          <p>This computer's fingerprint, as the controller shows it:</p>
+          <Fingerprint id={$app.info.id} />
+        {/if}
         {#if joined}
           <p role="status">{joined}</p>
+        {:else if withoutInvite}
+          <Ask {session} bind:asked />
+          {#if !paired}
+            <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
+          {/if}
         {:else}
+          <p>On the controller, open Sources and create an invite. Paste it here.</p>
           <CodePaste kind="join" action="Join" {busy} oncode={(code) => code.kind === "join" && join(code.code)} />
+          <button type="button" class="btn" onclick={() => ask(true)}>Ask without an invite</button>
         {/if}
       {:else if step.id === "connect"}
         <CodePaste
