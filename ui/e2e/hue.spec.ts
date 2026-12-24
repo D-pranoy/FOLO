@@ -125,6 +125,33 @@ test("a typed address is added only once the person says it is their bridge", as
   expect(sent.at(-1)?.body).toMatchObject({ settings: { bridge_id: claim.bridge_id, address: claim.address } });
 });
 
+test("a known bridge at another address keeps its own one when the person doesn't pair", async ({ page }) => {
+  const now = structuredClone(state);
+  now.providers.providers = [bridge];
+  const claim = { bridge_id: "001788fffe000001", name: "Hue", model: "BSB002", address: "192.0.2.4", signed: false };
+  const sent = await serve(page, now, {
+    "POST /providers/hue/probe": () => claim,
+    "POST /providers/h1/hue/pair": () => ({
+      state: "failed",
+      message: "not signed by Signify",
+      certificate_sha256: PRINT,
+      certificate_changed: true,
+    }),
+  });
+  await page.goto("/#/devices");
+  await page.getByRole("button", { name: "Pair a Hue bridge" }).click();
+  const wizard = page.locator(".wizard");
+  await wizard.getByLabel("Or type its address").fill("192.0.2.4");
+  await wizard.getByRole("button", { name: "Ask this address" }).click();
+  await expect(wizard.getByText(/keeps that address/)).toBeVisible();
+  await wizard.getByRole("button", { name: "Yes, use this bridge" }).click();
+  await wizard.getByRole("button", { name: "Start" }).click();
+  await expect(page.getByRole("heading", { name: "This bridge's certificate has changed" })).toBeVisible();
+  await wizard.getByRole("button", { name: "Don't pair" }).click();
+  expect(sent.map((s) => s.route)).toEqual(["POST /providers/hue/probe", "POST /providers/h1/hue/pair"]);
+  expect(sent[1]?.body).toEqual({ address: "192.0.2.4" });
+});
+
 test("a changed certificate is a warning, and a second tap on Start doesn't accept it", async ({ page }) => {
   const now = structuredClone(state);
   now.providers.providers = [bridge];
@@ -158,11 +185,19 @@ test("a zone's sync is previewed, its conflicts settled, and only then turned on
     return now.zones.zones[0] as Zone;
   };
   const conflicts = [{ key: "name", folo: zone.name, hue: "Party" }];
+  const link = { mode: "two_way", configuration_id: "a1" };
   const sent = await serve(page, now, {
     "GET /providers/h1/admin/entertainment": () => ({ areas: [{ id: "a1", name: "Party", lights: ["Lamp"] }] }),
     [`PUT /zones/${zone.id}`]: (body) => save(body as unknown as Zone),
     "POST /providers/h1/admin/zone_sync": (body) => {
-      const base = { changes_bridge: false, configuration_id: "a1", base: null, zone, conflicts: [] as object[] };
+      const base = {
+        changes_bridge: false,
+        configuration_id: "a1",
+        base: null,
+        zone,
+        conflicts: [] as object[],
+        seen: "s1",
+      };
       if (!body.resolutions) return { ...base, applied: false, conflicts };
       const synced = { ...zone, name: "Party", hue_sync: { mode: "two_way", configuration_id: "a1" } };
       if (!body.dry_run) save(synced);
@@ -186,6 +221,8 @@ test("a zone's sync is previewed, its conflicts settled, and only then turned on
 
   await wizard.getByRole("button", { name: "Turn sync on" }).click();
   await expect(page.getByText("In step with “Party”.")).toBeVisible();
-  expect(writes()).toEqual([`PUT /zones/${zone.id}`, "POST /providers/h1/admin/zone_sync"]);
-  expect(sent.at(-1)?.body).toEqual({ zone_id: zone.id, resolutions: { name: "hue" }, dry_run: false });
+  // Turned on and synced in one request, which names the preview it is of
+  expect(writes()).toEqual(["POST /providers/h1/admin/zone_sync"]);
+  const resolutions = { name: "hue" };
+  expect(sent.at(-1)?.body).toEqual({ zone_id: zone.id, link, resolutions, if_seen: "s1", dry_run: false });
 });

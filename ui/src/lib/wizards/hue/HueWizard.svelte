@@ -44,6 +44,8 @@
   let typed = $state("");
   /** The certificate the person accepted here. The node keeps it only when pairing succeeds. */
   let accepted = $state("");
+  /** Where the bridge was found, when FOLO has it elsewhere: the node stores it after pairing. */
+  let moved = $state("");
   let claim = $state.raw<Claim | null>(null);
   let found = $state.raw<readonly Bridge[] | null>(null);
   let busy = $state<"" | "search" | "ask" | "add">("");
@@ -58,6 +60,7 @@
   const known = $derived(claim ? instanceOf(providers, { ...claim, id: claim.bridge_id }) : undefined);
   const added = $derived(providers.find((p) => p.id === id));
   const name = $derived(added?.name ?? "the bridge");
+  const where = $derived(moved || (added ? addressOf(added) : ""));
   const addedId = $derived(added?.settings.kind === "hue" ? added.settings.bridge_id : "");
   const step = $derived(!id ? 1 : pairing.phase === "paired" ? 3 : 2);
 
@@ -77,7 +80,9 @@
 
   const choose = (chosen: Bridge) =>
     attempt("add", async () => {
-      id = await session.run((client) => useBridge(client, providers, chosen));
+      const used = await session.run((client) => useBridge(client, providers, chosen));
+      moved = used.address;
+      id = used.id;
     });
 
   // What a typed address says of itself is for the person to confirm
@@ -87,7 +92,7 @@
   // svelte-ignore state_referenced_locally
   if (!id && address) void (bridge?.id ? choose(bridge) : ask());
 
-  const start = (): void => void (accepted ? pair.confirm(id, accepted) : pair.start(id));
+  const start = (): void => void (accepted ? pair.confirm(id, accepted, moved) : pair.start(id, moved));
 
   function chooseAnother(): void {
     pair.stop();
@@ -95,6 +100,7 @@
     claim = null;
     typed = "";
     accepted = "";
+    moved = "";
     id = "";
   }
 
@@ -153,7 +159,8 @@
     {/if}
     {#if known?.settings.kind === "hue" && known.settings.address !== claim.address}
       <p class="warn">
-        FOLO has this bridge as {known.name}, at {known.settings.address}. It will use the new address.
+        FOLO has this bridge as {known.name}, at {known.settings.address}. It keeps that address until pairing at the
+        new one has worked.
       </p>
     {/if}
   {:else if step === 1}
@@ -186,6 +193,11 @@
     {/if}
   {:else if pairing.phase === "idle"}
     <p>Pairing lets FOLO control the lights of {name}. Stay near it: once you start, you have 30 seconds.</p>
+    {#if moved}
+      <p>
+        FOLO has it at {added ? addressOf(added) : ""} and changes that to {moved} only once pairing there has worked.
+      </p>
+    {/if}
   {:else if pairing.phase === "asking"}
     <p role="status">{pairing.message || "Asking the bridge…"}</p>
   {:else if pairing.phase === "button"}
@@ -206,20 +218,28 @@
     {/if}
     <dl>
       <dt>Address</dt>
-      <dd>{added ? addressOf(added) : ""}</dd>
+      <dd>{where}</dd>
       <dt>Bridge id</dt>
       <dd><code>{grouped(addedId)}</code></dd>
       <dt>Fingerprint (SHA-256)</dt>
       <dd><code>{grouped(pairing.fingerprint)}</code></dd>
     </dl>
-    <p>Compare before you go on:</p>
+    <p>Check before you go on:</p>
     <ul>
-      <li>The address with your bridge's. The Hue app shows it in the bridge's settings, and your router lists it.</li>
       <li>
-        The fingerprint with the one a browser on another device shows for the certificate of https://{added
-          ? addressOf(added)
-          : ""}. For a bridge that is software, look on the computer it runs on.
+        The address has to be your bridge's. The Hue app shows it in the bridge's settings, and your router lists it.
       </li>
+      {#if pairing.changed}
+        <li>
+          Did you reset or replace the bridge, or does another program act as it now? If not, choose “Don't pair”. FOLO
+          then keeps the bridge as it was.
+        </li>
+      {:else}
+        <li>
+          A bridge that is software shows its fingerprint on the computer it runs on. A browser on another device shows
+          the one of https://{where}, but a match there only says that both reach the same device.
+        </li>
+      {/if}
     </ul>
     <form
       onsubmit={(event) => {
@@ -231,7 +251,8 @@
       }}
     >
       <label>
-        If they match, type the last {PROOF} characters of the fingerprint
+        {pairing.changed ? "If you know why it changed" : "If it is your bridge"}, type the last {PROOF} characters of the
+        fingerprint
         <input maxlength="8" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={typed} />
       </label>
       <button type="submit" class="btn" disabled={!proves(typed, pairing.fingerprint)}>

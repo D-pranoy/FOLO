@@ -72,25 +72,27 @@ describe("which bridge", () => {
     expect(bridgesFound(found)).toEqual([{ id: "b", name: "Bridge", address: "b.test" }]);
   });
 
-  it("adds an instance once, and moves a known one to its new address", async () => {
+  it("adds an instance once, and leaves a known one where it is", async () => {
     const node = mockNode({
       "POST /providers": () => Response.json({ ...bridge, id: "new" }, { status: 201 }),
       "PUT /providers/h1": () => bridge,
     });
     const found = { id: "001788fffe000001", name: "Hue", address: "bridge.test" };
-    expect(await useBridge(node.client, [], found)).toBe("new");
+    expect(await useBridge(node.client, [], found)).toEqual({ id: "new", address: "" });
     expect(node.sent[0]?.body).toMatchObject({
       kind: "hue",
       settings: { bridge_id: found.id, address: "bridge.test" },
     });
-    expect(await useBridge(node.client, [bridge], found)).toBe("h1");
+    expect(await useBridge(node.client, [bridge], found)).toEqual({ id: "h1", address: "" });
     expect(node.sent).toHaveLength(1);
-    expect(await useBridge(node.client, [bridge], { ...found, address: "moved.test" })).toBe("h1");
-    expect(node.sent[1]?.body).toEqual({ ...bridge, settings: { ...bridge.settings, address: "moved.test" } });
+    // At another address: nothing is stored, pairing is asked for there
+    const moved = await useBridge(node.client, [bridge], { ...found, address: "moved.test" });
+    expect(moved).toEqual({ id: "h1", address: "moved.test" });
+    expect(node.sent).toHaveLength(1);
     // One added without an id gets it, and no second instance
     const bare = { ...bridge, settings: { ...bridge.settings, bridge_id: "" } };
-    expect(await useBridge(node.client, [bare], found)).toBe("h1");
-    expect(node.sent[2]?.body).toEqual({ ...bridge, settings: { ...bridge.settings, bridge_id: found.id } });
+    expect(await useBridge(node.client, [bare], found)).toEqual({ id: "h1", address: "" });
+    expect(node.sent[1]?.body).toEqual({ ...bridge, settings: { ...bridge.settings, bridge_id: found.id } });
   });
 });
 
@@ -173,6 +175,14 @@ describe("pairing", () => {
     await words.pairing.start("h1");
     expect(words.last()?.phase).toBe("failed");
     expect(grouped("abcdef")).toBe("abcd ef");
+  });
+
+  it("pairs at another address in every request, and confirms its certificate there", async () => {
+    const { pairing, bodies } = setup([() => unsigned, () => waiting(30), () => ({ state: "paired", message: "" })]);
+    await pairing.start("h1", "moved.test");
+    await pairing.confirm("h1", PRINT, "moved.test");
+    const address = "moved.test";
+    expect(bodies()).toEqual([{ address }, { address, certificate_sha256: PRINT }, { address }]);
   });
 
   it("doesn't ask twice about the same certificate, but does about another", async () => {

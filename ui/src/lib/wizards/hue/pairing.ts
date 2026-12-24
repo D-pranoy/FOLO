@@ -45,26 +45,33 @@ export function instanceOf(providers: readonly ProviderInstance[], bridge: Bridg
   );
 }
 
-/** The bridge's instance, added when there is none and moved to the address it was just found at. */
-export async function useBridge(
-  client: Client,
-  providers: readonly ProviderInstance[],
-  bridge: Bridge,
-): Promise<string> {
+/** A bridge's instance, and the address to pair it at when that isn't the one FOLO has. */
+export interface Used {
+  id: string;
+  address: string;
+}
+
+/**
+ * The bridge's instance, added when there is none. A known one keeps its address: what answers at
+ * another is only a claim until pairing there has succeeded, and the node stores it then.
+ */
+export async function useBridge(client: Client, providers: readonly ProviderInstance[], bridge: Bridge): Promise<Used> {
   const known = instanceOf(providers, bridge);
   if (!known) {
     const made = await client.post("/providers", {
       body: newProvider("hue", bridge.name, bridge.address, bridge.id),
     });
-    return (made as ProviderInstance).id;
+    return { id: (made as ProviderInstance).id, address: "" };
   }
   const { settings } = known;
-  if (settings.kind === "hue" && (settings.address !== bridge.address || !settings.bridge_id)) {
-    const now = { ...settings, address: bridge.address, bridge_id: settings.bridge_id || bridge.id };
-    const moved = { ...known, settings: now };
-    await client.put("/providers/{id}", { path: { id: known.id }, body: moved });
+  if (settings.kind !== "hue") return { id: known.id, address: "" };
+  if (!settings.bridge_id) {
+    // It never worked without the id, so nothing is lost
+    const whole = { ...known, settings: { ...settings, address: bridge.address, bridge_id: bridge.id } };
+    await client.put("/providers/{id}", { path: { id: known.id }, body: whole });
+    return { id: known.id, address: "" };
   }
-  return known.id;
+  return { id: known.id, address: settings.address === bridge.address ? "" : bridge.address };
 }
 
 /** In fours, so that it can be compared by eye. */
@@ -108,13 +115,14 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
   const kept = results.get(client) ?? new Map<string, number>();
   results.set(client, kept);
 
-  const ask = (id: string, certificate?: string) =>
+  /** `address` goes with each request, so that all are about the same pairing. */
+  const ask = (id: string, address: string, certificate?: string) =>
     client.post("/providers/{id}/hue/pair", {
       path: { id },
-      body: certificate ? { certificate_sha256: certificate } : {},
+      body: { ...(address ? { address } : {}), ...(certificate ? { certificate_sha256: certificate } : {}) },
     });
 
-  async function follow(id: string, certificate?: string): Promise<void> {
+  async function follow(id: string, address: string, certificate?: string): Promise<void> {
     const mine = ++run;
     const tell = (change: Partial<PairingState>): void => emit({ ...IDLE, ...change });
     // Until then the node would answer with the last result. A confirmed certificate asks afresh
@@ -129,7 +137,7 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
     while (mine === run) {
       let answer: components["schemas"]["HuePairing"];
       try {
-        const got = await ask(id, confirm);
+        const got = await ask(id, address, confirm);
         if (mine !== run) return;
         answer = got;
         lost = 0;
@@ -172,9 +180,10 @@ export function createPairing(client: Client, emit: (state: PairingState) => voi
   }
 
   return {
-    start: (id: string): Promise<void> => follow(id),
+    /** `address` is where to pair, when that isn't where FOLO has the bridge. */
+    start: (id: string, address = ""): Promise<void> => follow(id, address),
     /** The person said the certificate is their bridge's. */
-    confirm: (id: string, fingerprint: string): Promise<void> => follow(id, fingerprint),
+    confirm: (id: string, fingerprint: string, address = ""): Promise<void> => follow(id, address, fingerprint),
     /** Stops asking; the node ends its pairing by itself. */
     stop(): void {
       run++;
