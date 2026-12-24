@@ -314,6 +314,27 @@ class GridGeometry(TypedDict):
     wiring: Wiring
 
 
+# Hands this controller's linked sources to the invite's controller
+# (docs/decisions/ADR-0056-role-switching.md D8).
+class HandOverSources(TypedDict):
+    # folo://join?..., with a use for each source.
+    code: str
+
+
+class HandedOverSources(TypedDict):
+    # Every paired source, in the order of sources.json.
+    sources: list[HandedOverSourcesSourcesItem]
+
+
+class HandedOverSourcesSourcesItem(TypedDict):
+    id: str
+    name: str
+    # offline: it isn't linked. refused: the source didn't move, and message says why. failed: it
+    # didn't answer in time, so it may have moved.
+    state: Literal['handed_over', 'offline', 'refused', 'failed']
+    message: NotRequired[str]
+
+
 # Liveness only: no configuration.
 class Health(TypedDict):
     status: Literal['ok']
@@ -435,6 +456,9 @@ type ItemType = Literal['palettes', 'reactions', 'looks', 'scenes', 'zone-templa
 class JoinController(TypedDict):
     # folo://join?... (docs/specs/pairing-and-connect.md#source-invite).
     code: str
+    # Lets a controller become a source of the invite's controller; without it a controller refuses
+    # (docs/decisions/ADR-0056-role-switching.md D2).
+    become_source: NotRequired[bool]
 
 
 class JoinRequest(TypedDict):

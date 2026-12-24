@@ -4,7 +4,8 @@
 //! never goes to the log or into an error.
 
 use std::io::{BufRead as _, IsTerminal as _, Read as _};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, State};
@@ -32,7 +33,7 @@ use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
 use crate::node::Node;
 use crate::providers::SecretsFile;
 use crate::server::error;
-use crate::{api, client, lock, source_session, status};
+use crate::{api, client, lock, source_session, status, switching};
 
 /// Reconnecting (docs/specs/source-link.md#transport): the first delay, which
 /// doubles up to the longest; each is cut by up to a quarter at random.
@@ -40,6 +41,8 @@ const BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_se
 const JITTER: f64 = 0.25;
 /// How long `POST /system/join` waits for the outcome.
 const JOIN_WAIT: Duration = Duration::from_secs(10);
+/// How long closing a link in good order may take.
+const SAY_GOODBYE: Duration = Duration::from_secs(1);
 
 pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -52,6 +55,15 @@ pub enum LinkState {
     Connected,
     /// The controller refused this node.
     Rejected,
+}
+
+/// How [`Joiner::pair_once`] ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PairedOnce {
+    Paired,
+    Rejected,
+    /// Nobody answered as the invite's controller in time, and why.
+    Unreachable(String),
 }
 
 /// Why a join didn't start.
@@ -93,12 +105,7 @@ impl Target {
         if let Some(code) = pairing["invite"].as_str()
             && let Ok(invite) = Invite::parse(code)
         {
-            return Some(Self {
-                key: invite.public_key,
-                name: invite.name,
-                addresses: invite.addresses,
-                invite: Some((code.to_owned(), invite.secret)),
-            });
+            return Some(Self::invited(code, invite));
         }
         let owner = &pairing["owner"];
         let key = URL_SAFE_NO_PAD.decode(owner["public_key"].as_str()?).ok()?;
@@ -112,6 +119,16 @@ impl Target {
             addresses: addresses.map(str::to_owned).collect(),
             invite: None,
         })
+    }
+
+    /// The controller of an invite, with the code it was read from.
+    pub fn invited(code: &str, invite: Invite) -> Self {
+        Self {
+            key: invite.public_key,
+            name: invite.name,
+            addresses: invite.addresses,
+            invite: Some((code.to_owned(), invite.secret)),
+        }
     }
 
     pub fn id(&self) -> String {
@@ -148,6 +165,9 @@ pub struct Joiner {
     joins: watch::Sender<u64>,
     /// The state, and the invite count it is about.
     state: watch::Sender<(u64, LinkState)>,
+    /// The key of the controller this source takes configurations from now
+    /// (ADR-0056 D10): the linked one, until it lets the source go.
+    trusted: Mutex<Option<[u8; 32]>>,
     /// The request to join without an invite (ADR-0045).
     pub(crate) asking: Asking,
 }
@@ -161,6 +181,7 @@ impl Joiner {
             name: name.chars().take(MAX_NAME).collect(),
             joins: watch::Sender::new(0),
             state: watch::Sender::new((0, LinkState::Idle)),
+            trusted: Mutex::default(),
             asking: Asking::default(),
         }
     }
@@ -203,6 +224,42 @@ impl Joiner {
             return Ok(false);
         }
         self.join(code).map(|_| true)
+    }
+
+    fn trusted(&self) -> MutexGuard<'_, Option<[u8; 32]>> {
+        self.trusted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes configurations from the controller with `key`, and from no other.
+    pub(crate) fn trust(&self, key: &[u8; 32]) {
+        *self.trusted() = Some(*key);
+    }
+
+    /// Takes no configuration from the controller with `key` any more; false
+    /// when it wasn't the one. A configuration being taken now is taken first.
+    pub(crate) fn distrust(&self, key: &[u8; 32]) -> bool {
+        let mut trusted = self.trusted();
+        let was = trusted.as_ref() == Some(key);
+        if was {
+            *trusted = None;
+        }
+        was
+    }
+
+    /// Takes no configuration from anyone, until the next link.
+    pub(crate) fn trust_nobody(&self) {
+        *self.trusted() = None;
+    }
+
+    /// Does `act` only while the controller with `key` is trusted, which can't
+    /// change meanwhile; false when it isn't. Keep `act` short.
+    pub(crate) fn if_trusted(&self, key: &[u8; 32], act: impl FnOnce()) -> bool {
+        let trusted = self.trusted();
+        let is = trusted.as_ref() == Some(key);
+        if is {
+            act();
+        }
+        is
     }
 
     /// Reads the pairing again and links by it.
@@ -352,33 +409,30 @@ impl Joiner {
         invite: Option<&Secret>,
         join: u64,
     ) -> Ended {
-        let (mut socket, mut channel) = match self.connect(target, address).await {
-            Ok(connected) => connected,
-            Err(why) => return Ended::Unreachable(why),
+        let (mut socket, mut channel, version) = match self.introduce(target, address, invite).await
+        {
+            Ok(linked) => linked,
+            Err(ended) => return ended,
         };
-        let purpose = invite.map_or_else(
-            || json!({"kind": "connect"}),
-            |secret| json!({"kind": "invite", "proof": secret.proof(channel.handshake_hash())}),
-        );
-        let hello = self.hello(&purpose);
-        let welcome = match exchange(&mut socket, &mut channel, &hello).await {
-            Ok(welcome) => welcome,
-            Err(why) => return Ended::Unreachable(why),
-        };
-        let version = welcome["version"].as_str().unwrap_or_default();
-        match welcome["result"].as_str() {
-            Some("ok") if VERSIONS.contains(&version) => {}
-            Some("rejected") => return Ended::Rejected,
-            _ => return Ended::Unreachable("it answered with something unknown".into()),
-        }
         if let Some((code, _)) = &target.invite {
             let (owner, code) = (target.as_owner(), code.clone());
+            let given_up = Arc::new(AtomicBool::new(false));
+            let told = Arc::clone(&given_up);
             self.store(move |secrets| {
+                // Forgotten, or handed over, while the controller was answering
+                if secrets["pairing"]["invite"] != code.as_str() {
+                    told.store(true, Ordering::Relaxed);
+                    return;
+                }
                 set(secrets, "owner", owner);
                 forget_invite(secrets, &code);
             })
             .await;
+            if given_up.load(Ordering::Relaxed) {
+                return Ended::Lost;
+            }
         }
+        self.trust(&target.key);
         log::info!(
             "linked to controller {} at {address} (source link {version})",
             fingerprint(&target.id())
@@ -388,6 +442,73 @@ impl Joiner {
         log::info!("the controller's link: {why}");
         self.state.send_replace((join, LinkState::Connecting));
         Ended::Lost
+    }
+
+    /// Dials `address` and says what for: with the invite's secret, or as a
+    /// paired source without one. The link is up when the controller says `ok`.
+    async fn introduce(
+        &self,
+        target: &Target,
+        address: &str,
+        invite: Option<&Secret>,
+    ) -> Result<(Socket, Channel, String), Ended> {
+        let connected = self.connect(target, address).await;
+        let (mut socket, mut channel) = connected.map_err(Ended::Unreachable)?;
+        let purpose = invite.map_or_else(
+            || json!({"kind": "connect"}),
+            |secret| json!({"kind": "invite", "proof": secret.proof(channel.handshake_hash())}),
+        );
+        let hello = self.hello(&purpose);
+        let welcome = exchange(&mut socket, &mut channel, &hello).await;
+        let welcome = welcome.map_err(Ended::Unreachable)?;
+        let version = welcome["version"].as_str().unwrap_or_default();
+        match welcome["result"].as_str() {
+            Some("ok") if VERSIONS.contains(&version) => Ok((socket, channel, version.to_owned())),
+            Some("rejected") => Err(Ended::Rejected),
+            _ => Err(Ended::Unreachable(
+                "it answered with something unknown".into(),
+            )),
+        }
+    }
+
+    /// Pairs this node with an invite's controller within `within`, and keeps
+    /// nothing here: that is the caller's, once the controller has it on disk
+    /// (ADR-0056 D1, D10). A code whose `ok` was lost works again (ADR-0040 D5).
+    pub(crate) async fn pair_once(&self, target: &Target, within: Duration) -> PairedOnce {
+        let Some((_, secret)) = &target.invite else {
+            return PairedOnce::Rejected;
+        };
+        let why = Mutex::new("the invite has no address".to_owned());
+        let trying = async {
+            loop {
+                for address in &target.addresses {
+                    let mut ended = self.introduce(target, address, Some(secret)).await;
+                    if matches!(ended, Err(Ended::Rejected)) {
+                        ended = self.introduce(target, address, None).await;
+                    }
+                    match ended {
+                        Ok((mut socket, ..)) => {
+                            let _ = timeout(SAY_GOODBYE, socket.close(None)).await;
+                            return PairedOnce::Paired;
+                        }
+                        Err(Ended::Rejected) => return PairedOnce::Rejected,
+                        Err(Ended::Unreachable(this)) => {
+                            log::warn!(
+                                "controller {} at {address}: {this}",
+                                fingerprint(&target.id())
+                            );
+                            *why.lock().unwrap_or_else(PoisonError::into_inner) = this;
+                        }
+                        Err(Ended::Lost) => {}
+                    }
+                }
+                tokio::time::sleep(BACKOFF.0).await;
+            }
+        };
+        let paired = timeout(within, trying).await;
+        paired.unwrap_or_else(|_| {
+            PairedOnce::Unreachable(why.into_inner().unwrap_or_else(PoisonError::into_inner))
+        })
     }
 
     /// Dials `address` and finishes the Noise handshake, which only the holder
@@ -502,6 +623,19 @@ pub(crate) async fn exchange(
 
 // ---------------------------------------------------------------- the API and the command
 
+/// A `JoinController`: the code, and whether a controller may become a source.
+fn join_of(body: &Value) -> Option<(String, bool)> {
+    let fields = body.as_object()?;
+    if !fields.keys().all(|k| k == "code" || k == "become_source") {
+        return None;
+    }
+    let become_source = match fields.get("become_source") {
+        None => false,
+        Some(value) => value.as_bool()?,
+    };
+    Some((fields.get("code")?.as_str()?.to_owned(), become_source))
+}
+
 /// `POST /system/join` (docs/specs/client-api.md#source-invites-and-joining).
 pub async fn join(
     State(node): State<Arc<Node>>,
@@ -515,14 +649,14 @@ pub async fn join(
         Ok(body) => body,
         Err(refused) => return *refused,
     };
-    let code = match body.as_object() {
-        Some(map) if map.len() == 1 => map.get("code").and_then(Value::as_str),
-        _ => None,
-    };
-    let Some(code) = code.map(str::to_owned) else {
-        let why = "the body must be {\"code\": \"folo://join?...\"}";
+    let Some((code, become_source)) = join_of(&body) else {
+        let why =
+            "the body must be {\"code\": \"folo://join?...\"}, with \"become_source\" or without";
         return error(StatusCode::BAD_REQUEST, "bad_body", why);
     };
+    if node.role != "source" && become_source {
+        return switching::become_source(node, code).await;
+    }
     if node.role != "source" {
         return error(
             StatusCode::CONFLICT,

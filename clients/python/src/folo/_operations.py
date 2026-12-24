@@ -620,6 +620,23 @@ class Operations(Transport):
             timeout=timeout,
         )
 
+    async def hand_over_sources(
+        self,
+        body: models.HandOverSources,
+        *,
+        timeout: float = 25,
+    ) -> models.HandedOverSources:
+        """Hand this controller's sources over to another controller, with its invite (admin)."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'sources',
+                'handover',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
     async def get_join_requests(
         self,
         *,
@@ -1072,6 +1089,23 @@ class Operations(Transport):
             (
                 'system',
                 'join',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def leave_controller(
+        self,
+        body: dict[str, Any],
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Make this source forget its controller and become one itself; loopback only."""
+        await self._send(
+            'POST',
+            (
+                'system',
+                'leave',
             ),
             timeout=timeout,
             body=body,

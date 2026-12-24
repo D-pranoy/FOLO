@@ -17,7 +17,7 @@ use crate::node::Node;
 use crate::server::error;
 
 /// `409 overridden`: a variable or a flag fixes the setting.
-fn overridden(by: &Override) -> Response {
+pub(crate) fn overridden(by: &Override) -> Response {
     let body = json!({"error": {
         "code": "overridden",
         "message": format!("{} fixes {}", by.name, by.setting),

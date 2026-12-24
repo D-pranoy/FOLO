@@ -22,20 +22,23 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::api::with_screens;
 use crate::node::Node;
+use crate::switching;
 
 /// What the engine sent is passed on at most this often.
 const PASS_ON_EVERY: Duration = Duration::from_micros(16_667);
 /// How long the controller has to take a part of a message.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the answer to the last request on a link has to go out.
+const LAST_WORD: Duration = Duration::from_millis(500);
 /// How often the node sends `status` while its engine isn't linked.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const TYPE_RPC: u8 = 0x01;
 const TYPE_SURFACE: u8 = 0x02;
 /// JSON-RPC errors.
-const METHOD_NOT_FOUND: i64 = -32601;
-const INVALID_PARAMS: i64 = -32602;
-const NOT_AVAILABLE: i64 = -32000;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
+pub(crate) const NOT_AVAILABLE: i64 = -32000;
 
 /// The link, until it ends; returns why it did. It reads while it sends: with
 /// the controller sending a large configuration and this end its frames, both
@@ -97,12 +100,18 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
             // Taken and answered in one go, after every frame that waited:
             // none rendered under the old one goes out after the answer
             Some((id, config)) = configured.recv() => {
-                let result = config.map(|(revision, config)| {
-                    // Kept with the key the handshake proved (ADR-0051 D2)
-                    node.kept.keep(link.channel.remote_key(), revision, &config);
-                    node.take_config(config);
+                let key = link.channel.remote_key();
+                let result = config.and_then(|(revision, config)| {
+                    let taken = node.joiner.if_trusted(key, || {
+                        // Kept with the key the handshake proved (ADR-0051 D2)
+                        node.kept.keep(key, revision, &config);
+                        node.take_config(config);
+                    });
+                    if !taken {
+                        return Err(refusal(NOT_AVAILABLE, "this source has left"));
+                    }
                     link.newest.configured = true;
-                    json!({})
+                    Ok(json!({}))
                 });
                 link.queue(&answer(&id, result));
             }
@@ -161,7 +170,8 @@ impl Link<'_> {
         self.last_seen = Instant::now();
         let whole = self.assembler.push(plaintext);
         if let Some(message) = whole.map_err(|_| "its fragments don't fit together")? {
-            receive(self.node, &message, &self.answers, &self.configs);
+            let from = *self.channel.remote_key();
+            receive(self.node, from, &message, &self.answers, &self.configs);
         }
         Ok(())
     }
@@ -182,7 +192,7 @@ fn answer(id: &Value, result: Result<Value, RpcError>) -> Vec<u8> {
     })
 }
 
-fn refusal(code: i64, message: &str) -> RpcError {
+pub(crate) fn refusal(code: i64, message: &str) -> RpcError {
     RpcError {
         code,
         message: message.to_owned(),
@@ -212,10 +222,11 @@ async fn clamp_in_turn(
     }
 }
 
-/// Handles a message of the controller. A configuration goes to be checked;
+/// Handles a message of the controller with the key `from`. A configuration goes to be checked;
 /// the engine's answers come through `answers` when they're ready.
 fn receive(
     node: &Arc<Node>,
+    from: [u8; 32],
     message: &[u8],
     answers: &mpsc::UnboundedSender<Vec<u8>>,
     configs: &mpsc::UnboundedSender<(Value, Value)>,
@@ -238,8 +249,22 @@ fn receive(
     }
     let (node, answers) = (Arc::clone(node), answers.clone());
     tokio::spawn(async move {
-        let result = call(&node, &method, params).await;
-        let _ = answers.send(answer(&id, result));
+        let moved = match method.as_str() {
+            "pair.with" => switching::pair_with(&node, &from, &params).await,
+            "pair.remove" => switching::pair_remove(&node, &from, &params).await,
+            _ => {
+                let result = call(&node, &method, params).await;
+                let _ = answers.send(answer(&id, result));
+                return;
+            }
+        };
+        let left = moved.as_ref().ok().copied();
+        let _ = answers.send(answer(&id, moved.map(|_| json!({}))));
+        if let Some(left) = left {
+            // The answer goes out first
+            tokio::time::sleep(LAST_WORD).await;
+            switching::move_on(&node, left);
+        }
     });
 }
 

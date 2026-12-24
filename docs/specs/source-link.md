@@ -122,7 +122,8 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 | `inputs.list` | The inputs available on the source (outputs, inputs, apps playing audio, screens, media session), with capabilities |
 | `media.control {action}` | `play_pause`, `next` or `previous` on the shown media session |
 | `media.art {art_id}` | Returns the album art image (base64) for clients |
-| `pair.with {invite}`, `pair.remove {controller_id}` | Owner only |
+| `pair.with {invite}` | Owner only: [hands the source over](#handing-a-source-over) to the invite's controller |
+| `pair.remove {controller_id}` | Owner only, with its own id: [releases the source](#releasing-a-source) |
 | `update.check`, `update.approve {version}`, `update.cancel` | Owner only |
 | `logs.tail {lines, follow}` | Diagnostics |
 | `restart {component}` | Restart a worker or the node |
@@ -132,6 +133,17 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D22. In v1 the controller sends no packs: an applied scene is a complete copy and reaches the source in `config.apply`. A source that doesn't implement the methods answers `-32601`. When content a source must hold arrives ([content](../architecture/content.md#later)), they work like this:
 - **`packs.install`:** `inline` carries the pack's canonical `.folopack` in base64, and `sha256` its pack hash ([pack format](pack-format.md#validation)). `url` is reserved and not sent. The source checks the hash before anything else and answers `-32000` with the message `hash_mismatch` when it differs. It then validates the pack as the controller's library does, keeps it in its own `library/<author>/<name>/`, replacing any version it had, and answers `{}`.
 - **`packs.remove`:** removes the pack and answers `{}`, also when the source doesn't have it.
+
+### Handing a source over
+
+Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md) D8 to D10. `pair.with` holds an invite of another controller.
+1. The source dials that controller with the invite, for up to 15 s, while this link stays up.
+2. Once that controller has answered `ok`, it is the source's owner. The source takes no `config.apply` from the old one any more, forgets its configuration, answers `{}`, and links to the new owner.
+3. Otherwise it answers `-32000` with the reason, and nothing has changed. An invite it can't read gets `-32602`, and so does one of the sender itself.
+
+### Releasing a source
+
+An owner that unpairs a linked source sends `pair.remove` with its own controller id first (ADR-0056 D7). The source answers `{}` and forgets this controller and its configuration. Any other id gets `-32602`. A source that was a controller before becomes one again.
 
 ### Source → controller (notifications)
 

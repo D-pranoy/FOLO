@@ -35,6 +35,7 @@ use crate::api::{self, Refused, SOURCES};
 use crate::join_requests;
 use crate::node::Node;
 use crate::server::{self, error};
+use crate::switching;
 use crate::zones;
 
 /// How often a link checks its source is still paired.
@@ -405,6 +406,7 @@ pub async fn unpair(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Re
             "the local source isn't a paired one",
         );
     }
+    switching::release(&node, &id).await;
     let done = tokio::task::spawn_blocking(move || unpair_now(&node, &id)).await;
     done.unwrap_or_else(|_| {
         let why = "the source can't be unpaired";
@@ -430,6 +432,19 @@ fn unpair_now(node: &Node, id: &str) -> Response {
         );
     }
     answer
+}
+
+/// Forgets the key of a source that was handed over, and ends its link. Its
+/// settings stay (ADR-0056 D11).
+///
+/// # Errors
+///
+/// When `sources.json` can't be written yet.
+pub(crate) fn forget_key(node: &Node, id: &str) -> Result<(), StoreError> {
+    let _pairing = node.sources.pairing();
+    unpin(node, id, Some(&json!("")));
+    node.sources.end(id);
+    node.store.save(Doc::Sources)
 }
 
 /// Whether `sources.json` pins this key for the source `id`.
@@ -463,8 +478,8 @@ fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<Option<Value>, Re
     Ok(before)
 }
 
-/// Takes a pin back that couldn't be saved: the source has the key it had, or
-/// is gone.
+/// Gives a source the key it had, or none (""), or takes it out: for a pin that
+/// couldn't be saved, and for one handed over.
 fn unpin(node: &Node, id: &str, before: Option<&Value>) {
     let undone = node.store.update(Doc::Sources, |document| {
         let mut all = api::list(document, SOURCES).to_vec();
@@ -479,7 +494,7 @@ fn unpin(node: &Node, id: &str, before: Option<&Value>) {
         Ok::<_, StoreError>(api::with_list(document, SOURCES, all))
     });
     if let Err(why) = undone {
-        log::error!("the unsaved pairing can't be taken back: {why}");
+        log::error!("the pairing can't be taken back: {why}");
     }
     api::written(node, Doc::Sources);
 }

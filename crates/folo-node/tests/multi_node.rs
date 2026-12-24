@@ -367,12 +367,16 @@ async fn a_source_keeps_its_configuration_until_it_is_unpaired() {
     let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
     engine_config(&source, "it is there without the controller", large).await;
 
+    // Away, so that it only hears of it by being refused
+    source.stop().await;
     let controller = Node::start_at(port, &homes[0], None, recorder()).await;
     let path = format!("/sources/{id}");
     assert_eq!(
         controller.call("DELETE", &path, Some(json!({}))).await.0,
         204
     );
+    assert!(kept.exists());
+    let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
     engine_config(&source, "the unpaired source has nothing to do", |length| {
         !large(length)
     })

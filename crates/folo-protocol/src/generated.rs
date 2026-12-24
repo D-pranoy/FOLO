@@ -6353,6 +6353,314 @@ pub struct GridGeometry {
     #[serde(default = "defaults::grid_geometry_wiring")]
     pub wiring: Wiring,
 }
+///Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HandOverSources {
+    ///folo://join?..., with a use for each source.
+    pub code: HandOverSourcesCode,
+}
+///folo://join?..., with a use for each source.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HandOverSourcesCode(::std::string::String);
+impl ::std::ops::Deref for HandOverSourcesCode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HandOverSourcesCode> for ::std::string::String {
+    fn from(value: HandOverSourcesCode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HandOverSourcesCode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 2048usize {
+            return Err("longer than 2048 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HandOverSourcesCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HandOverSourcesCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HandOverSourcesCode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`HandedOverSources`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HandedOverSources {
+    ///Every paired source, in the order of sources.json.
+    pub sources: ::std::vec::Vec<HandedOverSourcesSourcesItem>,
+}
+///`HandedOverSourcesSourcesItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HandedOverSourcesSourcesItem {
+    pub id: HandedOverSourcesSourcesItemId,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub message: ::std::option::Option<HandedOverSourcesSourcesItemMessage>,
+    pub name: HandedOverSourcesSourcesItemName,
+    ///offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.
+    pub state: HandedOverSourcesSourcesItemState,
+}
+///`HandedOverSourcesSourcesItemId`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HandedOverSourcesSourcesItemId(::std::string::String);
+impl ::std::ops::Deref for HandedOverSourcesSourcesItemId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HandedOverSourcesSourcesItemId> for ::std::string::String {
+    fn from(value: HandedOverSourcesSourcesItemId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HandedOverSourcesSourcesItemId {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HandedOverSourcesSourcesItemId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`HandedOverSourcesSourcesItemMessage`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HandedOverSourcesSourcesItemMessage(::std::string::String);
+impl ::std::ops::Deref for HandedOverSourcesSourcesItemMessage {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HandedOverSourcesSourcesItemMessage>
+for ::std::string::String {
+    fn from(value: HandedOverSourcesSourcesItemMessage) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HandedOverSourcesSourcesItemMessage {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 500usize {
+            return Err("longer than 500 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemMessage {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for HandedOverSourcesSourcesItemMessage {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemMessage {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`HandedOverSourcesSourcesItemName`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HandedOverSourcesSourcesItemName(::std::string::String);
+impl ::std::ops::Deref for HandedOverSourcesSourcesItemName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HandedOverSourcesSourcesItemName> for ::std::string::String {
+    fn from(value: HandedOverSourcesSourcesItemName) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HandedOverSourcesSourcesItemName {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for HandedOverSourcesSourcesItemName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HandedOverSourcesSourcesItemName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum HandedOverSourcesSourcesItemState {
+    #[serde(rename = "handed_over")]
+    HandedOver,
+    #[serde(rename = "offline")]
+    Offline,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "failed")]
+    Failed,
+}
+impl ::std::fmt::Display for HandedOverSourcesSourcesItemState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::HandedOver => f.write_str("handed_over"),
+            Self::Offline => f.write_str("offline"),
+            Self::Refused => f.write_str("refused"),
+            Self::Failed => f.write_str("failed"),
+        }
+    }
+}
+impl ::std::str::FromStr for HandedOverSourcesSourcesItemState {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "handed_over" => Ok(Self::HandedOver),
+            "offline" => Ok(Self::Offline),
+            "refused" => Ok(Self::Refused),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HandedOverSourcesSourcesItemState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for HandedOverSourcesSourcesItemState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Liveness only: no configuration.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -8208,6 +8516,9 @@ pub struct JoinConfirmed {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct JoinController {
+    ///Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2).
+    #[serde(default)]
+    pub become_source: bool,
     ///folo://join?... (docs/specs/pairing-and-connect.md#source-invite).
     pub code: JoinControllerCode,
 }
@@ -14652,6 +14963,9 @@ pub struct PairingSecrets {
     pub invite: ::std::option::Option<PairingSecretsInvite>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub owner: ::std::option::Option<PairedController>,
+    ///This node was a controller before it joined its owner, and is one again when that releases it (docs/decisions/ADR-0056-role-switching.md D5). Absent when it wasn't.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub was_controller: ::std::option::Option<bool>,
 }
 ///folo://join?..., until the controller took or refused it.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

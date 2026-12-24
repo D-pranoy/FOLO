@@ -347,6 +347,8 @@ fn unpaired_sources_and_cancelled_invites_are_out() {
     let (_, none) = controller.call("GET", "/sources/invites", &Value::Null);
     assert_eq!(none, json!([]), "used up");
     let paired = format!("/sources/{}", source.status()["id"].as_str().unwrap());
+    // Away, so that nobody tells it (ADR-0056 D7): it comes back and tries
+    drop(source);
     assert_eq!(delete(&controller, &paired).0, 204);
     let stored = std::fs::read(controller_home.0.join("sources.json")).unwrap();
     let stored: Value = serde_json::from_slice(&stored).unwrap();
@@ -356,9 +358,12 @@ fn unpaired_sources_and_cancelled_invites_are_out() {
         delete(&controller, "/sources/local"),
         (409, json!("not_paired"))
     );
+    let source = Node::source(&source_home);
     until("the source is refused", || {
         controller_home.log().contains("it isn't paired\"")
     });
+    let owner = &source.status()["pairing"]["owner"];
+    assert_eq!(*owner, controller.status()["id"], "it keeps its side");
 
     let port = controller.port;
     drop(controller);
@@ -467,7 +472,10 @@ fn finishing_a_restore_lets_no_unpaired_source_in() {
     assert!(controller_home.0.join("restore.pending").exists());
     std::fs::remove_dir_all(&zones).unwrap();
     assert_eq!(controller.sources().len(), 1, "still paired");
+    // Away, so that nobody tells it
+    drop(source);
     assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
+    let _source = Node::source(&source_home);
 
     let (port, linked) = (controller.port, links(&controller_home));
     drop(controller);
@@ -498,8 +506,11 @@ fn a_restore_lets_no_unpaired_source_in() {
     assert_eq!(controller.call("PUT", &path, &named).0, 200);
     let (status, backup) = raw(controller.port, "GET /api/v1/system/backup", b"");
     assert_eq!(status, "200");
+    // Away, so that nobody tells it
+    drop(gone);
     assert_eq!(controller.call("DELETE", &path, &json!({})).0, 204);
     let linked = links(&homes[0]);
+    let gone = Node::source(&homes[1]);
 
     let (status, _) = raw(controller.port, "POST /api/v1/system/restore", &backup);
     assert_eq!(status, "204");

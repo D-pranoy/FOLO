@@ -25,11 +25,14 @@ use crate::cli::{
 };
 use crate::{
     access, auth_api, discovery, hue_sync, import, join, kept_config, live, lock, logs, output,
-    pairing, providers, restore, server, source_links, source_session, zones,
+    pairing, providers, restore, server, source_links, source_session, switching, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
 const SERVER_STOP: Duration = Duration::from_secs(3);
+/// How often and how far apart a node that starts over tries again.
+const START_OVER_TRIES: u32 = 5;
+const START_OVER_PAUSE: Duration = Duration::from_secs(1);
 
 /// The node's settings while it runs.
 struct Settings {
@@ -97,6 +100,8 @@ pub struct Node {
     pub joiner: join::Joiner,
     /// In the source role: the configuration kept for its next start (ADR-0051).
     pub kept: Arc<kept_config::KeptConfig>,
+    /// Changes of the role and of who owns a source (ADR-0056).
+    pub switching: switching::Switching,
 }
 
 impl Node {
@@ -270,6 +275,28 @@ impl Node {
         }
     }
 
+    /// Writes the role to `node.toml`, for the node's next start (ADR-0056).
+    ///
+    /// # Errors
+    ///
+    /// When `node.toml` can't be read or written; it is then as it was.
+    pub fn set_role(&self, role: &str) -> Result<(), String> {
+        let _turn = locked(&self.settings.file);
+        let path = self.place.folders.settings_file();
+        let failed = |why: String| format!("{}: {why}", path.display());
+        let before = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(failed(error.to_string())),
+        };
+        let text = folo_settings::with_role(&before, role).map_err(|e| failed(e.to_string()))?;
+        if text == before {
+            return Ok(());
+        }
+        folo_store::files::write_atomic(&path, text.as_bytes(), false)
+            .map_err(|e| failed(e.to_string()))
+    }
+
     /// `folo reload` (ADR-0034 D7): reads `node.toml` and the documents
     /// again, applies what can change while running, and reports the rest.
     ///
@@ -382,6 +409,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
         kept: kept_config::KeptConfig::in_dir(dir),
+        switching: switching::Switching::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
@@ -579,28 +607,53 @@ pub(crate) async fn run_inner(
         eprintln!("--managed takes no other flags (ADR-0034 D2)");
         return EXIT_USAGE;
     }
-    match start(
-        location,
-        flags,
-        launch,
-        engine,
-        registry,
-        capture,
-        args.listener.as_deref(),
-    )
-    .await
-    {
-        Ok((node, listeners, _lock)) => serve_until(node, listeners, stop).await,
-        Err(failure) => {
-            if log::max_level() == log::LevelFilter::Off {
-                eprintln!("{}", failure.message);
-            } else {
-                log::error!("{}", failure.message);
+    tokio::pin!(stop);
+    // How often a node that starts over may still fail to start
+    let mut tries = 0;
+    loop {
+        let started = start(
+            location,
+            flags.clone(),
+            launch,
+            engine.clone(),
+            registry.clone(),
+            capture.clone(),
+            args.listener.as_deref(),
+        );
+        match started.await {
+            // The home's lock is held until the node has stopped
+            Ok((node, listeners, _lock)) => match serve_until(node, listeners, stop.as_mut()).await
+            {
+                Ended::Stopped(status) => return status,
+                Ended::StartOver => tries = START_OVER_TRIES,
+            },
+            Err(failure) => {
+                if log::max_level() == log::LevelFilter::Off {
+                    eprintln!("{}", failure.message);
+                } else {
+                    log::error!("{}", failure.message);
+                }
+                logs::close_file();
+                if tries == 0 {
+                    return failure.status;
+                }
+                tries -= 1;
+                // The operating system may hold the port for a moment (ADR-0056 D3)
+                tokio::select! {
+                    () = tokio::time::sleep(START_OVER_PAUSE) => {}
+                    () = stop.as_mut() => return failure.status,
+                }
             }
-            logs::close_file();
-            failure.status
         }
     }
+}
+
+/// How serving the node ended.
+enum Ended {
+    /// With this exit status.
+    Stopped(u8),
+    /// The node has another role now, and starts again from its files (ADR-0056 D3).
+    StartOver,
 }
 
 /// Everything up to serving: the lock, the settings, the log, the first
@@ -688,6 +741,7 @@ async fn start(
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
         kept: kept_config::KeptConfig::in_dir(&place.folders.data),
+        switching: switching::Switching::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         name: host_name(),
@@ -874,8 +928,8 @@ async fn bind(
 async fn serve_until(
     node: Arc<Node>,
     listeners: Vec<TcpListener>,
-    stop: impl Future<Output = ()> + Send,
-) -> u8 {
+    stop: std::pin::Pin<&mut (impl Future<Output = ()> + Send)>,
+) -> Ended {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
     let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
@@ -890,9 +944,13 @@ async fn serve_until(
             let _ = halted.wait_for(|h| *h).await;
         }));
     }
-    let mut status = EXIT_OK;
+    let (mut status, mut over) = (EXIT_OK, false);
     tokio::select! {
         () = stop => log::info!("stopping"),
+        () = node.switching.wanted() => {
+            log::info!("stopping, to start over in another role");
+            over = true;
+        }
         ended = servers.join_next() => {
             log::error!("the server stopped: {ended:?}");
             status = EXIT_FAILED;
@@ -932,7 +990,11 @@ async fn serve_until(
     }
     log::info!("stopped");
     logs::close_file();
-    status
+    if over {
+        Ended::StartOver
+    } else {
+        Ended::Stopped(status)
+    }
 }
 
 /// Completes on SIGINT or SIGTERM, or on the Windows console's Ctrl+C,

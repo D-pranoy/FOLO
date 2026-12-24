@@ -43,7 +43,7 @@ Below, **B** is the controller that becomes a source, and **A** the one it joins
 ### Handing over B's own sources
 
 - **D8.** **B asks first, and hands over before it switches,** while its sources are still linked: `POST /sources/handover {code}` (admin) with an invite of A that has a use for each source and one for B. An invite of B's own is `400 bad_invite`. B passes it to each linked source, all at once, and answers with what became of every one: `handed_over`, `offline`, `refused` or `failed`. The person sees this before they go on. Sources that weren't handed over stay B's, and can be paired with A by hand.
-- **D9.** **`pair.with` gets a `role`:** `{invite, role: "owner"}` makes the invite's controller the source's owner in place of the sender. The default, `consumer`, is answered `-32602` until consumer controllers are decided (ADR-0051).
+- **D9.** **`pair.with {invite}` hands the source over:** the invite's controller becomes its owner in place of the sender. The contract's message stays as it is. Consumer controllers will need a way of their own to be added (ADR-0051).
 - **D10.** **The source moves only when the new owner has it.** It takes `pair.with` only from its owner, over the encrypted link. It dials the new controller for up to 15 s while the old link stays up. When that one has answered `ok`, the source replaces the owner in one write, forgets the old configuration, answers `{}`, and links to the new owner. From the moment the new owner is accepted it takes no configuration from the old one. When anything fails it answers `-32000`, and the old owner stays.
 - **D11.** **B keeps a source it handed over without its key,** as a restore does: its name, inputs and surfaces stay in B's dormant configuration, and work again once it is paired with B again.
 - **D12.** **What the invite gives away.** Each source of B learns A's invite, and could use its remaining uses until it expires. B should ask for as many uses as needed, valid for 10 minutes, and A's admin can cancel it.
@@ -65,7 +65,7 @@ Below, **B** is the controller that becomes a source, and **A** the one it joins
 
 ## Consequences
 
-- The client API gets `become_source`, `POST /sources/handover` and `POST /system/leave`, all additions. The source link gets `role` in `pair.with`, and sources answer `pair.with` and `pair.remove` from version 1.7.
+- The client API gets `become_source`, `POST /sources/handover` and `POST /system/leave`, all additions. The source link's messages don't change: sources now answer `pair.with` and `pair.remove`, which were `-32601` before.
 - Everything is refused in demo mode, which fixes the role with a flag.
 - The dialogs (RB-11) have to say what happens: the lights stop until A drives them, and this node's UI is then at this computer only.
 - **To verify:** the switch under the desktop app and in the Windows service, once they exist.

@@ -30,13 +30,13 @@ Supersedes: [ADR-0043](ADR-0043-messages-over-the-source-link.md) D8
 
 ## Open: consumer controllers
 
-The documents give one sentence: a source may have consumer controllers "that only receive surfaces". These questions have to be answered before anything is built. Until then a source has one controller, `pair.with` and `pair.remove` answer `-32601`, and the role `consumer` in `sources.json` isn't used.
+The documents give one sentence: a source may have consumer controllers "that only receive surfaces". These questions have to be answered before anything is built. Until then a source has one controller, and the role `consumer` in `sources.json` isn't used.
 
 1. **Which surfaces?** All that the owner assigned, or some that the owner's admin picks for each consumer? *Proposed: picked per consumer, none by default, since frames of a screen layer show what is on the screen.*
 2. **How does a consumer learn what it gets?** Frames carry an index from the owner's `config.apply`, which a consumer doesn't have. It needs a message of its own that lists the surfaces with their sizes and roles, and renumbering rules. *Proposed: a notification `surfaces`, with the rules of `config.apply`.*
 3. **What else does it get?** Frames only, or activity, now playing and the beat too? Activity is needed for automatic zones. *Proposed: frames and `activity`; not `media`, which is personal.*
-4. **How is one added?** The owner sends `pair.with {invite}` with an invite of the consumer. Must a person at the source agree as well? *Proposed: no; the owner has admin rights (ADR-0008 D6), and the source shows the list of its controllers.*
-5. **Who can end it?** *Proposed: the owner (`pair.remove`), the consumer (by unpairing) and someone at the source; `folo pair reset` ends all.*
+4. **How is one added?** The owner sends the source an invite of the consumer, in a message that differs from `pair.with`, which hands the source over ([ADR-0056](ADR-0056-role-switching.md) D9). Must a person at the source agree as well? *Proposed: no; the owner has admin rights (ADR-0008 D6), and the source shows the list of its controllers.*
+5. **Who can end it?** *Proposed: the owner, the consumer (by unpairing) and someone at the source; `folo pair reset` ends all.*
 6. **Different rates and sizes.** The owner alone decides how a surface is rendered. *Proposed: a consumer gets what the owner asked for, and scales it.*
 7. **When the owner is gone,** does the source go on rendering for its consumers from the kept configuration? *Proposed: yes, D1 makes it possible; after an unpairing (D6), no.*
 

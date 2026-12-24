@@ -520,6 +520,22 @@ impl SourceLink {
     ///
     /// [`RequestError`]: no engine linked, no answer in time, or an error answer.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RequestError> {
+        self.request_within(REQUEST_TIMEOUT, method, params).await
+    }
+
+    /// [`request`](Self::request) that waits for its answer at most `within`,
+    /// for what takes a source longer.
+    ///
+    /// # Errors
+    ///
+    /// As [`request`](Self::request). After [`RequestError::Timeout`], and
+    /// after a link that ended meanwhile, the source may have done it.
+    pub async fn request_within(
+        &self,
+        within: Duration,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RequestError> {
         let requests = self.shared.lock().requests.clone();
         let Some(requests) = requests else {
             return Err(RequestError::Offline);
@@ -533,7 +549,7 @@ impl SourceLink {
         if requests.send(call).is_err() {
             return Err(RequestError::Offline);
         }
-        match tokio::time::timeout(REQUEST_TIMEOUT, answer).await {
+        match tokio::time::timeout(within, answer).await {
             Err(_) => Err(RequestError::Timeout),
             Ok(Err(_)) => Err(RequestError::Offline),
             Ok(Ok(result)) => result.map_err(RequestError::Rpc),

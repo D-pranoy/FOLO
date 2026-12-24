@@ -272,6 +272,20 @@ pub fn with_remote_access(
     Ok(document.to_string())
 }
 
+/// `file` (the text of `node.toml`) with another role and everything else,
+/// comments included, as it was.
+///
+/// # Errors
+///
+/// [`SettingsError::File`] when `file` isn't TOML.
+pub fn with_role(file: &str, role: &str) -> Result<String, SettingsError> {
+    let mut document: toml_edit::DocumentMut = file
+        .parse()
+        .map_err(|e: toml_edit::TomlError| SettingsError::File(e.to_string()))?;
+    set(document.as_table_mut(), "role", role.into());
+    Ok(document.to_string())
+}
+
 /// Sets a value, keeping the comment beside the old one.
 fn set(table: &mut dyn toml_edit::TableLike, key: &str, mut value: toml_edit::Value) {
     match table.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
@@ -460,6 +474,21 @@ mod tests {
         );
         assert!(with_remote_access("remote_access = 1", None, &[]).is_err());
         assert!(with_remote_access("= broken", None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_role_is_set_beside_what_the_file_has() {
+        let file = "# mine\nrole = \"source\" # for now\n\n[listen]\nport = 9000\n";
+        assert_eq!(
+            with_role(file, "controller").unwrap(),
+            file.replace("source", "controller")
+        );
+        let made = with_role("[listen]\nport = 9000\n", "source").unwrap();
+        let read = layer(Some(&made), &|_| None, &[], Launch::Managed).unwrap();
+        assert_eq!(read.json["role"], "source");
+        assert_eq!(read.json["listen"]["port"], 9000);
+        assert_eq!(with_role("", "source").unwrap(), "role = \"source\"\n");
+        assert!(with_role("= broken", "source").is_err());
     }
 
     #[test]

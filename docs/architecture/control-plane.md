@@ -29,6 +29,8 @@ When a controller becomes a source:
 
 Going back: the owner controller releases the source, or someone at the machine chooses **Leave controller**. The node returns to the controller role with its dormant configuration.
 
+[ADR-0056](../decisions/ADR-0056-role-switching.md) has the details: a controller hands its sources over and pairs with the other one first, switches only when that worked, and then starts over within its process. The role is written to `node.toml`, so it can't be switched while a variable or a flag fixes it.
+
 ## Ports
 
 - **Only the controller listens on the network**: one TCP port, default `8777`, carrying the HTTP API, the UI, WebSockets (live data, source links, ingest) and the unauthenticated health endpoint.
