@@ -27,7 +27,7 @@
     if (needed && !armed) {
       armed = true;
       // By keyboard (no click count) it waits as long as it has focus
-      if (event.detail) timer = setTimeout(disarm, 3000);
+      if (event.detail || document.activeElement !== event.currentTarget) timer = setTimeout(disarm, 3000);
       return;
     }
     disarm();
@@ -35,6 +35,8 @@
   }
 
   function key(event: KeyboardEvent): void {
+    // Held down, Enter would arm and confirm in one go
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
     if (event.key !== "Escape" || !armed) return;
     event.preventDefault();
     disarm();

@@ -378,6 +378,20 @@ test("focus follows the selection when a segment goes, and Ctrl+Z brings it back
   await expect(remove).toBeFocused();
   await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
 
+  // Held, Enter only arms it; and armed by a click that gives no focus, it disarms by itself
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Escape");
+  await remove.evaluate((element: HTMLElement) => {
+    element.blur();
+    element.click();
+  });
+  await expect(confirm).toHaveCount(1);
+  await expect(remove).toHaveCount(1);
+  await remove.focus();
+
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(2);
