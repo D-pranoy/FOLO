@@ -357,7 +357,7 @@ test("a person at the source picks a found controller by its fingerprint", async
   await button(page, "Look for controllers").click();
   // Markup is only text
   await expect(page.getByText("<b>Living room</b>")).toHaveCount(2);
-  await expect(page.getByText(/Anyone on the network can use any name/)).toBeVisible();
+  await expect(page.getByText(/Anyone on the network can\s+use any name/)).toBeVisible();
   await expect(page.getByText(/one may be missing/)).toBeVisible();
   // The fingerprint stands first in each entry, and only its own key can give it one
   await expect(page.getByText(real)).toHaveCount(1);
