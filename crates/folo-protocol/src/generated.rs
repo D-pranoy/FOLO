@@ -15988,6 +15988,9 @@ pub struct ProviderSecrets {
     ///Hue application key.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub app_key: ::std::option::Option<ProviderSecretsAppKey>,
+    ///The Hue bridge that gave the keys, lowercase. They go to no other.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub bridge_id: ::std::option::Option<ProviderSecretsBridgeId>,
     ///The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub certificate_sha256: ::std::option::Option<ProviderSecretsCertificateSha256>,
@@ -16044,6 +16047,60 @@ impl ::std::convert::TryFrom<::std::string::String> for ProviderSecretsAppKey {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for ProviderSecretsAppKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///The Hue bridge that gave the keys, lowercase. They go to no other.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ProviderSecretsBridgeId(::std::string::String);
+impl ::std::ops::Deref for ProviderSecretsBridgeId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ProviderSecretsBridgeId> for ::std::string::String {
+    fn from(value: ProviderSecretsBridgeId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ProviderSecretsBridgeId {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 32usize {
+            return Err("longer than 32 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProviderSecretsBridgeId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProviderSecretsBridgeId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ProviderSecretsBridgeId {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,

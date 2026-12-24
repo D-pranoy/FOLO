@@ -425,7 +425,7 @@ async fn an_instance_given_another_bridge_loses_its_keys() {
     instance["name"] = json!("Renamed");
     instance["settings"]["bridge_id"] = json!(BRIDGE_ID.to_uppercase());
     assert_eq!(node.call("PUT", path, Some(&instance)).await.0, 200);
-    assert_eq!(node.call("PUT", path, Some(&json!([]))).await.0, 400);
+    assert_eq!(node.call("PUT", path, Some(&json!([]))).await.0, 422);
     assert_eq!(node.secrets()["providers"]["hue1"], keys);
 
     instance["settings"]["bridge_id"] = json!("001788fffe000009");
