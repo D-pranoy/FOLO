@@ -51,11 +51,10 @@ package() {
     x86_64) folder="folo_${_version}_linux_x64" ;;
     aarch64) folder="folo_${_version}_linux_arm64" ;;
   esac
+  # The archive has the node in a folder for its version, with a launcher that a
+  # package has no use for: pacman updates this install
+  local node="versions/${_version}"
   cd "${srcdir}/${folder}"
-  # In an archive that updates itself, the node is in a folder for its version,
-  # with a launcher that a package has no use for
-  local node=.
-  if [ -d "versions/${_version}" ]; then node="versions/${_version}"; fi
 
   # The node finds its engine and its capture agent beside its own executable
   install -dm755 "${pkgdir}/usr/lib/folo" "${pkgdir}/usr/bin"

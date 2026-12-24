@@ -63,7 +63,7 @@ mkdir -p "$stand_ins/folo-source/_internal/folo_source/contracts"
 cp /usr/bin/true "$stand_ins/folo-source/folo-source"
 cp "$repo/specs/generated/folo.schema.json" "$stand_ins/folo-source/_internal/folo_source/contracts/"
 python -B "$repo/scripts/archives.py" build --type linux-headless --arch x64 --version "$version" \
-  --node /usr/bin/true --agent /usr/bin/true --engine "$stand_ins/folo-source" --out "$work"
+  --node /usr/bin/true --agent /usr/bin/true --launcher /usr/bin/true --engine "$stand_ins/folo-source" --out "$work"
 archive="folo_${version}_linux_x64.tar.gz"
 
 step 'It refuses to build with the checksums in the repository'

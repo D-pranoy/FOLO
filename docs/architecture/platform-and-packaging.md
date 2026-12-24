@@ -58,14 +58,18 @@ System services start the node with `--service`, which picks the service folders
 
 | In the folder | Archives | What it is |
 |---|---|---|
-| `folo`, `folo-source`, `folo-capture` (`.exe` on Windows) | all | The node, with the effect engine and the capture agent it looks for beside itself |
-| `_internal/` | all | The frozen engine's modules, the metadata and licences of its packages, and the contracts' schema file |
-| `install-type` | all | The [marker](../specs/update-manifest.md#install-type-marker): `linux-headless`, `windows-headless` or `windows-portable` |
-| `LICENSE`, `THIRD_PARTY_NOTICES` | all | Licences |
+| `folo` (`folo.exe`) | all | The **launcher**, which starts the version that `launcher.json` names |
+| `launcher.json` | all | The version and its program ([specification](../specs/archive-install.md#launcherjson)) |
 | `portable.ini` | Windows portable | Keeps the data in `data` beside it ([folders](control-plane.md#folders)) |
 | `systemd/user/folo.service`, `systemd/system/folo-controller.service`, `sysusers.d/folo.conf` | Linux | The [units](#services), for the Arch package and for installing by hand. They expect the folder's content in `/usr/lib/folo` |
+| `versions/<version>/` | all | Everything of that version: the rows below |
+| … `folo`, `folo-source`, `folo-capture` (`.exe` on Windows) | all | The node, with the effect engine and the capture agent it looks for beside itself |
+| … `_internal/` | all | The frozen engine's modules, the metadata and licences of its packages, and the contracts' schema file |
+| … `install-type` | all | The [marker](../specs/update-manifest.md#install-type-marker): `linux-headless`, `windows-headless` or `windows-portable` |
+| … `LICENSE`, `THIRD_PARTY_NOTICES` | all | Licences |
 
-- **Self-updating installs** (Proposed, ADR-0053 with RB-17): given the launcher (`--launcher`), the script puts it in the folder as `folo`, writes `launcher.json` beside it, and moves everything else to `versions/<version>/`, except `portable.ini` and the units. CI and releases pass it once the launcher has landed; until then an archive install is only told about updates. The portable archive also needs the node to look for `portable.ini` beside the launcher first.
+- These installs update themselves: an update adds a folder to `versions/` and the launcher changes over ([archive install](../specs/archive-install.md)). Where the node may only read its folder, as `folo-controller.service` may only read `/usr/lib/folo`, an admin updates it.
+- The portable archive must not be released before the node looks for `portable.ini` beside the launcher, which is part of RB-17: it would lose its data folder.
 - **The check** refuses everything else. That includes files the freeze shouldn't have left in `_internal/` (the installer's files with the repository's path, `.env`, tests, sources), text files there that hold a folder of the building computer, programs for another system or architecture, links that lead outside or through another link, names that Windows doesn't take, and libraries that are neither in the archive nor certain to be on the system ([Linux](#linked-libraries), [Windows](#windows-runtime-libraries)).
   - A package that the engine starts to use is added to `PACKAGES` in the script.
   - The check doesn't look for paths inside programs: Rust puts the folder of cargo's registry into panic messages ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline) step 1).
@@ -112,7 +116,7 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
   - The app's first run asks about the background service and start at sign-in.
   - Runtime dependencies: the [linked libraries](#linked-libraries), `libpulse0` (loaded for audio capture, [ADR-0031](../decisions/ADR-0031-linux-audio-capture.md); `pulseaudio-libs` in the rpm), `xdg-desktop-portal` (plus the KDE or GNOME backend), `libwebkit2gtk-4.1`, `libayatana-appindicator3`.
 - **Arch / AUR:** `packaging/arch/PKGBUILD` for `folo-bin`. It repackages the signed release tarball, ships the same units and depends on the packages of the [linked libraries](#linked-libraries), `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1` and `libayatana-appindicator`. `packaging/arch/check.sh` validates it with `makepkg` and `namcap` in an Arch container, in CI and by hand.
-  - It puts the [archive](#archives)'s node and workers in `/usr/lib/folo`, links `/usr/bin/folo` to the node, and writes the install type `aur`.
+  - It puts the node and workers from the [archive](#archives)'s version folder in `/usr/lib/folo`, without the launcher, links `/usr/bin/folo` to the node, and writes the install type `aur`.
   - The checksums in the repository are zeros, so it refuses to build until a release's are filled in.
   - A beta's version loses its hyphen, which pacman doesn't allow: `1.2.0-beta.1` becomes `1.2.0beta.1`.
 - **AppImage:** start at sign-in uses an XDG entry with the `$APPIMAGE` path, with a warning if the file moves. It links the system's libpipewire.

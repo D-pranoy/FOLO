@@ -475,7 +475,7 @@ jobs:
           for type in "${types[@]}"; do
             uv run python scripts/archives.py build --type "$type" --arch "$arch" --version "$version" \
               --node "target/release/folo$end" --agent "target/release/folo-capture$end" \
-              --engine dist/folo-source --out dist/archives
+              --launcher "target/release/folo-launcher$end" --engine dist/folo-source --out dist/archives
           done
           uv run python scripts/archives.py check dist/archives/*.*
           uv run python scripts/archives.py sums dist/archives
@@ -487,18 +487,19 @@ jobs:
           end=
           if [ "$RUNNER_OS" = Windows ]; then end=.exe; fi
           uv run python scripts/archives.py libraries \
-            "target/release/folo$end" "target/release/folo-capture$end" "dist/folo-source/folo-source$end"
-      - name: The node from an unpacked archive runs the engine beside it
+            "target/release/folo$end" "target/release/folo-capture$end" "target/release/folo-launcher$end" "dist/folo-source/folo-source$end"
+      - name: The launcher of an unpacked archive starts the node, which runs the engine beside it
         run: |
           mkdir "$RUNNER_TEMP/unpacked"
           archives=("$PWD"/dist/archives/folo_*)
           cd "$RUNNER_TEMP/unpacked"
           if [ "$RUNNER_OS" = Windows ]; then 7z x "${archives[0]}" > /dev/null; else tar xzf "${archives[0]}"; fi
           cd folo_*
-          ./folo-capture --version
+          versions/*/folo-capture --version
           home="$RUNNER_TEMP/archive-node"
           ./folo --home "$home" --port 8791 &
-          trap 'kill $!' EXIT
+          # Windows ends the launcher alone, and not the node it started
+          trap 'kill $!; if [ "$RUNNER_OS" = Windows ]; then taskkill //F //IM folo.exe || true; fi' EXIT
           for _ in $(seq 60); do
             ./folo --home "$home" status --port 8791 --json > status.json || true
             if grep -A 4 '"folo-source"' status.json | grep -q '"running"'; then exit 0; fi

@@ -23,6 +23,8 @@ import pytest
 from scripts import archives
 from scripts.archives import KINDS, ArchiveError, Kind, Programs
 
+# Where a version's files are in the archives below
+V = 'versions/1.2.0'
 LINUX = KINDS['linux-headless']
 HEADLESS = KINDS['windows-headless']
 PORTABLE = KINDS['windows-portable']
@@ -83,7 +85,8 @@ class Built:
         self.write(node)
         self.write(agent)
         self.write(f'folo-source/{engine}')
-        self.launcher: Path | None = None
+        self.launcher = folder / 'folo-launcher'
+        self.launcher.write_bytes(program(kind, arch) + b'launcher')
         self.module = '_internal/numpy/core.' + ('pyd' if kind.windows else 'so')
         for name in (archives.SCHEMA, self.module):
             self.add(name)
@@ -133,8 +136,10 @@ def test_the_layout(tmp_path: Path, kind: Kind, arch: str, name: str) -> None:
     assert [p.name for p in path.parent.iterdir()] == [name]
     archives.check(path)
 
+    folder = name.removesuffix('.zip').removesuffix('.tar.gz')
+    files = {name.removeprefix(f'{folder}/'): data for name, data in contents(path).items()}
     end = '.exe' if kind.windows else ''
-    layout = {
+    beside = {
         f'folo{end}',
         f'folo-source{end}',
         f'folo-capture{end}',
@@ -144,18 +149,25 @@ def test_the_layout(tmp_path: Path, kind: Kind, arch: str, name: str) -> None:
         'THIRD_PARTY_NOTICES',
         'install-type',
     }
+    top = {f'folo{end}', 'launcher.json'}
     if kind is PORTABLE:
-        layout.add('portable.ini')
+        top.add('portable.ini')
     if kind is LINUX:
-        layout |= {
+        top |= {
             'systemd/user/folo.service',
             'systemd/system/folo-controller.service',
             'sysusers.d/folo.conf',
         }
-    folder = name.removesuffix('.zip').removesuffix('.tar.gz')
-    files = contents(path)
-    assert set(files) == {f'{folder}/{inside}' for inside in layout}
-    assert files[f'{folder}/install-type'].decode() == f'{kind.id}\n'
+    assert set(files) == top | {f'{V}/{inside}' for inside in beside}
+    assert files[f'{V}/install-type'].decode() == f'{kind.id}\n'
+    # The launcher has the node's name, and starts the node of its version
+    assert files[f'folo{end}'] == built.launcher.read_bytes()
+    assert files[f'{V}/folo{end}'] == built.node.read_bytes()
+    assert json.loads(files['launcher.json']) == {
+        'format': 1,
+        'program': f'folo{end}',
+        'current': '1.2.0',
+    }
 
 
 def test_the_ids_are_the_nodes_install_types() -> None:
@@ -167,9 +179,9 @@ def test_the_ids_are_the_nodes_install_types() -> None:
 def test_the_programs_are_executable_and_root_owns_everything(tmp_path: Path) -> None:
     with tarfile.open(Built(tmp_path, LINUX).build()) as tar:
         members = {info.name.partition('/')[2]: info for info in tar}
-    for name in LINUX.programs:
+    for name in ('folo', *(f'{V}/{program}' for program in LINUX.programs)):
         assert members[name].mode == 0o755
-    assert members['LICENSE'].mode == 0o644
+    assert members['launcher.json'].mode == members[f'{V}/LICENSE'].mode == 0o644
     assert {(m.uid, m.gid, m.uname) for m in members.values()} == {(0, 0, 'root')}
 
 
@@ -245,7 +257,7 @@ def test_links_of_the_engine(tmp_path: Path) -> None:
     link.symlink_to('numpy/core.so')
     path = built.build()
     with tarfile.open(path) as tar:
-        info = tar.getmember('folo_1.2.0_linux_x64/_internal/core.so')
+        info = tar.getmember(f'folo_1.2.0_linux_x64/{V}/_internal/core.so')
         assert (info.issym(), info.linkname) == (True, 'numpy/core.so')
     link.unlink()
     link.symlink_to('../../../secret')
@@ -271,9 +283,14 @@ def repack(
     [
         ('LICENSE', 'name', 'elsewhere/LICENSE', 'outside the folder'),
         ('LICENSE', 'name', 'folo_1.2.0_linux_x64/../LICENSE', 'outside the folder'),
-        ('LICENSE', 'name', 'folo_1.2.0_linux_x64/studio.json', 'missing: LICENSE'),
+        ('LICENSE', 'name', 'folo_1.2.0_linux_x64/studio.json', 'missing: .*/LICENSE'),
         ('LICENSE', 'name', 'folo_1.2.0_linux_x64/aux.txt', 'Windows does not take'),
-        ('_internal/numpy/core.so', 'name', 'folo_1.2.0_linux_x64/x', 'not in the layout: x'),
+        (
+            '_internal/numpy/core.so',
+            'name',
+            f'folo_1.2.0_linux_x64/{V}/x',
+            f'not in the layout: {V}/x',
+        ),
         ('_internal/numpy/core.so', 'name', 'folo_1.2.0_linux_x64/folo', 'twice'),
         ('_internal/numpy/core.so', 'mode', 0o4755, 'mode 4755'),
         ('_internal/numpy/core.so', 'uid', 1000, 'not owned by root'),
@@ -287,7 +304,7 @@ def test_check_refuses(
     path = Built(tmp_path, LINUX).build()
 
     def change(info: tarfile.TarInfo, data: bytes) -> tuple[tarfile.TarInfo, bytes]:
-        if info.name == f'folo_1.2.0_linux_x64/{name}':
+        if info.name == f'folo_1.2.0_linux_x64/{V}/{name}':
             setattr(info, attribute, value)
             if attribute == 'type':
                 data = b''
@@ -330,7 +347,7 @@ def add_members(path: Path, *members: tuple[str, str | bytes]) -> None:
 
 
 def test_check_refuses_links_that_only_look_right(tmp_path: Path) -> None:
-    inside = '_internal/numpy'
+    inside = f'{V}/_internal/numpy'
     path = Built(tmp_path / 'a', LINUX).build()
     # As a text it leads to core.so, but through d it leads outside
     add_members(path, (f'{inside}/a/d.so', '../..'), (f'{inside}/a/l.so', 'd.so/../numpy/core.so'))
@@ -363,7 +380,7 @@ def test_check_refuses_links_that_only_look_right(tmp_path: Path) -> None:
 def test_a_stray_file_of_the_freeze(tmp_path: Path, kind: Kind, name: str) -> None:
     built = Built(tmp_path, kind)
     built.add(f'_internal/{name}')
-    with pytest.raises(ArchiveError, match=f'not in the layout: _internal/{re.escape(name)}'):
+    with pytest.raises(ArchiveError, match=f'not in the layout: {V}/_internal/{re.escape(name)}'):
         built.build()
     assert list(built.out.iterdir()) == []
 
@@ -478,30 +495,26 @@ def test_the_packages_depend_on_the_declared_libraries() -> None:
         assert f'`{for_fedora}`' in page_text
 
 
-@pytest.mark.parametrize('kind', [LINUX, HEADLESS, PORTABLE])
-def test_a_first_install_with_the_launcher(tmp_path: Path, kind: Kind) -> None:
-    built = Built(tmp_path, kind)
-    built.launcher = tmp_path / 'folo-launcher'
-    built.launcher.write_bytes(program(kind, 'x64') + b'launcher')
-    path = built.build('1.2.0-beta.1')
-    archives.check(path)
+def test_check_wants_the_launcher(tmp_path: Path) -> None:
+    built = Built(tmp_path, LINUX)
+    path = built.build()
+    version = json.dumps({'format': 1, 'program': 'folo', 'current': '1.1.0'}).encode()
+    repack(path, lambda i, d: (i, version if i.name.endswith('launcher.json') else d))
+    with pytest.raises(ArchiveError, match=r'launcher\.json: not the content'):
+        archives.check(path)
 
-    folder = path.name.removesuffix('.zip').removesuffix('.tar.gz')
-    files = {name.removeprefix(f'{folder}/'): data for name, data in contents(path).items()}
-    node, engine, agent = kind.programs
-    version = 'versions/1.2.0-beta.1'
-    assert files[node].endswith(b'launcher')
-    assert files[f'{version}/{node}'].endswith(node.encode())
-    assert json.loads(files['launcher.json']) == {
-        'format': 1,
-        'program': node,
-        'current': '1.2.0-beta.1',
-    }
-    beside = {engine, agent, node, built.module, archives.SCHEMA}
-    beside |= {'install-type', 'LICENSE', 'THIRD_PARTY_NOTICES'}
-    assert {n for n in files if n.startswith('versions/')} == {f'{version}/{n}' for n in beside}
-    top = {name for name in files if not name.startswith('versions/')}
-    assert top == {node, 'launcher.json', *kind.top_files}
+    # The version's files alone, as an update may hold them, are no first install
+    def flat(info: tarfile.TarInfo, data: bytes) -> tuple[tarfile.TarInfo, bytes]:
+        info.name = info.name.replace(f'/{V}/', '/')
+        return info, data
+
+    path = built.build()
+    with tarfile.open(path) as tar:
+        names = [name.partition('/')[2] for name in tar.getnames()]
+    assert 'launcher.json' in names
+    repack(path, flat)
+    with pytest.raises(ArchiveError, match='twice'):
+        archives.check(path)
 
     built.launcher.write_bytes(b'#!/bin/sh')
     with pytest.raises(ArchiveError, match='folo-launcher: not a program'):
@@ -530,7 +543,7 @@ def test_check_refuses_another_marker(tmp_path: Path) -> None:
 def test_check_refuses_two_names_windows_takes_for_one(tmp_path: Path) -> None:
     path = Built(tmp_path, HEADLESS).build()
     with zipfile.ZipFile(path, 'a') as archive:
-        info = zipfile.ZipInfo('folo_1.2.0_windows_x64/FOLO.EXE')
+        info = zipfile.ZipInfo(f'folo_1.2.0_windows_x64/{V}/FOLO.EXE')
         info.external_attr = 0o100644 << 16
         archive.writestr(info, b'')
     with pytest.raises(ArchiveError, match='twice'):
@@ -540,7 +553,16 @@ def test_check_refuses_two_names_windows_takes_for_one(tmp_path: Path) -> None:
 def test_the_command_line(tmp_path: Path) -> None:
     built = Built(tmp_path, PORTABLE)
     command = [sys.executable, str(archives.ROOT / 'scripts' / 'archives.py')]
-    programs = ['--node', built.node, '--agent', built.agent, '--engine', built.engine]
+    programs = [
+        '--node',
+        built.node,
+        '--agent',
+        built.agent,
+        '--launcher',
+        built.launcher,
+        '--engine',
+        built.engine,
+    ]
     options = ['--type', 'windows-portable', '--arch', 'x64', '--version', '1.2.0']
     subprocess.run([*command, 'build', *options, *programs, '--out', built.out], check=True)
     path = built.out / 'FOLO_1.2.0_x64-portable.zip'

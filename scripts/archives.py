@@ -2,10 +2,12 @@
 The headless and portable archives of a release (RB-23 step 6, ADR-0018 D3), put
 together from programs that are already built. The layout is in
 docs/architecture/platform-and-packaging.md#archives. Standard library only.
+These installs update themselves (docs/specs/archive-install.md): a launcher starts
+the version in versions/.
 
     python scripts/archives.py build --type linux-headless --arch x64 --version 1.2.0 \\
         --node target/release/folo --agent target/release/folo-capture \\
-        --engine dist/folo-source --out dist/release
+        --launcher target/release/folo-launcher --engine dist/folo-source --out dist/release
     python scripts/archives.py check dist/release/folo_1.2.0_linux_x64.tar.gz
     python scripts/archives.py sums dist/release
 
@@ -17,8 +19,6 @@ docs/architecture/platform-and-packaging.md#archives. Standard library only.
 - `libraries` does that last check for programs that are in no archive yet.
 - `sums` writes SHA256SUMS for every file in a folder, as `sha256sum -c` reads it.
   It refuses a folder with folders in it.
-- With `--launcher`, `build` makes the layout of docs/specs/archive-install.md, which
-  updates itself; without it, an install that is only told about updates.
 """
 
 from __future__ import annotations
@@ -90,7 +90,9 @@ INTERNAL = {
 LOCAL_PATH = re.compile(rb'file:/|/(?:home|Users)/[^/\s]+/|[A-Za-z]:[\\/]+Users[\\/]')
 # Names and characters that Windows can't have, which updates refuse on every system
 RESERVED = re.compile(
-    r'(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\..*)?|.*[<>:"|?*\\\x00-\x1f].*|.*[. ]', re.I
+    r'(?:aux|con|nul|prn|(?:com|lpt)[0-9\xb9\xb2\xb3]) *(?:\..*)?'
+    r'|.*[<>:"|?*\\\x00-\x1f].*|.*[. ]',
+    re.I,
 )
 
 # e_machine of an ELF program, Machine of a PE program
@@ -183,6 +185,11 @@ class Member:
     data: Path | bytes = b''
     mode: int = 0o644
     link: str | None = None  # a symbolic link's target
+
+
+def version_folder(version: str) -> str:
+    """Where a version's files are; an update adds a folder and never touches the rest."""
+    return f'versions/{version}/'
 
 
 def parse_name(name: str) -> tuple[Kind, str, str]:
@@ -304,12 +311,12 @@ def engine_members(engine: Path) -> Iterator[tuple[str, Member]]:
 
 @dataclass(frozen=True)
 class Programs:
-    """What was built. With the launcher the archive is a first install that updates itself."""
+    """What was built."""
 
     node: Path
     engine: Path  # the frozen engine's folder
     agent: Path
-    launcher: Path | None = None
+    launcher: Path  # what people and services start; it is named like the node
 
 
 def collect(kind: Kind, arch: str, version: str, built: Programs) -> dict[str, Member]:
@@ -326,13 +333,10 @@ def collect(kind: Kind, arch: str, version: str, built: Programs) -> dict[str, M
     beside |= {n: Member(path, 0o755) for n, path in zip(kind.programs, programs, strict=True)}
     beside |= {name: Member(data) for name, data in kind.version_files.items()}
     top = {name: Member(data) for name, data in kind.top_files.items()}
-    if built.launcher is None:
-        members = beside | top
-    else:
-        members = {f'versions/{version}/{name}': member for name, member in beside.items()} | top
-        members[node_name] = Member(built.launcher, 0o755)
-        members[LAUNCHER] = Member(kind.launcher_file(version))
-        programs = (*programs, built.launcher)
+    members = {f'{version_folder(version)}{name}': member for name, member in beside.items()} | top
+    members[node_name] = Member(built.launcher, 0o755)
+    members[LAUNCHER] = Member(kind.launcher_file(version))
+    programs = (*programs, built.launcher)
     for program in programs:
         if not program.is_file():
             raise ArchiveError(f'{program}: no such file')
@@ -536,13 +540,10 @@ def check(path: Path, name: str | None = None) -> None:
     kind, version, arch = parse_name(name or path.name)
     found = read_archive(path, kind, kind.folder(version, arch))
 
-    # With a launcher, the version's files are in a folder of their own
-    beside = f'versions/{version}/' if LAUNCHER in found else ''
-    programs = [beside + program for program in kind.programs]
+    beside = version_folder(version)
+    programs = [*(beside + program for program in kind.programs), kind.programs[0]]
     fixed = {beside + name: data for name, data in kind.version_files.items()} | kind.top_files
-    if beside:
-        programs.append(kind.programs[0])
-        fixed[LAUNCHER] = kind.launcher_file(version)
+    fixed[LAUNCHER] = kind.launcher_file(version)
     internal = f'{beside}_internal/'
 
     if missing := sorted({*programs, *fixed, beside + SCHEMA} - set(found)):
@@ -606,7 +607,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     build_args.add_argument(
         '--launcher',
         type=Path,
-        help='the folo-launcher program: the archive is then a first install that updates itself',
+        required=True,
+        help='the folo-launcher program',
     )
     build_args.add_argument('--out', required=True, type=Path, help='the folder to write into')
     check_args = commands.add_parser('check', help='check the layout of archives')
