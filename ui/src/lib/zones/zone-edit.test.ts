@@ -12,6 +12,7 @@ import {
   resizeLine,
   screenPlane,
   stripRole,
+  targetBack,
   tellAdded,
   withReference,
 } from "./zone-edit";
@@ -134,10 +135,36 @@ describe("lights added to a zone", () => {
     expect([...playedRoles(show, "other"), ...playedRoles(null, "z")]).toEqual([]);
   });
 
-  it("leave with what fed them, and not with what others use", () => {
-    const next = addTargets(migrated, [strip, lamp], ids(), MAIN).zone;
-    expect(removeTarget(removeTarget(next, "strip"), "lamp").mappings).toEqual([]);
-    expect(removeTarget(next, "strip").surfaces).toEqual(migrated.surfaces);
+  it("leave with what fed them, and not with what others use or the scene plays on", () => {
+    const none = new Set<string>();
+    const { zone: next } = addTargets({ ...migrated, surfaces: [] }, [strip, lamp], ids(), none);
+    // The lamp shares the strip's surface
+    expect(next.surfaces).toHaveLength(1);
+    expect(removeTarget(next, "strip", none).surfaces).toHaveLength(1);
+    expect(removeTarget(removeTarget(next, "strip", none), "lamp", none)).toMatchObject({ surfaces: [], mappings: [] });
+    const role = new Set([next.surfaces[0]?.role ?? ""]);
+    expect(removeTarget(removeTarget(next, "strip", role), "lamp", role).surfaces).toEqual(next.surfaces);
+  });
+
+  it("show the scene again when taken out and added back, or when another strip takes their place", () => {
+    const { zone: one } = addTargets(migrated, [strip], ids(), MAIN);
+    const without = removeTarget(one, "strip", MAIN);
+    expect(without.surfaces).toEqual(migrated.surfaces);
+    const again = addTargets(without, [strip], ids(), MAIN);
+    expect(again.dark).toEqual([]);
+    expect(again.zone).toEqual(one);
+    const other = { ...strip, id: "new", provider: matrix.provider };
+    expect(roleOf(addTargets(without, [other], ids(), MAIN).zone, "new")).toBe("strip.main");
+  });
+
+  it("come back with Undo as they were, once", () => {
+    const { zone: both } = addTargets(migrated, [strip, lamp], ids(), MAIN);
+    const none = new Set<string>();
+    const out = removeTarget(both, "strip", none);
+    expect(targetBack(out, both, "strip")).toEqual({ ...both, mappings: [...both.mappings].reverse() });
+    // Added again by hand meanwhile
+    const again = addTargets(out, [strip], ids(), MAIN).zone;
+    expect(targetBack(again, both, "strip")).toBe(again);
   });
 
   it("have the node's strip roles, long ids included", () => {

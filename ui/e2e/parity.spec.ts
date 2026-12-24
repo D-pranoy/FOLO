@@ -250,8 +250,14 @@ test("a zone that exists takes a light, has it drawn, and gives it up", async ({
   await page.getByRole("button", { name: /^Take it out\?/ }).click();
   await expect.poll(() => node.zone().targets).toHaveLength(0);
   expect(node.zone().mappings).toEqual([]);
-  await undo(page);
+  // What the scene plays on stays, so the strip shows it again when it is added back
+  expect(node.zone().surfaces.map((s: { role: string }) => s.role)).toEqual(["strip.main"]);
+  await page.getByRole("button", { name: "Add lights…" }).click();
+  await page.getByRole("button", { name: "Show lights" }).click();
+  await page.getByRole("checkbox", { name: /Shelf strip/ }).click();
+  await page.getByRole("button", { name: "Add to the zone" }).click();
   await expect.poll(() => node.zone().targets).toHaveLength(1);
+  expect(node.zone().mappings).toMatchObject([{ surface: "s1", target: "strip" }]);
   expect(problems).toEqual([]);
 });
 

@@ -245,17 +245,34 @@ export function tellAdded({ added, refused, dark }: Added, zone: string): string
   return said.join(". ");
 }
 
-/** The zone without a light, what fed it, and the strip surface that only it showed. */
-export function removeTarget(zone: Zone, id: string): Zone {
+/**
+ * The zone without a light, what fed it, and the strip surface that only it
+ * showed. One that the scene plays on stays, so that the next light shows the
+ * scene again.
+ */
+export function removeTarget(zone: Zone, id: string, played: ReadonlySet<string>): Zone {
   const mappings = zone.mappings.filter((m) => m.target !== id);
   const freed = new Set(zone.mappings.filter((m) => m.target === id).map((m) => m.surface));
   for (const { surface } of mappings) freed.delete(surface);
   return {
     ...zone,
     targets: zone.targets.filter((t) => t.id !== id),
-    surfaces: zone.surfaces.filter((s) => s.kind !== "strip" || !freed.has(s.id)),
+    surfaces: zone.surfaces.filter((s) => s.kind !== "strip" || !freed.has(s.id) || played.has(s.role)),
     mappings,
   };
+}
+
+/** The zone with a light back that `before` had, and what fed it; as it is when it has the light already. */
+export function targetBack(zone: Zone, before: Zone, id: string): Zone {
+  const target = before.targets.find((t) => t.id === id);
+  if (!target || clash(zone.targets, target)) return zone;
+  const fed = before.mappings.filter((m) => m.target === id && !zone.mappings.some((n) => n.id === m.id));
+  const gone = before.surfaces.filter(
+    (s) => fed.some((m) => m.surface === s.id) && !zone.surfaces.some((n) => n.id === s.id),
+  );
+  const targets = [...zone.targets];
+  targets.splice(before.targets.indexOf(target), 0, target);
+  return { ...zone, targets, surfaces: [...zone.surfaces, ...gone], mappings: [...zone.mappings, ...fed] };
 }
 
 /** A length that cells or elements were written for, kept while the strip has another one. */

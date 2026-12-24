@@ -12,9 +12,12 @@
   import LedCount from "./LedCount.svelte";
   import type { Target } from "./lights";
   import ReferenceObject from "./ReferenceObject.svelte";
-  import { referenceBack, removeTarget, withReference, type Reference } from "./zone-edit";
+  import { playedRoles, referenceBack, removeTarget, targetBack, withReference, type Reference } from "./zone-edit";
 
   let { session, zone }: { session: Session; zone: Zone } = $props();
+
+  // svelte-ignore state_referenced_locally
+  const show = session.show;
 
   let selected = $state<string | null>(null);
   /** The next drag on the map draws the selected line. */
@@ -43,10 +46,10 @@
   }
 
   function remove(light: Target): void {
-    const { targets, surfaces, mappings } = $state.snapshot(zone) as Zone;
-    write((z) => removeTarget(z, light.id));
+    const before = $state.snapshot(zone) as Zone;
+    write((z) => removeTarget(z, light.id, playedRoles($show.doc, z.id)));
     select(null);
-    undoToast(`Took ${light.name} out of ${zone.name}`, () => write((z) => ({ ...z, targets, surfaces, mappings })));
+    undoToast(`Took ${light.name} out of ${zone.name}`, () => write((z) => targetBack(z, before, light.id)));
   }
 
   function arrange(reference: Reference, said?: string): void {
