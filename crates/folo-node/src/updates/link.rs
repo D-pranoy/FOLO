@@ -36,6 +36,8 @@ pub(super) struct Remote {
     told: Option<ReleaseVersion>,
     /// The channel it was told, since this controller started.
     channel: Option<Channel>,
+    /// It didn't answer that: it is told again on its next link, not before.
+    unanswered: bool,
     /// It should check now.
     pub check: bool,
 }
@@ -72,7 +74,7 @@ impl Updates {
         let remote = Remote {
             current: plain(version, MAX_VERSION),
             seen: before.seen,
-            channel: before.channel,
+            channel: before.channel.filter(|_| !before.unanswered),
             check: before.check,
             ..Remote::default()
         };
@@ -237,10 +239,14 @@ fn ask(
                     remote.message = "This source can't be updated from here.".into();
                 }
             }
-            Err(RequestError::Offline | RequestError::Timeout) => {
+            Err(why @ (RequestError::Offline | RequestError::Timeout)) => {
                 if let Some(remote) = updates.state().remotes.get_mut(&id) {
                     if method == "update.check" {
-                        remote.channel = None;
+                        if matches!(why, RequestError::Timeout) {
+                            remote.unanswered = true;
+                        } else {
+                            remote.channel = None;
+                        }
                     } else if version.is_some() && remote.told == version {
                         remote.told = None;
                         remote.activity = Activity::None;
