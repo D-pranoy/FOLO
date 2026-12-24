@@ -734,8 +734,13 @@ fn update_service(place: &Place, demo: bool) -> updates::Updates {
     let updates = updates::Updates::new(&place.folders.data, &place.exe_dir);
     if demo {
         updates.hold("The demo takes no updates.");
+        return updates;
     }
-    updates
+    let folders = &place.folders;
+    match updates::adapter::here(&folders.home, &folders.data, place.service) {
+        Some(applier) => updates.applying(applier),
+        None => updates,
+    }
 }
 
 /// Why the node can't start, and after a failed update also what to do about

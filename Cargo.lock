@@ -982,6 +982,7 @@ dependencies = [
  "folo-store",
  "folo-supervisor",
  "folo-update",
+ "folo-update-apply",
  "futures-util",
  "gethostname",
  "getrandom 0.3.4",

@@ -1,6 +1,6 @@
 # Updates (OTA)
 
-Status: Accepted · Implementation: Partial (`crates/folo-update`: versions, channels, the marker, the manifest and its checks; `crates/folo-update-apply`: downloads, applying, health and rollback; the node: checking, approvals, the policy and the order. The node doesn't apply updates yet)
+Status: Accepted · Implementation: Partial (`crates/folo-update`: versions, channels, the marker, the manifest and its checks; `crates/folo-update-apply`: downloads, applying, health and rollback; the node: checking, approvals, the policy, the order, and applying. No update public key is built in, and no package has the launcher yet)
 
 Decided in [ADR-0020](../decisions/ADR-0020-ota-updates.md), the manifest and its checks in [ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md), approvals, the policy and the order in [ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md) (proposed), and downloading, applying and rolling back in [ADR-0053](../decisions/ADR-0053-applying-updates.md) (proposed).
 

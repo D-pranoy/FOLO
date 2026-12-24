@@ -35,6 +35,7 @@ folo-settings = { path = "../folo-settings" }
 folo-store = { path = "../folo-store" }
 folo-supervisor = { path = "../folo-supervisor" }
 folo-update = { path = "../folo-update" }
+folo-update-apply = { path = "../folo-update-apply" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 gethostname = "1"
 getrandom = { version = "0.3", features = ["std"] }

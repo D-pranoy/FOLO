@@ -261,16 +261,9 @@ pub fn locate(
 /// install's `data` are: the launcher's for a program in a version's folder,
 /// `<folder>/versions/<version>/`, which the next update deletes. Otherwise
 /// the program's own (docs/architecture/control-plane.md#folders).
-fn install_dir(exe_dir: &Path) -> &Path {
-    let launcher = || {
-        let version = exe_dir.file_name()?.to_str()?;
-        folo_update::ReleaseVersion::parse(version).ok()?;
-        let versions = exe_dir.parent()?;
-        let folder = versions.parent()?;
-        let is = versions.file_name()? == "versions" && folder.join("launcher.json").is_file();
-        is.then_some(folder)
-    };
-    launcher().unwrap_or(exe_dir)
+fn install_dir(exe_dir: &Path) -> PathBuf {
+    // Any file of the version's folder will do
+    folo_update_apply::launcher_folder(&exe_dir.join("folo")).unwrap_or_else(|| exe_dir.to_owned())
 }
 
 /// [`locate`] for the program in `exe_dir`.
@@ -280,7 +273,7 @@ fn locate_from(
     flags: &[(&'static str, String)],
     launch: Launch,
 ) -> Result<Place, Failure> {
-    let install_dir = install_dir(&exe_dir).to_owned();
+    let install_dir = install_dir(&exe_dir);
     let cwd = std::env::current_dir().unwrap_or_default();
     let home_override = location.home.clone().or_else(|| match launch {
         Launch::Foreground => env_var("FOLO_HOME")

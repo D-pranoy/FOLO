@@ -6,6 +6,7 @@
 //! A build without an update public key trusts no release, so it asks for
 //! none (ADR-0052 D2). Tests ask a fake server on loopback only.
 
+pub mod adapter;
 pub mod api;
 pub mod apply;
 mod feed;
