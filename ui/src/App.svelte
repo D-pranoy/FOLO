@@ -2,9 +2,12 @@
 <script lang="ts">
   import { reduceTransparency, setReduceTransparency } from "./lib/appearance";
   import NavIcon from "./lib/components/NavIcon.svelte";
+  import PageStart from "./lib/components/PageStart.svelte";
+  import PageStatus from "./lib/components/PageStatus.svelte";
   import Panel from "./lib/components/Panel.svelte";
   import Pill from "./lib/components/Pill.svelte";
   import SheetHost from "./lib/components/SheetHost.svelte";
+  import SkipLink from "./lib/components/SkipLink.svelte";
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import { toReaction, type Reaction } from "./lib/logic/reactions";
@@ -90,6 +93,7 @@
   }}
 />
 
+<SkipLink />
 <div class={["shell", { solo: settingUp }]}>
   <header>
     <h1>FOLO</h1>
@@ -107,6 +111,7 @@
         <Switch label="Advanced" checked={$advanced} onchange={setAdvanced} />
       {/if}
     </span>
+    <PageStatus connection={$live.state} save={$saveState} />
   </header>
 
   <!-- The first run has the page to itself. A row, a column or the bottom bar, by width -->
@@ -124,9 +129,10 @@
       <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
     {/if}
 
+    <PageStart name={ROUTES.find(([id]) => id === route)?.[1] ?? ""} away={settingUp} />
     {#if !$app.loaded}
       <Panel>
-        <p>{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
+        <p role="status">{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
       </Panel>
     {:else if settingUp}
       <!-- Nothing else until it is done or skipped -->

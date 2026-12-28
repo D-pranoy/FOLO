@@ -6,6 +6,8 @@
   import { liveFeed } from "../canvas/feed";
   import Strip from "../canvas/Strip.svelte";
   import Track from "../canvas/Track.svelte";
+  import { holdFocus } from "../a11y/focus";
+  import { duplicateKey, segmentAt, taken } from "../a11y/shortcuts";
   import type { ShowDocument, Zone } from "../api/types";
   import Card from "../components/Card.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
@@ -79,6 +81,15 @@
     $app.effects.find((e) => e.id === "audio-visualizer")?.params_schema as ParamsSchema | undefined,
   );
 
+  let list = $state<SegmentList>();
+  let adder = $state<HTMLElement>();
+  /** The panels follow the selection, so a button in them may go with it. */
+  const refocus = (id: string | null = selected, rescue = holdFocus()): void =>
+    void rescue(
+      () => list?.row(id),
+      () => adder,
+    );
+
   const byId = (id: string | null): Segment | undefined => segments.find((s) => s.id === id);
 
   function duplicate(id = selected): void {
@@ -90,16 +101,19 @@
     settleLanes(next, copy.id);
     write(next);
     chosen = copy.id;
+    refocus();
   }
 
-  function remove(id = selected): void {
-    const gone = byId(id);
+  function remove(id: string | null = selected): void {
+    const index = segments.findIndex((s) => s.id === id);
+    const gone = segments[index];
     if (!gone) return;
-    const index = segments.indexOf(gone);
     const next = segments.filter((s) => s !== gone);
-    chosen = next[Math.min(index, next.length - 1)]?.id ?? null;
+    const neighbour = next[Math.min(index, next.length - 1)]?.id ?? null;
+    if (id === selected) chosen = neighbour;
     inspecting = false;
     undoable(`Deleted ${gone.name}`, next);
+    refocus(neighbour);
   }
 
   function react(reaction: Reaction, scope: Scope, keepRange: boolean): void {
@@ -197,15 +211,22 @@
     opened = { id, menu: showMenu(name, actions) };
   }
 
-  /** Delete and Ctrl/⌘+D, except while typing. */
+  /** Escape, Delete on a segment, and Ctrl/⌘+D, except while typing. */
   function shortcut(event: KeyboardEvent): void {
-    // An open sheet covers the page, shortcuts and all
+    // An open sheet has the keys to itself, and Escape closes it
     if ($openSheets) return;
-    const target = event.target as HTMLElement;
-    if (view !== "edit" || event.defaultPrevented || target.closest("input, textarea, select") || !current) return;
-    if (event.key === "Escape") chosen = null;
-    else if (event.key === "Delete") remove();
-    else if (event.key.toLowerCase() === "d" && (event.ctrlKey || event.metaKey)) duplicate();
+    if (view !== "edit" || taken(event)) return;
+    if (event.key === "Delete") {
+      const id = segmentAt(event.target, selected);
+      if (!id) return;
+      // Held down, it would go through the list
+      if (!event.repeat) remove(id);
+    } else if (!current) return;
+    else if (event.key === "Escape") {
+      const { id } = current;
+      chosen = null;
+      refocus(id);
+    } else if (duplicateKey(event)) duplicate();
     else return;
     event.preventDefault();
   }
@@ -337,6 +358,7 @@
   async function reset(): Promise<void> {
     if (!$show.doc) return;
     const undo = snapshot();
+    const rescue = holdFocus();
     try {
       await session.run((client) => client.post("/show/reset", { body: { zones: [zone.id] } }));
     } catch (cause) {
@@ -344,6 +366,7 @@
       return;
     }
     chosen = undefined;
+    refocus(selected, rescue);
     undoToast("Reset to the default segments", undo);
   }
 </script>
@@ -456,7 +479,7 @@
     <div class="pane">
       <Card title="Segments" key="segments">
         <div class="actions">
-          <button type="button" class="btn" onclick={() => add()}>Add segment</button>
+          <button type="button" class="btn" bind:this={adder} onclick={() => add()}>Add segment</button>
           {#each KINDS as kind (kind)}
             <button type="button" class="btn" onclick={() => addOfKind(kind)}>+ {kind}</button>
           {/each}
@@ -479,6 +502,7 @@
           />
         </div>
         <SegmentList
+          bind:this={list}
           {segments}
           {selected}
           {feed}

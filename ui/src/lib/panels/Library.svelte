@@ -1,5 +1,6 @@
 <!-- The effects menu: every scene of the installed packs (parity checklist §2). -->
 <script lang="ts">
+  import { rescueFocus } from "../a11y/focus";
   import { fmtHz } from "../canvas/paint";
   import { longPress } from "../gestures/longpress";
   import type { Layer } from "../logic/layers";
@@ -42,6 +43,8 @@
   // svelte-ignore state_referenced_locally
   const show = session.show;
   const OPEN = "studio.openCategories";
+  const uid = $props.id();
+  let root: HTMLElement;
 
   let entries = $state.raw<Entry[]>([]);
   let categories = $state.raw<readonly Category[]>([]);
@@ -159,6 +162,7 @@
 
   function remove(entry: Entry): void {
     editing = expanded = null;
+    void rescueFocus(() => root.querySelector("summary"));
     const wasDefault = defaultRef === entry.ref;
     if (wasDefault) session.show.edit("default", (doc) => (doc.default_scene = ""));
     const restore = (): void => {
@@ -195,19 +199,29 @@
   };
 </script>
 
-<div class="body">
+<div class="body" bind:this={root}>
   <div class="top">
     <input type="search" placeholder="Search effects" aria-label="Search effects" bind:value={query} />
-    <button type="button" class="btn" aria-expanded={saving} onclick={() => (saving = !saving)}>Save current</button>
+    <button
+      type="button"
+      class="btn"
+      aria-expanded={saving}
+      aria-controls={saving ? `${uid}-save` : undefined}
+      onclick={() => (saving = !saving)}
+    >
+      Save current
+    </button>
   </div>
   <p class="note">Click an effect to apply it; Undo brings yours back. ★ marks the default that Reset all restores.</p>
   {#if saving}
-    <PresetForm
-      title="Save the current segments"
-      saveLabel="Save preset"
-      onsave={saveCurrent}
-      oncancel={() => (saving = false)}
-    />
+    <div id={`${uid}-save`}>
+      <PresetForm
+        title="Save the current segments"
+        saveLabel="Save preset"
+        onsave={saveCurrent}
+        oncancel={() => (saving = false)}
+      />
+    </div>
   {/if}
   {#each shown as group (group.id)}
     <details open={!!terms || shownOpen.includes(group.id)}>
@@ -261,6 +275,7 @@
                 type="button"
                 class="btn"
                 aria-expanded={expanded === entry.ref}
+                aria-controls={expanded === entry.ref ? `${uid}-details` : undefined}
                 aria-label={`Details for ${entry.name}`}
                 onclick={() => {
                   expanded = expanded === entry.ref ? null : entry.ref;
@@ -271,7 +286,7 @@
               </button>
             </div>
             {#if expanded === entry.ref}
-              <div class="details">
+              <div class="details" id={`${uid}-details`}>
                 {#if entry.description}<small>{entry.description}</small>{/if}
                 <ul class="ranges">
                   {#each made?.ranges ?? [] as range, i (i)}
@@ -299,6 +314,7 @@
                       type="button"
                       class="btn"
                       aria-expanded={editing === entry.ref}
+                      aria-controls={editing === entry.ref ? `${uid}-edit` : undefined}
                       onclick={() => (editing = editing === entry.ref ? null : entry.ref)}
                     >
                       Edit
@@ -306,15 +322,17 @@
                   {/if}
                 </div>
                 {#if editing === entry.ref}
-                  <PresetForm
-                    title="Edit preset"
-                    saveLabel="Save changes"
-                    name={entry.name}
-                    tags={entry.tags}
-                    onsave={(name, tags) => saveEdit(entry, name, tags)}
-                    oncancel={() => (editing = null)}
-                    ondelete={() => remove(entry)}
-                  />
+                  <div id={`${uid}-edit`}>
+                    <PresetForm
+                      title="Edit preset"
+                      saveLabel="Save changes"
+                      name={entry.name}
+                      tags={entry.tags}
+                      onsave={(name, tags) => saveEdit(entry, name, tags)}
+                      oncancel={() => (editing = null)}
+                      ondelete={() => remove(entry)}
+                    />
+                  </div>
                 {/if}
               </div>
             {/if}

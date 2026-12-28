@@ -9,6 +9,7 @@
   import type { Session } from "../stores/session";
   import { heightOf, heights, reverse, rotate, setHeight } from "./fixes";
   import type { Target } from "./lights";
+  import LightPosition from "./LightPosition.svelte";
 
   let { session, zone }: { session: Session; zone: Zone } = $props();
 
@@ -56,6 +57,9 @@
 
 {#if current}
   {const height = $derived(heightOf(current))}
+  {#key current.id}
+    <LightPosition light={current} bounds={zone.bounds} onchange={put} />
+  {/key}
   <div class="row height">
     <label for={slider}>Height (m)</label>
     {#if coarse.current}

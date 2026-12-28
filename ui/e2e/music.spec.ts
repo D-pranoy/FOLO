@@ -426,7 +426,7 @@ test("the zone's mode, brightness, output and ambient light are saved", async ({
   const output = page.getByRole("switch", { name: "Lights" });
   await output.click();
   await expect(output).not.toBeChecked();
-  await expect(page.getByText("Lights off")).toBeVisible();
+  await expect(page.getByText("Lights off", { exact: true })).toBeVisible();
 
   await page.waitForTimeout(500);
   await page.screenshot({ path: `screenshots/${info.project.name}-zone.png`, fullPage: true });
