@@ -29,6 +29,8 @@ When a controller becomes a source:
 
 Going back: the owner controller releases the source, or someone at the machine chooses **Leave controller**. The node returns to the controller role with its dormant configuration.
 
+[ADR-0056](../decisions/ADR-0056-role-switching.md) has the details: a controller hands its sources over and pairs with the other one first, switches only when that worked, and then starts over within its process. The role is written to `node.toml`, so it can't be switched while a variable or a flag fixes it.
+
 ## Ports
 
 - **Only the controller listens on the network**: one TCP port, default `8777`, carrying the HTTP API, the UI, WebSockets (live data, source links, ingest) and the unauthenticated health endpoint.
@@ -85,7 +87,7 @@ Recovery: `folo pair reset` or the local UI. You must be at the machine; it can'
   - source-to-controller status, activity, metrics and update progress
   - binary surface frames
 - Specified in [source link](../specs/source-link.md).
-- **Central management:** the controller stores every source's configuration (inputs, assigned surfaces, scenes, packs) and pushes it by revision. A source keeps the last configuration it applied.
+- **Central management:** the controller stores every source's configuration (inputs, assigned surfaces, scenes, packs) and pushes it by revision. A source keeps the last configuration it applied, with its owner's key, and starts from it as soon as its controller is linked. Without that link it captures neither the screen nor sound and renders nothing. It forgets the configuration when its controller refuses it as unpaired, and with `folo pair reset` ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
 
 ## Settings layering
 
@@ -148,7 +150,7 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo controllers [--json]` | The controllers that the running source finds over mDNS, with their fingerprints. The names prove nothing (ADR-0058 D3). | 0 when it searched, also without a find; 1 on a failure; 3 when no node runs |
 | `folo ask [<fingerprint>]`, `folo ask --address <address> --public-key <key>` | Asks a controller to let the running source in without an invite: found by its fingerprint, picked from a list without one, or given in full. Shows the 6-digit code, and asks a person to type `yes` if the controller shows the same one; needs a terminal for its input and output (ADR-0058 D7). `folo ask --cancel` ends a request that was left open. | 0 when paired, or cancelled with `--cancel`; 1 when refused, stopped or on a failure; 3 when no node runs |
 | `folo identity [--json]` | The running controller's name, fingerprint, public key and addresses, for a person at a source (ADR-0058 D8) | 0 when printed; 1 on a failure; 3 when no node runs |
-| `folo pair reset` | Makes a source forget its controller and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
+| `folo pair reset` | Makes a source forget its controller, that controller's configuration and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
 
 A usage error exits with status 2.
 
@@ -163,7 +165,7 @@ A usage error exits with status 2.
   - **Stopping:** it shuts down cleanly on SIGINT, SIGTERM and Windows console control events (Ctrl+C, Ctrl+Break, closing its console), and joins its threads with timeouts.
 - **Starting the engine** ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D9):
   - The node runs `folo-source` from its own executable's folder, or else from the `PATH`, with its own environment minus the `FOLO_*` variables, plus the link's URL and launch token.
-  - It runs in the controller role while `local_source.enabled` is on. In the source role it always runs, and it gets no configuration until the node's owner controller sends one (RB-16).
+  - It runs in the controller role while `local_source.enabled` is on. In the source role it always runs, and it has a configuration only while the owner controller is linked; when that link ends, the node starts the engine again without one, which closes its inputs ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
   - **Restarts:** when it exits without being asked to, or is hung (5 s without a message or without reading one, or 30 s without linking after it starts or its link ends), the node starts a new one after 1 s, doubling up to 60 s, each delay cut by up to 25% at random. The delay starts over once the engine has stayed linked for 60 s. A hung engine is killed first.
   - **Stopping:** the node sends `restart {component: engine}`, which ends the engine with status 0, and kills it if it hasn't exited after 5 s.
 - **The engine's configuration** is the `config.apply` the node builds from its documents. It sends it after the handshake, and again when a document it comes from changes or a zone is activated or deactivated:

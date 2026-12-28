@@ -77,7 +77,7 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
 - **`ok`** to an invite means that the pairing is on the controller's disk. When it can't be written, the controller closes the link without an answer (ADR-0041 D3).
 - **After pairing,** a `connect` from a source whose static key isn't paired is rejected.
 - **Pinning:** the source accepts only the controller whose key it has from the invite. Another machine at the same address can't finish the handshake, and the source keeps trying.
-- **Refusals** carry no reason. The controller closes the link after `rejected`.
+- **Refusals** carry no reason. The controller closes the link after `rejected`. A source whose `connect` is `rejected` forgets the configuration it had from this controller; it keeps the pairing and tries again ([ADR-0051](../decisions/ADR-0051-managing-a-source.md) D6).
 - **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. Each end sends a heartbeat, a Noise message with an empty plaintext, every 5 s, and closes a link on which no message decrypted for 15 s. WebSocket pings don't count ([ADR-0041](../decisions/ADR-0041-source-link-hardening.md) D1). A paired source's new link replaces its old one.
 
 ### Join requests
@@ -117,12 +117,13 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 
 | Method | Purpose |
 |---|---|
-| `config.apply {revision, inputs, surfaces, scenes, publish}` | The full source configuration. Each assigned surface carries its zone's `beat_offset_ms` and `album_colors`, which its layers use. `publish` holds the requested resolution, rate and compression per surface, the signals to send with their signal index, and the surfaces whose layers' levels to send (`levels`). |
+| `config.apply {revision, inputs, surfaces, scenes, publish}` | The full source configuration. Each assigned surface carries its zone's `beat_offset_ms` and `album_colors`, which its layers use. `publish` holds the requested resolution, rate and compression per surface, the signals to send with their signal index, and the surfaces whose layers' levels to send (`levels`). The source keeps it, without `signals` and `levels`, for the next link, and uses it only while linked ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)). |
 | `packs.install {id, version, url \| inline, sha256}`, `packs.remove {id}` | [Content distribution](#content-distribution); not sent in v1 |
 | `inputs.list` | The inputs available on the source (outputs, inputs, apps playing audio, screens, media session), with capabilities |
 | `media.control {action}` | `play_pause`, `next` or `previous` on the shown media session |
 | `media.art {art_id}` | Returns the album art image (base64) for clients |
-| `pair.with {invite}`, `pair.remove {controller_id}` | Owner only |
+| `pair.with {invite}` | Owner only: [hands the source over](#handing-a-source-over) to the invite's controller |
+| `pair.remove {controller_id}` | Owner only, with its own id: [releases the source](#releasing-a-source) |
 | `update.check`, `update.approve {version}`, `update.cancel` | Owner only |
 | `logs.tail {lines, follow}` | Diagnostics |
 | `restart {component}` | Restart a worker or the node |
@@ -132,6 +133,17 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D22. In v1 the controller sends no packs: an applied scene is a complete copy and reaches the source in `config.apply`. A source that doesn't implement the methods answers `-32601`. When content a source must hold arrives ([content](../architecture/content.md#later)), they work like this:
 - **`packs.install`:** `inline` carries the pack's canonical `.folopack` in base64, and `sha256` its pack hash ([pack format](pack-format.md#validation)). `url` is reserved and not sent. The source checks the hash before anything else and answers `-32000` with the message `hash_mismatch` when it differs. It then validates the pack as the controller's library does, keeps it in its own `library/<author>/<name>/`, replacing any version it had, and answers `{}`.
 - **`packs.remove`:** removes the pack and answers `{}`, also when the source doesn't have it.
+
+### Handing a source over
+
+Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md) D8 to D10. `pair.with` holds an invite of another controller.
+1. The source dials that controller with the invite, for up to 12 s, while this link stays up.
+2. Once that controller has answered `ok`, it is the source's owner. The source takes no `config.apply` from the old one any more, forgets its configuration, answers `{}`, and links to the new owner.
+3. Otherwise it answers `-32000` with the reason, and nothing has changed. An invite it can't read gets `-32602`, and so does one of the sender itself.
+
+### Releasing a source
+
+An owner that unpairs a linked source sends `pair.remove` with its own controller id first (ADR-0056 D7). The source answers `{}` and forgets this controller and its configuration. Any other id gets `-32602`. A source that was a controller before becomes one again.
 
 ### Source → controller (notifications)
 

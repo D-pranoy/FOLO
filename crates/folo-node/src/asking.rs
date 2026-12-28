@@ -17,6 +17,7 @@ use folo_supervisor::link::{REMOTE_HEARTBEAT, REMOTE_TIMEOUT, REMOTE_VERSIONS};
 use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -26,6 +27,7 @@ use crate::join_requests::{compared, other_code};
 use crate::node::Node;
 use crate::server::error;
 use crate::source_links::unix_now;
+use crate::switching;
 
 const TOO_LATE: &str = "nobody approved it in time";
 
@@ -85,11 +87,30 @@ struct Request {
 /// The request this source has made, if any: one at a time, and the last one
 /// stays to be looked at until the next.
 #[derive(Default)]
-pub struct Asking(Mutex<Option<Arc<Request>>>);
+pub struct Asking {
+    request: Mutex<Option<Arc<Request>>>,
+    /// The requests' tasks, which may write the pairing until they end.
+    tasks: Mutex<JoinSet<()>>,
+}
 
 impl Asking {
     fn lock(&self) -> MutexGuard<'_, Option<Arc<Request>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.request.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tasks(&self) -> MutexGuard<'_, JoinSet<()>> {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Cancels the request, and waits until nothing of it can write any more.
+    pub(crate) async fn stop(&self) {
+        let request = self.lock().take();
+        if let Some(request) = request {
+            // Too late while the controller is being pinned: then it is waited for
+            request.cancel();
+        }
+        let mut tasks = std::mem::take(&mut *self.tasks());
+        while tasks.join_next().await.is_some() {}
     }
 }
 
@@ -318,7 +339,7 @@ async fn own(node: &Arc<Node>, target: &Target, address: String) -> Result<(), S
         let stored = secrets.update(|secrets| {
             late = taken(secrets);
             if !late {
-                secrets["pairing"] = json!({"owner": owner});
+                switching::set_owner(secrets, owner);
             }
         });
         stored.map(|()| late)
@@ -329,6 +350,8 @@ async fn own(node: &Arc<Node>, target: &Target, address: String) -> Result<(), S
         Ok(Err(why)) => return Err(format!("the pairing can't be saved: {why}")),
         Err(_) => return Err("the pairing can't be saved".into()),
     }
+    // Given for whoever there was before (ADR-0056 D14)
+    node.forget_consent();
     node.joiner.start_over();
     Ok(())
 }
@@ -459,14 +482,19 @@ pub async fn start(
     });
     {
         let mut current = node.joiner.asking.lock();
+        if node.switching.closed() {
+            return conflict("switching", "this node is changing its role");
+        }
         // One on screen is never replaced (D7)
         if current.as_ref().is_some_and(|r| r.state.borrow().open()) {
             return conflict("request_open", "a request is open: cancel it first");
         }
         *current = Some(Arc::clone(&request));
+        let (asking, own) = (Arc::clone(&node), Arc::clone(&request));
+        let mut tasks = node.joiner.asking.tasks();
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(async move { ask(&asking, &wanted, &own, acts).await });
     }
-    let (asking, own) = (Arc::clone(&node), Arc::clone(&request));
-    tokio::spawn(async move { ask(&asking, &wanted, &own, acts).await });
     let mut state = request.state.subscribe();
     let settled = state.wait_for(|state| *state != Asked::Connecting);
     let _ = timeout(CODE_WAIT, settled).await;

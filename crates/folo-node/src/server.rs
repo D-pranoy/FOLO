@@ -26,7 +26,7 @@ use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
     api, apply_api, asking, auth_api, backup_api, clients_api, cors, found, join, join_requests,
-    library_api, live, pairing, source_links, system_api, ui,
+    library_api, live, pairing, source_links, switching, system_api, ui,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -170,6 +170,7 @@ fn source_routes() -> Router<Arc<Node>> {
             &v1("/sources/invites/{id}"),
             delete(source_links::cancel_invite),
         )
+        .route(&v1("/sources/handover"), post(switching::hand_over))
         .route(&v1("/sources/join-requests"), get(join_requests::list))
         .route(
             &v1("/sources/join-requests/{id}/approve"),
@@ -186,6 +187,7 @@ fn joining_routes() -> Router<Arc<Node>> {
     let v1 = |path: &str| format!("/api/v1{path}");
     Router::new()
         .route(&v1("/system/join"), post(join::join))
+        .route(&v1("/system/leave"), post(switching::leave))
         .route(
             &v1("/system/join-request"),
             get(asking::state)
