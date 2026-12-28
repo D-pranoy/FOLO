@@ -6,6 +6,7 @@
   import { recentAverage } from "../canvas/analyzer";
   import type { Feed } from "../canvas/feed";
   import Switch from "../components/Switch.svelte";
+  import { longPress } from "../gestures/longpress";
   import type { Segment } from "../logic/segment";
   import { setBar } from "../render/bars";
 
@@ -13,11 +14,15 @@
     segments: readonly Segment[];
     selected: string | null;
     feed: Feed;
+    /** Selecting one opens it in a sheet. */
+    opens?: boolean;
     onselect: (id: string) => void;
+    /** A long press or a right click on a row. */
+    onmenu: (segment: Segment) => void;
     onchange: (segment: Segment) => void;
   }
 
-  let { segments, selected, feed, onselect, onchange }: Props = $props();
+  let { segments, selected, feed, opens = false, onselect, onmenu, onchange }: Props = $props();
 
   const MODES: Record<Segment["mode"], string> = {
     fill: "Fill",
@@ -78,18 +83,21 @@
 </script>
 
 {#if !segments.length}
-  <p class="empty">No segments yet. Use Add segment or Auto split, or drag on the LED track or the spectrum.</p>
+  <p class="empty">No segments yet. Use Add segment or Auto split, or draw one on the LED track or the spectrum.</p>
 {/if}
 <ul bind:this={list}>
   {#each segments as segment (segment.id)}
     <li
       class={{ selected: segment.id === selected, muted: !segment.enabled }}
       style:--seg={rgba(accentOf(segment.palette), 1)}
+      data-long-press
+      {@attach longPress(() => onmenu(segment))}
     >
       <button
         type="button"
         class="pick"
         aria-pressed={segment.id === selected}
+        aria-haspopup={opens ? "dialog" : undefined}
         aria-label={`Select ${segment.name}`}
         aria-describedby={`${uid}-${segment.id}`}
         data-segment={segment.id}
@@ -129,7 +137,9 @@
 </ul>
 
 <style>
+  /* A row is as narrow in a tablet's pane as on a phone */
   ul {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -220,7 +230,7 @@
     transform-origin: left;
   }
 
-  @media (max-width: 600px) {
+  @container (max-width: 480px) {
     .pick {
       grid-template-columns: 26px minmax(0, 1fr) 28px;
       gap: 8px;

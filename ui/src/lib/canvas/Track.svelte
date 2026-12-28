@@ -1,6 +1,8 @@
 <!-- The lane track: move and resize segments by pointer, key or button, or draw a new one on a row. -->
 <script lang="ts">
+  import { coarse } from "../layout";
   import { createLayer, createDrawing, fitCanvas } from "../render/canvas";
+  import { createPress } from "../gestures/longpress";
   import type { Segment } from "../logic/segment";
   import CanvasHelp from "./CanvasHelp.svelte";
   import type { Feed } from "./feed";
@@ -28,7 +30,11 @@
     type Part,
     type TrackDrag,
     type TrackModel,
+    WHOLE,
   } from "./track";
+  import { scrollsPage } from "./touch";
+  import { createPinch, fitSpan, maxSpanZoom, spanAt, wheelFactor, wheelPan } from "./zoom";
+  import ZoomBar from "./ZoomBar.svelte";
 
   interface Props {
     segments: readonly Segment[];
@@ -73,21 +79,61 @@
   // Leaving the page mid-drag ends it too
   $effect(() => hold.drop);
   let element: HTMLCanvasElement;
+  const pinch = createPinch();
+  /** A finger on an empty part: it scrolls the page, and draws once held. */
+  const press = createPress();
+  $effect(() => press.cancel);
+  /** What was selected when the first finger landed. */
+  let kept: string | null = null;
+  let zoomed = $state.raw(WHOLE);
+  const span = $derived(fitSpan(zoomed, ledCount));
 
   const lanes = $derived(dragLanes ?? creating?.lanes ?? computeLanes(segments));
   const height = $derived(trackHeight(lanes.count));
-  const leds = () => ledGeometry(element.clientWidth, ledCount);
+  const leds = () => ledGeometry(element.clientWidth, ledCount, span);
+
+  /** Zooms, keeping the place `led` at `x`. */
+  function zoomTo(zoom: number, led: number, x: number): void {
+    zoomed = spanAt(element.clientWidth, ledCount, zoom, led, x);
+  }
+
+  function zoomBy(factor: number): void {
+    const middle = element.clientWidth / 2;
+    const s = segments.find((s) => s.id === selected);
+    zoomTo(span.zoom * factor, s ? (s.start + s.end + 1) / 2 : leds().at(middle), middle);
+  }
+
+  function wheel(event: WheelEvent): void {
+    const { x } = localPos(event);
+    if (hold.busy) return;
+    if (event.ctrlKey) zoomTo(span.zoom * wheelFactor(event.deltaY), leds().at(x), x);
+    else if (span.zoom > 1 && wheelPan(event)) zoomTo(span.zoom, leds().at(x), x - wheelPan(event));
+    else return;
+    event.preventDefault();
+  }
+
+  /** Two fingers zoom instead: what the first had begun is taken back. */
+  function abandon(): void {
+    press.cancel();
+    if (drag?.now) onchange(drag.original);
+    drag = null;
+    dragLanes = creating = null;
+    readout = { text: "", flip: false };
+    if (selected !== kept) onselect(kept);
+    hold.drop();
+  }
 
   function draw(): void {
     const surface = fitCanvas(element);
     const { ctx, width } = surface;
-    const g = ledGeometry(width, ledCount);
+    const g = ledGeometry(width, ledCount, span);
     const model: TrackModel = {
       segments,
       selected,
       lanes,
       dragging: Boolean(dragLanes || creating),
       creating,
+      touch: coarse.current,
       grip: editing.on ? grip : null,
     };
     ctx.clearRect(0, 0, width, surface.height);
@@ -108,27 +154,40 @@
     editing.stop();
     // So that Enter says anew what the keys move
     said = "";
-    if (!hold.take(event.pointerId, startDrag)) return;
     const { x, y } = localPos(event);
+    if (event.pointerType === "touch" && pinch.down(event.pointerId, { x, y })) return abandon();
+    kept = selected;
+    if (hold.busy) return;
     const g = leds();
     const now = computeLanes(segments);
     const hit = hitTrack(g, now, segments, selected, x, y, event.pointerType === "touch");
+    const create = (): void => {
+      if (!hold.take(event.pointerId, startDrag)) return;
+      const led = g.index(x);
+      creating = { a: led, b: led, row: laneAt(y, now.count), lanes: now };
+      readout = { text: `LED ${led}`, flip: x > element.clientWidth * 0.55 };
+    };
+    if (!hit && event.pointerType === "touch") {
+      press.down(event.pointerId, event.clientX, event.clientY, create);
+      return;
+    }
     capture(event);
     if (hit) {
+      if (!hold.take(event.pointerId, startDrag)) return;
       onselect(hit.segment.id);
       picked = { id: hit.segment.id, part: hit.part };
       drag = { part: hit.part, original: { ...hit.segment }, base: now, x, now: null };
       dragLanes = now;
-    } else {
-      const led = g.index(x);
-      creating = { a: led, b: led, row: laneAt(y, now.count), lanes: now };
-    }
+    } else create();
   }
 
   function move(event: PointerEvent): void {
-    if (hold.busy && !hold.owns(event.pointerId)) return;
     const { x, y } = localPos(event);
     const g = leds();
+    press.move(event.pointerId, event.clientX, event.clientY);
+    const two = pinch.move(event.pointerId, { x, y });
+    if (two) return zoomTo(span.zoom * two.factor, g.at(two.from.x), two.to.x);
+    if (pinch.pinching || (hold.busy && !hold.owns(event.pointerId))) return;
     const flip = x > element.clientWidth * 0.55;
     if (drag) {
       const next = dragTrack(g, drag, x, y);
@@ -149,6 +208,11 @@
   }
 
   function end(event: PointerEvent): void {
+    pinch.up(event.pointerId);
+    if (press.waiting(event.pointerId)) {
+      press.cancel();
+      if (event.type === "pointerup") onselect(null);
+    }
     if (!hold.owns(event.pointerId)) return;
     element.style.cursor = "crosshair";
     if (drag) {
@@ -160,13 +224,22 @@
       const { a, b, row, lanes: base } = creating;
       creating = null;
       // A press that didn't move deselects
-      if (Math.abs(b - a) < 1) onselect(null);
+      if (event.type === "pointercancel") readout = { text: "", flip: false };
+      else if (Math.abs(b - a) < 1) onselect(null);
       else oncreate({ start: Math.min(a, b), end: Math.max(a, b), lane: row }, settle(segments, base, null));
     }
     hold.drop();
   }
 
   const current = $derived(segments.find((s) => s.id === selected));
+
+  /** The part that the keys moved or picked, brought back into a zoomed view. */
+  function reveal(s: Segment, part: Part): void {
+    const led = part === "start" ? s.start : part === "end" ? s.end + 1 : (s.start + s.end + 1) / 2;
+    const x = leds().x(led);
+    const wide = element.clientWidth;
+    if (span.zoom > 1 && (x < 0 || x > wide)) zoomTo(span.zoom, led, wide / 2);
+  }
 
   function tell(text: string): void {
     said = text;
@@ -193,6 +266,7 @@
     const segment = nudgeTrack(Math.max(1, ledCount), current, grip, step);
     drag.now = { segment, row: rowOf(drag.base, segment.id), lanes: drag.base };
     onchange(segment);
+    reveal(segment, grip);
     tell(describeTrack(segment, grip, drag.now.row));
     return true;
   }
@@ -237,6 +311,7 @@
 
   function begin(): boolean {
     if (!current) return item(1);
+    reveal(current, grip);
     tell(describeTrack(current, grip, rowOf(lanes, current.id)));
     return true;
   }
@@ -246,6 +321,7 @@
     if (!current) return item(1);
     const next = around(PARTS, grip, 1) ?? "move";
     picked = { id: selected, part: next };
+    reveal(current, next);
     tell(describeTrack(current, next, rowOf(lanes, current.id)));
     return true;
   }
@@ -255,6 +331,7 @@
     const next = around(segments, current ?? null, by);
     if (!next) return false;
     onselect(next.id);
+    reveal(next, "move");
     tell(describeTrack(next, "move", rowOf(lanes, next.id)));
     return true;
   }
@@ -284,7 +361,7 @@
   const canvas = createDrawing(draw, () => feed.watch);
   $effect(() => {
     // What the drawing reads
-    void [segments, selected, ledCount, lanes, creating, height, feed, grip, editing.on];
+    void [segments, selected, span, lanes, creating, height, feed, coarse.current, grip, editing.on];
     canvas.invalidate();
   });
 </script>
@@ -302,6 +379,7 @@
     aria-label="Segment track"
     aria-describedby={`${help} ${help}-now`}
     {@attach canvas.attach}
+    {@attach scrollsPage(() => hold.busy || pinch.pinching)}
     onfocus={() => editing.focus(element)}
     onblur={() => {
       release();
@@ -315,6 +393,7 @@
     onpointerup={end}
     onpointercancel={end}
     onlostpointercapture={end}
+    onwheel={wheel}
     onpointerleave={clear}
   ></canvas>
   {#if readout.text}<span class={["readout", { flip: readout.flip }]}>{readout.text}</span>{/if}
@@ -327,6 +406,13 @@
     hint="Left and right move the segment, Shift by 10 LEDs. Up and down change its row. Enter picks an end. Page Up and Page Down change the segment."
   />
 </div>
+<ZoomBar
+  label="the track"
+  zoom={span.zoom}
+  max={maxSpanZoom(ledCount)}
+  onzoom={zoomBy}
+  onfit={() => (zoomed = WHOLE)}
+/>
 {#if current}
   <!-- Never disabled, which would drop the focus of the one being pressed -->
   <div class="moves" role="group" aria-label={`Move ${current.name}`}>
@@ -365,7 +451,7 @@
     display: block;
     width: 100%;
     cursor: crosshair;
-    touch-action: none;
+    touch-action: pan-y;
   }
 
   .readout {
@@ -388,10 +474,5 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-  }
-
-  .moves [aria-disabled="true"] {
-    opacity: 0.45;
-    cursor: default;
   }
 </style>

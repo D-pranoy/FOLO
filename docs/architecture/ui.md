@@ -24,14 +24,22 @@ Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and host
 
 | Section | Contents |
 |---|---|
-| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, output on/off. Then zones with their active scene and source, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
+| **Home** | The header: status, now-playing chip, tempo pill with beat dot, audio-reactive switch (On, Auto, Off), ambient indicator, master brightness, and the **Lights** switch, which turns the zone's lights on and off and names the zone when there are more. Then zones with their active scene and source, each with a link to its scenes, and the **Music** panel (now playing, player controls, album colours, beats of the bar, beat timing). |
 | **Zones** | Zone list and editor: placement, surfaces, Hue sync, **reactive mode and ambient light** (colour, solid or breathe, brightness, "switch after", on pause) |
 | **Scenes** | Gallery, apply to a zone, macros, **Edit** (the advanced editor) |
 | **Sources** | Sources and their **inputs**: the audio input (listen to output, input or app; meters, stats, gain, auto level), screens, media session. Pairing, per-surface priority, external ingest tokens. |
 | **Devices** | Providers: Hyperion, WLED, Hue. Discovery, pairing and basic administration. |
-| **System** | Client devices and keys, remote access, start at sign-in, service status, updates, logs, backup and restore |
+| **System** | Client devices and keys, remote access, start at sign-in, service status, updates, logs, backup and restore, [switching the role](#switching-the-role) |
 
 An **Advanced** switch reveals surfaces, mappings, calibration and raw configuration.
+
+### Switching the role
+
+Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md). The System page has one card for it, which only a browser on the node's own computer can use:
+- **Join another controller,** on a controller: paste the other one's invite. The page says what stops, offers to move this controller's sources first and lists what became of each, and then asks twice.
+- **Leave controller,** on a source: asks twice.
+
+Still missing: picking a controller from a list, and saving the scenes as a pack before the switch.
 
 ## Zone setup
 
@@ -74,15 +82,29 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 | Width | Layout |
 |---|---|
 | Under 600 px | Single column, bottom navigation, inspectors as bottom sheets |
-| 600–1024 px | Two panes |
+| 600–1024 px | Two panes, navigation in a row above them |
 | Over 1024 px | Three columns (navigation, editor, inspector) |
 
 - Touch targets are at least 48 dp. On coarse pointers, canvas hit tolerance grows from 6 px to 16 px and handles get bigger.
 - **No hover-only controls.** Every hover affordance has a visible or long-press alternative:
-  - Previews animate while pressed, or when the item is active.
+  - Previews animate while pressed. The active item is marked by its ring, without motion.
   - Double-click resets (gain, beat timing) become reset buttons.
-- Pinch and pan on the zone map and the track. Steppers next to sliders.
-- **Phones:** everything is editable, but the phone layout is optimised for control. The advanced editor defaults to lists and sliders, and nothing requires the canvases.
+  - Tooltips open as an info sheet on a long press.
+- **Long-press menus** repeat actions that have a visible control elsewhere, and never hold one of their own. A right click and the keyboard's menu key open the same menu.
+- **One finger on a canvas** (spectrum, track, zone map):
+  - A swipe that starts on an empty part scrolls the page. It never draws, moves or selects anything. A tap there deselects, on the track and the map.
+  - Drawing a new segment takes a deliberate start: press and hold for half a second, then drag. The Add segment button does it without the canvas.
+  - A finger that lands on a segment, a handle or a light drags it, as before.
+  - On a zoomed map the empty floor pans instead of scrolling. At 1.0× there is nothing to pan, so it scrolls.
+  - A mouse and a pen draw at once, and never scroll.
+- **Pinch and pan** on the zone map and the track:
+  - Two fingers zoom and pan. So does the wheel with Ctrl (a trackpad's pinch), at the pointer.
+  - A second finger always starts the pinch. It ends the first one's drag, puts back what that had moved, and leaves the selection as it was.
+  - Zoom out, zoom in and Fit buttons do the same without a gesture, centred on the selected item.
+- **Steppers** next to sliders on coarse pointers. Holding one repeats it.
+- **Phones:** everything is editable, but the phone layout is optimised for control. On Home, the Lights switch comes first and stands apart from the audio mode, whose Off leaves the ambient light on, and a zone's scenes are one tap away. The advanced editor defaults to lists and sliders, and nothing requires the canvases:
+  - The segment list comes first. Tapping a segment opens its inspector in a sheet.
+  - The spectrum and the LED track are folded below it until they are opened.
 
 ## Accessibility
 
@@ -121,6 +143,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 **What screen readers hear:**
 - Every button that unfolds something has `aria-expanded` and `aria-controls`.
 - Canvases have a name, and a description of what the arrow keys do in the mode the canvas is in, how to change it (Enter starts editing, Escape ends it), and the item and part the keys move. After a key they say what the change came to.
+- On a zoomed track or map the view follows what the keys move, once that is out of sight.
 - Status changes (offline and back, a failed save and its recovery, the audio and output status) and messages are polite live regions. A region speaks only once its text has settled, so a held key, a meter or live data never announces at frame rate. "Unsaved" is shown but not spoken, since every edit passes through it.
 - Meters and beat dots are labelled images, never live regions.
 - Sliders with a curved scale say their value, not their position.
@@ -131,6 +154,7 @@ The flash limiter is off by default ([ADR-0033](../decisions/ADR-0033-flash-limi
 - **First run:** the full warning, before any light is driven, with a primary button "Turn on the flash limiter for all zones" and a secondary "Continue without it".
 - **Zone settings:** the flash limiter switch, with a short warning and a link to the full text beside it while it's off.
 - **Settings:** the full warning and a switch that turns the limiter on or off for all zones.
+- **Ingest tokens:** a short warning where a token is made, as a program can flash the lights as it likes, naming the chosen zones whose limiter is off ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md) D15).
 - **Effects menu:** a "Flashing" badge on built-in effects that flash quickly: the beat trigger on half beats or every beat, Strobe, Bar and similar. The badge links to the warning.
 
 ## Visual design

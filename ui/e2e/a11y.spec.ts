@@ -120,12 +120,31 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 const spectrum = (page: Page) =>
   page.getByRole("application", { name: "Spectrum with the segments' frequency and level boxes" });
 const track = (page: Page) => page.getByRole("application", { name: "Segment track" });
+/** The editor with its canvases, which are folded on phones until they are asked for. */
+async function editor(page: Page): Promise<void> {
+  await page.goto("/#/scenes/edit");
+  await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
+  for (const card of ["Spectrum", "LEDs"]) {
+    const fold = page.getByRole("heading", { name: card }).getByRole("button");
+    // By keyboard, so that a canvas focused next is one the keyboard reached
+    if ((await fold.getAttribute("aria-expanded")) === "false") await fold.press("Enter");
+  }
+}
+/**
+ * The inspector beside the list: on phones it is a sheet over it, whose keys and focus
+ * responsive.spec.ts has. So a phone's browser is as wide as a tablet here.
+ */
+async function beside(page: Page): Promise<void> {
+  const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
+  if (width < 600) await page.setViewportSize({ width: 810, height: Math.max(height, 1080) });
+}
 /** What some live region of the page says. */
 const said = (page: Page, text: string | RegExp) => page.getByRole("status").filter({ hasText: text });
 
 test("the arrow keys edit a segment on the spectrum and the track, and are saved", async ({ page }) => {
+  await beside(page);
   const { server, layer, layers } = await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   const canvas = spectrum(page);
   await expect(canvas).toHaveAccessibleDescription(
     /^Arrow keys move the box.* Escape ends editing\. Selected: Bass, whole box$/,
@@ -176,8 +195,9 @@ test("the arrow keys edit a segment on the spectrum and the track, and are saved
 });
 
 test("a held key speaks once, and Escape takes a pointer's drag back", async ({ page }) => {
+  await beside(page);
   await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   await track(page).focus();
   await page.evaluate(() => {
     const heard: string[] = [];
@@ -216,7 +236,7 @@ test("a held key speaks once, and Escape takes a pointer's drag back", async ({ 
 
 test("after a click the arrow and Page keys scroll, until Enter starts editing", async ({ page }) => {
   const { server, layer } = await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   await expect(page.getByRole("button", { name: /^Select / })).toHaveCount(3);
   const at = { x: 60, y: 18 };
   const hint = page.locator(".wrap", { has: track(page) }).locator(".hint");
@@ -252,7 +272,7 @@ test("after a click the arrow and Page keys scroll, until Enter starts editing",
 
 test("a click ends editing also while an arrow key is down", async ({ page }) => {
   const { server, layer } = await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   await track(page).focus();
   await page.keyboard.down("ArrowRight");
   await expect.poll(() => layer(0)?.region.start).toBe(1);
@@ -272,7 +292,7 @@ test("a click ends editing also while an arrow key is down", async ({ page }) =>
 
 test("buttons move a segment too, and keep focus where they can't", async ({ page }) => {
   const { layer } = await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   const moves = page.getByRole("group", { name: "Move Bass" });
   const left = moves.getByRole("button", { name: "Left" });
   await expect(left).toHaveAttribute("aria-disabled", "true");
@@ -289,6 +309,23 @@ test("buttons move a segment too, and keep focus where they can't", async ({ pag
   await moves.getByRole("button", { name: "Row up" }).click();
   await expect(said(page, "Bass: LED 0 to 19, row 1")).toHaveCount(1);
   await expect(page.getByText("Bass: LED 0 to 19, row 1")).toHaveCount(1);
+});
+
+test("a zoomed track follows the keys", async ({ page }) => {
+  await node(page);
+  await editor(page);
+  const zoom = page.getByRole("group", { name: "Zoom the track" });
+  await zoom.getByRole("button", { name: "Zoom in" }).click();
+  await zoom.getByRole("button", { name: "Zoom in" }).click();
+  await track(page).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("PageDown");
+  await page.keyboard.press("PageDown");
+  await expect(said(page, /^Highs: LED/)).toHaveCount(1);
+  // The middle of the view is on it now
+  const { width } = (await track(page).boundingBox()) ?? { width: 0 };
+  await track(page).hover({ position: { x: width / 2, y: 24 } });
+  await expect(page.getByText(/^LED \d+ · Highs$/)).toBeVisible();
 });
 
 test("a light is placed by key and by number, inside the room", async ({ page }) => {
@@ -372,7 +409,9 @@ test("one Escape disarms Delete, and only the next closes the form around it", a
   await node(page, [{ ref: "local/my-presets:vu-meter", pack: "local/my-presets", item }]);
   await page.goto("/#/scenes");
   await page.getByRole("button", { name: /^Details for / }).click();
-  await button(page, "Edit").click();
+  // By keyboard: a click gives a button no focus in Safari, and so nothing to give back
+  await button(page, "Edit").focus();
+  await page.keyboard.press("Enter");
   const name = page.getByLabel("Preset name");
   await expect(name).toBeFocused();
   await name.fill("Evening");
@@ -406,8 +445,9 @@ test("each step of zone setup starts at its title, and the list at what led away
 });
 
 test("focus follows the selection when a segment goes, and Ctrl+Z brings it back", async ({ page }) => {
+  await beside(page);
   await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   const remove = button(page, "Delete");
   await remove.focus();
   await page.keyboard.press("Enter");
@@ -444,8 +484,9 @@ test("focus follows the selection when a segment goes, and Ctrl+Z brings it back
 });
 
 test("Delete removes a segment only from its row or a canvas", async ({ page }) => {
+  await beside(page);
   await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows).toHaveCount(3);
   for (const elsewhere of [
@@ -475,8 +516,9 @@ test("Delete removes a segment only from its row or a canvas", async ({ page }) 
 });
 
 test("shortcuts keep out of fields, and the brackets can be turned off", async ({ page }) => {
+  await beside(page);
   const { zone } = await node(page);
-  await page.goto("/#/scenes/edit");
+  await editor(page);
   const rows = page.getByRole("button", { name: /^Select / });
   await expect(rows).toHaveCount(3);
   await page.getByLabel("Segment name").focus();
@@ -540,7 +582,7 @@ test("the zone bar says what changes, not what it opens with", async ({ page }) 
   await page.goto("/");
   await expect(page.getByText("Speakers", { exact: true })).toHaveCount(1);
   await page.waitForTimeout(2000);
-  await expect(said(page, /Speakers|Output on|No audio/)).toHaveCount(0);
+  await expect(said(page, /Speakers|Lights on|No audio/)).toHaveCount(0);
   send("Microphone");
   await expect(said(page, "Microphone")).toHaveCount(1);
   send();

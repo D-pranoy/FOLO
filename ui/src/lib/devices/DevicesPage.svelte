@@ -79,7 +79,7 @@
     });
 </script>
 
-<div class="page">
+<div class="cards">
   {#if !providers.length}
     <Panel title="Nothing added yet"><p>Search the network, or add a device by its address.</p></Panel>
   {/if}
@@ -176,12 +176,6 @@
 </div>
 
 <style>
-  .page {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
   .row {
     display: flex;
     flex-wrap: wrap;

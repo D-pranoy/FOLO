@@ -271,6 +271,8 @@ export interface AnalyzerModel {
   spectrum: { smooth: Float32Array; peaks: Float32Array } | null;
   /** The box being drawn over empty space. */
   creating: { sx: number; sy: number; x: number; y: number } | null;
+  /** Bigger handles, for fingers. */
+  touch?: boolean;
   /** The part of the selected box that the keys move, while they can. */
   grip?: Part | null;
 }
@@ -405,7 +407,8 @@ function drawBox(ctx: CanvasRenderingContext2D, g: Geometry, seg: Segment, model
       ["ceiling", midX, yT],
     ] as const) {
       ctx.beginPath();
-      ctx.arc(x, y, model.grip === part ? 7 : 3.5, 0, Math.PI * 2);
+      const held = model.grip === part;
+      ctx.arc(x, y, model.touch ? (held ? 10 : 7) : held ? 7 : 3.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }

@@ -4,9 +4,17 @@
   import { undoKey } from "../a11y/shortcuts";
   import { act, hold, letGo, toasts, undo } from "../stores/toasts";
 
+  /** Quiet while a sheet covers this one and shows the messages itself. */
+  let { quiet = false }: { quiet?: boolean } = $props();
+
   // What had focus before the message, which takes its button away once used
   let before: HTMLElement | null = null;
   let place: HTMLElement;
+
+  // Shown elsewhere from here on, or gone with its sheet: no pointer leaves it then
+  $effect(() => {
+    if (!quiet) return letGo;
+  });
 
   function used(): void {
     act();
@@ -14,7 +22,7 @@
   }
 
   function key(event: KeyboardEvent): void {
-    if (undoKey(event) && undo()) {
+    if (!quiet && undoKey(event) && undo()) {
       event.preventDefault();
       void rescueFocus(() => before);
     }
@@ -24,7 +32,7 @@
 <svelte:window onkeydown={key} />
 
 <div class="place" role="status" bind:this={place}>
-  {#if $toasts}
+  {#if $toasts && !quiet}
     <!-- Reading it or reaching for its button stops its clock -->
     <div
       class="toast"
@@ -49,7 +57,7 @@
 <style>
   .place {
     position: fixed;
-    inset: auto 0 calc(16px + env(safe-area-inset-bottom, 0px));
+    inset: auto 0 calc(16px + max(var(--dock, 0px), env(safe-area-inset-bottom, 0px)));
     z-index: 20;
     display: flex;
     justify-content: center;

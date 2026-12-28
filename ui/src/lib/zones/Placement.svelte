@@ -4,6 +4,8 @@
   import type { components } from "../api/schema";
   import type { Zone } from "../api/types";
   import Choice from "../components/Choice.svelte";
+  import Stepper from "../components/Stepper.svelte";
+  import { coarse } from "../layout";
   import type { Session } from "../stores/session";
   import { heightOf, heights, reverse, rotate, setHeight } from "./fixes";
   import type { Target } from "./lights";
@@ -25,6 +27,11 @@
     const g = current?.geometry;
     if (current && g?.kind === "grid") put({ ...current, geometry: { ...g, wiring: { ...g.wiring, ...change } } });
   }
+
+  const slider = $props.id();
+  const lift = (by: number): void => {
+    if (current) put(setHeight(current, heightOf(current) + by, zone.bounds));
+  };
 
   const arrows = (target: Target): string =>
     target.geometry.kind === "line" ? ` · ${target.geometry.count} LEDs` : "";
@@ -49,21 +56,30 @@
 </div>
 
 {#if current}
+  {const height = $derived(heightOf(current))}
   {#key current.id}
     <LightPosition light={current} bounds={zone.bounds} onchange={put} />
   {/key}
-  <label class="row">
-    <span>Height (m)</span>
+  <div class="row height">
+    <label for={slider}>Height (m)</label>
+    {#if coarse.current}
+      <Stepper label="Lower" direction={-1} disabled={height <= 0} onstep={() => lift(-0.05)} />
+    {/if}
+    <!-- Set when it is let go: a sloping strip flattens at the floor and the ceiling -->
     <input
+      id={slider}
       type="range"
       min="0"
       max={zone.bounds.z}
       step="0.05"
-      value={heightOf(current)}
+      value={height}
       onchange={(e) => put(setHeight(current, Number(e.currentTarget.value), zone.bounds))}
     />
-    <span class="mono">{heightOf(current).toFixed(2)}</span>
-  </label>
+    {#if coarse.current}
+      <Stepper label="Higher" direction={1} disabled={height >= zone.bounds.z} onstep={() => lift(0.05)} />
+    {/if}
+    <span class="mono">{height.toFixed(2)}</span>
+  </div>
   <Choice
     label="Snap the height to"
     options={heights(zone.bounds).map(([name, z]) => [z, name] as const)}
@@ -119,8 +135,13 @@
     gap: 8px;
   }
 
-  input[type="range"] {
-    flex: 1 1 200px;
+  .height {
+    flex-wrap: nowrap;
+  }
+
+  .height input {
+    flex: 1;
+    min-width: 0;
     min-height: 40px;
   }
 

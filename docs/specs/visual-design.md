@@ -32,6 +32,7 @@ Defined once (`ui/src/styles/tokens.css`) and exported as JSON (`ui/src/styles/t
 | `--glass-shadow` | `inset 0 1px 0 rgba(255,255,255,.1), 0 20px 50px -24px rgba(0,0,0,.75)` | Panel top highlight and drop shadow |
 | `--glass-blur` | `blur(22px) saturate(160%)` | Panel `backdrop-filter` |
 | `--glass-solid` | `rgba(14,10,28,.94)` | Panels with [reduced transparency](#performance-rules) |
+| `--glass-over` | `rgba(14,10,28,.6)` | Laid over the glass of what covers other content: the bottom navigation and the sheets |
 | `--panel` | `rgba(255,255,255,.05)` | Pills, small chips |
 | `--panel-2` | `rgba(255,255,255,.04)` | Rows, tiles (light glass) |
 | `--panel-3` | `rgba(255,255,255,.09)` | Raised controls (pressed segment buttons) |
@@ -123,7 +124,7 @@ Each fades to transparent at 70%.
 
 - **Durations:** state transitions take 150–400 ms (collapse arrow rotation 150 ms; ambient indicator fade 400 ms). No easing longer than 400 ms in chrome.
 - **Live data** (meters, beat dots, LED previews) moves by `transform` or `opacity` only, never layout properties.
-- **Previews** (effect tiles, reactive tiles) are still at rest. They animate only while hovered or focused, or on touch devices while pressed or while the item is the active effect.
+- **Previews** (effect tiles, reactive tiles) are still at rest. They animate only while hovered or focused, or on touch devices while pressed. The active effect is marked by its ring, never by motion. (Provisional until [ADR-0060](../decisions/ADR-0060-previews-rest-on-touch.md) is accepted: it amends [ADR-0029](../decisions/ADR-0029-visual-design-language.md) D6, which also lets the active one move on touch.)
 - **`prefers-reduced-motion: reduce`** stops all preview animation and non-essential transitions.
 
 ## Focus and accessibility
@@ -158,15 +159,19 @@ The visual language is the same at every size. The new UI's layouts follow [ADR-
 
 | Width | Layout | Panels |
 |---|---|---|
-| Under 600 px | One column, bottom navigation | Inspectors and cards open as glass bottom sheets |
-| 600–1024 px | Two panes | |
-| Over 1024 px | Three columns: navigation or library 290 px, editor fluid, inspector 380 px, maximum 1960 px | As today |
+| Under 600 px | One column, bottom navigation | The inspector and the editor's tool cards (colours by range, reactive presets) open as glass bottom sheets; other cards fold in place |
+| 600–1024 px | Two panes, navigation in a row above them | In place |
+| Over 1024 px | Three columns: navigation up to 290 px, editor fluid, inspector up to 380 px, maximum 1960 px. The outer two narrow with the window, to 200 px and 320 px. | In place; the inspector stays in view and scrolls by itself |
 
 These replace the current studio's breakpoints (1500, 1100 and 640 px) in the new UI.
 
+**Bottom sheets** are modal: they take the focus, dim the page and close by their button, Escape, a tap beside them or a pull down on their handle. They are never placed inside a panel, so that no backdrop filter is nested. Messages show inside an open sheet, where their Undo can be reached. From 600 px up, menus and info sheets take the same form, at most 480 px wide.
+
+**Over other content:** the bottom navigation and the sheets lie over whatever is on the page, a white album cover included. Their text, destructive text too, must still meet 4.5:1 there, and stay readable where the browser doesn't blur. Both put `--glass-over` over their glass; the navigation writes its labels in `--text`, and a sheet dims the page by 60%.
+
 **Touch adaptations:**
 - Touch targets are at least 48 dp. Visual sizes may stay compact if the hit area is padded.
-- Hover styles also apply to pressed states, and nothing is reachable only by hover. Remove buttons are always visible on touch.
+- Hover styles also apply to pressed states, and nothing is reachable only by hover. Remove buttons are always visible on touch, beside what they remove.
 - **Double-click resets** (gain, beat timing) get an explicit reset button or long-press menu entry.
 - Tooltips become long-press info sheets.
 
@@ -178,7 +183,7 @@ The UI's build has a second page, `gallery.html`, that shows the surfaces and co
 
 | Component | Appearance |
 |---|---|
-| Top bar | Sticky glass. Brand; status pills; now-playing chip (22 px round cover, title, artist; dimmed when paused); tempo pill (BPM with beat dot); audio-reactive segmented control (On, Auto, Off); ambient indicator; brightness slider; output toggle. |
+| Top bar | Sticky glass. Brand; status pills; now-playing chip (22 px round cover, title, artist; dimmed when paused); tempo pill (BPM with beat dot); audio-reactive segmented control (On, Auto, Off); ambient indicator; brightness slider; Lights switch. |
 | Pill | `--panel` fill, 999px radius, status dot, label |
 | Segmented control | A well with 3 px padding; buttons 6 px radius; pressed = raised |
 | Switch | A well track with a white knob that slides by `transform` |

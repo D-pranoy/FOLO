@@ -1,5 +1,6 @@
 <!-- The room from above: move lights, or a line's points, by dragging or with the arrow keys. -->
 <script lang="ts">
+  import { coarse } from "../layout";
   import { createDrawing, fitCanvas } from "../render/canvas";
   import CanvasHelp from "./CanvasHelp.svelte";
   import { createEditing } from "./editing.svelte";
@@ -10,19 +11,25 @@
     describePlace,
     drawRoom,
     drawTargets,
+    HOME,
     hitZone,
     moveInside,
     movePoint,
     nudgeTarget,
+    outline,
     partName,
     partsOf,
     toRoom,
+    toScreen,
     view,
     type Bounds,
     type Hit,
     type Reference,
     type Target,
   } from "./zonemap";
+  import { scrollsPage } from "./touch";
+  import { cameraAt, createPinch, MAX_MAP_ZOOM, wheelFactor, type Point } from "./zoom";
+  import ZoomBar from "./ZoomBar.svelte";
 
   interface Props {
     bounds: Bounds;
@@ -50,14 +57,54 @@
   // Leaving the page mid-drag ends it too
   $effect(() => hold.drop);
 
-  const room = () => view(element.clientWidth, element.clientHeight, bounds);
+  const pinch = createPinch();
+  let camera = $state.raw(HOME);
+  /** A press on the empty floor, which pans a zoomed map: the place under the pointer. */
+  let pan: { id: number; room: Point; from: Point; moved: boolean } | null = null;
+  /** What was selected when the first finger landed. */
+  let kept: string | null = null;
+
+  const room = () => view(element.clientWidth, element.clientHeight, bounds, camera);
+  /** Not snapped, unlike `toRoom`. */
+  const placeAt = ({ x, y }: Point): Point => {
+    const v = room();
+    return { x: (x - v.cx) / v.scale, y: (v.cy - y) / v.scale };
+  };
+
+  /** Zooms, keeping `place` at `at`. */
+  function zoomTo(zoom: number, place: Point, at: Point): void {
+    camera = cameraAt(element.clientWidth, element.clientHeight, bounds, zoom, place, at);
+  }
+
+  function zoomBy(factor: number): void {
+    const middle = { x: element.clientWidth / 2, y: element.clientHeight / 2 };
+    const points = current ? outline(current).points : [];
+    const mean = (axis: "x" | "y"): number => points.reduce((sum, p) => sum + p[axis], 0) / points.length;
+    zoomTo(camera.zoom * factor, points.length ? { x: mean("x"), y: mean("y") } : placeAt(middle), middle);
+  }
+
+  function wheel(event: WheelEvent): void {
+    if (!event.ctrlKey || hold.busy) return;
+    event.preventDefault();
+    const at = localPos(event);
+    zoomTo(camera.zoom * wheelFactor(event.deltaY), placeAt(at), at);
+  }
+
+  /** Two fingers zoom instead: what the first had begun is taken back. */
+  function abandon(): void {
+    const before = drag?.original;
+    if (before && targets.find((t) => t.id === before.id) !== before) onchange(before);
+    drag = pan = null;
+    if (selected !== kept) onselect(kept);
+    hold.drop();
+  }
 
   function draw(): void {
     const { ctx, width, height } = fitCanvas(element);
-    const v = view(width, height, bounds);
+    const v = view(width, height, bounds, camera);
     ctx.clearRect(0, 0, width, height);
     drawRoom(ctx, v, reference);
-    drawTargets(ctx, v, targets, selected, editing.on ? grip : -1);
+    drawTargets(ctx, v, targets, selected, coarse.current, editing.on ? grip : -1);
   }
 
   function down(event: PointerEvent): void {
@@ -67,13 +114,20 @@
     editing.stop();
     // So that Enter says anew what the keys move
     said = "";
-    if (hold.busy) return;
     const { x, y } = localPos(event);
+    if (event.pointerType === "touch" && pinch.down(event.pointerId, { x, y })) return abandon();
+    kept = selected;
+    if (hold.busy || pan) return;
     const v = room();
     const hit = hitZone(v, targets, selected, x, y, tolerance(event.pointerType));
-    onselect(hit?.id ?? null);
-    const target = targets.find((t) => t.id === hit?.id);
-    if (!hit || !target) return;
+    if (!hit) {
+      capture(event);
+      pan = { id: event.pointerId, room: placeAt({ x, y }), from: { x, y }, moved: false };
+      return;
+    }
+    onselect(hit.id);
+    const target = targets.find((t) => t.id === hit.id);
+    if (!target) return;
     picked = { id: hit.id, point: hit.point };
     hold.take(event.pointerId, startDrag);
     capture(event);
@@ -81,8 +135,16 @@
   }
 
   function move(event: PointerEvent): void {
-    if (hold.busy && !hold.owns(event.pointerId)) return;
     const { x, y } = localPos(event);
+    const two = pinch.move(event.pointerId, { x, y });
+    if (two) return zoomTo(camera.zoom * two.factor, placeAt(two.from), two.to);
+    if (pinch.pinching || (hold.busy && !hold.owns(event.pointerId))) return;
+    if (pan) {
+      if (pan.id !== event.pointerId) return;
+      pan.moved ||= Math.hypot(x - pan.from.x, y - pan.from.y) > tolerance(event.pointerType);
+      if (pan.moved) zoomTo(camera.zoom, pan.room, { x, y });
+      return;
+    }
     const v = room();
     if (!drag) {
       element.style.cursor = hitZone(v, targets, selected, x, y, tolerance(event.pointerType)) ? "grab" : "default";
@@ -98,9 +160,25 @@
   }
 
   function end(event: PointerEvent): void {
+    pinch.up(event.pointerId);
+    if (pan?.id === event.pointerId) {
+      // A press that didn't move deselects; one the page scrolled with is cancelled
+      if (!pan.moved && event.type === "pointerup") onselect(null);
+      pan = null;
+    }
     if (!hold.owns(event.pointerId)) return;
     drag = null;
     hold.drop();
+  }
+
+  /** The part that the keys moved or picked (-1 is all of it), brought back into a zoomed view. */
+  function reveal(target: Target, part: number): void {
+    const { points } = outline(target);
+    const place = points[Math.max(0, part)];
+    if (camera.zoom <= 1 || !place) return;
+    const [x, y] = toScreen(room(), place);
+    const [wide, high] = [element.clientWidth, element.clientHeight];
+    if (x < 0 || x > wide || y < 0 || y > high) zoomTo(camera.zoom, place, { x: wide / 2, y: high / 2 });
   }
 
   function arrow(step: Arrow): boolean {
@@ -112,6 +190,7 @@
     }
     const next = nudgeTarget(current, grip, step, bounds);
     onchange(next);
+    reveal(next, grip);
     said = describePlace(next, grip);
     return true;
   }
@@ -124,6 +203,7 @@
 
   function begin(): boolean {
     if (!current) return item(1);
+    reveal(current, grip);
     said = describePlace(current, grip);
     return true;
   }
@@ -133,6 +213,7 @@
     if (!current) return item(1);
     const next = around(partsOf(current), grip, 1) ?? -1;
     picked = { id: selected, point: next };
+    reveal(current, next);
     said = describePlace(current, next);
     return true;
   }
@@ -142,6 +223,7 @@
     const next = around(targets, current ?? null, by);
     if (!next) return false;
     onselect(next.id);
+    reveal(next, -1);
     said = describePlace(next, -1);
     return true;
   }
@@ -170,7 +252,7 @@
   const canvas = createDrawing(draw);
   $effect(() => {
     // What the drawing reads
-    void [bounds, reference, targets, selected, grip, editing.on];
+    void [bounds, reference, targets, selected, camera, coarse.current, grip, editing.on];
     canvas.invalidate();
   });
 </script>
@@ -186,6 +268,7 @@
     aria-label="Map of the zone's lights, seen from above"
     aria-describedby={`${help} ${help}-now`}
     {@attach canvas.attach}
+    {@attach scrollsPage(() => hold.busy || pinch.pinching || (!!pan && camera.zoom > 1))}
     onfocus={() => editing.focus(element)}
     onblur={() => {
       release();
@@ -198,6 +281,7 @@
     onpointerup={end}
     onpointercancel={end}
     onlostpointercapture={end}
+    onwheel={wheel}
   ></canvas>
   <CanvasHelp
     id={help}
@@ -207,6 +291,7 @@
     hint="Arrow keys move the light by 5 cm, Shift by 50 cm. Enter picks a point of a line. Page Up and Page Down change the light."
   />
 </div>
+<ZoomBar label="the map" zoom={camera.zoom} max={MAX_MAP_ZOOM} onzoom={zoomBy} onfit={() => (camera = HOME)} />
 
 <style>
   /* Also when Enter started it after a click, which gives no focus ring by itself */
@@ -227,7 +312,7 @@
   canvas {
     display: block;
     width: 100%;
-    height: 340px;
-    touch-action: none;
+    height: clamp(280px, 45vh, 520px);
+    touch-action: pan-y;
   }
 </style>

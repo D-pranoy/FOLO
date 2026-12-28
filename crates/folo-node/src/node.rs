@@ -3,10 +3,12 @@
 //! legacy `studio.json` on a first run, serves the node's port (RB-07),
 //! supervises the effect engine, and stops cleanly on a signal.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use folo_identity::{Identity, fingerprint};
 use folo_library::Library;
@@ -14,22 +16,30 @@ use folo_provider::Registry;
 use folo_settings::{Launch, Layered, changes};
 use folo_store::{Doc, Store};
 use folo_supervisor::capture::{CaptureCommand, CaptureSink, CaptureSupervisor};
-use folo_supervisor::config::{LOCAL_SOURCE, capture_of, capture_request, local_config};
+use folo_supervisor::config::{
+    LOCAL_SOURCE, capture_of, capture_request, local_config, surfaces_left_out,
+};
 use folo_supervisor::{EngineCommand, LogSink, SourceLink, Supervisor};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::cli::{
-    EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, LocationArgs, Place, RunArgs,
-    env_var, locate,
+    EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, HAS_LOCAL_SOURCE, LocationArgs,
+    Place, RunArgs, env_var, fit_build, locate,
 };
+use crate::updates::apply::Next;
 use crate::{
-    access, auth_api, discovery, hue_sync, import, join, live, lock, logs, output, pairing,
-    providers, restore, server, source_links, zones,
+    access, auth_api, discovery, hue_sync, import, ingest, join, kept_config, live, lock, logs,
+    output, pairing, providers, restore, server, source_links, switching, updates, zones,
 };
 
 /// How long the server has to finish its connections when the node stops.
 const SERVER_STOP: Duration = Duration::from_secs(3);
+/// How often and how far apart a node that starts over tries again.
+const START_OVER_TRIES: u32 = 5;
+const START_OVER_PAUSE: Duration = Duration::from_secs(1);
+/// How long what the node was doing has to end before it starts over.
+const START_OVER_WAIT: Duration = Duration::from_secs(30);
 
 /// The node's settings while it runs.
 struct Settings {
@@ -89,12 +99,25 @@ pub struct Node {
     pub identity: Arc<Identity>,
     /// In the controller role: the invites, and the links of paired sources (RB-16).
     pub sources: source_links::SourceLinks,
+    /// The programs that send surface frames (RB-16 step 8, ADR-0050).
+    pub ingest: ingest::Ingest,
     /// Client keys, their scopes and the wrong ones (RB-15).
     pub access: access::Access,
     /// The client keys waiting for an admin's approval (RB-15).
     pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
+    /// In the source role: the configuration kept for its next start (ADR-0051).
+    pub kept: Arc<kept_config::KeptConfig>,
+    /// Held while the engine's and the sources' configurations and the wanted
+    /// capture are worked out and set, so an older wish can't win.
+    configuring: Mutex<()>,
+    /// Changes of the role and of who owns a source (ADR-0056).
+    pub switching: switching::Switching,
+    /// How many surfaces each source left out when that was last logged (ADR-0057 D4).
+    left_out: Mutex<BTreeMap<String, usize>>,
+    /// Checking for updates, their approval and their order (RB-17).
+    pub updates: updates::Updates,
 }
 
 impl Node {
@@ -136,6 +159,44 @@ impl Node {
         for (zone, holder) in zones::check(&self.store.get(Doc::Zones)).suppressed {
             log::warn!("zone {zone} is inactive: zone {holder} drives a target it shares");
         }
+        self.check_surfaces();
+    }
+
+    /// Logs the sources with more surfaces than their configuration holds,
+    /// when their number changed: the ones past it get no frames from them
+    /// (ADR-0057 D4).
+    pub fn check_surfaces(&self) {
+        for (id, left_out) in self.newly_left_out() {
+            log::warn!("source {id} has too many surfaces: {left_out} get no frames from it");
+        }
+    }
+
+    /// The sources that leave out another number of surfaces than at the last
+    /// call. Only the node's own engine while it runs, and paired sources, have
+    /// a configuration.
+    fn newly_left_out(&self) -> Vec<(String, usize)> {
+        if self.role != "controller" {
+            return Vec::new();
+        }
+        let mut known = locked(&self.left_out);
+        let zones = zones::with_effective(&self.store.get(Doc::Zones));
+        let sources = self.store.get(Doc::Sources);
+        let paired = sources["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["public_key"].as_str().is_some_and(|key| !key.is_empty()))
+            .filter_map(|s| s["id"].as_str())
+            .filter(|id| *id != LOCAL_SOURCE);
+        let now: BTreeMap<String, usize> = paired
+            .chain(self.engine_runs().then_some(LOCAL_SOURCE))
+            .map(|id| (id.to_owned(), surfaces_left_out(&zones, &sources, id)))
+            .filter(|(_, left_out)| *left_out > 0)
+            .collect();
+        let mut changed = now.clone();
+        changed.retain(|id, left_out| known.get(id) != Some(&*left_out));
+        *known = now;
+        changed.into_iter().collect()
     }
 
     /// Sends the engine its configuration again when it changed: after a
@@ -143,6 +204,7 @@ impl Node {
     /// So does every paired source. In the source role the controller's
     /// configuration stays.
     pub fn refresh_engine(&self) {
+        let _order = locked(&self.configuring);
         if self.role == "controller" {
             self.supervisor.set_config(self.engine_config());
             self.sources.configure(self);
@@ -150,10 +212,45 @@ impl Node {
         self.capture.set_wanted(self.capture_wanted());
     }
 
-    /// Takes the configuration this source's controller sent (ADR-0043 D3).
+    /// Takes the configuration this source's controller sent (ADR-0043 D3), or
+    /// the one kept from it, while it is linked.
     pub fn take_config(&self, config: Value) {
+        // A refresh that read the older one must not set capture after this
+        let _order = locked(&self.configuring);
         self.supervisor.set_config(Some(config));
         self.capture.set_wanted(self.capture_wanted());
+    }
+
+    /// Ends what this source does for its controller: without a link to it, it
+    /// captures neither the screen nor sound (ADR-0051 D1).
+    pub fn rest(&self) {
+        let _order = locked(&self.configuring);
+        self.supervisor.rest();
+        self.capture.set_wanted(None);
+        // Nor does what it approved go on (ADR-0052 D17)
+        self.updates.owner_gone();
+    }
+
+    /// Forgets, in memory, the consent to capture the screen that somebody here
+    /// gave for the controller there was (ADR-0056 D14). Whoever changes the
+    /// controller removes it from `secrets.json` in the same write
+    /// ([`switching::forget_consent`]).
+    pub fn forget_consent(&self) {
+        if self.role == "source" {
+            self.rest();
+        } else {
+            let _order = locked(&self.configuring);
+            self.capture.set_wanted(None);
+        }
+        self.capture.forget_consent();
+    }
+
+    /// Forgets the configuration this source's controller sent, on disk too,
+    /// and ends what is done with it (ADR-0051 D6). It writes the disk: call it
+    /// off the async threads.
+    pub fn forget_config(&self) {
+        self.rest();
+        self.kept.forget();
     }
 
     /// The node's end of a source's link: its own engine's, while it runs one,
@@ -177,15 +274,17 @@ impl Node {
     /// while the node's own engine runs, which draws the Screen effect from
     /// the agent's frames. A source captures what its controller's
     /// configuration asks for.
+    /// Nothing while the role changes (ADR-0056 D14).
     fn capture_wanted(&self) -> Option<Value> {
-        if !self.engine_runs() {
+        if !self.engine_runs() || self.switching.closed() {
             return None;
         }
         if self.role != "controller" {
             return self.supervisor.with_config(|config| capture_of(config?));
         }
+        // The effective activation, as the engine gets it: a zone that lost a target shows no screen
         capture_request(
-            &self.store.get(Doc::Zones),
+            &zones::with_effective(&self.store.get(Doc::Zones)),
             &self.store.get(Doc::Show),
             &self.store.get(Doc::Sources),
         )
@@ -252,6 +351,28 @@ impl Node {
         }
     }
 
+    /// Writes the role to `node.toml`, for the node's next start (ADR-0056).
+    ///
+    /// # Errors
+    ///
+    /// When `node.toml` can't be read or written; it is then as it was.
+    pub fn set_role(&self, role: &str) -> Result<(), String> {
+        let _turn = locked(&self.settings.file);
+        let path = self.place.folders.settings_file();
+        let failed = |why: String| format!("{}: {why}", path.display());
+        let before = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(failed(error.to_string())),
+        };
+        let text = folo_settings::with_role(&before, role).map_err(|e| failed(e.to_string()))?;
+        if text == before {
+            return Ok(());
+        }
+        folo_store::files::write_atomic(&path, text.as_bytes(), false)
+            .map_err(|e| failed(e.to_string()))
+    }
+
     /// `folo reload` (ADR-0034 D7): reads `node.toml` and the documents
     /// again, applies what can change while running, and reports the rest.
     ///
@@ -267,12 +388,19 @@ impl Node {
         };
         let fresh = folo_settings::layer(file.as_deref(), &env_var, &self.flags, self.place.launch)
             .map_err(|e| format!("{}: {e}", file_path.display()))?;
+        let fresh = fit_build(fresh);
         // Read first: when this fails, nothing has changed
         self.secrets.load().map_err(|e| e.to_string())?;
         let documents = self.store.reload().map_err(|e| e.to_string())?;
         let found = {
             let mut settings = self.settings();
-            let found = changes(&settings.json, &fresh.json);
+            let mut found = changes(&settings.json, &fresh.json);
+            // A controller advertises itself, or not, from its start on
+            let discovery = "discovery.enabled";
+            if self.role == "controller" && found.applied.contains(&discovery) {
+                found.applied.retain(|path| *path != discovery);
+                found.restart_required.push(discovery);
+            }
             // Settings that need a restart keep their running values until then
             let mut kept = fresh.clone();
             for path in &found.restart_required {
@@ -297,6 +425,10 @@ impl Node {
         }
         if documents.contains(&Doc::Zones) {
             self.check_zones();
+        } else if documents.contains(&Doc::Sources)
+            || found.applied.contains(&"local_source.enabled")
+        {
+            self.check_surfaces();
         }
         if !documents.is_empty() || found.applied.contains(&"local_source.enabled") {
             self.refresh_engine();
@@ -313,6 +445,16 @@ impl Node {
 /// settings from `node_toml`, and no engine.
 #[cfg(test)]
 pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
+    for_update_tests(dir, node_toml, updates::Updates::new(dir, dir))
+}
+
+/// [`for_tests`] with an update service of the test's own.
+#[cfg(test)]
+pub(crate) fn for_update_tests(
+    dir: &std::path::Path,
+    node_toml: &str,
+    updates: updates::Updates,
+) -> Arc<Node> {
     use folo_settings::folders::{Folders, Mode};
     let layered = folo_settings::layer(Some(node_toml), &|_| None, &[], Launch::Foreground)
         .expect("the test's node.toml reads");
@@ -363,11 +505,17 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         live: live::Hub::default(),
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
+        kept: kept_config::KeptConfig::in_dir(dir),
+        configuring: Mutex::default(),
+        switching: switching::Switching::default(),
+        left_out: Mutex::default(),
         sources: source_links::SourceLinks::default(),
+        ingest: ingest::Ingest::default(),
         identity,
         secrets,
         hue_sync: hue_sync::HueSync::default(),
         pairings: pairing::Pairings::default(),
+        updates,
     })
 }
 
@@ -454,11 +602,20 @@ impl CaptureSink for CaptureLog {
             write();
         }
     }
+
+    fn forget_token(&self) {
+        // After a write that has begun, which the caller then takes back
+        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 /// `folo run` from the command line: a Tokio runtime, stopped by signals.
 #[must_use]
 pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
+    if args.demo && cfg!(not(feature = "demo")) {
+        eprintln!("this controller-only build has no demo mode (ADR-0055 D1)");
+        return EXIT_USAGE;
+    }
     // The demo ignores them too: they may name a real node's folders
     if args.managed || args.demo {
         drop_folo_variables();
@@ -474,6 +631,7 @@ pub fn main(location: &LocationArgs, args: &RunArgs) -> u8 {
             return EXIT_FAILED;
         }
     };
+    #[cfg(feature = "demo")]
     if args.demo {
         return runtime.block_on(crate::demo::run(location, args, stop_signal()));
     }
@@ -560,26 +718,67 @@ pub(crate) async fn run_inner(
         eprintln!("--managed takes no other flags (ADR-0034 D2)");
         return EXIT_USAGE;
     }
-    match start(
-        location,
-        flags,
-        launch,
-        engine,
-        registry,
-        capture,
-        args.listener.as_deref(),
-    )
-    .await
-    {
-        Ok((node, listeners, _lock)) => serve_until(node, listeners, stop).await,
-        Err(failure) => {
-            if log::max_level() == log::LevelFilter::Off {
-                eprintln!("{}", failure.message);
-            } else {
-                log::error!("{}", failure.message);
+    tokio::pin!(stop);
+    // How often a node that starts over may still fail to start
+    let mut tries = 0;
+    loop {
+        let started = start(
+            location,
+            flags.clone(),
+            launch,
+            engine.clone(),
+            registry.clone(),
+            capture.clone(),
+            args,
+        );
+        match started.await {
+            Ok((node, listeners, home_lock)) => {
+                let ended = serve_until(node, listeners, stop.as_mut()).await;
+                // Held until the node has stopped: a new version takes it itself
+                drop(home_lock);
+                match ended {
+                    Ended::Stopped(status, None) => return status,
+                    Ended::Stopped(status, Some(file)) => return relaunched(&file, status),
+                    Ended::StartOver => tries = START_OVER_TRIES,
+                }
             }
-            logs::close_file();
-            failure.status
+            Err(failure) => {
+                if log::max_level() == log::LevelFilter::Off {
+                    eprintln!("{}", failure.message);
+                } else {
+                    log::error!("{}", failure.message);
+                }
+                logs::close_file();
+                if tries == 0 {
+                    return failure.status;
+                }
+                tries -= 1;
+                // The operating system may hold the port for a moment (ADR-0056 D3)
+                tokio::select! {
+                    () = tokio::time::sleep(START_OVER_PAUSE) => {}
+                    () = stop.as_mut() => return failure.status,
+                }
+            }
+        }
+    }
+}
+
+/// How serving the node ended.
+enum Ended {
+    /// With this exit status, and after an update the program to start instead.
+    Stopped(u8, Option<PathBuf>),
+    /// The node has another role now, and starts again from its files (ADR-0056 D3).
+    StartOver,
+}
+
+/// Starts the updated program with this one's arguments.
+fn relaunched(file: &std::path::Path, status: u8) -> u8 {
+    let arguments = std::env::args_os().skip(1);
+    match std::process::Command::new(file).args(arguments).spawn() {
+        Ok(_) => status,
+        Err(why) => {
+            eprintln!("{} can't be started: {why}", file.display());
+            EXIT_FAILED
         }
     }
 }
@@ -594,7 +793,7 @@ async fn start(
     engine: Option<EngineCommand>,
     registry: Option<Registry>,
     capture: Option<CaptureCommand>,
-    listener: Option<&std::net::TcpListener>,
+    args: &RunArgs,
 ) -> Result<(Arc<Node>, Vec<TcpListener>, lock::HomeLock), Failure> {
     let place = locate(location, &flags, launch)?;
     let folders = &place.folders;
@@ -627,21 +826,32 @@ async fn start(
         folders.home.display(),
         folders.data.display()
     );
+    let role = role_of(&place.layered);
+    if role == "source" && !HAS_LOCAL_SOURCE {
+        return Err(Failure::new(
+            EXIT_FAILED,
+            "this controller-only build can't be a source: it has no effect engine (ADR-0055 D1)",
+        ));
+    }
     let engine = engine.unwrap_or_else(|| EngineCommand::find(&place.exe_dir));
     std::fs::create_dir_all(&folders.data)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", folders.data.display())))?;
+    // First of all: a new version that can't even read the documents is on trial by then
+    let updates = update_service(&place, args.demo);
     // Before the first-run check and the documents: a restore may be half done
-    finish_restore(&folders.data)?;
+    finish_restore(&folders.data).map_err(|e| after_update(&updates, e))?;
     if !folders.data.join(Doc::Zones.file()).exists() {
         import::first_run(&engine, &folders.home, &place.cwd, &folders.data);
     }
-    let store = Store::open(&folders.data).map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
-    let identity = Arc::new(ensure_identity(&store)?);
-    let secrets = load_secrets(&store)?;
+    let store = Store::open(&folders.data)
+        .map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))
+        .map_err(|e| after_update(&updates, e))?;
+    let identity = ensure_identity(&store).map_err(|e| after_update(&updates, e))?;
+    let identity = Arc::new(identity);
+    let secrets = load_secrets(&store).map_err(|e| after_update(&updates, e))?;
     let registry = registry.unwrap_or_else(|| providers::built_in(&secrets));
-    let role = role_of(&place.layered);
-    access::ensure_master(&role, &place.folders.data);
-    let (listeners, listen) = bind(&place.layered, listener).await?;
+    let first_start = access::ensure_master(&role, &place.folders.data);
+    let (listeners, listen) = bind(&place.layered, args.listener.as_deref()).await?;
     let url = format!("ws://127.0.0.1:{}/api/v1/source-link", listen.port());
     let wanted = role == "source" || place.layered.settings.local_source.enabled;
     let supervisor = Supervisor::start(engine, url, Arc::new(EngineLog), wanted);
@@ -668,12 +878,18 @@ async fn start(
         requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
+        kept: kept_config::KeptConfig::in_dir(&place.folders.data),
+        configuring: Mutex::default(),
+        switching: switching::Switching::default(),
+        left_out: Mutex::default(),
         sources: source_links::SourceLinks::default(),
+        ingest: ingest::Ingest::default(),
         identity,
         name: host_name(),
         role,
         listen,
         flags,
+        updates,
         settings: Settings::new(place.layered.clone()),
         library: Arc::new(Library::open(
             place.folders.data.join("library"),
@@ -690,6 +906,10 @@ async fn start(
         pairings: pairing::Pairings::default(),
     });
     node.check_zones();
+    if node.role == "source" {
+        // Ready for its controller, and not used before that one is linked
+        node.kept.load(&ensure_secrets(&node.store)?);
+    }
     node.refresh_engine();
     use_folo_join(&node, launch);
     log::info!(
@@ -697,7 +917,53 @@ async fn start(
         fingerprint(&node.id),
         node.role
     );
+    if first_start && !HAS_LOCAL_SOURCE {
+        for step in first_steps(&node) {
+            log::info!("{step}");
+        }
+    }
     Ok((node, listeners, home_lock))
+}
+
+/// What someone who starts a controller-only node for the first time does next
+/// (RB-22 step 4). It says how to read the admin key and never holds it, since
+/// a container's log goes to many places (ADR-0044 D2, ADR-0055 D5).
+fn first_steps(node: &Node) -> Vec<String> {
+    let port = node.listen.port();
+    let mut steps = vec![
+        "first start, step 1: read the admin key with `folo token show`; in a container, `docker exec <container> folo token show`".to_owned(),
+        format!("first start, step 2: open http://<this machine>:{port} and give it that key; every client needs one, on this machine too"),
+        "first start, step 3: create an invite for each computer that plays or shows something, on the Sources page or with POST /api/v1/sources/invites, and give it to `folo join` there".to_owned(),
+    ];
+    if node.listen.ip().is_loopback() {
+        steps.push("remote access is off, so only this machine (or this container) reaches the node: FOLO_REMOTE_ACCESS_ENABLED=on lets the LAN in".to_owned());
+    }
+    steps
+}
+
+/// Updates for the node at `place`. The demo runs from a real install, but
+/// takes no updates and leaves that install's alone.
+fn update_service(place: &Place, demo: bool) -> updates::Updates {
+    let updates = updates::Updates::new(&place.folders.data, &place.exe_dir);
+    if demo {
+        updates.hold("The demo takes no updates.");
+        return updates;
+    }
+    let folders = &place.folders;
+    match updates::adapter::here(&folders.home, &folders.data, place.service) {
+        Some(applier) => updates.applying(applier),
+        None => updates,
+    }
+}
+
+/// Why the node can't start, and after a failed update also what to do about
+/// it: the new version may have saved documents this one can't read, and
+/// without the node nobody can look that up in the UI.
+fn after_update(updates: &updates::Updates, failure: Failure) -> Failure {
+    match updates.last_failure() {
+        Some(what) => Failure::new(failure.status, format!("{}\n{what}", failure.message)),
+        None => failure,
+    }
 }
 
 /// The role the settings give the node.
@@ -845,18 +1111,21 @@ async fn bind(
     Ok((listeners, addresses[0]))
 }
 
-/// Serves until `stop`, then stops the output, the engine, the server and the store.
+/// Serves until `stop` or an update's restart, then stops the output, the
+/// engine, the server and the store. Returns the exit status, and the program
+/// to start instead of this one.
 async fn serve_until(
     node: Arc<Node>,
     listeners: Vec<TcpListener>,
-    stop: impl Future<Output = ()> + Send,
-) -> u8 {
+    stop: std::pin::Pin<&mut (impl Future<Output = ()> + Send)>,
+) -> Ended {
     let (halt, halted) = tokio::sync::watch::channel(false);
     let (output_halt, output_halted) = tokio::sync::watch::channel(false);
     let sync_task = tokio::spawn(hue_sync::run(Arc::clone(&node), output_halted.clone()));
     let output_task = tokio::spawn(output::Output::run(Arc::clone(&node), output_halted));
     let (join_halt, join_halted) = tokio::sync::watch::channel(false);
     let join_task = tokio::spawn(join::Joiner::run(Arc::clone(&node), join_halted));
+    let updates_task = tokio::spawn(updates::run(Arc::clone(&node), halted.clone()));
     let mut servers = tokio::task::JoinSet::new();
     let advertiser = discovery::advertise(&node);
     for listener in listeners {
@@ -865,9 +1134,27 @@ async fn serve_until(
             let _ = halted.wait_for(|h| *h).await;
         }));
     }
-    let mut status = EXIT_OK;
+    let (mut status, mut over, mut relaunch) = (EXIT_OK, false, None);
+    // A new version proves itself, and an installer finishes, before the node
+    // starts over: the next start would take either for a failed update
+    let start_over = async {
+        node.switching.wanted().await;
+        node.updates.undisturbed().await;
+    };
     tokio::select! {
         () = stop => log::info!("stopping"),
+        () = start_over => {
+            log::info!("stopping, to start over in another role");
+            over = true;
+        }
+        next = node.updates.leaving() => {
+            log::info!("stopping for an update");
+            match next {
+                Next::Exit(code) => status = code,
+                Next::Relaunch(file) => relaunch = Some(file),
+                Next::Installer => {}
+            }
+        }
         ended = servers.join_next() => {
             log::error!("the server stopped: {ended:?}");
             status = EXIT_FAILED;
@@ -879,9 +1166,13 @@ async fn serve_until(
     node.live.stop();
     node.pairings.stop();
     node.sources.stop();
+    node.ingest.stop();
     node.requests.stop();
     let _ = join_halt.send(true);
     let _ = join_task.await;
+    node.joiner.asking.stop().await;
+    let kept = Arc::clone(&node.kept);
+    let _ = tokio::task::spawn_blocking(move || kept.flush()).await;
     // The output stops stepping, then its senders release their targets while the engine stops
     let _ = output_halt.send(true);
     let _ = output_task.await;
@@ -890,6 +1181,8 @@ async fn serve_until(
     node.capture.shutdown().await;
     tokio::join!(node.supervisor.shutdown(), node.output.shutdown());
     let _ = halt.send(true);
+    let _ = updates_task.await;
+    node.updates.stop();
     if tokio::time::timeout(SERVER_STOP, async {
         while servers.join_next().await.is_some() {}
     })
@@ -899,13 +1192,42 @@ async fn serve_until(
         log::warn!("closing connections the server couldn't finish");
         servers.shutdown().await;
     }
+    // What goes on in this process could write after the next start has read
+    if over && !alone(&node, START_OVER_WAIT).await {
+        log::error!("something of the node still runs; exiting instead of starting over");
+        (status, over) = (EXIT_FAILED, false);
+    }
+    if over {
+        // The agent is gone, so no other token comes: whatever came late goes
+        node.capture.forget_consent();
+        if let Err(error) = node.secrets.update(switching::forget_consent) {
+            log::error!("the consent to capture can't be removed: {error}");
+        }
+    }
     if let Err(error) = node.store.flush() {
         log::error!("{error}");
         status = EXIT_FAILED;
     }
     log::info!("stopped");
     logs::close_file();
-    status
+    if over {
+        Ended::StartOver
+    } else {
+        Ended::Stopped(status, relaunch)
+    }
+}
+
+/// Waits until nothing else holds the node: no request, task or blocking write
+/// of it runs any more. False after `limit`.
+async fn alone(node: &Arc<Node>, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Arc::strong_count(node) > 1 {
+        if Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
 }
 
 /// Completes on SIGINT or SIGTERM, or on the Windows console's Ctrl+C,
@@ -960,6 +1282,148 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A source captures while its controller is linked, and only then.
+    #[tokio::test]
+    async fn without_its_controller_a_source_wants_no_capture() {
+        let dir = std::env::temp_dir().join(format!("folo-rest-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, "role = \"source\"\n");
+        let layer = json!({"id": "l", "effect": {"id": "screen"}, "enabled": true});
+        let config = json!({
+            "inputs": {"screens": [{"id": "one", "enabled": true}]},
+            "surfaces": [{"index": 0, "scene": "s", "role": "canvas.screen"}],
+            "scenes": [{"id": "s", "layers_by_role": {"canvas.screen": [layer]}}],
+            "publish": {"surfaces": [{"index": 0, "width": 16, "height": 9}]},
+        });
+        node.take_config(config);
+        assert!(node.capture_wanted().is_some());
+        // Nor while the role changes, whoever refreshes the wishes then
+        node.switching.close(true);
+        node.refresh_engine();
+        assert_eq!(node.capture.screen_live()["state"], "off");
+        node.switching.close(false);
+        assert!(node.capture_wanted().is_some());
+        node.rest();
+        assert_eq!(node.capture_wanted(), None);
+        assert!(node.supervisor.with_config(|config| config.is_none()));
+        node.refresh_engine();
+        assert_eq!(node.capture.screen_live()["state"], "off");
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node for a test, in a folder of its own.
+    fn node_of(node_toml: &str) -> (std::path::PathBuf, Arc<Node>) {
+        let dir = std::env::temp_dir().join(format!("folo-node-test-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, node_toml);
+        (dir, node)
+    }
+
+    async fn end(dir: std::path::PathBuf, node: Arc<Node>) {
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A refresh works out what to capture from the configuration it reads: a new one waits
+    /// until that is set, or the refresh could switch a capture on again that it ended.
+    #[tokio::test]
+    async fn a_new_configuration_waits_for_a_refresh_under_way() {
+        let (dir, node) = node_of("role = \"source\"\n");
+        let refresh = locked(&node.configuring);
+        let (taken, after) = mpsc::channel();
+        let other = Arc::clone(&node);
+        let taking = std::thread::spawn(move || {
+            other.take_config(json!({"surfaces": []}));
+            taken.send(()).unwrap();
+        });
+        assert!(
+            after.recv_timeout(Duration::from_secs(1)).is_err(),
+            "the configuration didn't wait"
+        );
+        assert!(node.supervisor.with_config(|config| config.is_none()));
+        drop(refresh);
+        after.recv_timeout(Duration::from_secs(30)).unwrap();
+        taking.join().unwrap();
+        assert!(node.supervisor.with_config(|config| config.is_some()));
+        end(dir, node).await;
+    }
+
+    #[tokio::test]
+    async fn surfaces_left_out_are_told_once_and_only_of_sources_in_use() {
+        let (dir, node) = node_of("");
+        let zone = |surfaces: usize| {
+            let surface = |n| json!({"id": format!("s{n}"), "sources": ["local", "desk", "old"]});
+            let surfaces: Vec<Value> = (0..surfaces).map(surface).collect();
+            json!({"zones": [{"id": "a", "surfaces": surfaces[..surfaces.len().min(40)]},
+                {"id": "b", "surfaces": surfaces[surfaces.len().min(40)..]}]})
+        };
+        let write = |doc, value: &Value| {
+            let written = node
+                .store
+                .update(doc, |_| Ok::<_, folo_store::StoreError>(value.clone()));
+            written.unwrap();
+        };
+        let told = |ids: &[&str], left_out| -> Vec<(String, usize)> {
+            ids.iter().map(|id| ((*id).to_owned(), left_out)).collect()
+        };
+        // `old` came back from a backup without its key: it isn't paired
+        write(
+            Doc::Sources,
+            &json!({"sources": [{"id": "desk", "public_key": "a2V5"}, {"id": "old"}]}),
+        );
+        write(Doc::Zones, &zone(64));
+        assert_eq!(node.newly_left_out(), told(&[], 0));
+        write(Doc::Zones, &zone(66));
+        assert_eq!(node.newly_left_out(), told(&["desk", "local"], 2));
+        assert!(node.newly_left_out().is_empty(), "nothing changed since");
+        write(Doc::Zones, &zone(67));
+        assert_eq!(node.newly_left_out(), told(&["desk", "local"], 3));
+        // Unpaired, then too many again after it was fine
+        write(Doc::Sources, &json!({"sources": []}));
+        write(Doc::Zones, &zone(10));
+        assert_eq!(node.newly_left_out(), told(&[], 0));
+        write(Doc::Zones, &zone(67));
+        assert_eq!(node.newly_left_out(), told(&["local"], 3));
+        end(dir, node).await;
+
+        let (dir, off) = node_of("[local_source]\nenabled = false\n");
+        let written = off
+            .store
+            .update(Doc::Zones, |_| Ok::<_, folo_store::StoreError>(zone(67)));
+        written.unwrap();
+        assert!(off.newly_left_out().is_empty(), "the engine is off");
+        end(dir, off).await;
+    }
+
+    /// A node starts over only once nothing of it runs that could still write.
+    #[tokio::test]
+    async fn starting_over_waits_for_what_holds_the_node() {
+        let dir = std::env::temp_dir().join(format!("folo-alone-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, "");
+        let limit = Duration::from_millis(100);
+        let work = Arc::clone(&node);
+        assert!(
+            !alone(&node, limit).await,
+            "it gives up on work that goes on"
+        );
+        let done = tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            drop(work);
+        });
+        assert!(alone(&node, limit * 100).await);
+        assert!(done.is_finished() || done.await.is_ok());
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn capture_token_waits_for_a_provider_transaction_and_both_survive() {
