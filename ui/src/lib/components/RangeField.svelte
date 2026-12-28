@@ -22,6 +22,8 @@
     log?: boolean;
     /** Slider position to this power, for ranges whose small values need room. */
     power?: number;
+    /** The track brightens up to the thumb. */
+    gradient?: boolean;
     onchange: (value: number) => void;
     startDrag?: StartDrag;
   }
@@ -37,16 +39,16 @@
     digits = 0,
     log = false,
     power = 0,
+    gradient = false,
     onchange,
     startDrag = noDrag,
   }: Props = $props();
 
   const slider = $derived<Scale>({ min, max, step, scale, log, power });
   const curved = $derived(isCurved(slider));
-  const shown = $derived(Number((value * scale).toFixed(digits)));
 
   /** A position of a curved slider may be too little to change the value, so an arrow key goes by the value. */
-  function arrow(event: KeyboardEvent): void {
+  async function arrow(event: KeyboardEvent): Promise<void> {
     if (!curved || event.ctrlKey || event.altKey || event.metaKey) return;
     const by =
       event.key === "ArrowRight" || event.key === "ArrowUp"
@@ -57,6 +59,9 @@
     if (!by) return;
     event.preventDefault();
     onchange(nudged(slider, value, by));
+    // The slider has the focus, so `follow` leaves it alone
+    await tick();
+    range.value = String(position(slider, value));
   }
 
   const curve = {
@@ -65,6 +70,23 @@
   };
   const next = (direction: 1 | -1): number =>
     stepped(value, direction, curved ? { min, max, step, curve } : { min, max, step });
+
+  let range: HTMLInputElement;
+  let number: HTMLInputElement;
+  const shown = $derived(Number((value * scale).toFixed(digits)));
+  const share = $derived(curved ? position(slider, value) / STEPS : (within(slider, value) - min) / (max - min));
+
+  // The one that has focus is being used: a change from elsewhere reaches it when it is left
+  function sync(input: HTMLInputElement, to: number): void {
+    if (document.activeElement !== input) input.value = String(to);
+  }
+  function follow(): void {
+    // The browser fits a slider's value to these
+    void [min, max, step];
+    sync(range, position(slider, value));
+    sync(number, shown);
+  }
+  $effect(follow);
 
   // One pointer's drag, ended by that pointer only
   const hold = createHold();
@@ -106,16 +128,19 @@
       />
     {/if}
     <input
+      bind:this={range}
       type="range"
+      class={{ gradient }}
+      style:--pct={gradient ? `${(share * 100).toFixed(1)}%` : undefined}
       aria-label={label}
       min={curved ? 0 : min * scale}
       max={curved ? STEPS : max * scale}
       step={curved ? 1 : step * scale}
-      value={position(slider, value)}
       aria-valuetext={`${shown} ${unit}`.trim()}
-      onkeydown={arrow}
+      onkeydown={(event) => void arrow(event)}
       onpointerdown={begin}
       oninput={(event) => onchange(valueAt(slider, event.currentTarget.valueAsNumber))}
+      onblur={follow}
     />
     {#if coarse.current}
       <Stepper
@@ -127,13 +152,14 @@
       />
     {/if}
     <input
+      bind:this={number}
       type="number"
       aria-label={`${label}, ${unit || "value"}`}
       min={min * scale}
       max={max * scale}
       step={step * scale}
-      value={shown}
       onchange={(event) => void typed(event.currentTarget)}
+      onblur={follow}
     />
     <span class="unit">{unit}</span>
   </div>
@@ -163,6 +189,44 @@
     width: 100%;
     min-height: 32px;
     accent-color: var(--seg);
+  }
+
+  .gradient {
+    -webkit-appearance: none;
+    appearance: none;
+    background: none;
+    cursor: pointer;
+  }
+
+  /* Each engine's own track, which can't share a rule */
+  .gradient::-webkit-slider-runnable-track {
+    height: 12px;
+    background: linear-gradient(90deg, #2b1752, #ffc2e6 var(--pct), var(--well) var(--pct));
+    border-radius: 999px;
+  }
+
+  .gradient::-moz-range-track {
+    height: 12px;
+    background: linear-gradient(90deg, #2b1752, #ffc2e6 var(--pct), var(--well) var(--pct));
+    border-radius: 999px;
+  }
+
+  .gradient::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 22px;
+    height: 22px;
+    margin-top: -5px;
+    background: #fff;
+    border: 3px solid var(--accent);
+    border-radius: 50%;
+  }
+
+  .gradient::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    background: #fff;
+    border: 3px solid var(--accent);
+    border-radius: 50%;
   }
 
   input[type="number"] {

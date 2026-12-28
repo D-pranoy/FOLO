@@ -4,6 +4,7 @@
 
   import { focusHeading, holdFocus } from "../a11y/focus";
   import type { Zone } from "../api/types";
+  import Card from "../components/Card.svelte";
   import Choice from "../components/Choice.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
   import Panel from "../components/Panel.svelte";
@@ -12,9 +13,10 @@
   import { toast, undoToast } from "../stores/toasts";
   import AddLights from "./AddLights.svelte";
   import { activate, BOUNDS, newZone, TYPES, type ZoneType } from "./draft";
-  import { layOut, type Candidate } from "./lights";
+  import { clash, layOut, type Candidate } from "./lights";
   import Placement from "./Placement.svelte";
   import TestPatterns from "./TestPatterns.svelte";
+  import { addTargets, layOutIn, playedRoles, tellAdded, undoAdded, type Added } from "./zone-edit";
   import ZoneLight from "./ZoneLight.svelte";
 
   interface Props {
@@ -30,6 +32,9 @@
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
 
+  // svelte-ignore state_referenced_locally
+  const show = session.show;
+
   type Step = "list" | "type" | "lights" | "place";
 
   // svelte-ignore state_referenced_locally
@@ -41,6 +46,18 @@
   let editing = $state(initial);
   let creating = $state(false);
   let conflicts = $state.raw<string[]>([]);
+  /** Lights to add to the zone that is open; `null` while none are being picked. */
+  let more = $state.raw<Candidate[] | null>(null);
+
+  // Home's ambient indicator leads here, to a card that shows its settings
+  let ambientCard = $state<ReturnType<typeof Card>>();
+  // svelte-ignore state_referenced_locally
+  let arriving = initial !== "";
+  $effect(() => {
+    if (!arriving || !ambientCard) return;
+    arriving = false;
+    ambientCard.open();
+  });
 
   // Each step starts at its title; the list, at what led away from it
   let page: HTMLElement;
@@ -70,6 +87,7 @@
   function open(id: string): void {
     editing = id;
     conflicts = [];
+    more = null;
     step = "place";
   }
 
@@ -83,6 +101,45 @@
       failed("Couldn't create the zone", cause);
     }
     creating = false;
+  }
+
+  const newId = (): string =>
+    Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  /** The zones that are on and drive one of the lights being added to `to`. */
+  const sharing = (to: Zone, lights: readonly Candidate[]): Zone[] =>
+    all.filter((z) => z.id !== to.id && z.active && lights.some((l) => clash(z.targets, l.target)));
+
+  /** The focus goes to the first button of what opens, or back to the one that opens it. */
+  function pickMore(next: Candidate[] | null): void {
+    const rescue = holdFocus();
+    more = next;
+    void rescue(() => page.querySelector<HTMLElement>(".more button"));
+  }
+
+  /** Adds to the zone as the node has it now, which another page or an Undo may have changed since the lights were picked. */
+  async function addMore({ id, name: to }: Zone, lights: readonly Candidate[]): Promise<void> {
+    pickMore(null);
+    if (!lights.length) return;
+    const played = playedRoles($show.doc, id);
+    let made: Added;
+    try {
+      made = await session.run(async (client) => {
+        const now = await client.get("/zones/{id}", { path: { id } });
+        const next = addTargets(now, layOutIn(now, lights), newId, played);
+        if (next.added.length) await client.put("/zones/{id}", { path: { id }, body: next.zone });
+        return next;
+      });
+    } catch (cause) {
+      failed("Couldn't add the lights", cause);
+      return;
+    }
+    if (!made.added.length) return toast(tellAdded(made, to));
+    undoToast(tellAdded(made, to), () =>
+      zones.edit(id, (doc) => {
+        doc.zones = doc.zones.map((z) => (z.id === id ? undoAdded(z, made, played) : z));
+      }),
+    );
   }
 
   async function turnOn(id: string, takeOver: boolean): Promise<void> {
@@ -174,11 +231,40 @@
         {/key}
       </Panel>
       <div class="pane">
-        <Panel title="Ambient light">
+        <Panel title="Add lights">
+          {#if more}
+            <AddLights
+              client={session.client}
+              providers={$documents.doc?.providers ?? []}
+              chosen={more}
+              taken={zone.targets}
+              onchange={(next) => (more = next)}
+            />
+            {#if zone.active && sharing(zone, more).length}
+              <p class="note" role="alert">
+                {sharing(zone, more)
+                  .map((z) => z.name)
+                  .join(", ")} drives some of these lights. Only one zone can drive a light, so one of them goes dark until
+                you turn the other off.
+              </p>
+            {/if}
+            <div class="row more">
+              <button type="button" class="btn" onclick={() => pickMore(null)}>Cancel</button>
+              <button type="button" class="btn" disabled={!more.length} onclick={() => void addMore(zone, more ?? [])}>
+                Add to the zone
+              </button>
+            </div>
+          {:else}
+            <div class="row more">
+              <button type="button" class="btn" onclick={() => pickMore([])}>Add lights…</button>
+            </div>
+          {/if}
+        </Panel>
+        <Card bind:this={ambientCard} title="Ambient light" key="ambient">
           {#key zone.id}
             <ZoneLight {session} {zone} />
           {/key}
-        </Panel>
+        </Card>
         <Panel title="Test">
           {#key zone.id}
             <TestPatterns {session} {zone} />

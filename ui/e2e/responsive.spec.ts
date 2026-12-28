@@ -512,7 +512,7 @@ test.describe("two fingers", () => {
   test("zoom the map, take a drag back and keep the picked light", async ({ page }) => {
     const server = await node(page);
     await settled(page, "zone-setup");
-    const left = page.getByRole("button", { name: "Left lamp" });
+    const left = page.getByRole("button", { name: "Left lamp", exact: true });
     const zoom = page.getByRole("group", { name: "Zoom the map" });
     const map = page.getByLabel("Map of the zone's lights, seen from above");
     await left.tap();
@@ -777,6 +777,15 @@ async function faint(page: Page, root = "body"): Promise<string[]> {
   );
 }
 
+/** Once what opened has stopped moving: a slow machine takes longer than the sheet's 200 ms. */
+async function still(page: Page): Promise<void> {
+  await page.waitForTimeout(300);
+  await page.evaluate(async () => {
+    const ending = document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime));
+    await Promise.allSettled(ending.map((a) => a.finished));
+  });
+}
+
 test.describe("text on the glass", () => {
   test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
 
@@ -813,19 +822,19 @@ test.describe("text on the glass", () => {
     await settled(page, "editor");
     expect.soft(await faint(page), "the editor").toEqual([]);
     await page.getByRole("button", { name: "Select Mids" }).tap();
-    await page.waitForTimeout(300);
+    await still(page);
     await shot("inspector");
     expect.soft(await faint(page), "the inspector").toEqual([]);
     await page.getByRole("button", { name: "Close" }).tap();
     await page.getByRole("button", { name: "Select Highs" }).click({ button: "right" });
-    await page.waitForTimeout(300);
+    await still(page);
     await shot("menu");
     expect.soft(await faint(page), "the menu").toEqual([]);
     // Over the bottom bar too, which would darken the sheet's end
     await whiten(50);
     expect.soft(await faint(page, "dialog[open]"), "the menu over white").toEqual([]);
     await page.getByRole("button", { name: "Edit" }).tap();
-    await page.waitForTimeout(300);
+    await still(page);
     expect.soft(await faint(page, "dialog[open]"), "the inspector over white").toEqual([]);
     const remove = page.getByRole("dialog").getByRole("button", { name: "Delete" });
     await remove.scrollIntoViewIfNeeded();
@@ -850,10 +859,10 @@ test.describe("text on the glass", () => {
     // The page's own text and swatches, moved up behind the sheet's
     await page.evaluate(() => scrollTo(0, 150));
     await page.getByRole("button", { name: "Select Mids" }).click({ button: "right" });
-    await page.waitForTimeout(300);
+    await still(page);
     expect.soft(await faint(page, "dialog[open]"), "the menu").toEqual([]);
     await page.getByRole("button", { name: "Edit" }).tap();
-    await page.waitForTimeout(300);
+    await still(page);
     expect.soft(await faint(page, "dialog[open]"), "the inspector").toEqual([]);
     // Black and white stripes are as sharp as a page can be
     await page.addStyleTag({
@@ -972,7 +981,7 @@ test.describe("one finger on a canvas", () => {
     expect(await scrolled(page)).toBe(still);
 
     await settled(page, "zone-setup");
-    const left = page.getByRole("button", { name: "Left lamp" });
+    const left = page.getByRole("button", { name: "Left lamp", exact: true });
     await left.tap();
     const map = page.getByLabel("Map of the zone's lights, seen from above");
     // The page is only just taller than the screen

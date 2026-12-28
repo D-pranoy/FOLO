@@ -86,6 +86,9 @@
       {/each}
     </select>
   </label>
+  {#if !audio.app && audio.device === "default"}
+    <p class="note">The default output is whichever the system plays on, and changes with it.</p>
+  {/if}
   <button type="button" class="btn start" onclick={() => void scan()}>Rescan</button>
   <p class="note" role="status">{line}</p>
   {#each ["L", "R"] as name, i (name)}

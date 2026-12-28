@@ -132,11 +132,11 @@ async function editor(page: Page): Promise<void> {
 }
 /**
  * The inspector beside the list: on phones it is a sheet over it, whose keys and focus
- * responsive.spec.ts has. So a phone's browser is as wide as a tablet here.
+ * responsive.spec.ts has. So a phone's browser is as wide as a small tablet here.
  */
 async function beside(page: Page): Promise<void> {
   const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
-  if (width < 600) await page.setViewportSize({ width: 810, height: Math.max(height, 1080) });
+  if (width < 600) await page.setViewportSize({ width: 640, height });
 }
 /** What some live region of the page says. */
 const said = (page: Page, text: string | RegExp) => page.getByRole("status").filter({ hasText: text });

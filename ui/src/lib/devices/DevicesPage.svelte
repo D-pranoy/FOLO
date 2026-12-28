@@ -1,12 +1,13 @@
 <!-- Providers: what drives the lights, discovery and basic administration (RB-11 step 8). -->
 <script lang="ts">
   import type { ProviderInstance } from "../api/types";
-  import { holdFocus } from "../a11y/focus";
+  import { holdFocus, opened } from "../a11y/focus";
   import Panel from "../components/Panel.svelte";
   import Pill from "../components/Pill.svelte";
   import Switch from "../components/Switch.svelte";
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
+  import Connection from "./Connection.svelte";
   import ConfirmChange from "./ConfirmChange.svelte";
   import HyperionAdmin from "./HyperionAdmin.svelte";
   import {
@@ -33,6 +34,7 @@
   let found = $state.raw<readonly Discovered[] | null>(null);
   let searching = $state(false);
   let open = $state("");
+  let connecting = $state("");
   let removing = $state<ProviderInstance | null>(null);
   let manual = $state<{ kind: Kind; name: string; address: string }>({ kind: "wled", name: "", address: "" });
 
@@ -72,6 +74,23 @@
     undoToast(`Removed ${copy.name}`, () => void add(copy));
   }
 
+  function put(next: ProviderInstance): void {
+    documents.edit(next.id, (doc) => {
+      doc.providers = doc.providers.map((p) => (p.id === next.id ? next : p));
+    });
+  }
+
+  function saveConnection(before: ProviderInstance, next: ProviderInstance): void {
+    connecting = "";
+    const old = $state.snapshot(before) as ProviderInstance;
+    put(next);
+    undoToast(`Saved the connection of ${next.name}`, () => {
+      // Whether it is in use may have changed since
+      const now = providers.find((p) => p.id === old.id);
+      if (now) put({ ...old, enabled: now.enabled });
+    });
+  }
+
   const setEnabled = (id: string, enabled: boolean): void =>
     documents.edit(id, (doc) => {
       const target = doc.providers.find((p) => p.id === id);
@@ -93,6 +112,15 @@
         <Switch label="Use it" checked={provider.enabled} onchange={(on) => setEnabled(provider.id, on)} />
       </div>
       <div class="row">
+        <button
+          type="button"
+          class="btn"
+          aria-expanded={connecting === provider.id}
+          aria-controls={connecting === provider.id ? `${uid}-connection` : undefined}
+          onclick={() => (connecting = connecting === provider.id ? "" : provider.id)}
+        >
+          Connection
+        </button>
         {#if provider.kind !== "hue" && provider.enabled}
           <button
             type="button"
@@ -106,6 +134,11 @@
         {/if}
         <button type="button" class="btn danger" onclick={() => (removing = provider)}>Remove</button>
       </div>
+      {#if connecting === provider.id}
+        <div id={`${uid}-connection`} {@attach opened("input", () => (connecting = ""))}>
+          <Connection {provider} onsave={(next) => saveConnection(provider, next)} oncancel={() => (connecting = "")} />
+        </div>
+      {/if}
       {#if removing?.id === provider.id}
         <ConfirmChange
           summary={provider.kind === "hue"

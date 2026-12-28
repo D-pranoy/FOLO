@@ -2522,7 +2522,9 @@ class TestRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    pattern: Literal['identify', 'sweep', 'position'] = 'identify'
+    pattern: Literal['identify', 'sweep', 'left_right', 'front_back', 'floor_ceiling', 'position'] = (
+        'identify'
+    )
     target: Annotated[
         str,
         Field(

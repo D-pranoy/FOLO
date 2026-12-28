@@ -3,7 +3,9 @@
   import type { Zone } from "../api/types";
   import { characterKeys, setCharacterKeys } from "../a11y/shortcuts";
   import Switch from "../components/Switch.svelte";
+  import { routeHref } from "../logic/routes";
   import type { Session } from "../stores/session";
+  import LedCount from "../zones/LedCount.svelte";
 
   interface Props {
     session: Session;
@@ -16,6 +18,13 @@
   // svelte-ignore state_referenced_locally
   const zones = session.zones;
   const limited = $derived(!!$zones.doc?.zones.every((z) => z.flash_limiter.enabled));
+
+  // The strips that show this surface
+  const lights = $derived(
+    zone.targets.filter(
+      (t) => t.geometry.kind === "line" && zone.mappings.some((m) => m.surface === surface.id && m.target === t.id),
+    ),
+  );
 
   // A zone is saved by its id, so each one is edited by itself
   function limit(enabled: boolean): void {
@@ -30,6 +39,17 @@
 
 <div class="body">
   <p class="row"><span>LEDs</span> <span class="mono">{surface.resolution.width}</span></p>
+  {#each lights as light (light.id)}
+    <div class="row">
+      {#if lights.length > 1}<span>{light.name}</span>{/if}
+      <LedCount {session} {zone} {light} />
+    </div>
+  {/each}
+  <p class="note">
+    How FOLO reaches a device (address, rate and the like) is under <a class="link" href={routeHref("devices")}>
+      Devices
+    </a>.
+  </p>
   <p class="note">{zone.name} has {zone.targets.length} light{zone.targets.length === 1 ? "" : "s"}.</p>
   <p class="warning" id="photosensitivity-warning" tabindex="-1">
     <strong>Photosensitivity warning.</strong> Lights driven by FOLO can flash quickly and in patterns. For a small number

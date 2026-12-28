@@ -21,6 +21,8 @@
   import { addKind, autoSplit, newSegment, uniqueName, type Kind } from "../logic/segments";
   import type { Reactive as Mode } from "../logic/ambient";
   import type { ParamsSchema } from "../logic/params";
+  import Brightness from "../panels/Brightness.svelte";
+  import { undoOf } from "../logic/macros";
   import Music from "../panels/Music.svelte";
   import Settings from "../panels/Settings.svelte";
   import ZoneBar from "../panels/ZoneBar.svelte";
@@ -28,9 +30,11 @@
   import { enforce } from "../logic/limits";
   import type { Reaction } from "../logic/reactions";
   import ColourRanges from "../panels/ColourRanges.svelte";
-  import { entrySegments, type Entry } from "../logic/library";
+  import { entrySegments, type Entry, type Scene } from "../logic/library";
   import Inspector from "../panels/Inspector.svelte";
+  import Knobs from "../panels/Knobs.svelte";
   import Library from "../panels/Library.svelte";
+  import OtherLayers from "../panels/OtherLayers.svelte";
   import Reactive, { type Scope } from "../panels/Reactive.svelte";
   import SegmentList from "../panels/SegmentList.svelte";
   import type { Session } from "../stores/session";
@@ -252,6 +256,21 @@
     });
   }
 
+  /** The scene with its knobs and what they set, on every surface it plays on. */
+  function writeScene(next: Scene, said?: string): void {
+    const id = next.id;
+    const back = undoOf(structuredClone($state.snapshot(scene)) as Scene, next);
+    const put = (make: (now: Scene) => Scene): void =>
+      show.edit(id, (doc) => {
+        const target = doc.scenes.find((s) => s.id === id);
+        if (!target) return;
+        const { macros, layers_by_role } = make(target);
+        Object.assign(target, { macros, layers_by_role });
+      });
+    put(() => next);
+    if (said) undoToast(said, () => put(back));
+  }
+
   const write = (next: readonly Segment[]): void => writeLayers((old) => withSegments(old, next, ledCount));
   const change = (next: Segment): void => write(segments.map((s) => (s.id === next.id ? next : s)));
 
@@ -379,6 +398,10 @@
   </Card>
 {/snippet}
 
+{#snippet knobs(of: Scene, editing: boolean)}
+  <Knobs scene={of} effects={$app.effects} {layers} {editing} {startDrag} {newId} onchange={writeScene} />
+{/snippet}
+
 <!-- On phones the list and the sliders come first, and these are folded until asked for -->
 {#snippet canvases()}
   <Card title="Spectrum" key="spectrum" folded={phone.current}>
@@ -393,6 +416,7 @@
     />
   </Card>
   <Card title="LEDs" key="strip" folded={phone.current}>
+    <Brightness master={surface.master} {startDrag} onchange={setBrightness} />
     <Strip {segments} {selected} {ledCount} {feed} onselect={(id) => (chosen = id)} />
     <Track
       {segments}
@@ -452,11 +476,15 @@
     {@render settings()}
   </div>
 {:else if view === "gallery"}
+  {#if scene}
+    <Card title="Knobs" key="macros">{@render knobs(scene, false)}</Card>
+  {/if}
   <Card title="Effects" key="effects">
     <Library
       {session}
       {segments}
       {layers}
+      macros={scene?.macros ?? []}
       {ledCount}
       {reactions}
       {newId}
@@ -520,6 +548,24 @@
       </ToolCard>
       <ToolCard title="Reactive presets" key="reactive">
         <Reactive segment={current} {reactions} onapply={react} />
+      </ToolCard>
+      <ToolCard title="Knobs" key="macros">{@render knobs(scene, true)}</ToolCard>
+      <ToolCard title="More layers" key="layers">
+        <OtherLayers
+          {layers}
+          effects={$app.effects}
+          {palettes}
+          {startDrag}
+          {newId}
+          onchange={(next) => writeLayers((old) => old.map((l) => (l.id === next.id ? next : l)))}
+          onstack={(said, next) => {
+            const before = structuredClone($state.snapshot(layers)) as Layer[];
+            const id = sceneId;
+            const role = surface.role;
+            writeLayers(() => next);
+            undoToast(said, () => writeLayers(() => before, id, role));
+          }}
+        />
       </ToolCard>
       {#if phone.current}
         {@render canvases()}

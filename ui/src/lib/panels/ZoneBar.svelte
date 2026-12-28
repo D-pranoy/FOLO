@@ -2,18 +2,17 @@
 <script lang="ts">
   import { untrack } from "svelte";
 
-  import { brightnessKey } from "../a11y/shortcuts";
   import type { Zone } from "../api/types";
   import type { StartDrag } from "../canvas/pointer";
   import Choice from "../components/Choice.svelte";
   import Live from "../components/Live.svelte";
   import Pill from "../components/Pill.svelte";
-  import RangeField from "../components/RangeField.svelte";
   import type { Reactive } from "../logic/ambient";
-  import { percentFromScale, scaleFromPercent } from "../logic/brightness";
+  import { audioPill, fpsLabel, outputPill } from "../logic/pills";
   import { stripZones } from "../logic/strip-zones";
   import type { Session } from "../stores/session";
   import { watchSource } from "../stores/topics";
+  import Brightness from "./Brightness.svelte";
 
   interface Props {
     session: Session;
@@ -56,27 +55,9 @@
   const beat = $derived(source?.beat);
   const media = $derived(source?.media);
   const ambient = $derived($live.status?.zones[zone.id]?.ambient ?? 0);
-  // The providers that drive this zone's lights
-  const providers = $derived.by(() => {
-    const ids = new Set(zone.targets.map((t) => t.provider.instance));
-    return [...ids].flatMap((id) => {
-      const status = id ? $live.status?.providers[id] : undefined;
-      return status ? [status] : [];
-    });
-  });
-  const output = $derived.by(() => {
-    if (!zone.active) return { label: "Lights off", status: "off" as const };
-    const bad = providers.find((p) => p.state === "error" || p.state === "disconnected");
-    if (bad) return { label: bad.message ?? "A provider is disconnected", status: "err" as const };
-    if (!zone.targets.length) return { label: "No lights in this zone", status: "warn" as const };
-    return { label: "Lights on", status: "ok" as const };
-  });
-  const audio = $derived.by(() => {
-    if (!$live.status) return { label: "Offline", status: "err" as const };
-    if (!input) return { label: "No audio", status: "warn" as const };
-    if (input.state === "ok") return { label: input.label, status: "ok" as const };
-    return { label: input.message ?? "No audio", status: "warn" as const };
-  });
+  const online = $derived(!!$live.status);
+  const audio = $derived(audioPill(online, input));
+  const output = $derived(outputPill(zone, $live.status));
 
   // The input as it is said: from the first one on, also when it goes away. A
   // lost connection says nothing about it, and is said elsewhere
@@ -85,18 +66,7 @@
     const now = $live.status && (input || untrack(() => heard) !== undefined) ? audio.label : undefined;
     if (now !== undefined) heard = now;
   });
-
-  const percent = $derived(percentFromScale(master));
-
-  function keys(event: KeyboardEvent): void {
-    const by = brightnessKey(event);
-    if (!by) return;
-    event.preventDefault();
-    onbrightness(scaleFromPercent(percent + 5 * by));
-  }
 </script>
-
-<svelte:window onkeydown={keys} />
 
 <div class="bar">
   <!-- The state is the zone's own: it moves once the controller has done it -->
@@ -110,9 +80,14 @@
     <!-- From their first news on, so that opening the page says nothing; PageStatus says "Offline" -->
     {#if heard !== undefined}<Live text={heard} delay={1500} />{/if}
     {#if $live.status}<Live text={output.label} delay={1500} />{/if}
+    <span class="fps" title="Frames rendered a second">{fpsLabel(online, input, source?.screen)}</span>
     {#if media && (media.state === "playing" || media.state === "paused")}
       <button type="button" class={["btn", "playing", { paused: media.state === "paused" }]} onclick={onmusic}>
-        <span class="sign" aria-hidden="true">{media.state === "paused" ? "⏸" : "♪"}</span>
+        {#if media.art}
+          <img src={`/api/v1/sources/${sourceId}/media/art?art=${media.art}`} alt="" width="22" height="22" />
+        {:else}
+          <span class="sign" aria-hidden="true">{media.state === "paused" ? "⏸" : "♪"}</span>
+        {/if}
         <span>
           {media.state === "paused" ? "Paused: " : ""}{[media.title, media.artist].filter(Boolean).join(" · ") ||
             "Unknown title"}
@@ -143,16 +118,7 @@
       <i class={{ lit: ambient > 0.01 }}></i>Ambient
     </button>
   </div>
-  <RangeField
-    label="Brightness"
-    unit="%"
-    min={0}
-    max={100}
-    step={1}
-    value={percent}
-    {startDrag}
-    onchange={(v) => onbrightness(scaleFromPercent(v))}
-  />
+  <Brightness {master} {startDrag} onchange={onbrightness} />
 </div>
 
 <style>
@@ -241,8 +207,15 @@
     transform: translateX(18px);
   }
 
+  .fps {
+    color: var(--muted);
+    font: 12px var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+
   .playing {
     display: inline-flex;
+    align-items: center;
     gap: 6px;
     max-width: min(280px, 100%);
   }
@@ -255,6 +228,12 @@
 
   .playing .sign {
     flex: none;
+  }
+
+  .playing img {
+    flex: none;
+    border-radius: 50%;
+    object-fit: cover;
   }
 
   .paused {
