@@ -18,13 +18,16 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
-use crate::api::{self, CLIENTS, Refused};
+use crate::api::{self, CLIENTS, INGEST_TOKENS, Items, Refused};
 use crate::cli::{EXIT_FAILED, EXIT_OK, LocationArgs, SHARED_ADDRESSES, TokenCommand, locate};
+use crate::ingest::Place;
 use crate::node::Node;
 use crate::server::error;
 
 /// What every client key starts with.
 const PREFIX: &str = "folo_c_";
+/// What every ingest token starts with (ADR-0050 D1).
+const INGEST_PREFIX: &str = "folo_i_";
 /// The master admin key's file in the data folder (ADR-0044 D2).
 const MASTER_FILE: &str = "master-key";
 /// How often a client's `last_used` is written, in seconds (ADR-0044 D1).
@@ -73,8 +76,12 @@ fn random_text() -> Result<Zeroizing<String>, getrandom::Error> {
 ///
 /// When the operating system gives no random bytes.
 fn new_key() -> Result<Zeroizing<String>, getrandom::Error> {
+    prefixed(PREFIX)
+}
+
+fn prefixed(prefix: &str) -> Result<Zeroizing<String>, getrandom::Error> {
     Ok(Zeroizing::new(format!(
-        "{PREFIX}{}",
+        "{prefix}{}",
         random_text()?.as_str()
     )))
 }
@@ -271,24 +278,30 @@ impl Backoff {
         }
     }
 
+    /// Notes, where addresses are shared, that a key is right, so it never waits
+    /// there. False when that was known.
+    fn proved(&mut self, ip: IpAddr, key: Hash) -> bool {
+        let Some(proven) = &mut self.proven else {
+            return true;
+        };
+        if proven.len() >= MAX_ADDRESSES && !proven.contains_key(&ip) {
+            proven.clear(); // their next use proves them again
+        }
+        let keys = proven.entry(ip).or_default();
+        if keys.len() >= MAX_PROVEN_KEYS && !keys.contains(&key) {
+            keys.clear();
+        }
+        keys.insert(key)
+    }
+
     /// A right key clears its address's count. Where addresses are shared only
     /// its first use does: otherwise every request of a client that has its
     /// key would give the one who guesses beside it a new start.
     fn right(&mut self, ip: IpAddr, key: Hash) {
         let ip = ip.to_canonical();
-        if let Some(proven) = &mut self.proven {
-            if proven.len() >= MAX_ADDRESSES && !proven.contains_key(&ip) {
-                proven.clear(); // their next use proves them again
-            }
-            let keys = proven.entry(ip).or_default();
-            if keys.len() >= MAX_PROVEN_KEYS && !keys.contains(&key) {
-                keys.clear();
-            }
-            if !keys.insert(key) {
-                return;
-            }
+        if self.proved(ip, key) {
+            self.wrong.remove(&ip);
         }
-        self.wrong.remove(&ip);
     }
 }
 
@@ -407,6 +420,35 @@ impl Access {
             touch(node, id);
         }
         Ok(caller)
+    }
+
+    /// Whose ingest token of this kind it is, sent from `ip` (ADR-0050 D2, D6).
+    /// A right one doesn't clear the address's wrong keys: whoever has a token
+    /// could go on guessing client keys otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`Denied`], as [`check`](Self::check).
+    pub(crate) fn check_ingest(
+        &self,
+        node: &Node,
+        ip: IpAddr,
+        token: &str,
+        kind: IngestKind,
+    ) -> Result<IngestToken, Denied> {
+        let now = Instant::now();
+        let mut backoff = self.backoff();
+        let hash = hash_of(token);
+        if let Some(wait) = backoff.wait(ip, &hash, now) {
+            return Err(Denied::Wait(wait));
+        }
+        let Some(token) = ingest_token_with(node, hash).filter(|token| token.kind == kind) else {
+            backoff.wrong(ip, hash, now);
+            return Err(Denied::Wrong);
+        };
+        // Nor do others' guesses shut it out where addresses are shared (ADR-0055 D11)
+        backoff.proved(ip.to_canonical(), hash);
+        Ok(token)
     }
 
     /// Opens a session for the holder of a key: its id, for the cookie.
@@ -528,22 +570,87 @@ fn client_with(node: &Node, key: Hash) -> Option<Caller> {
     })
 }
 
+/// What an ingest token is for (ADR-0050 D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IngestKind {
+    /// External ingest on a controller.
+    Surfaces,
+    /// Local ingest on a source.
+    Local,
+}
+
+impl IngestKind {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Surfaces => "surfaces",
+            Self::Local => "local",
+        }
+    }
+}
+
+/// An ingest token as `clients.json` has it. Not `Debug`: it holds the hash.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct IngestToken {
+    pub(crate) id: String,
+    pub(crate) kind: IngestKind,
+    /// The surfaces it may draw on, by frame index.
+    pub(crate) surfaces: Vec<Place>,
+    key: Hash,
+}
+
+impl IngestToken {
+    /// Whether the token is still there, with the scope it had.
+    pub(crate) fn still_valid(&self, node: &Node) -> bool {
+        ingest_token_with(node, self.key).is_some_and(|now| now == *self)
+    }
+}
+
+/// The ingest token with this hash.
+fn ingest_token_with(node: &Node, key: Hash) -> Option<IngestToken> {
+    let hex = files::hex(&key);
+    let document = node.store.get(Doc::Clients);
+    let token = api::list(&document, INGEST_TOKENS)
+        .iter()
+        .find(|token| token["key_hash"] == hex.as_str())?;
+    let kind = match token["kind"].as_str()? {
+        "surfaces" => IngestKind::Surfaces,
+        "local" => IngestKind::Local,
+        _ => return None,
+    };
+    let surfaces = token["surfaces"].as_array().into_iter().flatten();
+    Some(IngestToken {
+        id: token["id"].as_str()?.to_owned(),
+        kind,
+        surfaces: surfaces.map(Place::of).collect(),
+        key,
+    })
+}
+
+/// Notes that a token was used, at most every [`LAST_USED_EVERY`].
+pub(crate) fn touch_ingest(node: &Node, id: &str) {
+    touch_in(node, INGEST_TOKENS, id);
+}
+
 /// Notes that a client was here, at most every [`LAST_USED_EVERY`].
 fn touch(node: &Node, id: &str) {
+    touch_in(node, CLIENTS, id);
+}
+
+fn touch_in(node: &Node, items: Items, id: &str) {
     let now = unix_now();
     let recent = |client: &Value| {
         let last = client["last_used"].as_u64().unwrap_or(0);
         now.saturating_sub(last) < LAST_USED_EVERY
     };
     let document = node.store.get(Doc::Clients);
-    if api::find(&document, CLIENTS, id).is_none_or(recent) {
+    if api::find(&document, items, id).is_none_or(recent) {
         return;
     }
     let stored = node.store.update(Doc::Clients, |document| {
-        let mut all = api::list(document, CLIENTS).to_vec();
+        let mut all = api::list(document, items).to_vec();
         let client = all.iter_mut().find(|client| client["id"] == id);
         client.ok_or(Refused::NotFound)?["last_used"] = json!(now);
-        Ok::<_, Refused>(api::with_list(document, CLIENTS, all))
+        Ok::<_, Refused>(api::with_list(document, items, all))
     });
     if stored.is_err() {
         log::debug!("client {id} went away while its last use was noted");
@@ -608,9 +715,10 @@ pub fn needs_admin(method: &Method, path: &str) -> bool {
         ("GET" | "HEAD", parts) => matches!(
             parts,
             ["clients", ..]
+                | ["ingest", "tokens", ..]
                 | ["auth", "requests", ..]
                 | ["sources", "join-requests", ..]
-                | ["system", "logs" | "backup"]
+                | ["system", "identity" | "logs" | "backup"]
                 | ["providers", _, "admin", ..]
         ),
         // What a zone's document may change is checked with its body (api.rs)
@@ -697,6 +805,36 @@ pub(crate) fn issue(
     })?;
     let client = api::find(&document, CLIENTS, &id).ok_or(Refused::NotFound)?;
     Ok((client.clone(), key))
+}
+
+/// Adds an ingest token with the id `id`, which the caller made free: its
+/// entry and the token.
+pub(crate) fn issue_ingest(
+    node: &Node,
+    id: &str,
+    name: &str,
+    kind: IngestKind,
+    surfaces: &[Place],
+) -> Result<(Value, Zeroizing<String>), Refused> {
+    let key = prefixed(INGEST_PREFIX).map_err(|_| Refused::Raw(Box::new(no_random())))?;
+    let document = node.store.update(Doc::Clients, |document| {
+        let mut all = api::list(document, INGEST_TOKENS).to_vec();
+        if all.len() >= api::room(INGEST_TOKENS) {
+            return Err(Refused::Full);
+        }
+        all.push(json!({
+            "id": id,
+            "name": name,
+            "kind": kind.name(),
+            "surfaces": surfaces.iter().map(Place::json).collect::<Vec<_>>(),
+            "key_hash": files::hex(&hash_of(&key)),
+            "created": unix_now(),
+            "last_used": 0,
+        }));
+        Ok(api::with_list(document, INGEST_TOKENS, all))
+    })?;
+    let token = api::find(&document, INGEST_TOKENS, id).ok_or(Refused::NotFound)?;
+    Ok((token.clone(), key))
 }
 
 // ---------------------------------------------------------------- the master admin key
@@ -819,8 +957,14 @@ mod tests {
         let refused = [
             ("GET", "clients"),
             ("GET", "clients/a"),
+            ("GET", "ingest/tokens"),
+            ("POST", "ingest/tokens"),
+            ("DELETE", "ingest/tokens/ingest-0123abcd"),
             ("HEAD", "clients"),
             ("GET", "auth/requests"),
+            ("GET", "sources/join-requests"),
+            ("GET", "system/identity"),
+            ("POST", "system/controllers/discover"),
             ("GET", "system/logs"),
             ("GET", "system/backup"),
             ("GET", "providers/hue/admin/areas"),
@@ -910,6 +1054,10 @@ mod tests {
         assert_eq!(backoff.wait(gateway, &KNOWN, now), None);
         assert_eq!(backoff.wait(gateway, &NEW, now), Some(LONGEST_WAIT));
         assert_eq!(backoff.wait(gateway, &[0; 32], now), Some(LONGEST_WAIT));
+        // An ingest token is known too, and clears nobody's guesses (ADR-0050 D6)
+        backoff.proved(gateway, [77; 32]);
+        assert_eq!(backoff.wait(gateway, &[77; 32], now), None);
+        assert_eq!(backoff.wait(gateway, &NEW, now), Some(LONGEST_WAIT));
         // Its use doesn't give the stranger a new start
         backoff.right(gateway, KNOWN);
         assert_eq!(backoff.wait(gateway, &NEW, now), Some(LONGEST_WAIT));

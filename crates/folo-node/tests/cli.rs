@@ -85,9 +85,11 @@ fn health_without_a_node_exits_with_1() {
 }
 
 #[test]
-fn reload_without_a_node_exits_with_3() {
+fn commands_for_a_running_node_exit_with_3_without_one() {
     let home = Home::new();
-    assert_eq!(status_code(&folo(&home.0, &["reload"])), 3);
+    for command in ["reload", "controllers", "ask", "identity"] {
+        assert_eq!(status_code(&folo(&home.0, &[command])), 3, "{command}");
+    }
 }
 
 #[test]

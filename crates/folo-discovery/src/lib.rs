@@ -14,9 +14,9 @@ mod network;
 mod record;
 
 pub use advertise::Advertiser;
-pub use browse::{BROWSE_WINDOW, MAX_CONTROLLERS, browse, find};
+pub use browse::{BROWSE_WINDOW, MAX_CONTROLLERS, browse, find, find_id};
 pub use network::Network;
-pub use record::{Advert, Controller};
+pub use record::{Advert, Controller, claimed_name, plain};
 
 /// The service type controllers advertise (ADR-0026).
 pub const SERVICE_TYPE: &str = "_folo._tcp.local.";

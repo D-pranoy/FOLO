@@ -20,6 +20,9 @@ Status: Accepted · Implementation: Not started
    - add hosts by connect code (scan through the camera where available, or paste)
    - several addresses per host; switching the active host
    - keys in the OS credential store (`keyring`)
+   - the app's own pages call controllers with a key, also the node on the same machine ([CORS](../architecture/security.md#cors))
+   - keep Tauri's default scheme: with `useHttpsScheme` the pages' origin isn't admitted
+   - try the calls and the live channel on every platform: browser engines have rules of their own for pages that reach the local network
 7. **Capture agent:** when the node runs as a service, the app starts `folo-capture` at sign-in if screen inputs are enabled.
 8. **Portable mode:** `portable.ini` beside the executable sets the data folder to `.\data` and hides service options.
 9. **Tests:** Rust unit tests and a manual QA checklist for tray, window and start-at-sign-in behaviour on Windows 11, KDE and GNOME.
@@ -38,6 +41,7 @@ Status: Accepted · Implementation: Not started
    - `folo service install|uninstall|start|stop|status` through the `windows-service` crate
    - name `FOLO`, delayed automatic start, restart on failure (5 s, three times, reset daily)
    - data in `%ProgramData%\FOLO`; errors also go to the Event Log
+   - **the data folder is protected before the first start:** only the system, administrators and the service's account may read or write there, and one that another user made is refused ([ADR-0053](../decisions/ADR-0053-applying-updates.md)). By default every user may create folders in `%ProgramData%`
 3. **Tauri bundle:** `installMode: perMachine`, `installerHooks: nsis/hooks.nsh`, `webviewInstallMode: embedBootstrapper`. The node and its workers are bundled as resources.
 4. **`hooks.nsh`:**
    - **PREINSTALL:** stop the service and any node or worker processes.
@@ -63,18 +67,18 @@ Status: Accepted · Implementation: Not started
 
 1. **Units:**
    - `folo.service` (user unit, `Restart=on-failure`)
-   - `folo-controller.service` (system unit, user `folo`, `/var/lib/folo`)
+   - `folo-controller.service` (system unit, user `folo`, `/var/lib/folo`), with the user in `packaging/linux/sysusers.d/folo.conf`
    - `app-io.github.d-pranoy.folo-capture.service` (user unit, `PartOf=`/`After=graphical-session.target`), reserved with service mode: how it gets the node's launch token is decided with RB-19 and RB-20 ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D2)
 2. **deb and rpm** through Tauri's `files`:
-   - units into `/usr/lib/systemd/{user,system}/`; the node and workers into `/usr/lib/folo/`
+   - units into `/usr/lib/systemd/{user,system}/`, the user `folo` into `/usr/lib/sysusers.d/`; the node and workers into `/usr/lib/folo/`
    - `postinst` runs `daemon-reload` only; units are not enabled
    - `prerm` stops the units
-   - dependencies: `libpipewire-0.3`, `libpulse0` (`pulseaudio-libs` in the rpm), `xdg-desktop-portal` with a backend, `libwebkit2gtk-4.1`, `libayatana-appindicator3`
+   - dependencies: the [linked libraries](../architecture/platform-and-packaging.md#linked-libraries) (OpenSSL 3 among them), `libpulse0` (`pulseaudio-libs` in the rpm), `xdg-desktop-portal` with a backend, `libwebkit2gtk-4.1`, `libayatana-appindicator3`
 3. **First run** asks about the background service (`systemctl --user enable --now folo`) and start at sign-in. `folo service install --user` does the same.
 4. **AppImage:** start at sign-in through XDG with the `$APPIMAGE` path (warn if it moves); links the system libpipewire.
-5. **Arch:** `packaging/arch/PKGBUILD` for `folo-bin`, repackaging the release tarball with the same units and Arch dependency names (`pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1`, `libayatana-appindicator`). CI validates it with `makepkg` in an `archlinux` container. Publishing to the AUR is a maintainer step in the release checklist.
+5. **Arch:** `packaging/arch/PKGBUILD` for `folo-bin`, repackaging the release tarball with the same units and Arch dependency names (`openssl-3`, `pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1`, `libayatana-appindicator`). CI validates it with `makepkg` in an `archlinux` container (`packaging/arch/check.sh`). For a release, set `_version` and fill the checksums from its `SHA256SUMS`. Publishing to the AUR is a maintainer step in the release checklist.
 6. **Build hosts:** `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64).
-   - **Open, to decide with an ADR before this step:** these hosts can't build `folo-capture` with its `portal` feature, which needs PipeWire 1.0's development files ([display capture](../integrations/display-capture.md#linux-wayland)); without it the packages have no screen capture. Either the agent is built elsewhere, which raises its glibc baseline above [ADR-0018](../decisions/ADR-0018-packaging-and-supported-platforms.md) D4's, or newer PipeWire headers are brought to these hosts. CI's `package-capture-linux` job shows the release build working on Ubuntu 24.04.
+   - **Provisional, to accept or reject before this step:** these hosts can't build `folo-capture` with its `portal` feature, which needs PipeWire 1.0's development files ([display capture](../integrations/display-capture.md#linux-wayland)). [ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md) (Proposed) builds the agent alone on `ubuntu-24.04` and `ubuntu-24.04-arm`, as CI's `package-capture-linux` job does.
 7. **Tests:**
    - install the deb in Ubuntu 22.04 and 24.04 containers and check the layout (`dpkg -c`)
    - `systemd-analyze verify`
@@ -111,21 +115,21 @@ The decisions are in [ADR-0055](../decisions/ADR-0055-controller-image.md).
 
 1. **`build.yml`** (reusable and manual), on a matrix of `windows-latest` (x64), `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64):
    1. Build the UI.
-   2. Freeze the effect engine (PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
-   3. Build the node and the capture agent.
+   2. Freeze the effect engine with the Python version of [`packaging/notices.toml`](../../packaging/notices.toml) ([RB-24](#rb-24-documentation-completion) step 5; PyInstaller one-dir), including cffi, the `winrt` packages on Windows and `dbus-fast` and Pillow on Linux. The clamper reads its schemas at run time, so the frozen build must carry `specs/generated/folo.schema.json` as `folo_source/contracts/folo.schema.json`.
+   3. Build the node and the capture agent, on Windows with the C runtime built in (`-C target-feature=+crt-static`, [why](../architecture/platform-and-packaging.md#windows-runtime-libraries)), and with `--remap-path-prefix` for the build host's folders, which panic messages would show otherwise.
    4. Bundle them into the Tauri app.
    5. `tauri build` (Windows: NSIS; Linux: deb, rpm, AppImage) with updater artifacts.
-   6. Assemble the Windows portable zip and the headless archives.
+   6. Assemble the Windows portable zip and the headless archives with `scripts/archives.py` ([layout](../architecture/platform-and-packaging.md#archives)).
    7. Write install-type markers and SHA-256 checksums; upload artifacts.
 2. **Signing:** update signatures with the update signing key from secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). `folo-update.json` lists every artifact by install type and architecture ([specification](../specs/update-manifest.md)). It is signed last, as `folo-update.json.sig`.
 3. **`release.yml`** (on `v*` tags):
-   1. Run the clean-room rewrite gate, `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py`; a failure stops the release ([ADR-0038](../decisions/ADR-0038-content-library.md) D24).
+   1. Run the clean-room rewrite gate, `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py`; a failure stops the release ([ADR-0038](../decisions/ADR-0038-content-library.md) D24). So does a failure of `scripts/notices.py check --release --ui-maps <build>`: every licence text is there and every licence is decided ([RB-24](#rb-24-documentation-completion) step 5).
    2. Call build.
    3. Create a draft release with notes from release-please.
    4. Upload artifacts, `SHA256SUMS`, `latest.json`, `folo-update.json` and signatures.
    5. Attest build provenance for every artifact.
    6. Publish after the `release` environment's approval.
-4. **`docker.yml`:** multi-arch push to `ghcr.io/d-pranoy/folo` with tags `X.Y.Z`, `X.Y`, `latest` (stable) and `edge` (the default branch, `v1` during the rebuild); provenance (max mode), SBOM, attestations. It runs the clean-room rewrite gate with `FOLO_RELEASE_GATE=1` before any push, `edge` included, so no image is published until the gate is closed ([ADR-0038](../decisions/ADR-0038-content-library.md) D24).
+4. **`docker.yml`:** multi-arch push to `ghcr.io/d-pranoy/folo` with tags `X.Y.Z`, `X.Y`, `latest` (stable) and `edge` (the default branch, `v1` during the rebuild); provenance (max mode), SBOM, attestations. It runs the clean-room rewrite gate with `FOLO_RELEASE_GATE=1` and `scripts/notices.py check --release --ui-maps <build>` before any push, `edge` included, so no image is published until both pass ([ADR-0038](../decisions/ADR-0038-content-library.md) D24, [RB-24](#rb-24-documentation-completion) step 5).
 5. **`release-please.yml`:** the release PR and changelog; versions kept in sync across `package.json`, `Cargo.toml` and `tauri.conf.json`.
    - Pull requests and tags made with the default `GITHUB_TOKEN` don't trigger workflows: release PRs would get no CI, and its tags wouldn't start `release.yml`.
    - So the workflow uses a GitHub App installation token (for example through `actions/create-github-app-token`, pinned to a SHA). The repository owner creates a small FOLO release App and stores its app id and private key as secrets ([governance](../process/governance.md#key-custody)).
@@ -148,6 +152,14 @@ The decisions are in [ADR-0055](../decisions/ADR-0055-controller-image.md).
 3. **User guides:** troubleshooting (for example the Hue stream being in use, Wayland re-prompts, protected content, a dark strip with everything else working).
 4. **Operator run books:** releasing, rotating the update key and client keys, recovering a source, migrating from `studio.json`.
 5. **`THIRD_PARTY_NOTICES`:** dependencies, the source of the bundled Hue root certificates, any copied code with its notices.
+   - The file ships with every program, package and image. Copied code and the certificates are written by hand; `scripts/notices.py generate` writes the rest: every dependency per system, with the full licence texts.
+   - **CI:** `scripts/notices.py check` fails when the file is out of date, when a dependency has no licence text, and when a licence isn't accepted (`deny.toml`, [`packaging/notices.toml`](../../packaging/notices.toml)). `scripts/notices.py engine` compares each frozen engine with it.
+   - **Every program the repository can build** is named in `[programs]` of `packaging/notices.toml`, as shipped or not. A new one in neither list fails the check.
+   - **Known gaps and open decisions** are there too. Each licence that `deny.toml` doesn't allow waits for a person's decision, with what is known, what accepting it requires and what could be done instead. A licence that asks for source also needs an `offer`, which is printed into the notices. Gaps and open decisions pass in CI, but `check --release` fails until there are none.
+   - **Texts that no installed package has** are in [`packaging/licences/`](../../packaging/licences), read from the project's own source at the version FOLO ships. `packaging/notices.toml` records the address and the SHA-256 of each. A text of another version is never put in its place.
+   - **After an update,** `generate` stops when `notices.toml` describes another version (the Rust toolchain, a wheel's inner libraries, the locked wheels). Read the new version's texts, and record them, before changing the version there.
+   - **Wheels for another system:** unpack the `.dist-info` folders of the locked wheels into a folder, and give it to `generate` with `--wheels`.
+   - **Python:** `[python]` in `notices.toml` names the version whose texts are in the file. The jobs of RB-23 that freeze the engine for a release have to ask for exactly that one, with `UV_PYTHON=<version>` and `UV_MANAGED_PYTHON=1`, and run `scripts/notices.py engine build/folo-source --release`, which fails for any other. `.python-version` stays at `3.13`: it also decides what every other job and every checkout uses.
 6. Optional: publish the docs as a site (mkdocs-material on GitHub Pages) from the default branch.
 
 **Done when:** a fresh install on every Tier 1 platform can be completed from the documentation alone.

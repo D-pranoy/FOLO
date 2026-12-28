@@ -1,0 +1,1274 @@
+# What scripts/notices.py can't read from a lock file: licences somebody accepted, parts
+# that no package manager lists, and what is still missing in THIRD_PARTY_NOTICES (RB-24
+# step 5). `python scripts/notices.py check --release` fails until every gap is closed
+# and every decision is settled.
+
+# ---- Every program the repository can build: the workspace's binaries, the PyInstaller
+# specs, and the desktop app's manifest once there is one. One that is in neither list
+# fails the check, so that what it is built with isn't forgotten.
+
+[programs.shipped]
+folo = ["windows-x64", "linux-x64", "linux-arm64", "image"]
+folo-capture = ["windows-x64", "linux-x64", "linux-arm64"]
+folo-launcher = ["windows-x64", "linux-x64", "linux-arm64"]
+"packaging/folo-source.spec" = ["windows-x64", "linux-x64", "linux-arm64"]
+
+[programs.not_shipped]
+xtask = "the generator of the contracts' Rust types"
+"packaging/folo-studio.spec" = "the old studio, frozen in CI only to see that it can be"
+
+# ---- Licences, or the lack of one, that a person has to accept: every one that deny.toml
+# doesn't allow. `part` is what it is about, with * for any. `facts` says what is known,
+# without advice; `requires` what accepting obliges to; `instead` what could be done to not
+# need it. `settled` turns true only when the project's owner has accepted it.
+# `source_of` names the source that has to be given with it. `offer` is the text that says
+# where that source is: it is printed into THIRD_PARTY_NOTICES, and a decision that needs
+# one can't be settled without it.
+
+[[decision]]
+part = "PyInstaller"
+licences = ["GPL-2.0-or-later WITH Bootloader-exception"]
+settled = false
+facts = "Every frozen engine starts with PyInstaller's bootloader and contains its loader. The exception allows distributing them inside a program under any licence. It doesn't cover changed copies of PyInstaller's own files. The run-time hooks, which are frozen too, are under Apache-2.0."
+requires = "that PyInstaller's files are used as they come"
+instead = "an unfrozen Python folder with a start program of FOLO's own, or another freezer"
+
+[[decision]]
+part = "GCC runtime library (in numpy)"
+licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
+settled = false
+facts = "On Windows it is compiled into numpy's OpenBLAS. On Linux it is a whole library in a file of its own, numpy.libs/libgfortran-*.so. The exception allows distributing programs that GCC combined with the runtime under any licence. Whether it also frees a distributor of the separate file from GPL-3.0's terms for that file is open."
+requires = "a person's reading of the exception for the Linux file; without that, GPL-3.0 for libgfortran: its licence, and its complete source or an offer of it"
+instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for), or against the system's OpenBLAS and libgfortran"
+source_of = ["GCC's libgfortran, of the version numpy's build used"]
+offer = ""
+
+[[decision]]
+part = "libquadmath (in numpy)"
+licences = ["LGPL-2.1-or-later"]
+settled = false
+facts = "numpy's wheel for linux-x64 brings it as a file of its own, which libgfortran loads. The engine's folder allows replacing that file. No offer of its source has been written."
+requires = "its licence (in this file), leaving it replaceable, and its complete source from the same place or a written offer of it"
+instead = "numpy built without OpenBLAS (its build options allow it; the engine uses products of arrays and FFTs, which numpy has code of its own for); Linux on arm64 doesn't have it"
+source_of = ["GCC's libquadmath, of the version numpy's build used"]
+offer = ""
+
+[[decision]]
+part = "libuuid (in Python)"
+licences = ["LGPL-2.1-or-later"]
+settled = false
+facts = "One of its files, randutils.c, is under the GNU Lesser General Public License, without a version; the first of that name is 2.1. libuuid 1.0.3 is linked statically into libpython3.13.so of uv's Python for Linux, so nobody can replace it as a file. python-build-standalone publishes libuuid.a and the object files of that build in its full archives. FOLO names neither them nor the source yet."
+requires = "what LGPL-2.1 section 6 asks of a statically linked library: its licence, its complete source, and the object files with which a user can link libpython again with a changed libuuid, or a written offer of them"
+instead = "a Python that isn't linked with libuuid: another distribution's, or one of FOLO's own build without the _uuid module. Leaving _uuid out of the freeze doesn't change libpython"
+source_of = [
+  "libuuid 1.0.3",
+  "the object files of python-build-standalone 20261009, to link libpython again",
+]
+offer = ""
+
+[[decision]]
+part = "base-files (image)"
+licences = ["GPL-2.0-or-later"]
+settled = false
+facts = "Debian's system files in the image's base. FOLO isn't linked to them; the image distributes them. No offer of their source has been written, and Debian's servers are somebody else's."
+requires = "GPL-2.0 for the package: its licence (in this file), and its complete source from the same place or a written offer, valid for three years"
+instead = "an image without this package: FROM scratch, with only the files the node needs"
+source_of = ["base-files 13.8+deb13u8"]
+offer = ""
+
+[[decision]]
+part = "media-types (image)"
+licences = ["LicenseRef-ad-hoc"]
+settled = false
+facts = "Debian's list of file types in the image's base. Its copyright file calls the licence ad-hoc and says only that it is public information, compiled from around the net and by many people. Nobody states a permission."
+requires = "accepting that risk"
+instead = "an image without this package: FROM scratch, with only the files the node needs"
+
+[[decision]]
+part = "netbase (image)"
+licences = ["GPL-2.0-only"]
+settled = false
+facts = "Debian's lists of protocols and services in the image's base. The rest is as for base-files."
+requires = "as for base-files"
+instead = "an image without this package: FROM scratch, with only the files the node needs"
+source_of = ["netbase 6.5"]
+offer = ""
+
+[[decision]]
+part = "ca-certificates (image)"
+licences = ["MPL-2.0"]
+settled = false
+facts = "Mozilla's list of root certificates, as one file. Debian's scripts for it, under GPL-2.0, are not in the image. The node reads the certificates to check Hue's public discovery server. The notices don't say yet where the source of the list is."
+requires = "telling people where they can get the source of the list, Mozilla's certdata.txt, and keeping it available"
+instead = "an image without the list, with certificates from the host"
+source_of = ["Mozilla's certdata.txt, as in ca-certificates 20250419+deb13u1"]
+offer = ""
+
+[[decision]]
+part = "Microsoft Visual C++ runtime"
+licences = ["Microsoft Distributable Code"]
+settled = false
+facts = "Not open source. The engine has VCRUNTIME140.dll and VCRUNTIME140_1.dll from Python and msvcp140.dll from numpy and winrt-runtime."
+requires = "Microsoft's terms, read by a person for the version that builds a release. They bind FOLO, and FOLO has to pass conditions on to whoever distributes it further"
+instead = "asking people to install Microsoft's redistributable package themselves"
+
+[[decision]]
+part = "Microsoft C runtime in the programs"
+licences = ["Microsoft Distributable Code"]
+settled = false
+facts = "Not open source. Release builds of folo.exe and folo-capture.exe link Microsoft's C runtime statically (+crt-static, decided provisionally with the archives of RB-23), so it is inside FOLO's own programs."
+requires = "Microsoft's terms, read by a person for the version that builds a release. They bind FOLO, and FOLO has to pass conditions on to whoever distributes it further"
+instead = "linking it dynamically, with Microsoft's DLL beside the programs or its package installed; or a build with another toolchain, such as MinGW-w64 with its own runtime"
+
+[[decision]]
+part = "libgcc (in Python)"
+licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
+settled = false
+facts = "Small parts of GCC's runtime that the compiler links into libpython on Linux. This is the case the exception is written for: a program that GCC combined with its runtime. Other compiled files for Linux have such parts too."
+requires = "a person's agreement that the exception covers it"
+instead = "none that keeps programs compiled for Linux with common tools"
+
+[[decision]]
+part = "FreeType (in Pillow)"
+licences = ["FTL"]
+settled = false
+facts = "FreeType is offered under its own licence (FTL) or GPL-2.0. FTL asks that the product's documentation says FreeType is used; the acknowledgements in this file say it. Whether that is enough is open."
+requires = "keeping the acknowledgement, and the choice of FTL over GPL-2.0"
+instead = "Pillow built without FreeType, which FOLO doesn't use: it only decodes album art"
+
+[[decision]]
+part = "libjpeg-turbo (in Pillow)"
+licences = ["IJG"]
+settled = false
+facts = "The Independent JPEG Group's licence asks that the documentation says the software is based in part on its work; the acknowledgements in this file say it. Whether that is enough is open."
+requires = "keeping the acknowledgement"
+instead = "decoding album art with another library, or without JPEG"
+
+[[decision]]
+part = "libtiff (in Pillow)"
+licences = ["libtiff"]
+settled = false
+facts = "A permissive licence of its own. It forbids using the names of Sam Leffler and Silicon Graphics in advertising."
+requires = "not using the two names"
+instead = "Pillow built without TIFF, which album art doesn't need"
+
+[[decision]]
+part = "Signify root certificates"
+licences = ["none stated"]
+settled = false
+facts = "Two public certificates of Signify, built into the node to check that a bridge is genuine. No licence is stated for them, so nobody has given permission. They came from two public repositories, not from Signify's site, which needs a login."
+requires = "accepting that risk, or asking Signify"
+instead = "letting people add the certificates themselves, or keeping a bridge's own certificate from its first connection and comparing it"
+
+[[decision]]
+part = "*"
+licences = ["PSF-2.0"]
+settled = false
+facts = "Python's licence: permissive, asks for the notice and for a summary of changes to it."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["MIT-CMU"]
+settled = false
+facts = "Pillow's: MIT-like, forbids using the authors' names in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["BSD-3-Clause-Open-MPI"]
+settled = false
+facts = "LAPACK's: BSD-3-Clause with a sentence on patents."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["bzip2-1.0.6"]
+settled = false
+facts = "permissive, asks that nobody claims to have written it."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["X11-distribute-modifications-variant"]
+settled = false
+facts = "ncurses': MIT-like, forbids using the authors' names in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["X11"]
+settled = false
+facts = "MIT-like, forbids using the X Consortium's name in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["MIT-open-group"]
+settled = false
+facts = "MIT-like, forbids using The Open Group's name in advertising."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["libpng-2.0"]
+settled = false
+facts = "permissive, like zlib's."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+[[decision]]
+part = "*"
+licences = ["LicenseRef-public-domain"]
+settled = false
+facts = "SQLite and the time zone database: no licence, because the authors gave up their rights, which not every country's law knows."
+requires = "the text in this file"
+instead = "leaving out the parts under it"
+
+# ---- The effect engine (packaging/folo-source.spec)
+
+[engine]
+# Dependencies that the engine never imports, so that they aren't frozen: only the
+# generated models use pydantic. `notices.py engine` fails when a freeze has one.
+not_frozen = ["annotated-types", "pydantic", "pydantic-core", "typing-inspection"]
+
+[engine.licences]
+# Packages whose metadata has no licence expression, by their licence file, and one
+# whose wheel hasn't been read
+dbus-fast = "MIT"
+lz4 = "BSD-3-Clause"
+
+# ---- Files that look like a licence or a notice and are not in THIRD_PARTY_NOTICES. Every
+# other one is; one that can't be read as a text and isn't named here fails the check.
+
+[[not_a_licence]]
+part = "openssl-src"
+files = ["LICENSE-APACHE", "LICENSE-MIT"]
+why = "of the crate itself, which only runs when OpenSSL is built"
+
+[[not_a_licence]]
+part = "openssl-src"
+files = ["openssl/external/*", "openssl/test/*", "openssl/util/*"]
+why = "OpenSSL's build and test tools, which nothing of ends up in the library"
+
+[[not_a_licence]]
+part = "openssl-src"
+files = ["openssl/crypto/x509/v3_usernotice.c"]
+why = "code for a certificate field of that name"
+
+[[not_a_licence]]
+part = "windows*"
+files = [
+  "src/Windows/Win32/Security/LicenseProtection/mod.rs",
+  "src/Windows/Win32/System/DeveloperLicensing/mod.rs",
+]
+why = "code for two interfaces of Windows with these names"
+
+# ---- Texts of packages that come without one, by name and version, so that an update asks
+# for them again
+
+[texts]
+"cookie-factory 0.3.3" = ["file:cookie-factory-0.3.3/MIT.txt"]
+# Their manifests say Apache-2.0, which is the same text for everybody
+"typify 0.8.0" = ["toolchain:licenses/Apache-2.0.txt"]
+"typify-impl 0.8.0" = ["toolchain:licenses/Apache-2.0.txt"]
+"typify-macro 0.8.0" = ["toolchain:licenses/Apache-2.0.txt"]
+# PyWinRT, and C++/WinRT, whose headers are compiled in: projection/winrt-sdk of PyWinRT's
+# repository names the version
+"winrt-runtime 3.2.1" = ["file:pywinrt-3.2.1/LICENSE", "file:cppwinrt-2.0.250303.1/LICENSE"]
+"winrt-windows-foundation 3.2.1" = ["file:pywinrt-3.2.1/LICENSE", "file:cppwinrt-2.0.250303.1/LICENSE"]
+"winrt-windows-foundation-collections 3.2.1" = ["file:pywinrt-3.2.1/LICENSE", "file:cppwinrt-2.0.250303.1/LICENSE"]
+"winrt-windows-graphics-imaging 3.2.1" = ["file:pywinrt-3.2.1/LICENSE", "file:cppwinrt-2.0.250303.1/LICENSE"]
+"winrt-windows-media-control 3.2.1" = ["file:pywinrt-3.2.1/LICENSE", "file:cppwinrt-2.0.250303.1/LICENSE"]
+"winrt-windows-storage-streams 3.2.1" = ["file:pywinrt-3.2.1/LICENSE", "file:cppwinrt-2.0.250303.1/LICENSE"]
+# The standard library
+"std 1.99.0" = [
+  "toolchain:COPYRIGHT-library.html",
+  "toolchain:licenses/Apache-2.0.txt",
+  "toolchain:licenses/MIT.txt",
+  "toolchain:licenses/Unicode-3.0.txt",
+]
+"compiler_builtins 1.99.0" = [
+  "file:rust-1.99.0/compiler_builtins/LICENSE.txt",
+  "file:rust-1.99.0/compiler_builtins/libm-LICENSE.txt",
+]
+"addr2line 0.27.1" = [
+  "file:rust-1.99.0/addr2line-0.27.1/LICENSE-APACHE",
+  "file:rust-1.99.0/addr2line-0.27.1/LICENSE-MIT",
+]
+"adler2 2.0.1" = [
+  "file:rust-1.99.0/adler2-2.0.1/LICENSE-0BSD",
+  "file:rust-1.99.0/adler2-2.0.1/LICENSE-APACHE",
+  "file:rust-1.99.0/adler2-2.0.1/LICENSE-MIT",
+]
+"object 0.39.1" = [
+  "file:rust-1.99.0/object-0.39.1/LICENSE-APACHE",
+  "file:rust-1.99.0/object-0.39.1/LICENSE-MIT",
+]
+
+# ---- The Rust standard library and the crates linked into it. To list them again for a
+# new toolchain: the names are those of the .rlib files in `rustc --print target-libdir`
+# of each system (without proc_macro's and test's), and the versions are in library/Cargo.lock
+# of the toolchain's source (rust-src).
+
+[rust-std]
+toolchain = "1.99.0"
+crates = [
+  { name = "std", version = "1.99.0", licence = "(MIT OR Apache-2.0) AND Unicode-3.0" },
+  { name = "compiler_builtins", version = "1.99.0", licence = "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)" },
+  { name = "addr2line", version = "0.27.1", licence = "Apache-2.0 OR MIT", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "adler2", version = "2.0.1", licence = "0BSD OR MIT OR Apache-2.0", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "cfg-if", version = "1.0.4" },
+  { name = "gimli", version = "0.34.0", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "hashbrown", version = "0.17.1" },
+  { name = "libc", version = "0.2.189", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "memchr", version = "2.8.3", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "miniz_oxide", version = "0.9.1", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "object", version = "0.39.1", licence = "Apache-2.0 OR MIT", ships = ["linux-x64", "linux-arm64", "image"] },
+  { name = "rustc-demangle", version = "0.1.28" },
+  { name = "windows-link", version = "0.2.1", ships = ["windows-x64"] },
+]
+
+# ---- The Python a release freezes: the newest 3.13 that the pinned uv (UV_VERSION in
+# ci.yml, 0.13.0) installs, build 20261009 of python-build-standalone. A release has to ask
+# for it: `uv sync --managed-python --python 3.13.16 ...`. `notices.py engine` says when a
+# freeze has another one, and fails with `--release`. After a change, read the texts of the
+# parts called "(in Python)" again: that build's pythonbuild/downloads.json has the versions.
+
+[python]
+version = "3.13.16"
+# The compiled files of Python that the parts below cover. Others need a look first: _dbm on
+# Linux is Berkeley DB (Sleepycat licence), _tkinter is Tcl, Tk and X11.
+files = [
+  "_asyncio.pyd",
+  "_bz2.pyd",
+  "_ctypes.pyd",
+  "_decimal.pyd",
+  "_hashlib.pyd",
+  "_lzma.pyd",
+  "_multiprocessing.pyd",
+  "_overlapped.pyd",
+  "_queue.pyd",
+  "_socket.pyd",
+  "_ssl.pyd",
+  "_uuid.pyd",
+  "_wmi.pyd",
+  "libcrypto-3*.dll",
+  "libffi-8.dll",
+  "libpython3.13.so*",
+  "libssl-3*.dll",
+  "pyexpat.pyd",
+  "python3.dll",
+  "python313.dll",
+  "select.pyd",
+  "unicodedata.pyd",
+  "vcruntime140.dll",
+  "vcruntime140_1.dll",
+]
+
+# ---- The base of the container image (docker/Dockerfile, RB-22). `check` compares the two
+# once that file is there.
+
+[image]
+base = "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
+
+# ---- Code that no package manager lists. `built_by` is the crate that compiles it in: the
+# version and the systems come from there. `locked` is the package of uv.lock it is, and
+# `inside` the one it was found in, with the version that was looked at: another version in
+# uv.lock stops the script. `texts` are places, see Sources.text in scripts/notices.py.
+
+[[native]]
+name = "OpenSSL"
+built_by = "openssl-src"
+licence = "Apache-2.0"
+texts = ["crate:openssl-src/openssl/LICENSE.txt"]
+
+[[native]]
+name = "Python"
+version = "3.13.16"
+licence = "PSF-2.0"
+ships = ["windows-x64"]
+texts = ["file:python-3.13.16/LICENSE-windows.txt"]
+
+[[native]]
+name = "Python"
+version = "3.13.16"
+licence = "PSF-2.0"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:python-3.13.16/LICENSE-linux.txt"]
+
+[[native]]
+# What Python's own source includes: the Mersenne Twister, mimalloc, asyncio's parts and more
+name = "Other code in Python"
+version = "3.13.16"
+licence = "PSF-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Unicode-3.0"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:python-3.13.16/incorporated-software.rst"]
+
+[[native]]
+name = "bzip2 (in Python)"
+version = "1.0.8"
+licence = "bzip2-1.0.6"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:bzip2-1.0.8/LICENSE"]
+
+[[native]]
+name = "expat (in Python)"
+version = "2.9.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:expat-2.9.0/COPYING"]
+
+[[native]]
+# Python's own copy, Modules/expat, whose COPYING is the same file
+name = "expat (in Python)"
+version = "2.8.5"
+licence = "MIT"
+ships = ["windows-x64"]
+texts = ["file:expat-2.9.0/COPYING"]
+
+[[native]]
+name = "libedit (in Python)"
+version = "20240808-3.1"
+licence = "BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:libedit-20240808-3.1/COPYING"]
+
+[[native]]
+name = "libffi (in Python)"
+version = "3.8.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:libffi-3.8.0/LICENSE"]
+
+[[native]]
+# With CPython's patches: commit 16fad4855b3d of python/cpython-source-deps
+name = "libffi (in Python)"
+version = "3.4.2"
+licence = "MIT"
+ships = ["windows-x64"]
+texts = ["file:libffi-3.4.2-cpython/LICENSE"]
+
+[[native]]
+name = "liblzma (in Python)"
+version = "5.8.4"
+licence = "0BSD"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:xz-5.8.4/COPYING", "file:xz-5.8.4/COPYING.0BSD"]
+
+[[native]]
+# Its COPYING points to a file that isn't in it; the licences are in the source files
+name = "libuuid (in Python)"
+version = "1.0.3"
+licence = "BSD-3-Clause AND LGPL-2.1-or-later"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:libuuid-1.0.3/comments.txt", "file:LGPL-2.1.txt"]
+
+[[native]]
+name = "mpdecimal (in Python)"
+version = "4.0.0"
+licence = "BSD-2-Clause"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:mpdecimal-4.0.0/COPYRIGHT.txt"]
+
+[[native]]
+name = "ncurses (in Python)"
+version = "6.5"
+licence = "X11-distribute-modifications-variant"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:ncurses-6.5/COPYING"]
+
+[[native]]
+name = "OpenSSL (in Python)"
+version = "3.5.9"
+licence = "Apache-2.0"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:openssl-3.5.9/LICENSE.txt"]
+
+[[native]]
+name = "SQLite (in Python)"
+version = "3.53.1"
+licence = "LicenseRef-public-domain"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:sqlite-3.53.1/blessing.txt"]
+
+[[native]]
+name = "zlib (in Python)"
+version = "1.3.2"
+licence = "Zlib"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:zlib-1.3.2/LICENSE"]
+
+[[native]]
+# libgcc2.c of GCC 15.2.0 is among the source files that libpython's symbols name
+name = "libgcc (in Python)"
+version = "15.2.0"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:gcc-15.2.0/COPYING.RUNTIME", "file:gcc-15.2.0/COPYING3"]
+
+[[no_row]]
+inside = "Python 3.13.16"
+components = ["libatomic"]
+why = "the build passes GCC's libatomic.a to the linker for linux-x64, but nothing of it is in the result: libpython3.13.so, which has its symbols, names no function of it"
+
+[[native]]
+name = "PyInstaller"
+locked = "pyinstaller"
+# The run-time hooks are under Apache-2.0
+licence = "GPL-2.0-or-later WITH Bootloader-exception AND Apache-2.0"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["project:pyinstaller/licenses/COPYING.txt"]
+
+[[native]]
+# VCRUNTIME140.dll and VCRUNTIME140_1.dll from Python, msvcp140.dll from numpy and
+# winrt-runtime. Python's licence file passes on Microsoft's conditions.
+name = "Microsoft Visual C++ runtime"
+files = ["msvcp140*.dll"]
+version = "14"
+licence = "Microsoft Distributable Code"
+ships = ["windows-x64"]
+texts = ["file:python-3.13.16/LICENSE-windows.txt"]
+
+[[native]]
+# Release builds link it statically (+crt-static, with the archives of RB-23)
+name = "Microsoft C runtime in the programs"
+version = "of the release's Visual Studio"
+licence = "Microsoft Distributable Code"
+ships = ["windows-x64"]
+texts = []
+
+[[native]]
+# The library names winpthreads' source file rwlock.c
+name = "winpthreads (in numpy)"
+inside = "numpy 2.5.4"
+licence = "not read"
+ships = ["windows-x64"]
+texts = []
+
+[[native]]
+name = "OpenBLAS (in numpy)"
+files = ["libscipy_openblas*"]
+inside = "numpy 2.5.4"
+licence = "BSD-3-Clause"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["package:numpy/licenses/LICENSE.txt"]
+
+[[native]]
+name = "LAPACK (in numpy)"
+inside = "numpy 2.5.4"
+licence = "BSD-3-Clause-Open-MPI"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["package:numpy/licenses/LICENSE.txt"]
+
+[[native]]
+name = "GCC runtime library (in numpy)"
+files = ["libgfortran-*"]
+inside = "numpy 2.5.4"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["package:numpy/licenses/LICENSE.txt"]
+
+[[native]]
+name = "libquadmath (in numpy)"
+files = ["libquadmath-*"]
+inside = "numpy 2.5.4"
+licence = "LGPL-2.1-or-later"
+ships = ["linux-x64"]
+texts = ["package:numpy/licenses/LICENSE.txt", "file:LGPL-2.1.txt"]
+
+# Pillow brings 18 shared libraries, and more is linked into them. The versions are those of
+# its list of components (sboms/) and of the file names; "not stated" where neither says.
+
+[[native]]
+# In libavif, with its patent licence
+name = "AOM (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+name = "Brotli (in Pillow)"
+version = "1.2.0"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libbrotlicommon-*", "libbrotlidec-*"]
+
+[[native]]
+# In FreeType
+name = "bzip2 (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "bzip2-1.0.6"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+# In libavif
+name = "dav1d (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+# Offered under the FreeType License or GPL-2.0; FOLO takes the first
+name = "FreeType (in Pillow)"
+version = "2.14.3"
+inside = "pillow 13.0.0"
+licence = "FTL"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libfreetype-*"]
+components = ["FreeType"]
+
+[[native]]
+name = "HarfBuzz (in Pillow)"
+version = "14.5.0"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libharfbuzz-*"]
+components = ["HarfBuzz"]
+
+[[native]]
+name = "libavif (in Pillow)"
+version = "1.4.2"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libavif-*"]
+components = ["libavif"]
+
+[[native]]
+# Pillow's text has only the IJG half
+name = "libjpeg-turbo (in Pillow)"
+version = "3.2.0"
+inside = "pillow 13.0.0"
+licence = "IJG AND BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE", "file:libjpeg-turbo-3.2.0/LICENSE.md"]
+files = ["libjpeg-*"]
+components = ["libjpeg / libjpeg-turbo"]
+
+[[native]]
+name = "liblzma (in Pillow)"
+version = "5.8.4"
+inside = "pillow 13.0.0"
+licence = "0BSD"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["liblzma-*"]
+
+[[native]]
+name = "libpng (in Pillow)"
+version = "1.6.58"
+inside = "pillow 13.0.0"
+licence = "libpng-2.0"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libpng16-*"]
+
+[[native]]
+name = "libtiff (in Pillow)"
+version = "4.7.2"
+inside = "pillow 13.0.0"
+licence = "libtiff"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libtiff-*"]
+components = ["libtiff"]
+
+[[native]]
+name = "libwebp (in Pillow)"
+version = "1.6.0"
+inside = "pillow 13.0.0"
+licence = "BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libwebp-*", "libwebpdemux-*", "libwebpmux-*", "libsharpyuv-*"]
+components = ["libwebp"]
+
+[[native]]
+name = "libXau (in Pillow)"
+version = "1.0.9"
+inside = "pillow 13.0.0"
+licence = "MIT-open-group"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libXau-*"]
+components = ["libXau"]
+
+[[native]]
+name = "libxcb (in Pillow)"
+version = "1.17.0"
+inside = "pillow 13.0.0"
+licence = "X11"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libxcb-*"]
+components = ["libxcb"]
+
+[[native]]
+# In libavif
+name = "libyuv (in Pillow)"
+version = "not stated"
+inside = "pillow 13.0.0"
+licence = "BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+
+[[native]]
+name = "Little CMS (in Pillow)"
+version = "2.19.1"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["liblcms2-*"]
+components = ["Little CMS 2"]
+
+[[native]]
+name = "OpenJPEG (in Pillow)"
+version = "2.5.4"
+inside = "pillow 13.0.0"
+licence = "BSD-2-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libopenjp2-*"]
+components = ["OpenJPEG"]
+
+[[native]]
+name = "Raqm (in Pillow)"
+version = "0.11.0"
+inside = "pillow 13.0.0"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+components = ["raqm"]
+
+[[native]]
+name = "zlib-ng (in Pillow)"
+version = "2.3.3"
+inside = "pillow 13.0.0"
+licence = "Zlib"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+components = ["zlib"]
+
+[[native]]
+# Offered under BSD-3-Clause or GPL-2.0; FOLO takes the first
+name = "Zstandard (in Pillow)"
+version = "1.5.7"
+inside = "pillow 13.0.0"
+licence = "BSD-3-Clause"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["package:pillow/licenses/LICENSE"]
+files = ["libzstd-*"]
+
+[[no_row]]
+inside = "pillow 13.0.0"
+components = ["FriBiDi"]
+why = "LGPL-2.1-or-later, but not in the wheels: Pillow loads the system's when there is one. Looked for in both"
+
+[[no_row]]
+inside = "pillow 13.0.0"
+components = ["libimagequant"]
+why = "GPL-3.0-or-later, but not in the wheels: only the name of the feature is. Looked for in both"
+
+[[no_row]]
+inside = "pillow 13.0.0"
+components = ["fribidi-shim", "pythoncapi_compat"]
+why = "Pillow's own file, and a header under 0BSD, which asks for no notice"
+
+[[native]]
+# The version is in the wheels' compiled files; with xxHash
+name = "LZ4 (in lz4)"
+version = "1.9.4"
+inside = "lz4 4.4.5"
+licence = "BSD-2-Clause"
+ships = ["windows-x64", "linux-x64", "linux-arm64"]
+texts = ["file:lz4-1.9.4/LICENSE", "file:lz4-1.9.4/xxhash.txt"]
+
+[[native]]
+# cffi's release workflow builds this version into the wheels
+name = "libffi (in cffi)"
+version = "3.4.6"
+inside = "cffi 2.1.1"
+licence = "MIT"
+ships = ["linux-x64", "linux-arm64"]
+texts = ["file:libffi-3.4.6/LICENSE"]
+
+[[native]]
+# cffi's own copy, src/c/libffi_x86_x64
+name = "libffi (in cffi)"
+version = "2.00-beta"
+inside = "cffi 2.1.1"
+licence = "MIT"
+ships = ["windows-x64"]
+texts = ["file:libffi-2.00-beta-cffi/comments.txt"]
+
+[[native]]
+# In the static programs: the C library that Rust 1.99.0 brings for its musl targets
+name = "musl"
+version = "1.2.5"
+licence = "MIT"
+ships = ["image"]
+texts = ["file:musl-1.2.5/COPYRIGHT"]
+
+[[native]]
+name = "LLVM libunwind"
+version = "in Rust 1.99.0"
+licence = "Apache-2.0 WITH LLVM-exception"
+ships = ["image"]
+texts = ["file:rust-1.99.0/libunwind/LICENSE.TXT"]
+
+[[native]]
+name = "base-files (image)"
+version = "13.8+deb13u8"
+licence = "GPL-2.0-or-later"
+ships = ["image"]
+texts = ["file:image-base/base-files.txt", "file:image-base/GPL-2.txt"]
+
+[[native]]
+name = "ca-certificates (image)"
+version = "20250419+deb13u1"
+# Only the list is in the image, not Debian's files under GPL-2.0
+licence = "MPL-2.0"
+ships = ["image"]
+texts = ["file:image-base/ca-certificates.txt", "file:image-base/MPL-2.0.txt"]
+
+[[native]]
+name = "media-types (image)"
+version = "13.0.0"
+licence = "LicenseRef-ad-hoc"
+ships = ["image"]
+texts = ["file:image-base/media-types.txt"]
+
+[[native]]
+name = "netbase (image)"
+version = "6.5"
+licence = "GPL-2.0-only"
+ships = ["image"]
+texts = ["file:image-base/netbase.txt", "file:image-base/GPL-2.txt"]
+
+[[native]]
+# With tzdata-legacy
+name = "tzdata (image)"
+version = "2026f-0+deb13u1"
+licence = "LicenseRef-public-domain"
+ships = ["image"]
+texts = ["file:image-base/tzdata.txt"]
+
+# ---- What is missing or not certain. `check` leaves such a part as it is in the file; an
+# entry is taken out again when its text has been collected.
+
+[[gap]]
+part = "winpthreads (in numpy)"
+why = "MinGW-w64's thread library, linked into numpy's OpenBLAS for Windows; numpy's own notices don't name it. OpenBLAS's build takes it from Rtools 4.0.0.20220206, and nothing read so far says which version of MinGW-w64 that is"
+
+[[gap]]
+part = "Microsoft C runtime in the programs"
+why = "Microsoft's terms for the runtime of the Visual Studio that builds a release haven't been read, and that version isn't fixed"
+
+[[gap]]
+part = "system libraries"
+ships = ["linux-x64", "linux-arm64"]
+why = "no freeze for Linux has been looked at: PyInstaller also takes libraries from the build host. `notices.py engine` lists them, in CI's package-frozen-source job"
+
+# ---- Where the texts come from that no installed package has: files under
+# packaging/licences (without white space at the ends of lines), and the wheels for the
+# systems that `generate` doesn't run on. `sha256` is the file's, `download_sha256` that of
+# what is at `from`, and `inside` the place in it. `check` compares the files and uv.lock.
+
+[[source]]
+file = "cookie-factory-0.3.3/MIT.txt"
+sha256 = "d09216dc1ea5f273997667935a8d6514d80f00b89fb6954ecc3a43e0a6e360de"
+from = "https://raw.githubusercontent.com/rust-bakery/cookie-factory/d36b805dbd7dd65f2df947235c5bcc573afe2c76/LICENSES/MIT.txt"
+download_sha256 = "d09216dc1ea5f273997667935a8d6514d80f00b89fb6954ecc3a43e0a6e360de"
+
+[[source]]
+file = "pywinrt-3.2.1/LICENSE"
+sha256 = "6e898069e8b3c6d8d23dc70ac7067cc2b7c9db14c36df873026758db82c0891d"
+from = "https://raw.githubusercontent.com/pywinrt/pywinrt/cd4afecb0e9310fb596acbf572b35967a9377d4e/LICENSE"
+download_sha256 = "6e898069e8b3c6d8d23dc70ac7067cc2b7c9db14c36df873026758db82c0891d"
+
+[[source]]
+file = "cppwinrt-2.0.250303.1/LICENSE"
+sha256 = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+from = "https://raw.githubusercontent.com/microsoft/cppwinrt/2.0.250303.1/LICENSE"
+download_sha256 = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[[source]]
+file = "lz4-1.9.4/LICENSE"
+sha256 = "8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c"
+from = "https://raw.githubusercontent.com/lz4/lz4/v1.9.4/lib/LICENSE"
+download_sha256 = "8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c"
+
+[[source]]
+file = "libffi-3.4.6/LICENSE"
+sha256 = "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195"
+from = "https://raw.githubusercontent.com/libffi/libffi/v3.4.6/LICENSE"
+download_sha256 = "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195"
+
+[[source]]
+file = "libffi-3.4.2-cpython/LICENSE"
+sha256 = "a61d06e8f7be57928e71e800eb9273b05cb8868c484108afe41e4305bb320dde"
+from = "https://raw.githubusercontent.com/python/cpython-source-deps/16fad4855b3d8c03b5910e405ff3a04395b39a98/LICENSE"
+download_sha256 = "a61d06e8f7be57928e71e800eb9273b05cb8868c484108afe41e4305bb320dde"
+
+[[source]]
+file = "python-3.13.16/incorporated-software.rst"
+sha256 = "57d3b6ff37629ee267ce0068f0c6aaf173bba0bdc3146b9a30bc86ea2b676f6c"
+from = "https://raw.githubusercontent.com/python/cpython/v3.13.16/Doc/license.rst"
+download_sha256 = "952ac05720d7f1dcb63589b35eb0931b1442eb250230a4ad31198eddf0ad6abc"
+inside = "the section \"Licenses and Acknowledgements for Incorporated Software\""
+
+[[source]]
+file = "lz4-1.9.4/xxhash.txt"
+sha256 = "5bee372367805abc2845a1889a1e3bbe50c7f177a564d2de0bd85cf5c332d05d"
+from = "https://files.pythonhosted.org/packages/57/51/f1b86d93029f418033dddf9b9f79c8d2641e7454080478ee2aab5123173e/lz4-4.4.5.tar.gz"
+download_sha256 = "5f0b9e53c1e82e88c10d7c180069363980136b9d7a8306c4dca4f760d60c39f0"
+inside = "the first comments of lz4libs/xxhash.c and xxhash.h"
+
+[[source]]
+file = "libffi-2.00-beta-cffi/comments.txt"
+sha256 = "7267ed8187f13ade95007bd21a423affdf5f9035a09391b0c1792cb4f8f0d106"
+from = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz"
+download_sha256 = "dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be"
+inside = "the first comments of the files in src/c/libffi_x86_x64"
+
+[[source]]
+file = "rust-1.99.0/compiler_builtins/LICENSE.txt"
+sha256 = "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/compiler-builtins/LICENSE.txt"
+
+[[source]]
+file = "rust-1.99.0/compiler_builtins/libm-LICENSE.txt"
+sha256 = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/compiler-builtins/libm/LICENSE.txt"
+
+[[source]]
+file = "rust-1.99.0/libunwind/LICENSE.TXT"
+sha256 = "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "src/llvm-project/libunwind/LICENSE.TXT"
+
+[[source]]
+file = "rust-1.99.0/addr2line-0.27.1/LICENSE-APACHE"
+sha256 = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/vendor/addr2line-0.27.1/LICENSE-APACHE"
+
+[[source]]
+file = "rust-1.99.0/addr2line-0.27.1/LICENSE-MIT"
+sha256 = "e99d88d232bf57d70f0fb87f6b496d44b6653f99f8a63d250a54c61ea4bcde40"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/vendor/addr2line-0.27.1/LICENSE-MIT"
+
+[[source]]
+file = "rust-1.99.0/object-0.39.1/LICENSE-APACHE"
+sha256 = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/vendor/object-0.39.1/LICENSE-APACHE"
+
+[[source]]
+file = "rust-1.99.0/object-0.39.1/LICENSE-MIT"
+sha256 = "0b74dfa0bcee5c420c6b7f67b4b2658f9ab8388c97b8e733975f2cecbdd668a6"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/vendor/object-0.39.1/LICENSE-MIT"
+
+[[source]]
+file = "rust-1.99.0/adler2-2.0.1/LICENSE-0BSD"
+sha256 = "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/vendor/adler2-2.0.1/LICENSE-0BSD"
+
+[[source]]
+file = "rust-1.99.0/adler2-2.0.1/LICENSE-APACHE"
+sha256 = "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/vendor/adler2-2.0.1/LICENSE-APACHE"
+
+[[source]]
+file = "rust-1.99.0/adler2-2.0.1/LICENSE-MIT"
+sha256 = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+from = "https://static.rust-lang.org/dist/rust-src-1.99.0.tar.xz"
+download_sha256 = "3f1f9b7ed48f4596fc87889b7b3c61747336a55c9c22db1ab0c697e0aadb77aa"
+inside = "library/vendor/adler2-2.0.1/LICENSE-MIT"
+
+[[source]]
+file = "musl-1.2.5/COPYRIGHT"
+sha256 = "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+from = "https://musl.libc.org/releases/musl-1.2.5.tar.gz"
+download_sha256 = "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4"
+inside = "musl-1.2.5/COPYRIGHT"
+
+[[source]]
+file = "python-3.13.16/LICENSE-linux.txt"
+sha256 = "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb"
+from = "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.13.16%2B20261009-x86_64-unknown-linux-gnu-pgo%2Blto-full.tar.zst"
+download_sha256 = "b4fd36646765e6b8387ace2fd5a152d10028a84deb0d1f173f7299429129d202"
+inside = "python/install/lib/python3.13/LICENSE.txt (the same in aarch64's)"
+
+[[source]]
+file = "python-3.13.16/LICENSE-windows.txt"
+sha256 = "e60272c6d273f028310f43a1fb6641c91fc1a5a1060e073f0f128fc5f1617f3c"
+from = "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.13.16%2B20261009-x86_64-pc-windows-msvc-pgo-full.tar.zst"
+download_sha256 = "02c639fac73ba3838dd90031e39197b3e13e9eca28e4521520ad62ca5bbf70dc"
+inside = "python/install/LICENSE.txt"
+
+[[source]]
+file = "bzip2-1.0.8/LICENSE"
+sha256 = "f7b455c0cb3e2723c4593749414962913ab28876fc9651cbd01c373536abedaa"
+from = "https://astral-sh.github.io/mirror/files/bzip2-1.0.8.tar.gz"
+download_sha256 = "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+inside = "LICENSE"
+
+[[source]]
+file = "expat-2.9.0/COPYING"
+sha256 = "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87"
+from = "https://github.com/libexpat/libexpat/releases/download/R_2_9_0/expat-2.9.0.tar.xz"
+download_sha256 = "1e6371862cc31999b368c3b89b49994f0677e1bab5f1b2b85ae3741f5d803051"
+inside = "COPYING"
+
+[[source]]
+file = "libedit-20240808-3.1/COPYING"
+sha256 = "29cea33c32bbc9785142386377915612a2fa786482c46843383384aded2e09b1"
+from = "https://thrysoee.dk/editline/libedit-20240808-3.1.tar.gz"
+download_sha256 = "5f0573349d77c4a48967191cdd6634dd7aa5f6398c6a57fe037cc02696d6099f"
+inside = "COPYING"
+
+[[source]]
+file = "libffi-3.8.0/LICENSE"
+sha256 = "17b64dc60f3b6897a60f971e288b973f655c2edcdf08b25f3c3dd5549857881c"
+from = "https://github.com/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz"
+download_sha256 = "7da3e2d9a171eb0a038f592ecad3ff2bb2550f3496d87b3b29ad0cf4430c0db4"
+inside = "LICENSE"
+
+[[source]]
+file = "mpdecimal-4.0.0/COPYRIGHT.txt"
+sha256 = "2713324211652ce4a60e6e21e54f9dc3004299e591b0933a352f1a89c5fb53c2"
+from = "https://astral-sh.github.io/mirror/files/mpdecimal-4.0.0.tar.gz"
+download_sha256 = "942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c"
+inside = "COPYRIGHT.txt"
+
+[[source]]
+file = "ncurses-6.5/COPYING"
+sha256 = "b2feb54f39529abe226f709a292584fde48a2e5721559fee417d2cdd51cb7cc1"
+from = "https://astral-sh.github.io/mirror/files/ncurses-6.5.tar.gz"
+download_sha256 = "136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6"
+inside = "COPYING"
+
+[[source]]
+file = "openssl-3.5.9/LICENSE.txt"
+sha256 = "9568a2b155e66ac3e0ba1fd80b52b827b9460e6cf6f233125e7cbca8e206ddc3"
+from = "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz"
+download_sha256 = "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+inside = "LICENSE.txt"
+
+[[source]]
+file = "xz-5.8.4/COPYING"
+sha256 = "24662e1614b9efba2dc3c58150c19cc9383b9bb542256a96745630fadfb646f7"
+from = "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz"
+download_sha256 = "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9"
+inside = "COPYING"
+
+[[source]]
+file = "xz-5.8.4/COPYING.0BSD"
+sha256 = "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1"
+from = "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz"
+download_sha256 = "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9"
+inside = "COPYING.0BSD"
+
+[[source]]
+file = "zlib-1.3.2/LICENSE"
+sha256 = "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+from = "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz"
+download_sha256 = "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
+inside = "LICENSE"
+
+[[source]]
+file = "LGPL-2.1.txt"
+sha256 = "72b672113d642cbb8ef5dcc76938db801983c56e50b1400ab930f1a64d6dc8d9"
+from = "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz"
+download_sha256 = "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9"
+inside = "COPYING.LGPLv2.1, the text of the licence itself"
+
+[[source]]
+file = "sqlite-3.53.1/blessing.txt"
+sha256 = "452d1e9b9ac57647fd26b9a0eee6a647e0d090f180897b3626ea1278ccb1cf95"
+from = "https://www.sqlite.org/2026/sqlite-autoconf-3530100.tar.gz"
+download_sha256 = "83e6b2020a034e9a7ad4a72feea59e1ad52f162e09cbd26735a3ffb98359fc4f"
+inside = "the first lines of sqlite3.h"
+
+[[source]]
+file = "libuuid-1.0.3/comments.txt"
+sha256 = "1080f7f87143fb66282c7dbb91ca3e856aae0f53258ec346436a0c9dd1369068"
+from = "https://sourceforge.net/projects/libuuid/files/libuuid-1.0.3.tar.gz"
+download_sha256 = "46af3275291091009ad7f1b899de3d0cea0252737550e7919d17237997db5644"
+inside = "the first comments of its files, one of each kind"
+
+[[source]]
+file = "image-base/GPL-2.txt"
+sha256 = "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
+from = "https://gcr.io/v2/distroless/static/blobs/sha256:47022ed985f76a5fc9035a24238b283fb1b3e1e27bee9de15b134cdbb39bcfea"
+download_sha256 = "47022ed985f76a5fc9035a24238b283fb1b3e1e27bee9de15b134cdbb39bcfea"
+inside = "usr/share/common-licenses/GPL-2"
+
+[[source]]
+file = "image-base/MPL-2.0.txt"
+sha256 = "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+from = "https://gcr.io/v2/distroless/static/blobs/sha256:47022ed985f76a5fc9035a24238b283fb1b3e1e27bee9de15b134cdbb39bcfea"
+download_sha256 = "47022ed985f76a5fc9035a24238b283fb1b3e1e27bee9de15b134cdbb39bcfea"
+inside = "usr/share/common-licenses/MPL-2.0"
+
+[[source]]
+file = "image-base/base-files.txt"
+sha256 = "c84c664bce3a83eaa327bb9e354c0df588bc535b5e95474aab7ca3cce74937cd"
+from = "https://gcr.io/v2/distroless/static/blobs/sha256:47022ed985f76a5fc9035a24238b283fb1b3e1e27bee9de15b134cdbb39bcfea"
+download_sha256 = "47022ed985f76a5fc9035a24238b283fb1b3e1e27bee9de15b134cdbb39bcfea"
+inside = "usr/share/doc/base-files/copyright"
+
+[[source]]
+file = "image-base/netbase.txt"
+sha256 = "795b66147ea5ad692991caa7008ece551fb0fa88b9c53656223bd1518dc58ab2"
+from = "https://gcr.io/v2/distroless/static/blobs/sha256:c172f21841dff4c8cf45cde46589c1c2616cefe7e819965e92e6d3475c428aa0"
+download_sha256 = "c172f21841dff4c8cf45cde46589c1c2616cefe7e819965e92e6d3475c428aa0"
+inside = "usr/share/doc/netbase/copyright"
+
+[[source]]
+file = "image-base/tzdata.txt"
+sha256 = "cb61132bc0fc7b26ef5a82ee18b2fb644a1362f4f286ed980ff22e408471f59a"
+from = "https://gcr.io/v2/distroless/static/blobs/sha256:fc4330146a1cc76e06ce6def693f5da42c16e2615be6f49e1ea5b6e249ff8262"
+download_sha256 = "fc4330146a1cc76e06ce6def693f5da42c16e2615be6f49e1ea5b6e249ff8262"
+inside = "usr/share/doc/tzdata/copyright"
+
+[[source]]
+file = "image-base/media-types.txt"
+sha256 = "5ded7c53199b6a1d089b0b7e231d77e5c84081c7156b372b3f11ad9c1c2c5cc7"
+from = "https://gcr.io/v2/distroless/static/blobs/sha256:d6b1b89eccacc15c2420b2776d72c1dae334a00805ed9af54bf2f71e4d536f28"
+download_sha256 = "d6b1b89eccacc15c2420b2776d72c1dae334a00805ed9af54bf2f71e4d536f28"
+inside = "usr/share/doc/media-types/copyright"
+
+[[source]]
+file = "image-base/ca-certificates.txt"
+sha256 = "e85e1bcad3a915dc7e6f41412bc5bdeba275cadd817896ea0451f2140a93967c"
+from = "https://gcr.io/v2/distroless/static/blobs/sha256:ec1b04bf2eb2122e86781f791b03ea0cf6588694e0f4a88245250224c186cdf0"
+download_sha256 = "ec1b04bf2eb2122e86781f791b03ea0cf6588694e0f4a88245250224c186cdf0"
+inside = "usr/share/doc/ca-certificates/copyright"
+
+[[source]]
+file = "libjpeg-turbo-3.2.0/LICENSE.md"
+sha256 = "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
+from = "https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/3.2.0/LICENSE.md"
+download_sha256 = "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
+
+[[source]]
+file = "gcc-15.2.0/COPYING.RUNTIME"
+sha256 = "28e85c5aa4af9b4f1dfe6b4817aa3eefb3eaaee7fd735045016f29ccf50276a1"
+from = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING.RUNTIME"
+download_sha256 = "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+
+[[source]]
+file = "gcc-15.2.0/COPYING3"
+sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+from = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING3"
+download_sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+
+[[source]]
+wheel = "numpy 2.5.4"
+ships = "linux-x64"
+from = "https://files.pythonhosted.org/packages/da/24/3bd070f3269dc609d8f26b2643f62ef91bb415841c0b294805aaf7fe06da/numpy-2.5.4-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+download_sha256 = "6ffa07666f8da0eef81d149934a626d0d95fbd6838432a33e66245423a9062c0"
+
+[[source]]
+wheel = "numpy 2.5.4"
+ships = "linux-arm64"
+from = "https://files.pythonhosted.org/packages/db/b6/135bb0953b61dc21c6cafa14b424ae666944e4899cf140e00c2b322a1a45/numpy-2.5.4-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+download_sha256 = "1c2e71b04c6cad90026e544501bbe0ab9290fa8a4d845e7e8c0d124fb429c988"
+
+[[source]]
+wheel = "cffi 2.1.1"
+ships = "linux-x64"
+from = "https://files.pythonhosted.org/packages/95/95/86342356ff5953b3fb06f7ef7c5bee212d45e770abc7218d451b9148313c/cffi-2.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+download_sha256 = "a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2"
+
+[[source]]
+wheel = "cffi 2.1.1"
+ships = "linux-arm64"
+from = "https://files.pythonhosted.org/packages/37/6f/3b5ce4c3b2192d250f04908f2bfd91ef34552ec8f7716a5d4abdb8d67bb2/cffi-2.1.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+download_sha256 = "f16c709686a78c727bbbf059f92b0bf41c6fc60deec706d2dc19f529175a6125"
+
+[[source]]
+wheel = "lz4 4.4.5"
+ships = "linux-x64"
+from = "https://files.pythonhosted.org/packages/d2/fb/ba9256c48266a09012ed1d9b0253b9aa4fe9cdff094f8febf5b26a4aa2a2/lz4-4.4.5-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+download_sha256 = "451039b609b9a88a934800b5fc6ee401c89ad9c175abf2f4d9f8b2e4ef1afc64"
+
+[[source]]
+wheel = "lz4 4.4.5"
+ships = "linux-arm64"
+from = "https://files.pythonhosted.org/packages/89/d1/f1d259352227bb1c185288dd694121ea303e43404aa77560b879c90e7073/lz4-4.4.5-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl"
+download_sha256 = "533298d208b58b651662dd972f52d807d48915176e5b032fb4f8c3b6f5fe535c"
+
+[[source]]
+wheel = "websockets 17.3"
+ships = "linux-x64"
+from = "https://files.pythonhosted.org/packages/1c/8a/8ede659919c0805d1fcc79c2ed16588d3419f1687c5117ba46f0217750ec/websockets-17.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+download_sha256 = "de2c12555bf05546f3ee75733f2c81de70aab7f530e86d0d2162b0ddcb3c39ae"
+
+[[source]]
+wheel = "websockets 17.3"
+ships = "linux-arm64"
+from = "https://files.pythonhosted.org/packages/a6/6a/e75d10e3896edc61320062890f71cdc0767dc4a54e2a26a943b703042d13/websockets-17.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl"
+download_sha256 = "c95d25b5382ee0e6191ecafdeabefdc1f7bff8dfee29239b9b79e760ef3b04bd"
+
+[[source]]
+wheel = "dbus-fast 5.2.0"
+ships = "linux-x64"
+from = "https://files.pythonhosted.org/packages/7c/8d/8faf59c288feabba6545998de9c7748c8f995ec953a7b6a07e2c7f84cba4/dbus_fast-5.2.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+download_sha256 = "da7835ccc6e8cb2b54516558097156da6dbf6636c27033b427135bad693317fb"
+
+[[source]]
+wheel = "dbus-fast 5.2.0"
+ships = "linux-arm64"
+from = "https://files.pythonhosted.org/packages/09/f6/5af4fe51007d99801affbac6e9a9231c5a75ba4d410e569ec5fa3987cf24/dbus_fast-5.2.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl"
+download_sha256 = "f0c3d3f153fbcdaae27409afe7ac42654ed768c8de2da35aa929ba4143935455"
+
+[[source]]
+wheel = "pillow 13.0.0"
+ships = "linux-x64"
+from = "https://files.pythonhosted.org/packages/ef/fe/f5cdaa2d1c4086e757430f368c271a58ee29cfe7378e7ae7b9d964015c25/pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+download_sha256 = "5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582"
+
+[[source]]
+wheel = "pillow 13.0.0"
+ships = "linux-arm64"
+from = "https://files.pythonhosted.org/packages/fb/3c/cd0770e96d20bfd990db024bcbd43897ff3e88da1f4782cf90ea231b1d4f/pillow-13.0.0-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+download_sha256 = "19b66ca0a4d25cc0200b381ce824c7ea090db61427315e73cfb05dbf1b35c369"
