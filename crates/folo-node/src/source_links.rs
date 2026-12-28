@@ -306,6 +306,22 @@ pub(crate) fn addresses(node: &Node) -> Vec<String> {
     addresses
 }
 
+/// `GET /system/identity`: what a person at a source types to ask this
+/// controller, or compares (ADR-0058 D8). None of it is secret.
+pub async fn identity(State(node): State<Arc<Node>>) -> Response {
+    if node.role != "controller" {
+        return not_a_controller(StatusCode::CONFLICT);
+    }
+    Json(json!({
+        "id": node.id,
+        "fingerprint": fingerprint(&node.id),
+        "public_key": node.identity.public_key(),
+        "name": folo_discovery::claimed_name(&node.name),
+        "addresses": addresses(&node),
+    }))
+    .into_response()
+}
+
 /// This machine's private address: the one it listens on or, listening on
 /// all, the one its default route leaves from. Connecting a UDP socket only
 /// picks the route: nothing is sent.

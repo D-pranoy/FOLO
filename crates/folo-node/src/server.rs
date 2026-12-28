@@ -25,7 +25,7 @@ use tokio::net::TcpListener;
 use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
-    api, apply_api, asking, auth_api, backup_api, clients_api, cors, join, join_requests,
+    api, apply_api, asking, auth_api, backup_api, clients_api, cors, found, join, join_requests,
     library_api, live, pairing, source_links, system_api, ui,
 };
 
@@ -181,6 +181,22 @@ fn source_routes() -> Router<Arc<Node>> {
         )
 }
 
+/// The paths of joining a controller, apart for `router`'s length.
+fn joining_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/system/join"), post(join::join))
+        .route(
+            &v1("/system/join-request"),
+            get(asking::state)
+                .post(asking::start)
+                .delete(asking::cancel),
+        )
+        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
+        .route(&v1("/system/controllers/discover"), post(found::discover))
+        .route(&v1("/system/identity"), get(source_links::identity))
+}
+
 /// Every path of specs/openapi.yaml, with the methods it lists.
 pub fn router(node: Arc<Node>) -> Router {
     let v1 = |path: &str| format!("/api/v1{path}");
@@ -230,14 +246,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .route(&v1("/system"), get(api::system).put(system_api::put))
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
-        .route(&v1("/system/join"), post(join::join))
-        .route(
-            &v1("/system/join-request"),
-            get(asking::state)
-                .post(asking::start)
-                .delete(asking::cancel),
-        )
-        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
+        .merge(joining_routes())
         .route(&v1("/system/logs"), get(api::system_logs))
         .route(&v1("/system/backup"), get(backup_api::backup))
         .route(

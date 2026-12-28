@@ -5,9 +5,10 @@ use std::net::IpAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use folo_identity::{fingerprint, node_id};
+use folo_identity::node_id;
 use folo_pairing::invite::{MAX_NAME, address};
 use mdns_sd::{ResolvedService, ScopedIp, ServiceInfo};
+use unicode_width::UnicodeWidthChar as _;
 
 use crate::{DiscoveryError, SERVICE_TYPE};
 
@@ -53,7 +54,7 @@ impl Advert {
             ("id", id.clone()),
             ("pk", URL_SAFE_NO_PAD.encode(self.public_key)),
             ("api", self.api.clone()),
-            ("name", clean_name(&self.name, &id)),
+            ("name", claimed_name(&self.name)),
         ];
         let mut service = ServiceInfo::new(
             SERVICE_TYPE,
@@ -79,7 +80,8 @@ pub struct Controller {
     pub public_key: [u8; 32],
     /// The client API's version.
     pub api: String,
-    /// Its name, or its fingerprint when it has none. For display only.
+    /// What it calls itself, for display only; empty when it has no name that
+    /// can be shown.
     pub name: String,
     /// Its `.local` name, when that is usable.
     pub(crate) host: Option<String>,
@@ -134,7 +136,7 @@ impl Controller {
         Some(Self {
             public_key,
             api: api.to_owned(),
-            name: clean_name(text("name").unwrap_or_default(), &id),
+            name: claimed_name(text("name").unwrap_or_default()),
             host: local_name(&answer.host),
             port: answer.port,
             ips,
@@ -166,25 +168,119 @@ fn is_api(api: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
-/// The name without control characters, cut to what an invite and a TXT string
-/// hold; the fingerprint when nothing is left.
-fn clean_name(name: &str, id: &str) -> String {
-    let mut clean = String::new();
-    for c in name
-        .trim()
+/// How many characters without a width of their own, such as accents, may follow
+/// each other. A pile of them draws over the lines around it. Few names need
+/// more, and those lose the rest.
+const MAX_MARKS: usize = 2;
+
+/// Text of an unknown machine as it may be shown (ADR-0058 D4): one line with
+/// single spaces, without control characters, invisible ones, marks that change
+/// the direction of writing, and piles of accents.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    let mut marks = 0;
+    let shown: String = text
         .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_NAME)
-    {
+        .filter(|c| !is_hidden(*c))
+        .filter(|c| {
+            marks = if c.width() == Some(0) { marks + 1 } else { 0 };
+            marks <= MAX_MARKS
+        })
+        .collect();
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    words.join(" ")
+}
+
+/// Whether a character shows nothing itself, but can change how the text around
+/// it looks.
+fn is_hidden(c: char) -> bool {
+    // Line breaks and tabs are white space, which becomes one space
+    (c.is_control() && !c.is_whitespace())
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// A name that a computer gives itself, as [`plain`] text cut to what an invite
+/// and a TXT string hold. Empty when nothing is left, and for a name that looks
+/// like a [`fingerprint`](folo_identity::fingerprint): beside real ones it would
+/// pass for one (ADR-0058 D3).
+#[must_use]
+pub fn claimed_name(name: &str) -> String {
+    let mut clean = String::new();
+    for c in plain(name).chars().take(MAX_NAME) {
         if clean.len() + c.len_utf8() > MAX_NAME_BYTES {
             break;
         }
         clean.push(c);
     }
-    if clean.is_empty() {
-        clean = fingerprint(id);
+    // A cut can leave a space at the end
+    clean.truncate(clean.trim_end().len());
+    if poses_as_fingerprint(&clean) {
+        clean.clear();
     }
     clean
+}
+
+/// Whether a text has the look of a fingerprint in it: four groups of four
+/// letters and digits, or all 16 in one word. Whatever joins the groups counts,
+/// and letters of other scripts do too, as some look alike. Four plain words of
+/// four letters don't.
+fn poses_as_fingerprint(text: &str) -> bool {
+    let mut groups: Vec<(usize, bool)> = Vec::new();
+    // Whether something else than a space follows each group
+    let mut joined: Vec<bool> = Vec::new();
+    let mut inside = false;
+    // An accent leaves a letter the letter it was, and its group whole
+    for c in text.chars().filter(|c| c.width() != Some(0)) {
+        if c.is_alphanumeric() {
+            if !inside {
+                groups.push((0, false));
+                joined.push(false);
+            }
+            if let Some((length, digit)) = groups.last_mut() {
+                *length += 1;
+                *digit |= c.is_numeric();
+            }
+        } else if c != ' '
+            && let Some(last) = joined.last_mut()
+        {
+            *last = true;
+        }
+        inside = c.is_alphanumeric();
+    }
+    let in_one = groups.iter().any(|&(length, digit)| length == 16 && digit);
+    let in_four = groups
+        .windows(4)
+        .zip(joined.windows(4))
+        .any(|(four, joined)| {
+            // Other letters may stand right before the first group and after the last
+            let whole = four[1].0 == 4 && four[2].0 == 4 && four[0].0 >= 4 && four[3].0 >= 4;
+            let exact = four.iter().all(|&(length, _)| length == 4);
+            let digits = four.iter().any(|&(_, digit)| digit);
+            whole && (digits || (exact && joined[..3].contains(&true)))
+        });
+    in_one || in_four
 }
 
 /// Whether a source may dial the address: the private ranges of RB-15 step 1.
@@ -306,15 +402,71 @@ mod tests {
 
     #[test]
     fn names_are_cut_to_what_fits() {
-        let id = node_id(&KEY);
-        assert_eq!(clean_name(" Living\u{7} room\n", &id), "Living room");
-        assert_eq!(clean_name(&"a".repeat(100), &id).len(), MAX_NAME);
+        assert_eq!(claimed_name(" Living\u{7} room\n"), "Living room");
+        assert_eq!(claimed_name(&"a".repeat(100)).len(), MAX_NAME);
         // 64 characters of 4 bytes are 256 bytes, too long for a TXT string
-        assert_eq!(clean_name(&"🎵".repeat(64), &id), "🎵".repeat(62));
-        assert_eq!(clean_name("\u{1b}", &id), fingerprint(&id));
+        assert_eq!(claimed_name(&"🎵".repeat(64)), "🎵".repeat(62));
+        assert_eq!(claimed_name("\u{1b}"), "");
         let mut advert = advert();
         advert.name = "🎵".repeat(100);
         assert!(advert.service().is_ok());
+    }
+
+    #[test]
+    fn names_cant_change_how_a_list_looks() {
+        for (name, shown) in [
+            ("TV\u{1b}[2J\u{1b}]0;x\u{7}", "TV[2J]0;x"),
+            ("TV\r\n  2. attic\tproven", "TV 2. attic proven"),
+            ("TV\u{85}\u{2028}\u{2029}x", "TV x"),
+            ("T\u{200b}V\u{202e}nevorp\u{2066}", "TVnevorp"),
+            ("\u{feff}\u{3164}\u{e0041}", ""),
+            ("TV \u{a0}\u{3000}   room", "TV room"),
+            ("Гостиная 客厅 غرفة 🎵", "Гостиная 客厅 غرفة 🎵"),
+            // Two accents on a letter, and Korean written in its parts
+            (
+                "ê\u{301}t \u{1112}\u{1161}\u{11ab}",
+                "ê\u{301}t \u{1112}\u{1161}\u{11ab}",
+            ),
+            ("T\u{1bca1}V\u{1d175}", "TV"),
+        ] {
+            assert_eq!(claimed_name(name), shown, "{name:?}");
+        }
+        let pile = format!("T{}V", "\u{335}\u{489}".repeat(20));
+        assert_eq!(claimed_name(&pile), "T\u{335}\u{489}V");
+        assert_eq!(claimed_name(&format!("{} x", "a".repeat(63))).len(), 63);
+    }
+
+    #[test]
+    fn a_name_that_looks_like_a_fingerprint_isnt_one() {
+        for name in [
+            "k3xq-2mfa-q7tc-4pzr",
+            "TV fingerprint K3XQ-2MFA-Q7TC-4PZR (proven)",
+            "k3xq 2mfa q7tc 4pzr",
+            "k3xq\u{2010}2mfa\u{2212}q7tc.4pzr",
+            "k3xq - 2mfa - q7tc - 4pzr",
+            "k3\u{200b}xq-2mfa-q7tc-4pzr",
+            "TVk3xq-2mfa-q7tc-4pzrTV",
+            "k3xq2mfaq7tc4pzr",
+            "abcd-efgh-ijkl-mnop",
+            // An accent inside a group, and on the hyphen
+            "k3x\u{323}q-2mfa-q7tc-4pzr",
+            "k\u{301}3xq-\u{335}2mfa-q7tc-4pzr\u{323}",
+            // Cyrillic letters that look like Latin ones
+            "аааа-2mfa-q7tc-4pzr",
+        ] {
+            assert_eq!(claimed_name(name), "", "{name:?}");
+        }
+        for name in [
+            "Living room",
+            "Cafe\u{301} Nr. 4",
+            "DESKTOP-4F7K2QX",
+            "Kids room next door",
+            "living-room-tv",
+            "studio 123456",
+            "tv-2-left-side-panel",
+        ] {
+            assert_eq!(claimed_name(name), name);
+        }
     }
 
     #[test]
@@ -325,10 +477,7 @@ mod tests {
         assert_eq!(found.api, "1.5.0");
         assert_eq!(found.name, "Living room");
         assert_eq!(found.addresses(), ["tv-pc.local:8777", "192.168.1.5:8777"]);
-        assert_eq!(
-            read_with("name", None).unwrap().name,
-            fingerprint(&node_id(&KEY))
-        );
+        assert_eq!(read_with("name", None).unwrap().name, "");
     }
 
     #[test]

@@ -98,6 +98,16 @@ class ApproveRequest(BaseModel):
     ] = 'control'
 
 
+class Address1(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            max_length=264,
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
+        ),
+    ]
+
+
 class AskController(BaseModel):
     """
     A controller to ask, as it advertises itself.
@@ -111,13 +121,21 @@ class AskController(BaseModel):
         Field(
             description='host:port, or [IPv6]:port.',
             max_length=264,
-            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$',
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
         ),
     ]
+    addresses: Annotated[
+        list[Address1] | None,
+        Field(
+            description='Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name.',
+            max_length=63,
+        ),
+    ] = None
     public_key: Annotated[
         str,
         Field(
             description='Its static X25519 key: 32 bytes, base64url.',
+            max_length=43,
             pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$',
         ),
     ]
@@ -562,6 +580,41 @@ class ContractVersions(BaseModel):
     config: Annotated[int, Field(ge=2)]
 
 
+class Address2(RootModel[str]):
+    root: Annotated[str, Field(max_length=264)]
+
+
+class ControllerIdentity(BaseModel):
+    """
+    What a source needs to ask this controller to let it in.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    fingerprint: Annotated[str, Field(max_length=64)]
+    public_key: Annotated[str, Field(pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$')]
+    name: Annotated[str, Field(max_length=64)]
+    addresses: Annotated[
+        list[Address2], Field(description='host:port, as in an invite.', max_length=64)
+    ]
+
+
+class DiscoverControllers(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str | None,
+        Field(
+            description='Search only for the controller with this node id.',
+            max_length=16,
+            pattern='^[a-z2-7]{16}$',
+        ),
+    ] = None
+
+
 class DiscoverRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -676,6 +729,76 @@ class FlashLimiter(BaseModel):
         extra='forbid',
     )
     enabled: bool = False
+
+
+class Address3(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            max_length=264,
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
+        ),
+    ]
+
+
+class FoundController(BaseModel):
+    """
+    What an mDNS answer claims: it proves nothing, and anyone can use any name.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description='Its node id, made from the key.',
+            max_length=16,
+            pattern='^[a-z2-7]{16}$',
+        ),
+    ]
+    fingerprint: Annotated[
+        str,
+        Field(
+            description="The id in groups, to compare with the controller's own screen.",
+            pattern='^[a-z2-7]{4}(-[a-z2-7]{4}){3}$',
+        ),
+    ]
+    public_key: Annotated[
+        str, Field(max_length=43, pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$')
+    ]
+    name: Annotated[
+        str,
+        Field(
+            description='What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.',
+            max_length=64,
+        ),
+    ]
+    addresses: Annotated[
+        list[Address3],
+        Field(
+            description='host:port, in the order to try them.',
+            max_length=64,
+            min_length=1,
+        ),
+    ]
+    more: Annotated[
+        bool,
+        Field(
+            description='Some of the addresses that were claimed for it are left out.'
+        ),
+    ]
+    last_seen: Annotated[int, Field(description='Unix seconds.', ge=0)]
+
+
+class FoundControllers(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    controllers: Annotated[list[FoundController], Field(max_length=64)]
+    more: Annotated[
+        bool, Field(description='The search was full: a controller may be missing.')
+    ]
 
 
 class Health(BaseModel):
@@ -1391,7 +1514,7 @@ class PairWithParams(BaseModel):
     invite: Annotated[str, Field(description='folo://join?...', max_length=2048)]
 
 
-class Address1(RootModel[str]):
+class Address4(RootModel[str]):
     root: Annotated[str, Field(max_length=264)]
 
 
@@ -1406,7 +1529,7 @@ class PairedController(BaseModel):
         Field(description='Its pinned static X25519 key, base64url.', max_length=64),
     ] = ''
     addresses: Annotated[
-        list[Address1],
+        list[Address4],
         Field(
             description='host:port, in the order to try them.',
             max_length=32,

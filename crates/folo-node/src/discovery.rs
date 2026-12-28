@@ -4,9 +4,12 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use folo_discovery::{Advert, Advertiser, BROWSE_WINDOW, Network, find};
+use folo_discovery::{
+    Advert, Advertiser, BROWSE_WINDOW, DiscoveryError, Network, browse, find, find_id,
+};
 
 use crate::api::CLIENT_API_VERSION;
+use crate::found::Answer;
 use crate::node::Node;
 use crate::server::local_name;
 
@@ -23,6 +26,25 @@ pub(crate) const NETWORK: Network = if cfg!(test) {
     Network::LAN
 };
 
+/// Every controller that answers a search now, or only what answers for the node
+/// id `wanted` (ADR-0058). None of it is proved.
+///
+/// # Errors
+///
+/// When mDNS doesn't start.
+pub async fn controllers(wanted: Option<String>) -> Result<Vec<Answer>, DiscoveryError> {
+    let found = match wanted {
+        Some(id) => find_id(NETWORK, id, BROWSE_WINDOW).await?,
+        None => browse(NETWORK, BROWSE_WINDOW).await?,
+    };
+    let answers = found.into_iter().map(|controller| Answer {
+        key: controller.public_key,
+        addresses: controller.addresses(),
+        name: controller.name,
+    });
+    Ok(answers.collect())
+}
+
 /// Where the controller with this key may be, besides the `known` addresses.
 /// Only a handshake proves which of them is right.
 pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String> {
@@ -37,7 +59,7 @@ pub async fn addresses_of(public_key: [u8; 32], known: &[String]) -> Vec<String>
         .iter()
         .map(folo_discovery::Controller::addresses)
         .collect();
-    let mut addresses = in_turn(&answers, known);
+    let mut addresses = in_turn(&answers, known, MAX_FOUND);
     // The operating system would look a `.local` name up on the LAN
     addresses.retain(|address| !cfg!(test) || !address.contains(".local:"));
     addresses
@@ -89,16 +111,13 @@ pub async fn look_up(host: String) -> std::io::Result<Vec<IpAddr>> {
     Ok(found.map(|place| place.ip()).collect())
 }
 
-/// One address of each answer in turn, so an answer with many keeps no other
-/// out.
-fn in_turn(answers: &[Vec<String>], known: &[String]) -> Vec<String> {
+/// One address of each answer in turn, `most` in all, so an answer with many
+/// keeps no other out.
+pub(crate) fn in_turn(answers: &[Vec<String>], known: &[String], most: usize) -> Vec<String> {
     let mut addresses: Vec<String> = Vec::new();
     for turn in 0..answers.iter().map(Vec::len).max().unwrap_or(0) {
         for address in answers.iter().filter_map(|answer| answer.get(turn)) {
-            if addresses.len() < MAX_FOUND
-                && !known.contains(address)
-                && !addresses.contains(address)
-            {
+            if addresses.len() < most && !known.contains(address) && !addresses.contains(address) {
                 addresses.push(address.clone());
             }
         }
@@ -164,7 +183,7 @@ mod tests {
         let own = Arc::get_mut(&mut node).expect("nothing else holds the node");
         own.listen = listen.parse::<SocketAddr>().unwrap();
         // A computer's name of its own (docs/architecture/control-plane.md#discovery)
-        own.name = format!("folo-{}", own.identity.node_id());
+        own.name = format!("folo-x{}", own.identity.node_id());
         (node, dir)
     }
 
@@ -204,7 +223,7 @@ mod tests {
         let many = |host: &str| (0..17).map(|n| format!("{host}{n}")).collect::<Vec<_>>();
         let real = vec!["real0".to_owned(), "real1".to_owned()];
         let answers = [many("a"), many("b"), real];
-        let found = in_turn(&answers, &["a0".to_owned()]);
+        let found = in_turn(&answers, &["a0".to_owned()], MAX_FOUND);
         assert_eq!(found[..5], ["b0", "real0", "a1", "b1", "real1"]);
         assert_eq!(found.len(), MAX_FOUND);
     }

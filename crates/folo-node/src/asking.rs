@@ -21,7 +21,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api;
-use crate::join::{Socket, Target, exchange, send};
+use crate::join::{FOUND_TIME, Proven, Socket, Target, exchange, first_proven, send};
 use crate::join_requests::{compared, other_code};
 use crate::node::Node;
 use crate::server::error;
@@ -31,6 +31,9 @@ const TOO_LATE: &str = "nobody approved it in time";
 
 /// How long `POST /system/join-request` waits for the code.
 const CODE_WAIT: Duration = Duration::from_secs(10);
+
+/// The most addresses a request gives of a found controller besides the first.
+const MAX_OTHERS: usize = 63;
 
 /// How a request is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,12 +141,12 @@ impl Request {
 /// Asks once, and never again by itself (D4).
 async fn ask(
     node: &Arc<Node>,
-    target: &Target,
+    wanted: &Wanted,
     request: &Request,
     acts: mpsc::UnboundedReceiver<Act>,
 ) {
-    let who = fingerprint(&target.id());
-    let ended = match exchange_codes(node, target, request, acts).await {
+    let who = fingerprint(&wanted.target.id());
+    let ended = match exchange_codes(node, wanted, request, acts).await {
         Ok(ended) => ended,
         Err(why) => Asked::Failed(why),
     };
@@ -187,16 +190,39 @@ fn nonce_of(payload: &Value) -> Option<Nonce> {
     Nonce::parse(fields.get("nonce")?.as_str()?).filter(|_| right)
 }
 
+/// The controller to ask.
+struct Wanted {
+    /// With the address that a person typed, or none for a found controller.
+    target: Target,
+    /// Where a search says it is. Strangers said so: only what the LAN rule
+    /// leaves of these is dialled ([`crate::discovery::places`]).
+    found: Vec<String>,
+}
+
+/// A connection on which the controller has proved its key, and the address it
+/// was made to. Nothing has been asked yet.
+async fn reach(node: &Arc<Node>, wanted: &Wanted) -> Result<(String, Proven), String> {
+    if let Some(typed) = wanted.target.addresses.first() {
+        let proven = node.joiner.connect(&wanted.target, typed).await?;
+        return Ok((typed.clone(), proven));
+    }
+    let until = Instant::now() + FOUND_TIME;
+    let first = first_proven(node, &wanted.target, &wanted.found, until).await;
+    first
+        .map(|found| (found.address, found.proven))
+        .ok_or_else(|| "the controller with this key answers at none of its addresses".into())
+}
+
 /// The exchange of ADR-0045 D1 to D8; an error is why it ended without an
 /// answer of the controller's admin.
 async fn exchange_codes(
     node: &Arc<Node>,
-    target: &Target,
+    wanted: &Wanted,
     request: &Request,
     mut acts: mpsc::UnboundedReceiver<Act>,
 ) -> Result<Asked, String> {
-    let (mut socket, mut channel) = tokio::select! {
-        connected = node.joiner.connect(target, &target.addresses[0]) => connected?,
+    let (address, (mut socket, mut channel)) = tokio::select! {
+        reached = reach(node, wanted) => reached?,
         // Only a cancel can come before there is a code
         _ = acts.recv() => return Err(CANCELLED.into()),
     };
@@ -254,7 +280,7 @@ async fn exchange_codes(
                 if !request.pinning() {
                     return Err(CANCELLED.into());
                 }
-                own(node, target).await?;
+                own(node, &wanted.target, address).await?;
                 return Ok(Asked::Connected);
             }
             act = acts.recv() => match act {
@@ -281,9 +307,12 @@ fn taken(secrets: &Value) -> bool {
     !owner.is_empty() || pairing["invite"].is_string()
 }
 
-/// Pins the controller as this source's owner, on disk, and links to it.
-async fn own(node: &Arc<Node>, target: &Target) -> Result<(), String> {
-    let (secrets, owner) = (Arc::clone(&node.secrets), target.as_owner());
+/// Pins the controller as this source's owner, on disk, and links to it. Only
+/// the address where it proved its key is kept.
+async fn own(node: &Arc<Node>, target: &Target, address: String) -> Result<(), String> {
+    let mut owner = target.as_owner();
+    owner["addresses"] = json!([address]);
+    let secrets = Arc::clone(&node.secrets);
     let stored = tokio::task::spawn_blocking(move || {
         let mut late = false;
         let stored = secrets.update(|secrets| {
@@ -330,24 +359,51 @@ fn shown(request: &Request) -> Value {
     out
 }
 
-/// The controller a request names: `{address, public_key, name?}`.
-fn target_of(body: &Value) -> Option<Target> {
+/// Whether an address has an mDNS name, which anyone on the LAN can answer for.
+fn is_by_mdns(address: &str) -> bool {
+    let host = address.rsplit_once(':').map_or(address, |(host, _)| host);
+    let last = host.trim_end_matches('.').rsplit_once('.');
+    last.is_some_and(|(_, label)| label.eq_ignore_ascii_case("local"))
+}
+
+/// The controller a request names: `{address, public_key, name?}` as a person
+/// typed it, or with `addresses` as a search found it, also when that is empty.
+/// A `.local` name counts as found either way: a client that leaves the field out
+/// doesn't take the LAN rule off a stranger's name. A search's other addresses
+/// are IP addresses that it has checked.
+fn wanted_of(body: &Value) -> Option<Wanted> {
     let fields = body.as_object()?;
-    let known = ["address", "public_key", "name"];
+    let known = ["address", "addresses", "public_key", "name"];
     let text = |key: &str| fields.get(key).map(|value| value.as_str());
     let name = text("name").unwrap_or(Some(""))?;
-    let address = text("address")??;
-    let fits = is_address(address) && name.chars().count() <= MAX_NAME;
+    let address = text("address")??.to_owned();
+    let (typed, mut found) = if fields.contains_key("addresses") || is_by_mdns(&address) {
+        (Vec::new(), vec![address])
+    } else {
+        (vec![address], Vec::new())
+    };
+    if let Some(others) = fields.get("addresses") {
+        let others = others.as_array().filter(|o| o.len() <= MAX_OTHERS)?;
+        for other in others {
+            let other = other.as_str()?;
+            if !found.iter().any(|known| known == other) {
+                found.push(other.to_owned());
+            }
+        }
+    }
+    let mut all = typed.iter().chain(&found);
+    let fits = all.all(|a| is_address(a)) && name.chars().count() <= MAX_NAME;
     if !fits || !fields.keys().all(|key| known.contains(&key.as_str())) {
         return None;
     }
-    Some(Target {
+    let target = Target {
         key: decode(text("public_key")??)?,
-        name: name.to_owned(),
-        addresses: vec![address.to_owned()],
+        name: folo_discovery::claimed_name(name),
+        addresses: typed,
         invite: None,
         moved: false,
-    })
+    };
+    Some(Wanted { target, found })
 }
 
 async fn is_taken(node: &Node) -> Result<bool, api::Refusal> {
@@ -380,9 +436,8 @@ pub async fn start(
         Ok(body) => body,
         Err(refused) => return *refused,
     };
-    let Some(target) = target_of(&body) else {
-        let why =
-            "the body must be {address, public_key, name?}, as the controller advertises them";
+    let Some(wanted) = wanted_of(&body) else {
+        let why = "the body must be {address, addresses?, public_key, name?}, as the controller advertises them";
         return error(StatusCode::BAD_REQUEST, "bad_body", why);
     };
     if node.role != "source" {
@@ -398,7 +453,7 @@ pub async fn start(
     }
     let (act, acts) = mpsc::unbounded_channel();
     let request = Arc::new(Request {
-        controller: json!({"id": node_id(&target.key), "name": target.name}),
+        controller: json!({"id": node_id(&wanted.target.key), "name": wanted.target.name}),
         state: watch::Sender::new(Asked::Connecting),
         act,
     });
@@ -411,7 +466,7 @@ pub async fn start(
         *current = Some(Arc::clone(&request));
     }
     let (asking, own) = (Arc::clone(&node), Arc::clone(&request));
-    tokio::spawn(async move { ask(&asking, &target, &own, acts).await });
+    tokio::spawn(async move { ask(&asking, &wanted, &own, acts).await });
     let mut state = request.state.subscribe();
     let settled = state.wait_for(|state| *state != Asked::Connecting);
     let _ = timeout(CODE_WAIT, settled).await;
@@ -513,6 +568,7 @@ mod tests {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     use super::*;
+    use crate::join::tests::{listen, prove};
 
     #[test]
     fn answers_are_taken_only_exactly_as_specified() {
@@ -547,8 +603,36 @@ mod tests {
     #[test]
     fn requests_name_a_controller_and_nothing_else() {
         let key = URL_SAFE_NO_PAD.encode([7; 32]);
-        let good = json!({"address": "tv.local:8777", "public_key": key, "name": "TV"});
-        assert_eq!(target_of(&good).unwrap().key, [7; 32]);
+        let good = json!({"address": "tv.example:8777", "public_key": key, "name": "TV"});
+        let typed = wanted_of(&good).unwrap();
+        assert_eq!(typed.target.key, [7; 32]);
+        assert_eq!(typed.target.addresses, ["tv.example:8777"]);
+        assert_eq!(typed.found, Vec::<String>::new());
+        let with = |addresses: Value| {
+            let mut body = good.clone();
+            body["addresses"] = addresses;
+            // A stranger's address never passes for one that a person typed
+            wanted_of(&body).map(|wanted| {
+                assert_eq!(wanted.target.addresses, Vec::<String>::new());
+                wanted.found
+            })
+        };
+        assert_eq!(
+            with(json!(["10.0.0.5:8777", "tv.example:8777"])).unwrap(),
+            ["tv.example:8777", "10.0.0.5:8777"]
+        );
+        assert_eq!(with(json!([])).unwrap(), ["tv.example:8777"]);
+        let many = |count: usize| json!(vec!["10.0.0.5:8777"; count]);
+        assert!(with(many(MAX_OTHERS)).is_some());
+        for bad in [
+            many(MAX_OTHERS + 1),
+            json!(["10.0.0.5"]),
+            json!(["http://10.0.0.5:8777"]),
+            json!([5]),
+            json!("10.0.0.5:8777"),
+        ] {
+            assert_eq!(with(bad.clone()), None, "{bad}");
+        }
         for bad in [
             json!({"address": "tv.local:8777"}),
             json!({"address": "tv.local/x:8777", "public_key": key}),
@@ -557,7 +641,89 @@ mod tests {
             json!({"address": "tv.local:8777", "public_key": key, "more": 1}),
             json!(null),
         ] {
-            assert!(target_of(&bad).is_none(), "{bad}");
+            assert!(wanted_of(&bad).is_none(), "{bad}");
         }
+    }
+
+    /// D1 of the delta review: a client that forgets `addresses` sends a
+    /// stranger's `.local` name, which is held to the LAN all the same.
+    #[test]
+    fn an_mdns_name_never_counts_as_typed() {
+        let key = URL_SAFE_NO_PAD.encode([7; 32]);
+        let read = |address: &str| {
+            let wanted = wanted_of(&json!({"address": address, "public_key": key})).unwrap();
+            (wanted.target.addresses, wanted.found)
+        };
+        let nothing = Vec::<String>::new();
+        for name in [
+            "evil.local:80",
+            "EVIL.Local:80",
+            "evil.local.:80",
+            "a.b.local:80",
+        ] {
+            assert_eq!(read(name), (nothing.clone(), vec![name.to_owned()]));
+        }
+        for typed in [
+            "192.168.1.5:80",
+            "127.0.0.1:80",
+            "[fd00::5]:80",
+            "tv:80",
+            "tv.local.example:80",
+        ] {
+            assert_eq!(read(typed), (vec![typed.to_owned()], nothing.clone()));
+        }
+    }
+
+    /// Of all places where a found controller is said to be, only the one that
+    /// proves the key is kept, as the address that was dialled. In this crate's
+    /// tests loopback stands in for the LAN.
+    #[tokio::test]
+    async fn a_found_controller_is_asked_where_it_proves_its_key() {
+        let dir = std::env::temp_dir().join(format!("folo-reach-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = crate::node::for_tests(&dir, "role = \"source\"\n");
+        let [me, other] = [(); 2].map(|()| folo_identity::Identity::generate().unwrap());
+        let (key, public_key) = (*me.public_key_bytes(), me.public_key());
+        let (gone, nobody) = listen().await;
+        drop(gone);
+        // It takes connections, and never says anything
+        let (_silent, silent) = listen().await;
+        let (their_door, elsewhere) = listen().await;
+        let (door, real) = listen().await;
+        let stranger = tokio::spawn(async move { prove(&their_door, &other).await.is_some() });
+        let controller = tokio::spawn(async move {
+            while prove(&door, &me).await.is_none() {}
+            // Then for the person who typed the address
+            prove(&door, &me).await.is_some()
+        });
+        let body = json!({
+            "address": nobody,
+            "addresses": [
+                silent,
+                elsewhere,
+                "203.0.113.9:80",
+                real.replace("127.0.0.1", "localhost"),
+            ],
+            "public_key": public_key,
+        });
+        let wanted = wanted_of(&body).unwrap();
+        let started = Instant::now();
+        let (address, _proven) = reach(&node, &wanted).await.unwrap();
+        assert_eq!(address, real);
+        assert!(started.elapsed() < Duration::from_secs(4), "it waited");
+        own(&node, &wanted.target, address).await.unwrap();
+        let owner = node.secrets.read()["pairing"]["owner"].clone();
+        assert_eq!(owner["id"], node_id(&key));
+        assert_eq!(owner["addresses"], json!([real]));
+
+        let typed = json!({"address": real, "public_key": public_key});
+        let (address, _proven) = reach(&node, &wanted_of(&typed).unwrap()).await.unwrap();
+        assert_eq!(address, real);
+        assert!(controller.await.unwrap());
+        stranger.abort();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

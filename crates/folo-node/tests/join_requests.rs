@@ -13,7 +13,7 @@ use folo_identity::Identity;
 use folo_node::client;
 use folo_pairing::noise::{Channel, Initiator, respond};
 use folo_pairing::request::{Nonce, code};
-use folo_protocol::generated::{AskedController, Hello, JoinRequests, Welcome};
+use folo_protocol::generated::{AskedController, ControllerIdentity, Hello, JoinRequests, Welcome};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -119,6 +119,22 @@ impl Node {
         let path = format!("/api/v1{path}");
         let (status, answer) = client::request(self.port, method, &path, body.as_deref()).unwrap();
         (status, serde_json::from_str(&answer).unwrap_or(Value::Null))
+    }
+
+    /// Runs `folo <args>` for this node: its exit status, and what it printed.
+    fn command(&self, home: &Home, args: &[&str]) -> (i32, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_folo"));
+        command.arg("--home").arg(&home.0).current_dir(&home.0);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("FOLO_") {
+                command.env_remove(name);
+            }
+        }
+        command.args(args).args(["--port", &self.port.to_string()]);
+        let output = command.stdin(Stdio::null()).output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8(text).unwrap();
+        (output.status.code().unwrap(), text)
     }
 
     fn requests(&self) -> Vec<Value> {
@@ -324,6 +340,89 @@ fn a_request_ends_when_someone_says_no() {
     // Another machine's key at this address is never trusted
     let wrong = URL_SAFE_NO_PAD.encode(Identity::generate().unwrap().public_key_bytes());
     assert_eq!(source.ask(&address, &wrong).1["state"], "failed");
+}
+
+/// What a person types from the controller's screen (ADR-0058 D8), and what a
+/// search can't lead to (D6).
+#[test]
+fn a_source_asks_with_what_the_controller_shows() {
+    let homes = [Home::new(), Home::new()];
+    let (controller, address, key) = controller(&homes[0]);
+    let source = Node::start(&homes[1], "source");
+    let (status, identity) = controller.call("GET", "/system/identity", &Value::Null);
+    assert_eq!(status, 200);
+    serde_json::from_value::<ControllerIdentity>(identity.clone()).expect("a ControllerIdentity");
+    let id = identity["id"].as_str().unwrap();
+    assert_eq!(identity["public_key"], key.as_str());
+    assert_eq!(identity["fingerprint"], folo_identity::fingerprint(id));
+    assert_eq!(identity["addresses"], json!([address]));
+    let refused = |(status, body): (u16, Value)| (status, body["error"]["code"].clone());
+    assert_eq!(
+        refused(source.call("GET", "/system/identity", &Value::Null)),
+        (409, json!("not_a_controller"))
+    );
+    // These sources run with `--discovery off`: nothing reaches the LAN
+    assert_eq!(
+        refused(source.call("POST", "/system/controllers/discover", &json!({}))),
+        (409, json!("discovery_off"))
+    );
+
+    // The commands give what the API gives, and `ask` wants a person to look
+    let printed = controller.command(&homes[0], &["identity"]);
+    assert_eq!(printed.0, 0, "{printed:?}");
+    assert!(printed.1.contains(&folo_identity::fingerprint(id)));
+    assert!(printed.1.contains(&key) && printed.1.contains(&address));
+    let printed = controller.command(&homes[0], &["identity", "--json"]);
+    assert_eq!(serde_json::from_str::<Value>(&printed.1).unwrap(), identity);
+    let (code, printed) = source.command(&homes[1], &["controllers"]);
+    assert!(code == 1 && printed.contains("turned off"), "{printed}");
+    let asking = ["ask", "--address", &address, "--public-key", &key];
+    let (code, printed) = source.command(&homes[1], &asking);
+    assert!(
+        code == 1 && printed.contains("needs a terminal"),
+        "{printed}"
+    );
+    assert_eq!(
+        source.call("GET", "/system/join-request", &Value::Null).0,
+        404
+    );
+
+    // A search can't lead to programs on this computer itself: none is dialled
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let inside = trap.local_addr().unwrap().to_string();
+    for others in [json!([]), json!([inside])] {
+        let body = json!({"address": inside, "addresses": others, "public_key": key});
+        let (status, asked) = source.call("POST", "/system/join-request", &body);
+        assert_eq!(
+            (status, &asked["state"]),
+            (200, &json!("failed")),
+            "{asked}"
+        );
+        assert!(trap.accept().is_err(), "somebody came");
+    }
+
+    // What a person typed is dialled as it is
+    let body = json!({"address": address, "public_key": key});
+    let (status, asked) = source.call("POST", "/system/join-request", &body);
+    assert_eq!(
+        (status, &asked["state"]),
+        (200, &json!("pending")),
+        "{asked}"
+    );
+    assert_eq!(asked["controller"]["id"], id);
+    until("the request is listed", || controller.requests().len() == 1);
+    let shown = json!({"verification_code": asked["verification_code"]});
+    let approval = format!(
+        "/sources/join-requests/{}/approve",
+        controller.requests()[0]["id"].as_str().unwrap()
+    );
+    assert_eq!(controller.call("POST", &approval, &shown).0, 204);
+    let confirmation = "/system/join-request/confirm";
+    assert_eq!(source.call("POST", confirmation, &shown).0, 204);
+    until("the source is paired", || source.owner() == id);
+    let owner = &homes[1].secrets()["pairing"]["owner"];
+    assert_eq!(owner["addresses"], json!([address]));
 }
 
 // ---------------------------------------------------------------- a source of our own

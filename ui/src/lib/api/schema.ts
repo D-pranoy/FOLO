@@ -872,6 +872,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/controllers/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look for controllers to ask over mDNS, for 3 s; loopback only
+         * @description What it finds proves nothing (ADR-0058).
+         */
+        post: operations["discoverControllers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** This controller's name, fingerprint, public key and addresses, for a source without an invite (admin) */
+        get: operations["getControllerIdentity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/logs": {
         parameters: {
             query?: never;
@@ -3606,9 +3643,45 @@ export interface components {
         AskController: {
             /** @description host:port, or [IPv6]:port. */
             address: string;
+            /** @description Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name. */
+            addresses?: string[];
             /** @description Its static X25519 key: 32 bytes, base64url. */
             public_key: string;
             name?: string;
+        };
+        DiscoverControllers: {
+            /** @description Search only for the controller with this node id. */
+            id?: string;
+        };
+        /** @description What an mDNS answer claims: it proves nothing, and anyone can use any name. */
+        FoundController: {
+            /** @description Its node id, made from the key. */
+            id: string;
+            /** @description The id in groups, to compare with the controller's own screen. */
+            fingerprint: string;
+            public_key: string;
+            /** @description What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint. */
+            name: string;
+            /** @description host:port, in the order to try them. */
+            addresses: string[];
+            /** @description Some of the addresses that were claimed for it are left out. */
+            more: boolean;
+            /** @description Unix seconds. */
+            last_seen: number;
+        };
+        FoundControllers: {
+            controllers: components["schemas"]["FoundController"][];
+            /** @description The search was full: a controller may be missing. */
+            more: boolean;
+        };
+        /** @description What a source needs to ask this controller to let it in. */
+        ControllerIdentity: {
+            id: string;
+            fingerprint: string;
+            public_key: string;
+            name: string;
+            /** @description host:port, as in an invite. */
+            addresses: string[];
         };
         LogLine: {
             /** @description Unix milliseconds. */
@@ -5348,6 +5421,52 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    discoverControllers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DiscoverControllers"];
+            };
+        };
+        responses: {
+            /** @description The controllers that answered, one entry per key. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundControllers"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getControllerIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What a person at a source types or compares. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControllerIdentity"];
+                };
             };
             default: components["responses"]["Error"];
         };
