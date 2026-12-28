@@ -3,12 +3,14 @@
   import type { Snippet } from "svelte";
 
   interface Props {
+    /** Also takes the focus of a button in it that goes. */
+    id: string;
     /** What it is, for screen readers. */
     label: string;
     children: Snippet;
   }
 
-  let { label, children }: Props = $props();
+  let { id, label, children }: Props = $props();
 
   // In fractions of a pixel: `offsetHeight` is rounded, and would let the row shrink by the rest
   let size = $state<ResizeObserverSize[]>();
@@ -19,7 +21,15 @@
   });
 </script>
 
-<div class="steady" role="group" aria-label={label} bind:borderBoxSize={size} style:min-height={`${greatest}px`}>
+<div
+  {id}
+  class="steady"
+  role="group"
+  tabindex="-1"
+  aria-label={label}
+  bind:borderBoxSize={size}
+  style:min-height={`${greatest}px`}
+>
   {@render children()}
 </div>
 

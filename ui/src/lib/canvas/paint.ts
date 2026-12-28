@@ -1,5 +1,8 @@
 // What the canvases share: colours, frequency labels and rounded rectangles.
 
+/** `--muted`: what text on a canvas is drawn in, since `--faint` is too dark for it. */
+export const MUTED = "#aaa8c2";
+
 export type Rgb = readonly [number, number, number];
 
 export const hexToRgb = (hex: string): Rgb => [
@@ -28,6 +31,10 @@ export function accentOf(palette: readonly string[]): Rgb {
   return [lift(best[0]), lift(best[1]), lift(best[2])];
 }
 
+/** A palette as a swatch's background. */
+export const swatchOf = (palette: readonly string[]): string =>
+  palette.length > 1 ? `linear-gradient(135deg, ${palette.join(",")})` : (palette[0] ?? "transparent");
+
 export function fmtHz(f: number): string {
   if (f >= 1000) {
     const k = f / 1000;
@@ -35,6 +42,10 @@ export function fmtHz(f: number): string {
   }
   return `${Math.round(f)} Hz`;
 }
+
+/** To the three figures a frequency is kept at, where `fmtHz` would hide a small step. */
+export const exactHz = (f: number): string =>
+  f >= 1000 ? `${Number((f / 1000).toPrecision(3))} kHz` : `${Number(f.toPrecision(3))} Hz`;
 
 export function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const radius = Math.max(0, Math.min(r, w / 2, h / 2));

@@ -1,7 +1,7 @@
 import { get } from "svelte/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { act, dismiss, TOAST_ACTION_MS, TOAST_MS, toast, toasts, undoToast } from "./toasts";
+import { act, dismiss, hold, letGo, TOAST_ACTION_MS, TOAST_MS, toast, toasts, undo, undoToast } from "./toasts";
 
 describe("toasts", () => {
   afterEach(() => {
@@ -49,5 +49,41 @@ describe("toasts", () => {
     toast("Two");
     vi.advanceTimersByTime(TOAST_MS - 1);
     expect(get(toasts)?.message).toBe("Two");
+  });
+});
+
+describe("a message someone is on", () => {
+  afterEach(() => {
+    dismiss();
+    vi.useRealTimers();
+  });
+
+  it("stays, and has its full time again once they leave", () => {
+    vi.useFakeTimers();
+    undoToast("Cleared", () => undefined);
+    hold();
+    toast("Saved");
+    vi.advanceTimersByTime(TOAST_ACTION_MS * 3);
+    expect(get(toasts)?.message).toBe("Cleared · Saved");
+    letGo();
+    vi.advanceTimersByTime(TOAST_ACTION_MS - 1);
+    expect(get(toasts)).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(get(toasts)).toBeNull();
+    // Holding ended with it: the next one goes by itself
+    toast("Next");
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(get(toasts)).toBeNull();
+  });
+
+  it("is undone by the shortcut only when it offers an Undo", () => {
+    const done: string[] = [];
+    expect(undo()).toBe(false);
+    toast("Update ready", { label: "Restart", run: () => done.push("restart") });
+    expect(undo()).toBe(false);
+    dismiss();
+    undoToast("Cleared", () => done.push("undo"));
+    expect(undo()).toBe(true);
+    expect([done, get(toasts)]).toEqual([["undo"], null]);
   });
 });

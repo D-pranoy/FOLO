@@ -6,6 +6,7 @@
 <script lang="ts">
   import { ApiError } from "../api/client";
   import { isAddress } from "../codes/link";
+  import { holdFocus } from "../a11y/focus";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
   import { followAsked, isKey, isOpen, repeat, timeLeft, type AskedHere, type Controller } from "./requests";
@@ -24,6 +25,9 @@
   let { session, controllers = [], asked = $bindable(null) }: Props = $props();
 
   const POLL_MS = 1000;
+
+  /** The open request, or the form to make one: what a pressed button goes from. */
+  let place = $state<HTMLElement>();
 
   let failed = $state("");
   let busy = $state(false);
@@ -76,11 +80,12 @@
   });
 
   async function ask(controller: Controller): Promise<void> {
+    const rescue = holdFocus();
     asking = true;
     failed = "";
     differed = false;
     // The answer takes up to 10 s, and until then it can be cancelled
-    const early = setTimeout(() => void read(), 500);
+    const early = setTimeout(() => void read().then(() => asked && rescue(() => place)), 500);
     const { address, public_key, name } = controller;
     try {
       const body = { address, public_key, ...(name ? { name } : {}) };
@@ -91,17 +96,21 @@
     clearTimeout(early);
     await read();
     asking = false;
+    void rescue(() => place);
   }
 
   /** Clears an ended request away, but not an open one that another window made. */
   async function again(): Promise<void> {
+    const rescue = holdFocus();
     asked = null;
     await read();
     const current = asked as AskedHere | null;
     if (current && !isOpen(current)) await cancel();
+    void rescue(() => place);
   }
 
   async function confirm(code: string): Promise<void> {
+    const rescue = holdFocus();
     busy = true;
     failed = "";
     try {
@@ -111,9 +120,11 @@
     }
     await read();
     busy = false;
+    void rescue(() => place);
   }
 
   async function cancel(differ = false): Promise<void> {
+    const rescue = holdFocus();
     busy = true;
     failed = "";
     try {
@@ -130,11 +141,12 @@
     asked = null;
     differed = differ;
     busy = false;
+    void rescue(() => place);
   }
 </script>
 
 {#if asked}
-  <div class="asked" role="group" aria-label="Request to join">
+  <div class="asked" role="group" aria-label="Request to join" tabindex="-1" bind:this={place}>
     <Fingerprint id={asked.controller.id} />
     {#if asked.state === "connecting"}
       <p role="status">Asking. The code comes as soon as the controller answers.</p>
@@ -187,6 +199,9 @@
     </div>
   {/each}
   <form
+    aria-label="Ask a controller"
+    tabindex="-1"
+    bind:this={place}
     onsubmit={(event) => {
       event.preventDefault();
       if (fits) void ask({ address: manual.address.trim(), public_key: manual.public_key.trim() });

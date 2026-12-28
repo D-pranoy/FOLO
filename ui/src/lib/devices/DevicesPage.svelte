@@ -1,11 +1,13 @@
 <!-- Providers: what drives the lights, discovery and basic administration (RB-11 step 8). -->
 <script lang="ts">
   import type { ProviderInstance } from "../api/types";
+  import { holdFocus, opened } from "../a11y/focus";
   import Panel from "../components/Panel.svelte";
   import Pill from "../components/Pill.svelte";
   import Switch from "../components/Switch.svelte";
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
+  import Connection from "./Connection.svelte";
   import ConfirmChange from "./ConfirmChange.svelte";
   import HyperionAdmin from "./HyperionAdmin.svelte";
   import {
@@ -21,6 +23,7 @@
   import WledAdmin from "./WledAdmin.svelte";
 
   let { session }: { session: Session } = $props();
+  const uid = $props.id();
 
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
@@ -31,6 +34,7 @@
   let found = $state.raw<readonly Discovered[] | null>(null);
   let searching = $state(false);
   let open = $state("");
+  let connecting = $state("");
   let removing = $state<ProviderInstance | null>(null);
   let manual = $state<{ kind: Kind; name: string; address: string }>({ kind: "wled", name: "", address: "" });
 
@@ -57,6 +61,7 @@
   }
 
   async function remove(provider: ProviderInstance): Promise<void> {
+    const refocus = holdFocus();
     removing = null;
     const copy = structuredClone($state.snapshot(provider)) as ProviderInstance;
     try {
@@ -65,7 +70,25 @@
       failed("Couldn't remove it", cause);
       return;
     }
+    void refocus();
     undoToast(`Removed ${copy.name}`, () => void add(copy));
+  }
+
+  function put(next: ProviderInstance): void {
+    documents.edit(next.id, (doc) => {
+      doc.providers = doc.providers.map((p) => (p.id === next.id ? next : p));
+    });
+  }
+
+  function saveConnection(before: ProviderInstance, next: ProviderInstance): void {
+    connecting = "";
+    const old = $state.snapshot(before) as ProviderInstance;
+    put(next);
+    undoToast(`Saved the connection of ${next.name}`, () => {
+      // Whether it is in use may have changed since
+      const now = providers.find((p) => p.id === old.id);
+      if (now) put({ ...old, enabled: now.enabled });
+    });
   }
 
   const setEnabled = (id: string, enabled: boolean): void =>
@@ -75,7 +98,7 @@
     });
 </script>
 
-<div class="page">
+<div class="cards">
   {#if !providers.length}
     <Panel title="Nothing added yet"><p>Search the network, or add a device by its address.</p></Panel>
   {/if}
@@ -89,11 +112,21 @@
         <Switch label="Use it" checked={provider.enabled} onchange={(on) => setEnabled(provider.id, on)} />
       </div>
       <div class="row">
+        <button
+          type="button"
+          class="btn"
+          aria-expanded={connecting === provider.id}
+          aria-controls={connecting === provider.id ? `${uid}-connection` : undefined}
+          onclick={() => (connecting = connecting === provider.id ? "" : provider.id)}
+        >
+          Connection
+        </button>
         {#if provider.kind !== "hue" && provider.enabled}
           <button
             type="button"
             class="btn"
             aria-expanded={open === provider.id}
+            aria-controls={open === provider.id ? `${uid}-device` : undefined}
             onclick={() => (open = open === provider.id ? "" : provider.id)}
           >
             Settings on the device
@@ -101,6 +134,11 @@
         {/if}
         <button type="button" class="btn danger" onclick={() => (removing = provider)}>Remove</button>
       </div>
+      {#if connecting === provider.id}
+        <div id={`${uid}-connection`} {@attach opened("input", () => (connecting = ""))}>
+          <Connection {provider} onsave={(next) => saveConnection(provider, next)} oncancel={() => (connecting = "")} />
+        </div>
+      {/if}
       {#if removing?.id === provider.id}
         <ConfirmChange
           summary={provider.kind === "hue"
@@ -112,11 +150,13 @@
         />
       {/if}
       {#if open === provider.id && provider.enabled}
-        {#if provider.kind === "wled"}
-          <WledAdmin client={session.client} id={provider.id} />
-        {:else if provider.kind === "hyperion"}
-          <HyperionAdmin client={session.client} id={provider.id} />
-        {/if}
+        <div id={`${uid}-device`}>
+          {#if provider.kind === "wled"}
+            <WledAdmin client={session.client} id={provider.id} />
+          {:else if provider.kind === "hyperion"}
+            <HyperionAdmin client={session.client} id={provider.id} />
+          {/if}
+        </div>
       {/if}
     </Panel>
   {/each}
@@ -169,12 +209,6 @@
 </div>
 
 <style>
-  .page {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
   .row {
     display: flex;
     flex-wrap: wrap;

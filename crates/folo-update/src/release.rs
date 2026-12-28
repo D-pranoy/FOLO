@@ -59,17 +59,29 @@ pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, UpdateError> {
         .collect())
 }
 
-/// The newest release a node at `current` may go to, among those that carry a
-/// manifest and its signature.
+/// The releases a node at `current` may go to, among those that carry a
+/// manifest and its signature: the newest first.
+#[must_use]
+pub fn offered<'a>(
+    releases: &'a [Release],
+    channel: Channel,
+    current: &ReleaseVersion,
+) -> Vec<&'a Release> {
+    let mut offered: Vec<_> = releases
+        .iter()
+        .filter(|r| channel.offers(&r.version, current))
+        .filter(|r| r.asset(MANIFEST_FILE).is_some() && r.asset(MANIFEST_SIGNATURE_FILE).is_some())
+        .collect();
+    offered.sort_by(|a, b| b.version.cmp(&a.version));
+    offered
+}
+
+/// The newest of the releases [`offered`].
 #[must_use]
 pub fn newest<'a>(
     releases: &'a [Release],
     channel: Channel,
     current: &ReleaseVersion,
 ) -> Option<&'a Release> {
-    releases
-        .iter()
-        .filter(|r| channel.offers(&r.version, current))
-        .filter(|r| r.asset(MANIFEST_FILE).is_some() && r.asset(MANIFEST_SIGNATURE_FILE).is_some())
-        .max_by(|a, b| a.version.cmp(&b.version))
+    offered(releases, channel, current).first().copied()
 }

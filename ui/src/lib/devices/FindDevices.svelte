@@ -1,5 +1,6 @@
 <!-- For the wizards: search the network or type an address, and add one device. -->
 <script lang="ts">
+  import { holdFocus } from "../a11y/focus";
   import type { ProviderInstance } from "../api/types";
   import type { Session } from "../stores/session";
   import { discover, isAdded, KIND_NAMES, newProvider, type Discovered, type Kind } from "./providers";
@@ -27,6 +28,7 @@
   let kind = $state<Kind>(kinds[0] ?? "wled");
 
   async function attempt(what: "search" | "add", action: () => Promise<void>): Promise<void> {
+    const rescue = holdFocus();
     busy = what;
     failed = "";
     try {
@@ -35,6 +37,7 @@
       failed = `${what === "search" ? "The search failed" : "Couldn't add it"}: ${(cause as Error).message}`;
     }
     busy = "";
+    void rescue();
   }
 
   const search = (): Promise<void> =>

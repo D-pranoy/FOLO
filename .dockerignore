@@ -1,0 +1,21 @@
+# What docker/Dockerfile may copy: nothing but this (RB-22). A new input of the
+# image has to be added here, so no local file gets into it by accident.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!THIRD_PARTY_NOTICES
+!crates
+!packs
+!specs/generated
+!ui
+
+# Of those, never:
+**/target
+**/node_modules
+**/__pycache__
+**/.env*
+ui/dist
+ui/e2e
+ui/screenshots
+ui/test-results

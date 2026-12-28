@@ -20,9 +20,9 @@ import numpy as np
 import pytest
 
 from folo_source.inputs.audio.analyzer import Analyzer, channel_peaks
+from folo_source.inputs.audio.input import IDLE_AFTER
 from folo_source.inputs.screen import STALE_US, ScreenInput
 from folo_source.publish import frames, link
-from folo_source.runtime.engine import IDLE_AFTER
 from folo_source.runtime.executor import Executor, Step
 from folo_source.runtime.source import SourceEngine
 from scripts import conformance

@@ -216,14 +216,25 @@ export function mergeTags(chosen: readonly string[], typed: string): string[] {
     .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
 }
 
-/** A saved preset: the layers as they play, cells counted on this strip. */
-export function savedItem(id: string, name: string, tags: string[], layers: readonly Layer[], count: number) {
+/** A saved preset: the layers as they play, cells counted on this strip, and the knobs that set them. */
+export function savedItem(
+  id: string,
+  name: string,
+  tags: string[],
+  layers: readonly Layer[],
+  count: number,
+  macros: Scene["macros"] = [],
+) {
+  const saved = new Set(layers.map((layer) => layer.id));
+  const knobs = macros
+    .map((m) => ({ ...m, targets: m.targets.filter((t) => saved.has(t.layer)) }))
+    .filter((m) => m.targets.length);
   return {
     id,
     schema_version: 2,
     description: "",
     hints: {},
     led_count: count,
-    scene: { id, name, tags, layers_by_role: { [ROLE]: [...layers] } },
+    scene: { id, name, tags, layers_by_role: { [ROLE]: [...layers] }, macros: knobs },
   };
 }
