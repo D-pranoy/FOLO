@@ -43,6 +43,12 @@ def parser() -> argparse.ArgumentParser:
         action='store_true',
         help="play synthetic music instead of capturing this computer's sound and players",
     )
+    out.add_argument(
+        '--dump-crashes',
+        action='store_true',
+        help="for finding a crash in native code: write every thread's traceback to stderr "
+        '(on Windows also for native errors that are handled)',
+    )
     commands = out.add_subparsers(dest='command')
     migrate = commands.add_parser(
         'migrate-v1', help="turn the studio's studio.json into the v2 documents"
@@ -98,4 +104,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     logs.setup()
     if args.command == 'migrate-v1':
         return migrate_v1(args.studio, args.out_dir)
+    if args.dump_crashes:
+        logs.dump_crashes()
     return run(args.seed, args.demo)
