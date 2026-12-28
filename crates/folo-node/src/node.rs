@@ -14,7 +14,9 @@ use folo_provider::Registry;
 use folo_settings::{Launch, Layered, changes};
 use folo_store::{Doc, Store};
 use folo_supervisor::capture::{CaptureCommand, CaptureSink, CaptureSupervisor};
-use folo_supervisor::config::{LOCAL_SOURCE, capture_of, capture_request, local_config};
+use folo_supervisor::config::{
+    LOCAL_SOURCE, capture_of, capture_request, local_config, surfaces_left_out,
+};
 use folo_supervisor::{EngineCommand, LogSink, SourceLink, Supervisor};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -95,6 +97,9 @@ pub struct Node {
     pub requests: auth_api::Requests,
     /// In the source role: the link to its controller (RB-16).
     pub joiner: join::Joiner,
+    /// Held while the sources' configurations are worked out and set, so an
+    /// older one can't win.
+    configuring: Mutex<()>,
 }
 
 impl Node {
@@ -136,6 +141,28 @@ impl Node {
         for (zone, holder) in zones::check(&self.store.get(Doc::Zones)).suppressed {
             log::warn!("zone {zone} is inactive: zone {holder} drives a target it shares");
         }
+        self.check_surfaces();
+    }
+
+    /// Logs the sources with more surfaces than their configuration holds:
+    /// the ones past it get no frames from them (ADR-0057 D4).
+    pub fn check_surfaces(&self) {
+        if self.role != "controller" {
+            return;
+        }
+        let zones = zones::with_effective(&self.store.get(Doc::Zones));
+        let sources = self.store.get(Doc::Sources);
+        let listed = sources["sources"].as_array().into_iter().flatten();
+        let mut ids: Vec<&str> = listed.filter_map(|s| s["id"].as_str()).collect();
+        if !ids.contains(&LOCAL_SOURCE) {
+            ids.push(LOCAL_SOURCE);
+        }
+        for id in ids {
+            let left_out = surfaces_left_out(&zones, &sources, id);
+            if left_out > 0 {
+                log::warn!("source {id} has too many surfaces: {left_out} get no frames from it");
+            }
+        }
     }
 
     /// Sends the engine its configuration again when it changed: after a
@@ -143,6 +170,7 @@ impl Node {
     /// So does every paired source. In the source role the controller's
     /// configuration stays.
     pub fn refresh_engine(&self) {
+        let _order = locked(&self.configuring);
         if self.role == "controller" {
             self.supervisor.set_config(self.engine_config());
             self.sources.configure(self);
@@ -184,8 +212,9 @@ impl Node {
         if self.role != "controller" {
             return self.supervisor.with_config(|config| capture_of(config?));
         }
+        // The effective activation, as the engine gets it: a zone that lost a target shows no screen
         capture_request(
-            &self.store.get(Doc::Zones),
+            &zones::with_effective(&self.store.get(Doc::Zones)),
             &self.store.get(Doc::Show),
             &self.store.get(Doc::Sources),
         )
@@ -297,6 +326,8 @@ impl Node {
         }
         if documents.contains(&Doc::Zones) {
             self.check_zones();
+        } else if documents.contains(&Doc::Sources) {
+            self.check_surfaces();
         }
         if !documents.is_empty() || found.applied.contains(&"local_source.enabled") {
             self.refresh_engine();
@@ -363,6 +394,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         live: live::Hub::default(),
         output: output::Output::new(Registry::new()),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), "test"),
+        configuring: Mutex::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
@@ -668,6 +700,7 @@ async fn start(
         requests: auth_api::Requests::default(),
         id: identity.node_id(),
         joiner: join::Joiner::new(Arc::clone(&secrets), Arc::clone(&identity), &host_name()),
+        configuring: Mutex::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         name: host_name(),
