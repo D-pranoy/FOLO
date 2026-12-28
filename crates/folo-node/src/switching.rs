@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::api::{self, SOURCES};
+use crate::cli::HAS_LOCAL_SOURCE;
 use crate::join::{PairedOnce, Target};
 use crate::node::Node;
 use crate::server::error;
@@ -144,6 +145,14 @@ pub(crate) async fn become_source(node: Arc<Node>, code: String) -> Response {
 }
 
 async fn become_source_now(node: &Arc<Node>, code: &str) -> Response {
+    if !HAS_LOCAL_SOURCE {
+        // It wouldn't start again as one (ADR-0055 D1)
+        return error(
+            StatusCode::CONFLICT,
+            "controller_only",
+            "this controller-only build can't be a source: it has no effect engine",
+        );
+    }
     let invite = match invite_of(node, code) {
         Ok(invite) => invite,
         Err(refused) => return *refused,

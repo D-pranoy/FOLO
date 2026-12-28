@@ -13,7 +13,7 @@ use folo_identity::{fingerprint, node_id};
 use folo_pairing::request::decode;
 use serde_json::{Value, json};
 
-use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs};
+use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs, Place};
 use crate::{client, lock, status};
 
 /// How often the request is looked at while the controller's admin decides.
@@ -63,7 +63,7 @@ impl From<Refused> for String {
 /// Sends a request to the running node: method, path below `/api/v1`, body.
 type Call<'a> = &'a dyn Fn(&str, &str, &Value) -> Result<Value, Refused>;
 
-fn call(port: u16, method: &str, path: &str, body: &Value) -> Result<Value, Refused> {
+fn call(place: &Place, method: &str, path: &str, body: &Value) -> Result<Value, Refused> {
     let body = (method != "GET").then(|| {
         if body.is_null() {
             String::new()
@@ -72,7 +72,7 @@ fn call(port: u16, method: &str, path: &str, body: &Value) -> Result<Value, Refu
         }
     });
     let path = format!("/api/v1{path}");
-    let answer = client::request(port, method, &path, body.as_deref());
+    let answer = client::command(place, method, &path, body.as_deref());
     let (status, answer) = answer.map_err(|error| Refused {
         code: String::new(),
         message: format!("the node doesn't answer: {error}"),
@@ -106,8 +106,7 @@ fn with_node(
         eprintln!("no node runs on {}", place.folders.home.display());
         return EXIT_NOT_HERE;
     }
-    let port = status::port_of(&place);
-    match what(&|method, path, body| call(port, method, path, body)) {
+    match what(&|method, path, body| call(&place, method, path, body)) {
         Ok(()) => EXIT_OK,
         Err(why) => {
             eprintln!("{why}");

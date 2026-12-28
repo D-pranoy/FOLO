@@ -420,7 +420,7 @@ Code that no package manager lists: libraries inside other packages, the Python 
 | OpenBLAS (in numpy) | numpy 2.5.4 | BSD-3-Clause | linux-x64, linux-arm64 | e0306d0127d4 |
 | OpenBLAS (in numpy) | numpy 2.5.4 | BSD-3-Clause | windows-x64 | 9120d7091cd3 |
 | OpenJPEG (in Pillow) | 2.5.4 | BSD-2-Clause | linux-x64, linux-arm64 | 62b280c1bcf9 |
-| OpenSSL | 3.6.3 | Apache-2.0 | windows-x64 | 251d674e588a |
+| OpenSSL | 3.6.3 | Apache-2.0 | windows-x64, image | 251d674e588a |
 | OpenSSL (in Python) | 3.5.9 | Apache-2.0 | windows-x64, linux-x64, linux-arm64 | 251d674e588a |
 | Other code in Python | 3.13.16 | PSF-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Unicode-3.0 | windows-x64, linux-x64, linux-arm64 | 5853571189ea |
 | PyInstaller | 6.22.3 | GPL-2.0-or-later WITH Bootloader-exception AND Apache-2.0 | windows-x64, linux-x64, linux-arm64 | 6394451e4bed |

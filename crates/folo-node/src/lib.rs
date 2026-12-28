@@ -21,6 +21,7 @@ mod cors;
 #[cfg(test)]
 mod cors_tests;
 pub mod defaults;
+#[cfg(feature = "demo")]
 pub mod demo;
 mod discovery;
 pub mod found;

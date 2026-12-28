@@ -38,7 +38,7 @@ Status: Accepted · Implementation: Partial (owner-only secrets, the local link'
   - link-local
   - unique-local IPv6: fc00::/7
 - **The Host check** accepts the loopback names and, while remote access is on, `remote_access.allowed_hosts`, the computer's name, that name with `.local`, and private addresses: DNS rebinding needs a name the attacker controls ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D9).
-- **Loopback clients need no key** while they use a loopback name; by the computer's LAN names they need one. The Host check still applies.
+- **Loopback clients need no key** while they use a loopback name; by the computer's LAN names they need one. The Host check still applies. In the controller-only build of the Docker image they need one always (provisional, [ADR-0055](../decisions/ADR-0055-controller-image.md) D8).
 - **A reverse proxy on the node's own computer** makes every client it serves a loopback client. If it also sends a loopback name as `Host`, they need no key and may do everything, local ingest included. Such a proxy has to pass the `Host` header on and check who asks by itself.
 - **The Origin check:** a request whose `Origin` header names anything but the node, by the names the Host check allows, is refused (a private address counts only when it is the request's own `Host`), so a page on another site can't reach the API or the live channel through the browser of someone on the node's machine. The one exception is the FOLO app's own pages ([CORS](#cors)).
 - **Static UI files load without a key; every API and WebSocket call requires one.** The exceptions are `/api/v1/health` and the pairing endpoints, which use their own proofs.

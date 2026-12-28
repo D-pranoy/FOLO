@@ -67,7 +67,9 @@ SYSTEMS = {
 }
 # As they are built: Linux's capture agent with its portal, the image without the agent
 WORKSPACE = ['--workspace', '--features=folo-capture/portal']
-BUILDS = {system: WORKSPACE for system in SYSTEMS} | {'image': ['--package=folo-node']}
+BUILDS = {system: WORKSPACE for system in SYSTEMS} | {
+    'image': ['--package=folo-node', '--no-default-features']
+}
 # The systems with an engine, and what uv.lock's markers compare for them
 ENGINES = {'windows-x64': 'win32', 'linux-x64': 'linux', 'linux-arm64': 'linux'}
 

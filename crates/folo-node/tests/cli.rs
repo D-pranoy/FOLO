@@ -74,6 +74,17 @@ fn status_without_a_node_reads_the_files_and_changes_nothing() {
 }
 
 #[test]
+fn health_without_a_node_exits_with_1() {
+    let home = Home::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let output = folo(&home.0, &["health", "--port", &port.to_string()]);
+    assert_eq!(status_code(&output), 1, "{output:?}");
+    assert_eq!(entries(&home.0), Vec::<String>::new());
+}
+
+#[test]
 fn commands_for_a_running_node_exit_with_3_without_one() {
     let home = Home::new();
     for command in ["reload", "controllers", "ask", "identity"] {
