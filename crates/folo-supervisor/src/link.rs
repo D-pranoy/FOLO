@@ -35,7 +35,7 @@ pub const REMOTE_HEARTBEAT: Duration = Duration::from_secs(5);
 const REMOTE_SEND: Duration = Duration::from_secs(60);
 /// The source-link versions nodes speak with each other, newest first
 /// (ADR-0043). Join requests need the newest (ADR-0045).
-pub const REMOTE_VERSIONS: [&str; 2] = ["1.6", "1.5"];
+pub const REMOTE_VERSIONS: [&str; 2] = ["1.7", "1.6"];
 
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const TYPE_RPC: u8 = 0x01;

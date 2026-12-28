@@ -190,6 +190,34 @@ pub(crate) fn port_of(place: &Place) -> u16 {
     u16::try_from(place.layered.settings.listen.port.get()).unwrap_or(u16::MAX)
 }
 
+/// `folo health`: 0 when the node answers its health endpoint, 1 when it
+/// doesn't. It needs no shell or HTTP client beside it (ADR-0055 D3), and it
+/// sends no key: that endpoint is open to all and says only that it is up.
+#[must_use]
+pub fn health_command(location: &LocationArgs, port: Option<String>) -> u8 {
+    let port = match place_for(location, port) {
+        Ok(place) => port_of(&place),
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            return EXIT_FAILED;
+        }
+    };
+    match client::request(port, "GET", "/api/v1/health", None) {
+        Ok((200, _)) => {
+            println!("ok");
+            EXIT_OK
+        }
+        Ok((code, _)) => {
+            eprintln!("the node answered {code}");
+            EXIT_FAILED
+        }
+        Err(error) => {
+            eprintln!("no answer on port {port}: {error}");
+            EXIT_FAILED
+        }
+    }
+}
+
 /// `folo status [--json]`: 0 while a node runs, 1 when it doesn't answer,
 /// 3 when none runs.
 #[must_use]
@@ -204,7 +232,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, as_json: bool) -> 
     let (status, exit) = if lock::holder(&place.folders.lock_file()).is_none() {
         (of_files(&place), EXIT_NOT_HERE)
     } else {
-        match client::request(port_of(&place), "GET", "/api/v1/system/status", None) {
+        match client::command(&place, "GET", "/api/v1/system/status", None) {
             Ok((200, body)) => match serde_json::from_str::<Value>(&body) {
                 Ok(status) => (status, EXIT_OK),
                 Err(error) => {
@@ -327,7 +355,7 @@ pub fn reload_command(location: &LocationArgs, port: Option<String>) -> u8 {
         eprintln!("no node runs on {}", place.folders.home.display());
         return EXIT_NOT_HERE;
     }
-    match client::request(port_of(&place), "POST", "/api/v1/system/reload", Some("{}")) {
+    match client::command(&place, "POST", "/api/v1/system/reload", Some("{}")) {
         Ok((200, body)) => {
             let result: Value = serde_json::from_str(&body).unwrap_or_default();
             let list = |key: &str| -> String {

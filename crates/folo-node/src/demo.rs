@@ -223,6 +223,7 @@ impl Demo {
             role: Some("controller".into()),
             remote_access: Some("off".into()),
             local_source: Some("on".into()),
+            demo: true,
             ..RunArgs::default()
         };
         let exe_dir = std::env::current_exe()
