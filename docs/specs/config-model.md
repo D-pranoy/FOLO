@@ -25,6 +25,8 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `led-counts.json` | The last LED count of each Hyperion instance, and the targets that are deliberately partial (ADR-0039 D4); in a backup when the node has one | `zones.json` |
 | `hue-areas.json` | The id of the entertainment configuration FOLO created on each Hue bridge, by lowercase bridge id ([Hue](../integrations/hue.md#implementation-notes)). Node state, not a configuration document: no schema, and not in backups. | none |
 | `hue-sync.json` | What each linked zone last synced with its Hue area: the two-way merge's `base`, and the note of an area being made ([Hue](../integrations/hue.md#implementation-notes)). Node state, like `hue-areas.json`: no schema, not in backups, and removed by a restore. | none |
+| `source-config.json` | On a source, the last configuration its owner controller sent, with that controller's public key ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)). Node state: owner-only permissions, no schema, not in backups. | none |
+| `updates.json` | The update policy, the approved, skipped and failed versions of each node, the source link each source speaks, and on a source its channel ([ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md) D11). Node state, like `hue-areas.json`: no schema, not in backups, and kept by a restore. | none |
 | `secrets.json` | Provider credentials, identity keys. Owner-only permissions; never exported or returned. | `secrets.json` |
 
 ## Entities (summary)
@@ -135,7 +137,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 **Limits carried over:** 64 layers per surface, 16 lanes, 2000 elements per strip surface, 60 saved presets, 16 tags of up to 24 characters.
 
-**Source** (in `sources.json`): `id`, `name`, `role` (`owner` or `consumer`: this controller's relation to the source), `public_key` (base64url), `surfaces` (assigned surface ids) and `inputs`:
+**Source** (in `sources.json`): `id`, `name`, `role` (`owner` or `consumer`: this controller's relation to the source), `public_key` (base64url), `surfaces` (surface ids assigned to it first, in this order; it also renders every surface that names it in the surface's `sources`, [ADR-0057](../decisions/ADR-0057-surfaces-a-source-renders.md)) and `inputs`:
 
 | Field | Range / values | Default |
 |---|---|---|
@@ -174,7 +176,9 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 **Client** (in `clients.json`): `id`, `name`, `scope` (`control` (default) or `admin`), `key_hash` (the client key's hash; the key itself is never stored), `created` and `last_used` (Unix seconds; 0 for never).
 
-**Secrets** (`secrets.json`): `identity {public_key, private_key}` (X25519, base64url), `master_key_hash`, `providers {instance id: {app_key?, client_key?, pin?, token?}}` for Hue, WLED and Hyperion credentials, `pinned_certificates {Hue bridge id (lowercase): SHA-256 fingerprint in lowercase hex}` for confirmed bridge certificates, and `capture {restore_token?}`: the Linux portal's single-use restore token for the capture agent ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D14), absent until the portal gives one. On a source, `pairing {invite?, owner? {id, name, public_key, addresses[]}}`: the invite it is still trying and the controller it is paired with ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D5), absent until it joins.
+**Ingest token** (in `clients.json`, `ingest_tokens[]`, up to 64): `id` (its source id in a surface's `sources`), `name`, `kind` (`surfaces` (default) or `local`), `surfaces` (up to 16 it may draw on, each `{zone, surface}`; none for `local`), `key_hash`, `created` and `last_used` (Unix seconds; 0 for never) ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md)).
+
+**Secrets** (`secrets.json`): `identity {public_key, private_key}` (X25519, base64url), `master_key_hash`, `providers {instance id: {app_key?, client_key?, pin?, token?}}` for Hue, WLED and Hyperion credentials, `pinned_certificates {Hue bridge id (lowercase): SHA-256 fingerprint in lowercase hex}` for confirmed bridge certificates, and `capture {restore_token?}`: the Linux portal's single-use restore token for the capture agent ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D14), absent until the portal gives one. On a source, `pairing {invite?, owner? {id, name, public_key, addresses[]}, was_controller?}`: the invite it is still trying, the controller it is paired with ([ADR-0040](../decisions/ADR-0040-pairing-by-invite.md) D5), and whether it was a controller before ([ADR-0056](../decisions/ADR-0056-role-switching.md) D5), absent until it joins.
 
 **Node settings** (`node.toml`, described by `node.json`):
 
@@ -188,6 +192,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `remote_access.allowed_hosts` | more host names and addresses for the Host check, besides the computer's own ([security](../architecture/security.md#rules)), up to 32 | none |
 | `log_level` | `error`, `warn`, `info`, `debug`, `trace` | `info` |
 | `local_source.enabled` | boolean | true |
+| `discovery.enabled` | boolean: a source looks for controllers over mDNS, and a controller advertises itself there ([discovery](../architecture/control-plane.md#discovery)) | true |
 
 ## Clamping rules
 
@@ -208,7 +213,7 @@ Python (the effect engine) and Rust (the node) clamp documents with the same alg
   - `range`: `start` and `end` are swapped when reversed.
 - **Params:** a layer's `params` are clamped with its effect's parameter schema when the effect is known (`audio-visualizer`, `brightness`, `mirror`, `blur`, `trail`); otherwise they are kept for the effect to validate.
 
-**Version 1** (today's `studio.json`) keeps its own rules, which are looser about types: `sanitize_config()` in `folo_source/legacy/v1.py` is the reference, `specs/schema/studio-v1.json` describes its limits, and the node's Rust port (`folo-protocol`, module `v1`) must give the same output on the RB-01 corpus.
+**Version 1** (today's `studio.json`) keeps its own rules, which are looser about types: `sanitize_config()` in `folo_source/migration/v1.py` is the reference, `specs/schema/studio-v1.json` describes its limits, and the node's Rust port (`folo-protocol`, module `v1`) must give the same output on the RB-01 corpus.
 
 ## Migration from the current `studio.json` (version 1)
 

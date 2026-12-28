@@ -159,7 +159,14 @@ describe("the ambient light", () => {
 
 describe("the segment list", () => {
   const list = (of: Segment[], selected: string | null = null): string =>
-    html(SegmentList, { segments: of, selected, feed: staticFeed(), onselect: nothing, onchange: nothing });
+    html(SegmentList, {
+      segments: of,
+      selected,
+      feed: staticFeed(),
+      onselect: nothing,
+      onmenu: nothing,
+      onchange: nothing,
+    });
 
   it("says where a segment is, what it hears and how it moves", () => {
     const [bass] = segments as [Segment];

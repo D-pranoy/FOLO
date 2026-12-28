@@ -40,5 +40,7 @@ export const sessionWith = (status: Partial<LiveStatus> | null): Session =>
       status: status && { sources: {}, zones: {}, providers: {}, ...status },
       levels: {},
     }),
+    // Which other zones there are: none, so the Lights switch needs no name
+    zones: readable({ doc: null }),
     subscribe: () => () => undefined,
   }) as unknown as Session;

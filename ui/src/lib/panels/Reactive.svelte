@@ -105,7 +105,7 @@
     cursor: pointer;
   }
 
-  .tile:hover {
+  .tile:is(:hover, :active) {
     border-color: var(--line-2);
     background: var(--hover);
   }
@@ -149,7 +149,7 @@
     transform-origin: bottom;
   }
 
-  /* Nothing moves at rest: an animation starts under the pointer or focus, and on touch while pressed */
+  /* Nothing moves at rest: an animation starts under the pointer or focus, or while pressed */
   .tile:is(:hover, :focus-visible, :active) .preview i {
     animation: breathe var(--dur) infinite ease-in-out;
   }
@@ -181,6 +181,13 @@
   .tile:is(:hover, :focus-visible, :active) .twinkle i {
     animation: twinkle var(--dur) infinite;
     animation-delay: calc(var(--i) * var(--dur) * -0.37);
+  }
+
+  /* A finger leaves :hover behind on what it tapped last */
+  @media (hover: none) {
+    .tile:hover:not(:active, :focus-visible) .preview i {
+      animation: none;
+    }
   }
 
   @keyframes kick {

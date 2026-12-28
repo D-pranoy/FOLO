@@ -1,16 +1,20 @@
 <!-- The room from above: drag the lights, set heights and wiring, fix a strip's direction. -->
 <script lang="ts">
+  import { holdFocus } from "../a11y/focus";
   import ZoneMap from "../canvas/ZoneMap.svelte";
   import { withPath } from "../canvas/zonemap";
   import type { components } from "../api/schema";
   import type { Zone } from "../api/types";
   import Choice from "../components/Choice.svelte";
   import ConfirmButton from "../components/ConfirmButton.svelte";
+  import Stepper from "../components/Stepper.svelte";
+  import { coarse } from "../layout";
   import type { Session } from "../stores/session";
   import { undoToast } from "../stores/toasts";
   import { heightOf, heights, reverse, rotate, setHeight } from "./fixes";
   import LedCount from "./LedCount.svelte";
   import type { Target } from "./lights";
+  import LightPosition from "./LightPosition.svelte";
   import ReferenceObject from "./ReferenceObject.svelte";
   import { playedRoles, referenceBack, removeTarget, targetBack, withReference, type Reference } from "./zone-edit";
 
@@ -19,6 +23,7 @@
   // svelte-ignore state_referenced_locally
   const show = session.show;
 
+  let lights: HTMLElement;
   let selected = $state<string | null>(null);
   /** The next drag on the map draws the selected line. */
   let drawing = $state(false);
@@ -47,8 +52,10 @@
 
   function remove(light: Target): void {
     const before = $state.snapshot(zone) as Zone;
+    const rescue = holdFocus();
     write((z) => removeTarget(z, light.id, playedRoles($show.doc, z.id)));
     select(null);
+    void rescue(() => lights.querySelector("button"));
     undoToast(`Took ${light.name} out of ${zone.name}`, () => write((z) => targetBack(z, before, light.id)));
   }
 
@@ -62,6 +69,11 @@
     const g = current?.geometry;
     if (current && g?.kind === "grid") put({ ...current, geometry: { ...g, wiring: { ...g.wiring, ...change } } });
   }
+
+  const slider = $props.id();
+  const lift = (by: number): void => {
+    if (current) put(setHeight(current, heightOf(current) + by, zone.bounds));
+  };
 
   const arrows = (target: Target): string =>
     target.geometry.kind === "line" ? ` · ${target.geometry.count} LEDs` : "";
@@ -79,7 +91,7 @@
   startDrag={() => session.drag()}
 />
 
-<div role="group" aria-label="Lights in the zone" class="row">
+<div role="group" aria-label="Lights in the zone" class="row" bind:this={lights}>
   {#each zone.targets as light (light.id)}
     <button type="button" class="btn" aria-pressed={light.id === selected} onclick={() => select(light.id)}>
       {light.name}{arrows(light)}
@@ -88,18 +100,30 @@
 </div>
 
 {#if current}
-  <label class="row">
-    <span>Height (m)</span>
+  {const height = $derived(heightOf(current))}
+  {#key current.id}
+    <LightPosition light={current} bounds={zone.bounds} onchange={put} />
+  {/key}
+  <div class="row height">
+    <label for={slider}>Height (m)</label>
+    {#if coarse.current}
+      <Stepper label="Lower" direction={-1} disabled={height <= 0} onstep={() => lift(-0.05)} />
+    {/if}
+    <!-- Set when it is let go: a sloping strip flattens at the floor and the ceiling -->
     <input
+      id={slider}
       type="range"
       min="0"
       max={zone.bounds.z}
       step="0.05"
-      value={heightOf(current)}
+      value={height}
       onchange={(e) => put(setHeight(current, Number(e.currentTarget.value), zone.bounds))}
     />
-    <span class="mono">{heightOf(current).toFixed(2)}</span>
-  </label>
+    {#if coarse.current}
+      <Stepper label="Higher" direction={1} disabled={height >= zone.bounds.z} onstep={() => lift(0.05)} />
+    {/if}
+    <span class="mono">{height.toFixed(2)}</span>
+  </div>
   <Choice
     label="Snap the height to"
     options={heights(zone.bounds).map(([name, z]) => [z, name] as const)}
@@ -176,8 +200,13 @@
     gap: 8px;
   }
 
-  input[type="range"] {
-    flex: 1 1 200px;
+  .height {
+    flex-wrap: nowrap;
+  }
+
+  .height input {
+    flex: 1;
+    min-width: 0;
     min-height: 40px;
   }
 

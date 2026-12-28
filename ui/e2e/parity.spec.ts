@@ -31,7 +31,17 @@ const calm = {
   auto_gain_db: 0,
 };
 
+/**
+ * The inspector and the tools beside the editor: on phones they are sheets, which
+ * responsive.spec.ts opens. So a phone's browser is as wide as a tablet here.
+ */
+async function beside(page: Page): Promise<void> {
+  const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
+  if (width < 600) await page.setViewportSize({ width: 810, height: Math.max(height, 1080) });
+}
+
 test("the brightness is one value in two places, clamped, and never written over while typed", async ({ page }) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page);
   await page.goto("/#/scenes/edit");
@@ -80,6 +90,7 @@ test("the brightness is one value in two places, clamped, and never written over
 });
 
 test("a number typed past its limit shows the limit, also when that is what it was", async ({ page }) => {
+  await beside(page);
   const node = await parityNode(page);
   await page.goto("/#/scenes/edit");
   const idle = page.getByLabel("Idle glow, %");
@@ -101,6 +112,7 @@ test("a number typed past its limit shows the limit, also when that is what it w
 });
 
 test("a knob drives every segment, and leaves what was set by hand", async ({ page }) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page);
   await page.goto("/#/scenes/edit");
@@ -133,6 +145,7 @@ test("a knob drives every segment, and leaves what was set by hand", async ({ pa
 });
 
 test("a knob stops at the band's other end, and brings back what was there", async ({ page }) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page);
   const band = () => node.layers().map((l) => [l.params.freq_lo, l.params.freq_hi] as number[]);
@@ -158,6 +171,7 @@ test("a knob stops at the band's other end, and brings back what was there", asy
 });
 
 test("a strip takes layers of other effects, with controls from their schema", async ({ page }, info) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page);
   const effects = (): string[] => node.layers().map((l) => (l as { effect: { id: string } }).effect.id);
@@ -393,8 +407,9 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
   await page.mouse.move(x, y);
   await page.mouse.down();
-  // 73 px a metre at 340 px high
-  await page.mouse.move(x + 73, y + 73, { steps: 4 });
+  // The room is 4 m both ways, with 24 px around it
+  const metre = Math.min(box.width - 48, box.height - 48) / 4;
+  await page.mouse.move(x + metre, y + metre, { steps: 4 });
   await page.mouse.up();
   // The map snaps to 5 cm, and where its middle lies on the screen decides which step it is
   const off = ({ x: east, y: north }: { x: number; y: number }) => Math.max(Math.abs(east - 1), Math.abs(north + 1));
@@ -450,6 +465,7 @@ test("the reference object is chosen, dragged and turned, and the room swept", a
 });
 
 test("segments are split, reset and changed from the keyboard, but not while typing", async ({ page }) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page, {
     // The node's own Reset: one layer in place of the scene's
@@ -475,6 +491,10 @@ test("segments are split, reset and changed from the keyboard, but not while typ
   await page.getByRole("heading", { name: "FOLO" }).click();
   await page.keyboard.press("ControlOrMeta+d");
   await expect(rows(page)).toHaveCount(4);
+  // Delete is for the segment whose row has the focus
+  await page.keyboard.press("Delete");
+  await expect(rows(page)).toHaveCount(4);
+  await page.getByRole("button", { name: /^Select /, pressed: true }).focus();
   await page.keyboard.press("Delete");
   await expect(rows(page)).toHaveCount(3);
   await undo(page);
@@ -523,6 +543,7 @@ test("there is no room for a kind on a strip of one LED", async ({ page }) => {
 });
 
 test("the inspector's bands, solo, colours and help change the segment", async ({ page }) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page);
   await page.goto("/#/scenes/edit");
@@ -550,6 +571,7 @@ test("the inspector's bands, solo, colours and help change the segment", async (
 });
 
 test("the meters follow the levels, and hits thresholds come back from the average", async ({ page }) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page);
   await page.goto("/#/scenes/edit");
@@ -612,6 +634,7 @@ test("the track and the strip say what is under the pointer, and a click beside 
 });
 
 test("presets apply to every segment, or without their range", async ({ page }) => {
+  await beside(page);
   const problems = problemsOf(page);
   const node = await parityNode(page);
   const modes = () => node.layers().map((l: { params: { mode: string } }) => l.params.mode);
@@ -747,6 +770,7 @@ test("the input is listed again on request, and its gain is reset", async ({ pag
 });
 
 test("nothing on the page moves at rest, and previews stand still under reduced motion", async ({ page, isMobile }) => {
+  await beside(page);
   await parityNode(page);
   for (const route of ["/", "/#/scenes", "/#/scenes/edit", "/#/zones", "/#/devices"]) {
     await page.goto(route);

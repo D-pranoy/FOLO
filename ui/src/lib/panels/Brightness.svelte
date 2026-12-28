@@ -1,5 +1,6 @@
 <!-- The zone's brightness, on Home and in the editor (parity checklist §1): perceptual, with the keys [ and ]. -->
 <script lang="ts">
+  import { brightnessKey } from "../a11y/shortcuts";
   import type { StartDrag } from "../canvas/pointer";
   import RangeField from "../components/RangeField.svelte";
   import { percentFromScale, scaleFromPercent } from "../logic/brightness";
@@ -16,11 +17,10 @@
   const percent = $derived(percentFromScale(master));
 
   function keys(event: KeyboardEvent): void {
-    const target = event.target as HTMLElement;
-    if (event.defaultPrevented || target.closest("input, textarea, select")) return;
-    if (event.key !== "[" && event.key !== "]") return;
+    const by = brightnessKey(event);
+    if (!by) return;
     event.preventDefault();
-    onchange(scaleFromPercent(percent + (event.key === "]" ? 5 : -5)));
+    onchange(scaleFromPercent(percent + 5 * by));
   }
 </script>
 

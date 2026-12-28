@@ -1,6 +1,7 @@
 <!-- Settings of the zone and the whole setup (parity checklist §13). -->
 <script lang="ts">
   import type { Zone } from "../api/types";
+  import { characterKeys, setCharacterKeys } from "../a11y/shortcuts";
   import Switch from "../components/Switch.svelte";
   import { routeHref } from "../logic/routes";
   import type { Session } from "../stores/session";
@@ -45,7 +46,9 @@
     </div>
   {/each}
   <p class="note">
-    How FOLO reaches a device (address, rate and the like) is under <a href={routeHref("devices")}>Devices</a>.
+    How FOLO reaches a device (address, rate and the like) is under <a class="link" href={routeHref("devices")}>
+      Devices
+    </a>.
   </p>
   <p class="note">{zone.name} has {zone.targets.length} light{zone.targets.length === 1 ? "" : "s"}.</p>
   <p class="warning" id="photosensitivity-warning" tabindex="-1">
@@ -56,6 +59,7 @@
     turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
   </p>
   <Switch label="Limit flashes in all zones" checked={limited} onchange={limit} />
+  <Switch label="Change the brightness with the [ and ] keys" checked={$characterKeys} onchange={setCharacterKeys} />
 </div>
 
 <style>

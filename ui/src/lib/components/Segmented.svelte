@@ -19,6 +19,8 @@
 <style>
   .segmented {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     gap: 2px;
     padding: 3px;
     background: var(--well);
@@ -47,19 +49,5 @@
     background: var(--panel-3);
     box-shadow: inset 0 0 0 1px var(--line-2);
     color: #fff;
-  }
-
-  /* The hit area reaches 48px on touch screens without growing the control. */
-  @media (pointer: coarse) {
-    button {
-      position: relative;
-      min-width: 48px;
-    }
-
-    button::after {
-      content: "";
-      position: absolute;
-      inset: -10px 0;
-    }
   }
 </style>

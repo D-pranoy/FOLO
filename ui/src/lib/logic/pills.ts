@@ -19,7 +19,7 @@ export function audioPill(online: boolean, input: Input): PillState {
 
 /** Whether the zone's lights get its colours, from the zone and the providers that drive it. */
 export function outputPill(zone: Pick<Zone, "active" | "targets">, status: LiveStatus | null): PillState {
-  if (!zone.active) return { label: "Output off", status: "off" };
+  if (!zone.active) return { label: "Lights off", status: "off" };
   for (const id of new Set(zone.targets.map((t) => t.provider.instance))) {
     const provider = id ? status?.providers[id] : undefined;
     if (provider?.state === "error" || provider?.state === "disconnected") {
@@ -27,7 +27,7 @@ export function outputPill(zone: Pick<Zone, "active" | "targets">, status: LiveS
     }
   }
   if (!zone.targets.length) return { label: "No lights in this zone", status: "warn" };
-  return { label: "Output on", status: "ok" };
+  return { label: "Lights on", status: "ok" };
 }
 
 /**

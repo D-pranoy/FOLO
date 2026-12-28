@@ -28,7 +28,9 @@ type Success<Op> = Op extends { responses: infer R }
     ? Content<R[200]>
     : 201 extends keyof R
       ? Content<R[201]>
-      : undefined
+      : 202 extends keyof R
+        ? Content<R[202]>
+        : undefined
   : never;
 
 type Content<R> = R extends { content: Record<string, infer B> } ? B : undefined;
@@ -132,8 +134,8 @@ export function createClient(options: ClientOptions = {}): Client {
     try {
       response = await send(url(path, given.path, given.query), init);
       const type = response.headers.get("Content-Type") ?? "";
-      if (response.status === 204 || response.status === 202) body = undefined;
-      else if (type.includes("json")) body = await response.json();
+      if (type.includes("json")) body = await response.json();
+      else if (response.status === 204 || response.status === 202) body = undefined;
       else body = await response.blob();
     } catch (cause) {
       throw new ApiError(0, "network", cause instanceof Error ? cause.message : String(cause));

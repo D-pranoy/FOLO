@@ -3,6 +3,10 @@
   import { tick } from "svelte";
 
   import { createHold, noDrag, type StartDrag } from "../canvas/pointer";
+  import { coarse } from "../layout";
+  import { isCurved, nudged, position, STEPS, valueAt, within, type Scale } from "../logic/slider";
+  import { stepped } from "../logic/steps";
+  import Stepper from "./Stepper.svelte";
 
   interface Props {
     label: string;
@@ -40,26 +44,37 @@
     startDrag = noDrag,
   }: Props = $props();
 
-  const STEPS = 1000;
-  const within = (v: number): number => Math.min(max, Math.max(min, v));
-  const curved = $derived(log || power > 0);
+  const slider = $derived<Scale>({ min, max, step, scale, log, power });
+  const curved = $derived(isCurved(slider));
 
-  function position(v: number): number {
-    if (log) return (Math.log(v / min) / Math.log(max / min)) * STEPS;
-    if (power) return Math.pow(within(v) / (max - min) - min / (max - min), 1 / power) * STEPS;
-    return v * scale;
+  /** A position of a curved slider may be too little to change the value, so an arrow key goes by the value. */
+  async function arrow(event: KeyboardEvent): Promise<void> {
+    if (!curved || event.ctrlKey || event.altKey || event.metaKey) return;
+    const by =
+      event.key === "ArrowRight" || event.key === "ArrowUp"
+        ? 1
+        : event.key === "ArrowLeft" || event.key === "ArrowDown"
+          ? -1
+          : 0;
+    if (!by) return;
+    event.preventDefault();
+    onchange(nudged(slider, value, by));
+    // The slider has the focus, so `follow` leaves it alone
+    await tick();
+    range.value = String(position(slider, value));
   }
 
-  function at(position: number): number {
-    if (log) return Number((min * Math.pow(max / min, position / STEPS)).toPrecision(3));
-    if (power) return Math.round((min + (max - min) * Math.pow(position / STEPS, power)) / step) * step;
-    return position / scale;
-  }
+  const curve = {
+    place: (v: number): number => position(slider, v) / STEPS,
+    at: (place: number): number => valueAt(slider, place * STEPS),
+  };
+  const next = (direction: 1 | -1): number =>
+    stepped(value, direction, curved ? { min, max, step, curve } : { min, max, step });
 
   let range: HTMLInputElement;
   let number: HTMLInputElement;
   const shown = $derived(Number((value * scale).toFixed(digits)));
-  const share = $derived(curved ? position(value) / STEPS : (within(value) - min) / (max - min));
+  const share = $derived(curved ? position(slider, value) / STEPS : (within(slider, value) - min) / (max - min));
 
   // The one that has focus is being used: a change from elsewhere reaches it when it is left
   function sync(input: HTMLInputElement, to: number): void {
@@ -68,7 +83,7 @@
   function follow(): void {
     // The browser fits a slider's value to these
     void [min, max, step];
-    sync(range, position(value));
+    sync(range, position(slider, value));
     sync(number, shown);
   }
   $effect(follow);
@@ -93,42 +108,70 @@
 
   async function typed(input: HTMLInputElement): Promise<void> {
     const v = input.valueAsNumber;
-    if (Number.isFinite(v)) onchange(within(v / scale));
+    if (Number.isFinite(v)) onchange(within(slider, v / scale));
     // Shows what was taken, which may not be what was typed
     await tick();
     input.value = String(shown);
   }
 </script>
 
-<div class="field">
-  <span class="label" aria-hidden="true">{label}</span>
-  <input
-    bind:this={range}
-    type="range"
-    class={{ gradient }}
-    style:--pct={gradient ? `${(share * 100).toFixed(1)}%` : undefined}
-    aria-label={label}
-    min={curved ? 0 : min * scale}
-    max={curved ? STEPS : max * scale}
-    step={curved ? 1 : step * scale}
-    onpointerdown={begin}
-    oninput={(event) => onchange(within(at(event.currentTarget.valueAsNumber)))}
-    onblur={follow}
-  />
-  <input
-    bind:this={number}
-    type="number"
-    aria-label={`${label}, ${unit || "value"}`}
-    min={min * scale}
-    max={max * scale}
-    step={step * scale}
-    onchange={(event) => void typed(event.currentTarget)}
-    onblur={follow}
-  />
-  <span class="unit">{unit}</span>
+<div class="column">
+  <div class={["field", { steppers: coarse.current }]}>
+    <span class="label" aria-hidden="true">{label}</span>
+    {#if coarse.current}
+      <Stepper
+        label={`Decrease ${label}`}
+        direction={-1}
+        disabled={value <= min}
+        onpointerdown={begin}
+        onstep={() => onchange(next(-1))}
+      />
+    {/if}
+    <input
+      bind:this={range}
+      type="range"
+      class={{ gradient }}
+      style:--pct={gradient ? `${(share * 100).toFixed(1)}%` : undefined}
+      aria-label={label}
+      min={curved ? 0 : min * scale}
+      max={curved ? STEPS : max * scale}
+      step={curved ? 1 : step * scale}
+      aria-valuetext={`${shown} ${unit}`.trim()}
+      onkeydown={(event) => void arrow(event)}
+      onpointerdown={begin}
+      oninput={(event) => onchange(valueAt(slider, event.currentTarget.valueAsNumber))}
+      onblur={follow}
+    />
+    {#if coarse.current}
+      <Stepper
+        label={`Increase ${label}`}
+        direction={1}
+        disabled={value >= max}
+        onpointerdown={begin}
+        onstep={() => onchange(next(1))}
+      />
+    {/if}
+    <input
+      bind:this={number}
+      type="number"
+      aria-label={`${label}, ${unit || "value"}`}
+      min={min * scale}
+      max={max * scale}
+      step={step * scale}
+      onchange={(event) => void typed(event.currentTarget)}
+      onblur={follow}
+    />
+    <span class="unit">{unit}</span>
+  </div>
 </div>
 
 <style>
+  /* The field goes by its column's width, not the window's */
+  .column {
+    width: 100%;
+    container-type: inline-size;
+  }
+
   .field {
     display: grid;
     grid-template-columns: 90px minmax(0, 1fr) 72px 40px;
@@ -196,20 +239,51 @@
     font: 12.5px var(--mono);
   }
 
-  @media (pointer: coarse) {
-    input[type="range"],
-    input[type="number"] {
-      min-height: 48px;
-    }
-  }
-
-  @media (max-width: 600px) {
-    .field {
+  /* Two rows: the name and the number, then the slider over the whole column */
+  @container (max-width: 420px) {
+    .field:not(.steppers) {
+      grid-template-areas: "label number unit" "slider slider slider";
       grid-template-columns: minmax(0, 1fr) 76px 34px;
+      gap: 0 8px;
     }
 
     .label {
-      grid-column: 1 / -1;
+      grid-area: label;
     }
+
+    input[type="range"] {
+      grid-area: slider;
+    }
+
+    input[type="number"] {
+      grid-area: number;
+    }
+
+    .unit {
+      grid-area: unit;
+    }
+  }
+
+  /* The same for fingers, with the slider between its steppers */
+  .field.steppers {
+    grid-template-areas: "label label number unit" "less slider slider more";
+    grid-template-columns: 48px minmax(0, 1fr) 96px 48px;
+    gap: 0 8px;
+  }
+
+  .steppers .label {
+    grid-area: label;
+  }
+
+  .steppers input[type="range"] {
+    grid-area: slider;
+  }
+
+  .steppers input[type="number"] {
+    grid-area: number;
+  }
+
+  .steppers .unit {
+    grid-area: unit;
   }
 </style>

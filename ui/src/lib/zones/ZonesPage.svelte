@@ -1,5 +1,8 @@
 <!-- Zones and their setup: type, lights, placement, test (docs/architecture/ui.md#zone-setup). -->
 <script lang="ts">
+  import { untrack } from "svelte";
+
+  import { focusHeading, holdFocus } from "../a11y/focus";
   import type { Zone } from "../api/types";
   import Card from "../components/Card.svelte";
   import Choice from "../components/Choice.svelte";
@@ -56,6 +59,18 @@
     ambientCard.open();
   });
 
+  // Each step starts at its title; the list, at what led away from it
+  let page: HTMLElement;
+  let was = untrack(() => step);
+  $effect(() => {
+    if (step === was) return;
+    was = step;
+    const from = editing ? `[data-zone="${CSS.escape(editing)}"]` : ".start";
+    const back = step === "list" ? page.querySelector<HTMLElement>(from) : null;
+    if (back) back.focus();
+    else focusHeading(page);
+  });
+
   const all = $derived($zones.doc?.zones ?? []);
   const zone = $derived(all.find((z) => z.id === editing));
   const nameOf = (id: string): string => all.find((z) => z.id === id)?.name ?? id;
@@ -65,6 +80,7 @@
     type = "music";
     name = "";
     chosen = [];
+    editing = "";
     step = "type";
   }
 
@@ -94,9 +110,16 @@
   const sharing = (to: Zone, lights: readonly Candidate[]): Zone[] =>
     all.filter((z) => z.id !== to.id && z.active && lights.some((l) => clash(z.targets, l.target)));
 
+  /** The focus goes to the first button of what opens, or back to the one that opens it. */
+  function pickMore(next: Candidate[] | null): void {
+    const rescue = holdFocus();
+    more = next;
+    void rescue(() => page.querySelector<HTMLElement>(".more button"));
+  }
+
   /** Adds to the zone as the node has it now, which another page or an Undo may have changed since the lights were picked. */
   async function addMore({ id, name: to }: Zone, lights: readonly Candidate[]): Promise<void> {
-    more = null;
+    pickMore(null);
     if (!lights.length) return;
     const played = playedRoles($show.doc, id);
     let made: Added;
@@ -133,6 +156,7 @@
 
   async function remove(target: Zone): Promise<void> {
     const copy = structuredClone($state.snapshot(target)) as Zone;
+    const refocus = holdFocus();
     try {
       await session.run((client) => client.delete("/zones/{id}", { path: { id: copy.id } }));
     } catch (cause) {
@@ -140,6 +164,7 @@
       return;
     }
     step = "list";
+    void refocus(() => page.querySelector<HTMLElement>(".start"));
     undoToast(`Deleted ${copy.name}`, () => {
       // Whole, so the node makes no new defaults; off, so it takes no lights back unasked
       void session
@@ -149,21 +174,23 @@
   }
 </script>
 
-<div class="page">
+<div class="page" bind:this={page}>
   {#if step === "list"}
-    {#each all as item (item.id)}
-      <Panel title={item.name}>
-        <p class="note">
-          {item.targets.length} light{item.targets.length === 1 ? "" : "s"} · {item.active ? "On" : "Off"}
-        </p>
-        <div class="row">
-          <button type="button" class="btn" onclick={() => open(item.id)}>Edit</button>
-          <ConfirmButton label="Delete" confirm="Delete zone" onconfirm={() => void remove(item)} />
-        </div>
-      </Panel>
-    {:else}
-      <Panel title="Nothing set up yet"><p>A zone is a set of lights and where they are in the room.</p></Panel>
-    {/each}
+    <div class="cards">
+      {#each all as item (item.id)}
+        <Panel title={item.name}>
+          <p class="note">
+            {item.targets.length} light{item.targets.length === 1 ? "" : "s"} · {item.active ? "On" : "Off"}
+          </p>
+          <div class="row">
+            <button type="button" class="btn" data-zone={item.id} onclick={() => open(item.id)}>Edit</button>
+            <ConfirmButton label="Delete" confirm="Delete zone" onconfirm={() => void remove(item)} />
+          </div>
+        </Panel>
+      {:else}
+        <Panel title="Nothing set up yet"><p>A zone is a set of lights and where they are in the room.</p></Panel>
+      {/each}
+    </div>
     <button type="button" class="btn start" onclick={begin}>Set up a new zone</button>
   {:else if step === "type"}
     <Panel title="What is this zone for?">
@@ -196,50 +223,55 @@
       </div>
     </Panel>
   {:else if zone}
-    <Panel title={`Place the lights of ${zone.name}`}>
-      {#key zone.id}
-        <Placement {session} {zone} />
-      {/key}
-    </Panel>
-    <Panel title="Add lights">
-      {#if more}
-        <AddLights
-          client={session.client}
-          providers={$documents.doc?.providers ?? []}
-          chosen={more}
-          taken={zone.targets}
-          onchange={(next) => (more = next)}
-        />
-        {#if zone.active && sharing(zone, more).length}
-          <p class="note" role="alert">
-            {sharing(zone, more)
-              .map((z) => z.name)
-              .join(", ")} drives some of these lights. Only one zone can drive a light, so one of them goes dark until you
-            turn the other off.
-          </p>
-        {/if}
-        <div class="row">
-          <button type="button" class="btn" onclick={() => (more = null)}>Cancel</button>
-          <button type="button" class="btn" disabled={!more.length} onclick={() => void addMore(zone, more ?? [])}>
-            Add to the zone
-          </button>
-        </div>
-      {:else}
-        <div class="row">
-          <button type="button" class="btn" onclick={() => (more = [])}>Add lights…</button>
-        </div>
-      {/if}
-    </Panel>
-    <Card bind:this={ambientCard} title="Ambient light" key="ambient">
-      {#key zone.id}
-        <ZoneLight {session} {zone} />
-      {/key}
-    </Card>
-    <Panel title="Test">
-      {#key zone.id}
-        <TestPatterns {session} {zone} />
-      {/key}
-    </Panel>
+    <!-- The map and the picked light; beside them, what is the whole zone's -->
+    <div class="panes">
+      <Panel title={`Place the lights of ${zone.name}`}>
+        {#key zone.id}
+          <Placement {session} {zone} />
+        {/key}
+      </Panel>
+      <div class="pane">
+        <Panel title="Add lights">
+          {#if more}
+            <AddLights
+              client={session.client}
+              providers={$documents.doc?.providers ?? []}
+              chosen={more}
+              taken={zone.targets}
+              onchange={(next) => (more = next)}
+            />
+            {#if zone.active && sharing(zone, more).length}
+              <p class="note" role="alert">
+                {sharing(zone, more)
+                  .map((z) => z.name)
+                  .join(", ")} drives some of these lights. Only one zone can drive a light, so one of them goes dark until
+                you turn the other off.
+              </p>
+            {/if}
+            <div class="row more">
+              <button type="button" class="btn" onclick={() => pickMore(null)}>Cancel</button>
+              <button type="button" class="btn" disabled={!more.length} onclick={() => void addMore(zone, more ?? [])}>
+                Add to the zone
+              </button>
+            </div>
+          {:else}
+            <div class="row more">
+              <button type="button" class="btn" onclick={() => pickMore([])}>Add lights…</button>
+            </div>
+          {/if}
+        </Panel>
+        <Card bind:this={ambientCard} title="Ambient light" key="ambient">
+          {#key zone.id}
+            <ZoneLight {session} {zone} />
+          {/key}
+        </Card>
+        <Panel title="Test">
+          {#key zone.id}
+            <TestPatterns {session} {zone} />
+          {/key}
+        </Panel>
+      </div>
+    </div>
     <div class="row">
       <button type="button" class="btn" onclick={() => (step = "list")}>Back to the zones</button>
       <button type="button" class="btn" onclick={() => void turnOn(zone.id, false)}>Turn the zone on</button>
@@ -263,7 +295,7 @@
   .page {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--gap);
   }
 
   .row {

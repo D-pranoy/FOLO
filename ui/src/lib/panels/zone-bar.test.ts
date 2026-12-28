@@ -67,7 +67,9 @@ describe("the zone bar", () => {
   });
 
   it("says whether the output is on, and which mode is", () => {
-    expect(bar({ state: "connected" }, { active: false })).toMatch(/aria-pressed="false"[^>]*>Output</);
+    expect(bar({ state: "connected" }, { active: false })).toMatch(
+      /role="switch"[^>]*aria-checked="false"[^>]*>.*?Lights</s,
+    );
     expect(bar({ state: "connected" }, { reactive: "off" })).toMatch(/aria-pressed="true"[^>]*>Off</);
   });
 });

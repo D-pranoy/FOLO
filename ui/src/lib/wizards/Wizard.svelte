@@ -41,7 +41,7 @@
 <div class="wizard">
   <Panel>
     <p class="section-label">Step {step} of {steps}</p>
-    <h2 bind:this={heading} tabindex="-1">{title}</h2>
+    <h2 bind:this={heading} data-page-start tabindex="-1">{title}</h2>
     <div class="body">
       {@render children()}
     </div>

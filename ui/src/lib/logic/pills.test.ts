@@ -24,9 +24,9 @@ describe("the status pills", () => {
 
   it("say what is wrong with the output, whatever the provider", () => {
     const good = { state: "connected" } as const;
-    expect(outputPill(zone(["a"], false), status({ a: good })).label).toBe("Output off");
+    expect(outputPill(zone(["a"], false), status({ a: good })).label).toBe("Lights off");
     expect(outputPill(zone([]), status({})).status).toBe("warn");
-    expect(outputPill(zone(["a", "b"]), status({ a: good, b: good }))).toEqual({ label: "Output on", status: "ok" });
+    expect(outputPill(zone(["a", "b"]), status({ a: good, b: good }))).toEqual({ label: "Lights on", status: "ok" });
     expect(outputPill(zone(["a", "b"]), status({ a: good, b: { state: "error", message: "Refused" } }))).toEqual({
       label: "Refused",
       status: "err",

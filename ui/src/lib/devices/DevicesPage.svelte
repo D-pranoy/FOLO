@@ -1,6 +1,7 @@
 <!-- Providers: what drives the lights, discovery and basic administration (RB-11 step 8). -->
 <script lang="ts">
   import type { ProviderInstance } from "../api/types";
+  import { holdFocus, opened } from "../a11y/focus";
   import Panel from "../components/Panel.svelte";
   import Pill from "../components/Pill.svelte";
   import Switch from "../components/Switch.svelte";
@@ -22,6 +23,7 @@
   import WledAdmin from "./WledAdmin.svelte";
 
   let { session }: { session: Session } = $props();
+  const uid = $props.id();
 
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
@@ -59,6 +61,7 @@
   }
 
   async function remove(provider: ProviderInstance): Promise<void> {
+    const refocus = holdFocus();
     removing = null;
     const copy = structuredClone($state.snapshot(provider)) as ProviderInstance;
     try {
@@ -67,6 +70,7 @@
       failed("Couldn't remove it", cause);
       return;
     }
+    void refocus();
     undoToast(`Removed ${copy.name}`, () => void add(copy));
   }
 
@@ -94,7 +98,7 @@
     });
 </script>
 
-<div class="page">
+<div class="cards">
   {#if !providers.length}
     <Panel title="Nothing added yet"><p>Search the network, or add a device by its address.</p></Panel>
   {/if}
@@ -112,6 +116,7 @@
           type="button"
           class="btn"
           aria-expanded={connecting === provider.id}
+          aria-controls={connecting === provider.id ? `${uid}-connection` : undefined}
           onclick={() => (connecting = connecting === provider.id ? "" : provider.id)}
         >
           Connection
@@ -121,6 +126,7 @@
             type="button"
             class="btn"
             aria-expanded={open === provider.id}
+            aria-controls={open === provider.id ? `${uid}-device` : undefined}
             onclick={() => (open = open === provider.id ? "" : provider.id)}
           >
             Settings on the device
@@ -129,7 +135,9 @@
         <button type="button" class="btn danger" onclick={() => (removing = provider)}>Remove</button>
       </div>
       {#if connecting === provider.id}
-        <Connection {provider} onsave={(next) => saveConnection(provider, next)} oncancel={() => (connecting = "")} />
+        <div id={`${uid}-connection`} {@attach opened("input", () => (connecting = ""))}>
+          <Connection {provider} onsave={(next) => saveConnection(provider, next)} oncancel={() => (connecting = "")} />
+        </div>
       {/if}
       {#if removing?.id === provider.id}
         <ConfirmChange
@@ -142,11 +150,13 @@
         />
       {/if}
       {#if open === provider.id && provider.enabled}
-        {#if provider.kind === "wled"}
-          <WledAdmin client={session.client} id={provider.id} />
-        {:else if provider.kind === "hyperion"}
-          <HyperionAdmin client={session.client} id={provider.id} />
-        {/if}
+        <div id={`${uid}-device`}>
+          {#if provider.kind === "wled"}
+            <WledAdmin client={session.client} id={provider.id} />
+          {:else if provider.kind === "hyperion"}
+            <HyperionAdmin client={session.client} id={provider.id} />
+          {/if}
+        </div>
       {/if}
     </Panel>
   {/each}
@@ -199,12 +209,6 @@
 </div>
 
 <style>
-  .page {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
   .row {
     display: flex;
     flex-wrap: wrap;
