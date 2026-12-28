@@ -26,7 +26,7 @@ Every request goes through these checks in order. The first that fails answers:
 | Check | Fails with |
 |---|---|
 | The `Host` header names the node: a loopback name or, while remote access is on, one of `remote_access.allowed_hosts`, the computer's name, that name with `.local`, or a private address ([security](../architecture/security.md#rules)) | 403 `host_not_allowed` |
-| An `Origin` header, when the request has one, names the node the same way, but a private address must be the request's own `Host`: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)) | 403 `origin_not_allowed` |
+| An `Origin` header, when the request has one, names the node the same way, but a private address must be the request's own `Host`: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)). Under `/api/`, the FOLO app's pages are let through ([CORS](#cors)) | 403 `origin_not_allowed` |
 | The client's address: loopback always; the private ranges only while remote access is on | 403 `client_not_allowed` |
 | Authentication: loopback clients that use a loopback name, and the unauthenticated endpoints, need no key; every other request to `/api/` does. The live channel may send it [in its first message](#keys-and-sessions). | 401 `unauthorized`; 429 `too_many_attempts` |
 | The key's [scope](#scopes) covers the request | 403 `insufficient_scope` |
@@ -36,6 +36,13 @@ Every request goes through these checks in order. The first that fails answers:
 | The body fits the limit | 413 `body_too_large` |
 
 Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`) answer others with 403 `loopback_only`.
+
+### CORS
+
+Pages of the desktop and Android apps, at `http://tauri.localhost` and `tauri://localhost`, may call the API with a key ([security](../architecture/security.md#cors)):
+- **A preflight** (`OPTIONS` with `Access-Control-Request-Method`) from one of them gets 204 once the `Host` and address checks pass. It allows `GET`, `POST`, `PUT` and `DELETE` with the headers `Authorization`, `Content-Type` and `If-Match`, for 10 minutes.
+- **Every answer** to them, errors included, carries `Access-Control-Allow-Origin` with their origin and `Vary: Origin`, and lets them read `Retry-After` and `Content-Disposition`.
+- **They always need a key,** from loopback too, except where nobody does. A session cookie doesn't count. The live channel takes the key in its [first message](#keys-and-sessions).
 
 ### Documents
 
@@ -248,7 +255,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 - **`POST /sources/join-requests/{id}/approve`** with `{verification_code}`, the code a person has compared (204). The source is paired once it has been confirmed there too. 409 `code_mismatch` when the request has another code. `.../reject` ends the request (204). Both answer 404 `not_found` when it has ended.
 - **`/system/join-request`** is the source's side, loopback only ([ADR-0045](../decisions/ADR-0045-join-request-verification.md)):
   - `POST` with `{address, public_key, name?}` asks a controller and answers with `{controller, state, verification_code?, expires?, message?}`, after at most 10 s. `state` is `connecting`, `pending`, `confirmed`, `connected`, `rejected` or `failed`. 409 `already_paired` with a controller or a waiting invite, `request_open` while another request is open, `not_a_source` on a controller.
-  - `GET` answers the same for the last request, and `DELETE` cancels it (204); 404 `not_found` without one.
+  - `GET` answers the same for the last request, and `DELETE` cancels it or clears a finished one; 404 `not_found` without one. 204 always means that the controller isn't kept. When it already is this source's owner, or is being stored, the answer is 409 `already_paired`: say so, and offer to release it.
   - `POST /system/join-request/confirm` with `{verification_code}` says that both screens show this code (204). 409 `code_mismatch`, or `not_pending` when it isn't waiting for that.
 - **`public_key`** of a source is its pinned key: `PUT /sources/{id}` keeps the stored one.
 
