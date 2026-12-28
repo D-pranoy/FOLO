@@ -60,5 +60,6 @@ Demo mode is used for end-to-end tests, the conformance harness and the client l
 
 - Regenerate goldens only when behaviour is meant to change, and say why in the PR.
 - Review image goldens (stacked frames rendered as PNGs) visually.
+- **Renderer goldens** (`tests/golden/renderer/`) are v1 configurations rendered through the engine's surface renderer. The five with the ambient light also use `tests/ambient_light.py`, the reference the controller's light (`folo-compositor`) is checked against.
 - **Projection images** (`tests/golden/projection/`) are written by the Rust tests, not by `scripts/make_golden.py`, only while `FOLO_BLESS=1` is set; without it they are compared.
 - Synthetic inputs and recorded fixtures are committed. Recordings of real audio or screens are never committed.

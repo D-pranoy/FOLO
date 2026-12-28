@@ -12,6 +12,9 @@
 # MPRIS. The media inputs only report themselves unavailable when one of those
 # is missing, so the smoke test checks that they aren't. Linux uses the
 # system's libpulse, which isn't bundled.
+#
+# Everything frozen here is distributed, so THIRD_PARTY_NOTICES must cover it:
+# `python scripts/notices.py engine build/folo-source` compares the two (RB-24).
 
 import sys
 from pathlib import Path
@@ -34,14 +37,37 @@ if sys.platform == 'win32':
 if sys.platform == 'linux':
     hiddenimports += collect_submodules('dbus_fast')
 
+# Packages of the development tools, which numpy, cffi, pycparser and websockets
+# import when they are there and the engine never uses. Without this, what is
+# distributed would depend on what else is installed.
+DEVELOPMENT = [
+    '_distutils_hack',
+    'charset_normalizer',
+    'colorama',
+    'markupsafe',
+    'more_itertools',
+    'packaging',
+    'pkg_resources',
+    'setuptools',
+    'werkzeug',
+    'yaml',
+]
+
 a = Analysis(  # noqa: F821
     [str(ROOT / 'source' / 'folo_source' / '__main__.py')],
     pathex=[str(ROOT / 'source')],
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=['tkinter'],
+    excludes=['tkinter', *DEVELOPMENT],
     noarchive=False,
 )
+# Windows 10 and later bring the Universal C Runtime. PyInstaller would take a
+# copy from whichever program on the PATH has one, such as a Java runtime.
+a.binaries = [
+    entry
+    for entry in a.binaries
+    if not Path(entry[0]).name.lower().startswith(('api-ms-win-', 'ucrtbase.'))
+]
 pyz = PYZ(a.pure)  # noqa: F821
 exe = EXE(  # noqa: F821
     pyz,
@@ -51,4 +77,16 @@ exe = EXE(  # noqa: F821
     name='folo-source',
     console=True,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name='folo-source')  # noqa: F821
+
+
+def shipped(name):
+    """Of a package's metadata: METADATA and licences. The other files are the installer's,
+    and some hold paths of the computer the package was built or installed on."""
+    _, found, file = name.replace('\\', '/').partition('.dist-info/')
+    return not found or file == 'METADATA' or file.startswith(('licenses/', 'LICENSE'))
+
+
+# Left out here and not in `datas`, because PyInstaller also adds the engine's own
+# metadata by itself: it sees that the engine asks for its version.
+files = [entry for entry in a.datas if shipped(entry[0])]
+coll = COLLECT(exe, a.binaries, files, name='folo-source')  # noqa: F821

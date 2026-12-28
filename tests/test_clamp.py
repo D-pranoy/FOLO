@@ -110,7 +110,7 @@ def test_audio_visualizer_rules() -> None:
 
 
 def test_band_too_narrow_matches_sanitize_segment() -> None:
-    from folo_source.legacy.v1 import sanitize_segment
+    from folo_source.migration.v1 import sanitize_segment
 
     for lo, hi in ((1000.0, 1000.0), (23990.0, 24000.0), (100.0, 100.5)):
         params = c.clamp('AudioVisualizerParams', {'freq_lo': lo, 'freq_hi': hi})
