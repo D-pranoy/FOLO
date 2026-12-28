@@ -121,7 +121,7 @@
     </form>
   {/if}
 
-  {#if link}<a href={link} target="_blank" rel="noreferrer noopener">Open Hyperion's own page</a>{/if}
+  {#if link}<a class="link" href={link} target="_blank" rel="noreferrer noopener">Open Hyperion's own page</a>{/if}
   <button type="button" class="btn" disabled={admin.busy} onclick={() => void actions.load()}>Read again</button>
 </div>
 

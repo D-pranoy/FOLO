@@ -4,6 +4,8 @@
   import type { StartDrag } from "../canvas/pointer";
   import Choice from "../components/Choice.svelte";
   import RangeField from "../components/RangeField.svelte";
+  import Stepper from "../components/Stepper.svelte";
+  import { coarse } from "../layout";
   import { formatSeconds, IDLE_STEPS, idleStep, showing, type Reactive } from "../logic/ambient";
   import { percentFromScale, scaleFromPercent } from "../logic/brightness";
   import type { Session } from "../stores/session";
@@ -50,6 +52,7 @@
   const now = $derived(showing($live.status?.zones[zone.id], zone.reactive, ambient.idle_after, paused));
 
   const set = (change: Partial<Zone["ambient"]>): void => onchange({ ...ambient, ...change });
+  const later = (by: 1 | -1): void => set({ idle_after: IDLE_STEPS[idleStep(ambient.idle_after) + by] ?? 5 });
 </script>
 
 <div class="body" style:--seg={ambient.color}>
@@ -90,6 +93,14 @@
   {#if zone.reactive === "auto"}
     <div class="idle">
       <span class="note">Switch after</span>
+      {#if coarse.current}
+        <Stepper
+          label="Switch sooner"
+          direction={-1}
+          disabled={idleStep(ambient.idle_after) === 0}
+          onstep={() => later(-1)}
+        />
+      {/if}
       <input
         type="range"
         aria-label="Switch to ambient light after"
@@ -100,6 +111,14 @@
         value={idleStep(ambient.idle_after)}
         oninput={(event) => set({ idle_after: IDLE_STEPS[event.currentTarget.valueAsNumber] ?? 5 })}
       />
+      {#if coarse.current}
+        <Stepper
+          label="Switch later"
+          direction={1}
+          disabled={idleStep(ambient.idle_after) === IDLE_STEPS.length - 1}
+          onstep={() => later(1)}
+        />
+      {/if}
       <span class="note">{formatSeconds(ambient.idle_after)}</span>
     </div>
   {/if}
@@ -162,6 +181,20 @@
     flex: 1;
     min-height: 32px;
     accent-color: var(--seg);
+  }
+
+  .idle .note {
+    white-space: nowrap;
+  }
+
+  @media (pointer: coarse) {
+    .idle {
+      flex-wrap: wrap;
+    }
+
+    .idle .note:first-child {
+      flex: 1 0 100%;
+    }
   }
 
   .now {

@@ -21,7 +21,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
 - [ ] **Tempo pill:** "N BPM", with a dot that flashes on each beat (accent) and on the bar's first beat (accent-2), by opacity only.
 - [ ] **Audio-reactive switch:** On, Auto, Off. It sets the zone's reactive mode (it was the global `reactive` setting).
 - [ ] **Ambient indicator:** glows in the ambient colour while the ambient light shows; clicking it opens the Ambient light settings.
-- [ ] **Output toggle:** on/off, with `aria-pressed`.
+- [ ] **Lights switch** (the studio's output toggle): on/off. **New:** `role="switch"`, with the zone's name when there are more zones, apart from the audio-reactive modes, which show their name.
 - [ ] **Brightness:**
   - two synced sliders, perceptual: `master = (p/100)^2.2`
   - the slider that has focus is skipped when syncing; `--pct` drives the gradient track
@@ -34,7 +34,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
   - My presets, LedFx-inspired, Electronic, Hip-hop & R&B, Pop & Rock, Jazz & Classical, Chill & Ambient, Visualizers
   - a "More" catch-all group
   - each group shows a count, a blurb and an "active" dot
-- [ ] Open groups remembered (`studio.openCategories`). All groups open while searching.
+- [ ] Open groups remembered (`studio.openCategories`). Until one is chosen: My presets, and the group of the active effect, or else the first with effects. All groups open while searching.
 - [ ] Search: whitespace-separated terms, all required, matched against name, description, group, tags, range roles and reaction names.
 - [ ] Entry: a mini preview, name, source badge, ★ default, tempo dot; ▾ details with ranges (swatch, role, Hz, reaction), tags (hidden tags excluded) and the star toggle.
   - **Previews animate only while hovered or focused.** New: on touch, while pressed or when the entry is the active effect.
@@ -71,7 +71,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
   - dB rounded to 0.5 and kept at least 1 dB apart.
   - Move scales both frequencies by one factor and shifts both dB lines together.
   - Hits drags use the base frozen at pointer-down.
-- [ ] Drag on empty space creates a segment (at least 8 px wide; dB from the box, or −60/−25 when it spans under 6 dB).
+- [ ] Drag on empty space creates a segment (at least 8 px wide; dB from the box, or −60/−25 when it spans under 6 dB). **New:** [on touch](../architecture/ui.md#responsive-and-touch-rules), after a press and hold.
 - [ ] The readout flips sides past 55% of the width.
 - [ ] The static grid is cached offscreen.
 
@@ -89,7 +89,8 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
   - edges snap to LEDs; moving keeps the length
   - vertical position picks the row; other segments don't move during the drag
   - readout "name · LED a–b (len) · row r"
-- [ ] Dragging on empty space creates a segment on that row (at least 2 LEDs). A click without movement deselects.
+  - **New:** [pinch and pan](../architecture/ui.md#responsive-and-touch-rules); drags work the same at any zoom
+- [ ] Dragging on empty space creates a segment on that row (at least 2 LEDs). A click without movement deselects. **New:** [on touch](../architecture/ui.md#responsive-and-touch-rules), after a press and hold.
 - [ ] **Lane algorithms:**
   - `computeLanes`, `settleLanes` and `pinLanes`, as today
   - **Fix:** the fallback differs between hit-testing and drawing

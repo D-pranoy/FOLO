@@ -1,0 +1,48 @@
+/*
+ * Coarse pointers: every control is at least 48 dp both ways
+ * (docs/specs/visual-design.md#touch-and-responsive-adaptation). The doubled
+ * :root outranks the components' own compact sizes, so a new control is covered
+ * without a rule of its own.
+ */
+@media (pointer: coarse) {
+  :root:root :is(button, select, summary, textarea, input:not([type="checkbox"], [type="radio"])) {
+    min-height: 48px;
+  }
+
+  :root:root :is(button, input[type="color"]) {
+    min-width: 48px;
+  }
+
+  /* A label is the target of the box in it */
+  :root:root input:is([type="checkbox"], [type="radio"]):not([role="switch"]) {
+    width: 24px;
+    height: 24px;
+  }
+
+  /* Under 16px, iOS zooms the page in on focus */
+  :root:root :is(select, textarea, input:is([type="text"], [type="search"], [type="number"], :not([type]))) {
+    font-size: 16px;
+  }
+
+  /* A long press opens a menu or an info sheet, not the browser's own */
+  :root:root :is(button, summary, a.btn, canvas, [data-long-press]) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* No double-tap zoom and its delay on controls */
+  button,
+  summary,
+  label,
+  a {
+    touch-action: manipulation;
+  }
+
+  a.link {
+    display: inline-flex;
+    align-items: center;
+    min-width: 48px;
+    min-height: 48px;
+  }
+}

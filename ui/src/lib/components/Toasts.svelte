@@ -1,10 +1,13 @@
 <!-- The message at the foot of the page; level 2 glass, so it doesn't blur. -->
 <script lang="ts">
   import { act, toasts } from "../stores/toasts";
+
+  /** Quiet while a sheet covers this one and shows the messages itself. */
+  let { quiet = false }: { quiet?: boolean } = $props();
 </script>
 
 <div class="place" role="status">
-  {#if $toasts}
+  {#if $toasts && !quiet}
     <div class="toast">
       <span>{$toasts.message}</span>
       {#if $toasts.action}
@@ -17,7 +20,7 @@
 <style>
   .place {
     position: fixed;
-    inset: auto 0 calc(16px + env(safe-area-inset-bottom, 0px));
+    inset: auto 0 calc(16px + max(var(--dock, 0px), env(safe-area-inset-bottom, 0px)));
     z-index: 20;
     display: flex;
     justify-content: center;

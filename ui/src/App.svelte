@@ -1,8 +1,10 @@
 <!-- The page the node serves: the header, the sections and the one that is open. -->
 <script lang="ts">
   import { reduceTransparency, setReduceTransparency } from "./lib/appearance";
+  import NavIcon from "./lib/components/NavIcon.svelte";
   import Panel from "./lib/components/Panel.svelte";
   import Pill from "./lib/components/Pill.svelte";
+  import SheetHost from "./lib/components/SheetHost.svelte";
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import { toReaction, type Reaction } from "./lib/logic/reactions";
@@ -14,8 +16,11 @@
   import System from "./lib/pages/System.svelte";
   import Zones from "./lib/pages/Zones.svelte";
   import { advanced, setAdvanced } from "./lib/stores/advanced";
+  import { phone } from "./lib/layout";
   import { createSession } from "./lib/stores/session";
+  import { closeSheet, openSheets } from "./lib/stores/sheets";
   import { toast } from "./lib/stores/toasts";
+  import { commitTyped } from "./lib/typing";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
 
   const session = createSession({
@@ -38,6 +43,12 @@
   $effect(() => {
     session.start();
     return () => session.stop();
+  });
+
+  // A phone's layout has other places for the same fields: turning it rebuilds them
+  $effect.pre(() => {
+    void phone.current;
+    commitTyped();
   });
 
   let reactions = $state.raw<readonly Reaction[]>([]);
@@ -69,12 +80,17 @@
 
 <svelte:window
   onhashchange={() => {
-    route = routeOf(location.hash);
+    // A menu's actions are those of the page it was opened on
+    closeSheet();
+    const next = routeOf(location.hash);
+    // The bottom navigation is reached from anywhere on a page; the next one starts at its top
+    if (next !== route) scrollTo(0, 0);
+    route = next;
     subroute = subrouteOf(location.hash);
   }}
 />
 
-<main>
+<div class={["shell", { solo: settingUp }]}>
   <header>
     <h1>FOLO</h1>
     <span class="pills">
@@ -87,85 +103,79 @@
       {:else if $saveState === "unsaved"}
         <Pill label="Unsaved" status="warn" />
       {/if}
+      {#if !settingUp}
+        <Switch label="Advanced" checked={$advanced} onchange={setAdvanced} />
+      {/if}
     </span>
   </header>
 
-  {#if $app.loaded}
-    <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
-  {/if}
-
-  <!-- The first run has the page to itself -->
+  <!-- The first run has the page to itself. A row, a column or the bottom bar, by width -->
   <nav aria-label="Sections" hidden={settingUp}>
     {#each ROUTES as [id, name] (id)}
-      <a class="btn" href={routeHref(id)} aria-current={route === id ? "page" : undefined}>{name}</a>
+      <a href={routeHref(id)} aria-current={route === id ? "page" : undefined}>
+        <NavIcon route={id} />
+        <span>{name}</span>
+      </a>
     {/each}
-    <span class="advanced"><Switch label="Advanced" checked={$advanced} onchange={setAdvanced} /></span>
   </nav>
 
-  {#if !$app.loaded}
-    <Panel>
-      <p>{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
-    </Panel>
-  {:else if settingUp}
-    <!-- Nothing else until it is done or skipped -->
-  {:else if route === "home"}
-    <Home {session} {palettes} {reactions} bind:picked />
-  {:else if route === "scenes"}
-    <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
-  {:else}
-    {const Section = $derived(SECTIONS[route])}
-    <Section {session} advanced={$advanced} />
-  {/if}
-
-  <footer>
-    <Switch label="Reduce transparency" bind:checked={reduce} onchange={setReduceTransparency} />
-    <a href="./gallery.html">Component gallery</a>
-    {#if $app.loaded && !settingUp}
-      <button type="button" class="btn" onclick={() => firstRun?.resume()}>Open setup</button>
+  <main>
+    {#if $app.loaded}
+      <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
     {/if}
-  </footer>
-</main>
-<Toasts />
+
+    {#if !$app.loaded}
+      <Panel>
+        <p>{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
+      </Panel>
+    {:else if settingUp}
+      <!-- Nothing else until it is done or skipped -->
+    {:else if route === "home"}
+      <Home {session} {palettes} {reactions} bind:picked />
+    {:else if route === "scenes"}
+      <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
+    {:else}
+      {const Section = $derived(SECTIONS[route])}
+      <Section {session} advanced={$advanced} />
+    {/if}
+
+    <footer>
+      <Switch label="Reduce transparency" bind:checked={reduce} onchange={setReduceTransparency} />
+      <a class="link" href="./gallery.html">Component gallery</a>
+      {#if $app.loaded && !settingUp}
+        <button type="button" class="btn" onclick={() => firstRun?.resume()}>Open setup</button>
+      {/if}
+    </footer>
+  </main>
+</div>
+<SheetHost />
+<Toasts quiet={$openSheets > 0} />
 
 <style>
+  .shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gap);
+    align-items: start;
+    max-width: 1960px;
+    margin: 0 auto;
+    padding: 20px max(16px, env(safe-area-inset-right, 0px)) calc(24px + var(--dock))
+      max(16px, env(safe-area-inset-left, 0px));
+  }
+
   main {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    max-width: 980px;
-    margin: 0 auto;
-    padding: 20px 16px 90px;
+    gap: var(--gap);
+    min-width: 0;
   }
 
   header,
-  nav,
   footer {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 14px;
-  }
-
-  nav {
-    gap: 8px;
-  }
-
-  nav[hidden] {
-    display: none;
-  }
-
-  nav a {
-    display: inline-flex;
-    align-items: center;
-    text-decoration: none;
-  }
-
-  nav a[aria-current="page"] {
-    border-color: var(--accent);
-  }
-
-  .advanced {
-    margin-left: auto;
+    gap: var(--gap);
   }
 
   h1 {
@@ -174,8 +184,98 @@
 
   .pills {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
     margin-left: auto;
+  }
+
+  nav {
+    display: flex;
+    gap: 4px;
+    padding: 6px;
+    background: var(--glass);
+    border: 1px solid var(--glass-line);
+    border-radius: var(--radius);
+    box-shadow: var(--glass-shadow);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+
+  nav[hidden] {
+    display: none;
+  }
+
+  nav a {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 48px;
+    min-height: 48px;
+    padding: 4px 10px;
+    border-radius: var(--radius-row);
+    color: var(--muted);
+    text-decoration: none;
+  }
+
+  nav a:hover,
+  nav a:active {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  nav a[aria-current="page"] {
+    background: var(--panel-3);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    color: var(--text);
+  }
+
+  @media (max-width: 599.98px) {
+    /* Darker than a panel, and its names in the text colour: anything may scroll past under it */
+    nav {
+      background: linear-gradient(var(--glass-over), var(--glass-over)), var(--glass);
+      position: fixed;
+      inset: auto 0 0;
+      z-index: 10;
+      gap: 2px;
+      padding: 4px max(4px, env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px))
+        max(4px, env(safe-area-inset-left, 0px));
+      border-width: 1px 0 0;
+      border-radius: 0;
+    }
+
+    nav a {
+      flex-direction: column;
+      gap: 2px;
+      min-height: 55px;
+      padding: 4px 0;
+      color: var(--text);
+      font-size: 11px;
+    }
+  }
+
+  @media (min-width: 1024.02px) {
+    .shell:not(.solo) {
+      grid-template-columns: clamp(200px, 18vw, 290px) minmax(0, 1fr);
+    }
+
+    header {
+      grid-column: 1 / -1;
+    }
+
+    nav {
+      position: sticky;
+      top: var(--gap);
+      flex-direction: column;
+    }
+
+    nav a {
+      flex: none;
+      justify-content: flex-start;
+      gap: 12px;
+    }
   }
 </style>
