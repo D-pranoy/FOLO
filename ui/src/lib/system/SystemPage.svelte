@@ -1,5 +1,5 @@
 <!--
-  The System section: status, logs, backup and restore, and the role. Client devices, keys and
+  The System section: status, updates, logs, backup and restore, and the role. Client devices, keys and
   remote access arrive with RB-15.
 -->
 <script lang="ts">
@@ -9,6 +9,7 @@
   import Logs from "./Logs.svelte";
   import Role from "./Role.svelte";
   import Status from "./Status.svelte";
+  import Updates from "./Updates.svelte";
 
   interface Props {
     session: Session;
@@ -22,6 +23,9 @@
 
 <Card title="Status" key="system-status">
   <Status {session} />
+</Card>
+<Card title="Updates" key="system-updates">
+  <Updates {session} />
 </Card>
 <Card title="Logs" key="system-logs" folded>
   <Logs {session} />

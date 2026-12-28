@@ -163,6 +163,14 @@ async fn become_source_now(node: &Arc<Node>, code: &str) -> Response {
     let Some(_turn) = node.switching.begin() else {
         return busy();
     };
+    if node.updates.unsettled() {
+        // Leaving waits for that (node.rs), and this can as well be done later
+        return error(
+            StatusCode::CONFLICT,
+            "updating",
+            "this node is installing a new version or trying it out: try again in a few minutes",
+        );
+    }
     let target = Target::invited(code.trim(), invite);
     let controller = json!({"id": target.id(), "name": target.name});
     match node.joiner.pair_once(&target, PAIR_WITHIN).await {

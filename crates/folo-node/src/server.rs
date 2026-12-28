@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{MethodRouter, delete, get, post};
+use axum::routing::{delete, get, post};
 use folo_pairing::noise::MAX_MESSAGE;
 use folo_supervisor::capture::{self, MAX_MESSAGE_BYTES};
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL};
@@ -28,6 +28,7 @@ use crate::node::Node;
 use crate::{
     api, apply_api, asking, auth_api, backup_api, clients_api, cors, found, ingest, ingest_api,
     join, join_requests, library_api, live, pairing, source_links, switching, system_api, ui,
+    updates,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -85,19 +86,6 @@ pub async fn serve(
     )
     .with_graceful_shutdown(stop)
     .await
-}
-
-/// An endpoint whose subsystem arrives with `runbook` (ADR-0035 D2).
-fn later(runbook: &'static str) -> impl Fn() -> std::future::Ready<Response> + Clone {
-    move || std::future::ready(api::not_implemented(runbook))
-}
-
-fn later_get(runbook: &'static str) -> MethodRouter<Arc<Node>> {
-    get(later(runbook))
-}
-
-fn later_post(runbook: &'static str) -> MethodRouter<Arc<Node>> {
-    post(later(runbook))
 }
 
 /// The content library's paths (RB-09), apart for `router`'s length.
@@ -162,6 +150,21 @@ fn ingest_routes() -> Router<Arc<Node>> {
             get(ingest_api::tokens).post(ingest_api::issue),
         )
         .route("/api/v1/ingest/tokens/{id}", delete(ingest_api::revoke))
+}
+
+/// The updates' paths (RB-17), apart for `router`'s length.
+fn update_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/updates"), get(updates::api::list))
+        .route(&v1("/updates/check"), post(updates::api::check))
+        .route(&v1("/updates/approve"), post(updates::api::approve_several))
+        .route(&v1("/updates/{node}/approve"), post(updates::api::approve))
+        .route(&v1("/updates/{node}/skip"), post(updates::api::skip))
+        .route(
+            &v1("/updates/policy"),
+            get(updates::api::policy).put(updates::api::put_policy),
+        )
 }
 
 /// The sources' paths, apart for `router`'s length.
@@ -258,13 +261,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(source_routes())
         .merge(library_routes())
         .merge(access_routes())
-        .route(&v1("/updates"), later_get("RB-17"))
-        .route(&v1("/updates/{node}/approve"), later_post("RB-17"))
-        .route(&v1("/updates/{node}/skip"), later_post("RB-17"))
-        .route(
-            &v1("/updates/policy"),
-            later_get("RB-17").put(later("RB-17")),
-        )
+        .merge(update_routes())
         .route(&v1("/system"), get(api::system).put(system_api::put))
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
@@ -1090,20 +1087,6 @@ mod tests {
             let (answer, _, _) = ask(REMOTE, "127.0.0.1:1", request).await;
             assert_eq!(answer.as_u16(), status, "{host} {origin}");
         }
-    }
-
-    #[tokio::test]
-    async fn later_subsystems_answer_501_with_their_run_book() {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri("/api/v1/updates")
-            .header(header::HOST, "localhost")
-            .body(Body::empty())
-            .unwrap();
-        let (status, _, body) = ask("", "127.0.0.1:50000", request).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(body["error"]["code"], "not_implemented");
-        assert_eq!(body["error"]["details"]["runbook"], "RB-17");
     }
 
     #[test]

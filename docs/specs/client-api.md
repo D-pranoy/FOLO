@@ -59,13 +59,7 @@ The zones, show, providers and sources documents are read and written through th
 
 ### Before their run books
 
-An endpoint whose subsystem arrives with a later run book answers 501 `not_implemented`, with that run book in `details.runbook` ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D2):
-
-| Endpoints | Run book |
-|---|---|
-| `/updates/...` | [RB-17](../runbooks/m7-network.md#rb-17-ota-updates) |
-
-Until then:
+What arrives with a later run book answers 501 `not_implemented`, with that run book in `details.runbook` ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D2). No whole endpoint does any more; until then:
 - `GET /system` reports `start_at_sign_in` as `false` (until [RB-19](../runbooks/m8-release.md#rb-19-desktop-app)), and the service's `installed` and `running` as whether this node was launched with `--service` (until [RB-20](../runbooks/m8-release.md#rb-20-windows-service-and-installer)).
 - The node registers the Hyperion, WLED and Hue kinds. An instance of a kind that isn't registered (a node built for a test) reports `off` with "arrives with RB-NN", and its administration answers 501. A malformed administration body is `400 bad_body`; a device that refuses or doesn't answer is `502 provider_error`.
 
@@ -140,8 +134,10 @@ Loopback clients may do everything (in the controller-only build they need a key
 | `/library/items` | GET | Every item of a type in the installed packs, for the gallery |
 | `/clients`, `/clients/{id}` | GET, POST (issue key and connect code), DELETE (revoke) | Client keys |
 | `/ingest/tokens`, `/ingest/tokens/{id}` | GET, POST, DELETE | [Ingest tokens](#external-surface-ingest) |
-| `/updates` | GET | Update status for every node |
-| `/updates/{node}/approve`, `/skip` | POST | Approvals |
+| `/updates` | GET | [Update status](#updates) for every node |
+| `/updates/check` | POST | Check now, on every node |
+| `/updates/approve` | POST | Approve several nodes, or all |
+| `/updates/{node}/approve`, `/skip` | POST | Approve or skip a node's update |
 | `/updates/policy` | GET, PUT | The update policy |
 | `/system` | GET, PUT | Remote access, start at sign-in and service status (start at sign-in and service are loopback only) |
 | `/system/status` | GET | The node's status, `NodeStatus`, as `folo status --json` prints it ([control plane](../architecture/control-plane.md#status-and-health)); loopback only |
@@ -160,6 +156,26 @@ Loopback clients may do everything (in the controller-only build they need a key
 - **`/info`:** `name` is the computer's host name. `contracts` holds the client API's version, the newest source-link version the node speaks and the configuration's `schema_version`. `capabilities` lists the optional features the node has.
 - **`/effects`:** the built-in effects as the contract lists them (`x-folo-effects` in the show schema), each `params_schema` with its references resolved so it stands alone ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D3).
 - **`/system/logs`:** the newest `lines` records of the node's log (`folo.log` and its rotated files), oldest first. `source` is `folo-source` for the effect engine's records and `node` for the node's own; the levels `warning` and `critical` read `warn` and `error`.
+
+### Updates
+
+Decided in [ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md); how updates work is in [updates](../architecture/updates.md).
+
+- **`GET /updates`** lists this node first, then the paired sources in the order of `sources.json`. A source has only its own row. For each node:
+  - `current` is the version it runs, empty for a source that hasn't linked since the controller started. `available` is the version it may go to, empty when there is none, and `release_url` that release's page.
+  - `state` is `idle`, `available`, `downloading` (with `progress`, 0 to 1), `ready` (downloaded and checked), `installing` or `failed`.
+  - `approved` tells whether it was approved, by a person or by the automatic mode, and `waiting` what it waits for then: `controller` (which updates first), `window`, `offline` or nothing (empty). `skipped` tells whether the version was skipped.
+  - `install_type` is the packaging's [marker](update-manifest.md#install-type-marker), empty without one or while unknown. `installs` tells whether the node installs its update itself once approved. It doesn't when a package or container manager does (`deb`, `rpm`, `aur`, `docker`), when it may not write to its own program files, or when its launcher didn't start it: clients then show `message`, which says how a person updates it, and offer no approval.
+  - `message` is for a person: why an update failed, why the last check did, that the node takes no updates at all and why, or how to update it by hand. It may name folders, so a client without the `admin` scope gets only a note that there is one. `checked` is the time of the last check in Unix seconds, 0 for never.
+- **`POST /updates/check`** starts a check on this node and every linked source and answers 202. The results show in `GET /updates`. A node checks at most once a minute.
+- **`POST /updates/{node}/approve`** answers 202. The body may be left out, or name the version the client showed, `{"version": "1.2.0"}`.
+  A controller whose own version counts as failed but runs all the same, after one slow start on an install that doesn't roll back, updates no source. An admin who sees that it works approves that version by naming it, `{"version": "<current>"}`, and the sources go on.
+- **`POST /updates/approve`** with `{updates?: [{node, version}]}` approves several nodes, each with the version the client showed: a node whose update has changed since is refused, and the others aren't. Without `updates` it approves every node with an update that can be approved and was neither skipped nor has failed. It answers 202 with `{approved: [node], refused: [{node, code}]}`, where `code` is one of the errors below.
+- **`POST /updates/{node}/skip`** answers 204. It also takes an approval back, and stops a download.
+- **Errors of an approval:** 404 `not_found` for an unknown node, 409 `up_to_date` when it has no update, 409 `other_version` when its update isn't the named one (`details.version` has it), 409 `not_installable` when the node doesn't install updates itself, 409 `cuts_off_sources` when this controller's sources couldn't link to that version any more, 409 `notify_only` in the mode `notify`. Skipping gives 404, 409 `up_to_date`, and 409 `installing` when it is too late.
+- **`PUT /updates/policy`** replaces the policy; what the body leaves out gets its default. 400 `bad_body` for anything the schema doesn't allow, a time zone this node doesn't know, or an enabled window that starts when it ends. `window.time_zone` is an IANA name such as `Europe/Paris`; empty means the controller's own time zone.
+- On a source, everything but `GET /updates` and `POST /updates/check` gets 409 `not_a_controller`: its controller decides.
+- Every change of a row is sent on the [live channel](#live-websocket) as an `event` with the kind `update`, the node's id, its `state` and while it downloads its `progress`. Clients read the rest from `GET /updates`.
 
 ### Hue pairing
 
@@ -274,8 +290,8 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md).
 
 - **`POST /sources/handover`** with `{code}`, an invite of another controller with a use for each source, hands this controller's linked sources over to that one; loopback only. It answers 200 with `{sources: [{id, name, state, message?}]}` once each has moved or refused, after at most 20 s. `state` is `handed_over`, `offline`, `refused`, or `failed` when a source didn't answer in time and may have moved. A source that moved stays in `sources.json` without its key. Errors: 400 `bad_body`; 400 `bad_invite`, also for an invite of this controller; 409 `not_a_controller` on a source; 409 `switching` while another handover, a switch or a restore runs.
-- **`POST /system/join`** with `{code, become_source: true}` makes a controller a source of the invite's controller; loopback only. The node pairs first, for up to 12 s, and changes nothing unless that worked: the answer is a `JoinResult` with `connected`, or `rejected` when the other controller refused. After `connected` it starts over as a source, which listens on loopback only. Errors as for a source, and 409 `overridden` (`details {setting, by}`) when a variable or a flag fixes the role; 409 `controller_only` in the controller-only build, which can't be a source; 409 `switching`; 504 `controller_unreachable` when the other controller didn't answer in time; 500 `internal` when the pairing or the role can't be written, with the node a controller still.
-- **`POST /system/leave`** makes a source forget its controller and start over as a controller, with the configuration it had as one (204); loopback only. It doesn't wait for anything the controller has asked for. Errors: 409 `not_a_source`; 409 `overridden`; 500 `internal`.
+- **`POST /system/join`** with `{code, become_source: true}` makes a controller a source of the invite's controller; loopback only. The node pairs first, for up to 12 s, and changes nothing unless that worked: the answer is a `JoinResult` with `connected`, or `rejected` when the other controller refused. After `connected` it starts over as a source, which listens on loopback only. Errors as for a source, and 409 `overridden` (`details {setting, by}`) when a variable or a flag fixes the role; 409 `controller_only` in the controller-only build, which can't be a source; 409 `updating` while a new version is being installed or tried out; 409 `switching`; 504 `controller_unreachable` when the other controller didn't answer in time; 500 `internal` when the pairing or the role can't be written, with the node a controller still.
+- **`POST /system/leave`** makes a source forget its controller and start over as a controller, with the configuration it had as one (204); loopback only. It doesn't wait for anything the controller has asked for. While a new version is being installed or tried out, the node starts over after that. Errors: 409 `not_a_source`; 409 `overridden`; 500 `internal`.
 - **A source released by its controller** (`DELETE /sources/{id}`) that was a controller before becomes one again by itself.
 
 ### Requests to sources

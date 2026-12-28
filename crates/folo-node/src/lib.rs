@@ -51,4 +51,5 @@ pub mod status;
 pub mod switching;
 pub mod system_api;
 pub mod ui;
+pub mod updates;
 pub mod zones;
