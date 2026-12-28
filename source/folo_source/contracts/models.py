@@ -98,6 +98,16 @@ class ApproveRequest(BaseModel):
     ] = 'control'
 
 
+class Address1(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            max_length=264,
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
+        ),
+    ]
+
+
 class AskController(BaseModel):
     """
     A controller to ask, as it advertises itself.
@@ -111,13 +121,21 @@ class AskController(BaseModel):
         Field(
             description='host:port, or [IPv6]:port.',
             max_length=264,
-            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):[0-9]+$',
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
         ),
     ]
+    addresses: Annotated[
+        list[Address1] | None,
+        Field(
+            description='Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name.',
+            max_length=63,
+        ),
+    ] = None
     public_key: Annotated[
         str,
         Field(
             description='Its static X25519 key: 32 bytes, base64url.',
+            max_length=43,
             pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$',
         ),
     ]
@@ -562,6 +580,41 @@ class ContractVersions(BaseModel):
     config: Annotated[int, Field(ge=2)]
 
 
+class Address2(RootModel[str]):
+    root: Annotated[str, Field(max_length=264)]
+
+
+class ControllerIdentity(BaseModel):
+    """
+    What a source needs to ask this controller to let it in.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    fingerprint: Annotated[str, Field(max_length=64)]
+    public_key: Annotated[str, Field(pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$')]
+    name: Annotated[str, Field(max_length=64)]
+    addresses: Annotated[
+        list[Address2], Field(description='host:port, as in an invite.', max_length=64)
+    ]
+
+
+class DiscoverControllers(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str | None,
+        Field(
+            description='Search only for the controller with this node id.',
+            max_length=16,
+            pattern='^[a-z2-7]{16}$',
+        ),
+    ] = None
+
+
 class DiscoverRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -577,6 +630,18 @@ class DiscoveredDevice(BaseModel):
     id: Annotated[str, Field(max_length=64)]
     name: Annotated[str, Field(max_length=64)]
     address: Annotated[str, Field(max_length=255)]
+
+
+class Discovery(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    enabled: Annotated[
+        bool,
+        Field(
+            description='Find each other on the LAN over mDNS: a source looks for controllers, and a controller with remote access on advertises itself.'
+        ),
+    ] = True
 
 
 class DisplayResolution(BaseModel):
@@ -664,6 +729,120 @@ class FlashLimiter(BaseModel):
         extra='forbid',
     )
     enabled: bool = False
+
+
+class Address3(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            max_length=264,
+            pattern='^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$',
+        ),
+    ]
+
+
+class FoundController(BaseModel):
+    """
+    What an mDNS answer claims: it proves nothing, and anyone can use any name.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description='Its node id, made from the key.',
+            max_length=16,
+            pattern='^[a-z2-7]{16}$',
+        ),
+    ]
+    fingerprint: Annotated[
+        str,
+        Field(
+            description="The id in groups, to compare with the controller's own screen.",
+            pattern='^[a-z2-7]{4}(-[a-z2-7]{4}){3}$',
+        ),
+    ]
+    public_key: Annotated[
+        str, Field(max_length=43, pattern='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$')
+    ]
+    name: Annotated[
+        str,
+        Field(
+            description='What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.',
+            max_length=64,
+        ),
+    ]
+    addresses: Annotated[
+        list[Address3],
+        Field(
+            description='host:port, in the order to try them.',
+            max_length=64,
+            min_length=1,
+        ),
+    ]
+    more: Annotated[
+        bool,
+        Field(
+            description='Some of the addresses that were claimed for it are left out.'
+        ),
+    ]
+    last_seen: Annotated[int, Field(description='Unix seconds.', ge=0)]
+
+
+class FoundControllers(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    controllers: Annotated[list[FoundController], Field(max_length=64)]
+    more: Annotated[
+        bool, Field(description='The search was full: a controller may be missing.')
+    ]
+
+
+class HandOverSources(BaseModel):
+    """
+    Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    code: Annotated[
+        str,
+        Field(
+            description='folo://join?..., with a use for each source.', max_length=2048
+        ),
+    ]
+
+
+class HandedOverSource(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    name: Annotated[str, Field(max_length=64)]
+    state: Annotated[
+        Literal['handed_over', 'offline', 'refused', 'failed'],
+        Field(
+            description="offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved."
+        ),
+    ]
+    message: Annotated[str | None, Field(max_length=500)] = None
+
+
+class HandedOverSources(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sources: Annotated[
+        list[HandedOverSource],
+        Field(
+            description='Every paired source, in the order of sources.json.',
+            max_length=64,
+        ),
+    ]
 
 
 class Health(BaseModel):
@@ -774,6 +953,125 @@ class Info(BaseModel):
     ]
 
 
+class IngestPlace(BaseModel):
+    """
+    A surface by its zone's id and its own: surface ids are unique within a zone only.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64, min_length=1)]
+    surface: Annotated[str, Field(max_length=64, min_length=1)]
+
+
+class IngestPlaceInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64)]
+    surface: Annotated[str, Field(max_length=64)]
+    exists: Annotated[
+        bool,
+        Field(
+            description='False once the zone has no such surface: the token reaches nothing there.'
+        ),
+    ]
+
+
+class IngestSurface(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    index: Annotated[
+        int,
+        Field(
+            description='The surface index to put in frames. It stays the same for the connection.',
+            ge=0,
+            le=65535,
+        ),
+    ]
+    zone: Annotated[
+        str | None,
+        Field(description="The surface's zone. Left out on a source.", max_length=64),
+    ] = None
+    id: Annotated[str, Field(max_length=64)]
+    width: Annotated[
+        int, Field(description='Cells across that frames must have.', ge=1, le=2000)
+    ]
+    height: Annotated[
+        int, Field(description='Cells down (1 for strips).', ge=1, le=1024)
+    ]
+    active: Annotated[
+        bool,
+        Field(
+            description="Whether the surface's zone is active. Frames for one that isn't show nowhere."
+        ),
+    ]
+
+
+class IngestSurfaces(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    surfaces: list[IngestSurface]
+    stale_ms: Annotated[
+        int,
+        Field(
+            description='A surface without a new frame for this long goes to its next source.',
+            ge=1,
+        ),
+    ]
+    max_fps: Annotated[
+        int,
+        Field(
+            description='More frames a second for a surface than this gain nothing.',
+            ge=1,
+        ),
+    ]
+
+
+class IngestSurfacesMessage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    type: Literal['surfaces']
+    data: IngestSurfaces
+
+
+class IngestTokenInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description="Also the source id in its surfaces' `sources`.", max_length=64
+        ),
+    ]
+    name: Annotated[str, Field(max_length=64)]
+    kind: Literal['surfaces', 'local']
+    surfaces: Annotated[list[IngestPlaceInfo], Field(max_length=16)]
+    created: Annotated[int, Field(ge=0)]
+    last_used: Annotated[int, Field(ge=0)]
+    connected: Annotated[bool, Field(description='A program is connected with it now.')]
+
+
+class IngestTokenRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    name: Annotated[str, Field(max_length=64)]
+    surfaces: Annotated[
+        list[IngestPlace],
+        Field(
+            description='On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.',
+            max_length=16,
+            validate_default=True,
+        ),
+    ] = []
+
+
 class InputStatus(BaseModel):
     """
     The audio input: format, packets/s, delay, glitches, meters, gain.
@@ -864,6 +1162,24 @@ class IssuedClient(BaseModel):
     ]
 
 
+class IssuedIngestToken(BaseModel):
+    """
+    Shown once: the token isn't stored.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    info: IngestTokenInfo
+    token: Annotated[
+        str,
+        Field(
+            description='folo_i_ + 32 random bytes, base64url.',
+            pattern='^folo_i_[A-Za-z0-9_-]{43}$',
+        ),
+    ]
+
+
 class JoinConfirmed(BaseModel):
     """
     The person at the source has confirmed that the codes match (ADR-0045 D6).
@@ -886,6 +1202,12 @@ class JoinController(BaseModel):
             max_length=2048,
         ),
     ]
+    become_source: Annotated[
+        bool,
+        Field(
+            description="Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2)."
+        ),
+    ] = False
 
 
 class JoinResult(BaseModel):
@@ -1379,7 +1701,7 @@ class PairWithParams(BaseModel):
     invite: Annotated[str, Field(description='folo://join?...', max_length=2048)]
 
 
-class Address1(RootModel[str]):
+class Address4(RootModel[str]):
     root: Annotated[str, Field(max_length=264)]
 
 
@@ -1394,7 +1716,7 @@ class PairedController(BaseModel):
         Field(description='Its pinned static X25519 key, base64url.', max_length=64),
     ] = ''
     addresses: Annotated[
-        list[Address1],
+        list[Address4],
         Field(
             description='host:port, in the order to try them.',
             max_length=32,
@@ -1419,6 +1741,12 @@ class PairingSecrets(BaseModel):
         ),
     ] = None
     owner: PairedController | None = None
+    was_controller: Annotated[
+        bool | None,
+        Field(
+            description="This node was a controller before it joined its owner, and is one again when that releases it (docs/decisions/ADR-0056-role-switching.md D5). Absent when it wasn't."
+        ),
+    ] = None
 
 
 class PairingStatus(BaseModel):
@@ -2566,33 +2894,6 @@ class Client(BaseModel):
     ] = 0
 
 
-class ClientsDocument(BaseModel):
-    """
-    clients.json: client keys, stored hashed (docs/specs/config-model.md, docs/specs/pairing-and-connect.md).
-    """
-
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    schema_version: Annotated[
-        int,
-        Field(
-            description='The document format version. A newer one than the reader knows is a structural error.',
-            ge=2,
-            le=2,
-        ),
-    ] = 2
-    revision: Annotated[int, Field(ge=0, le=9007199254740991)] = 0
-    server_id: Annotated[
-        str,
-        Field(
-            description='Changes when the controller starts, so clients notice a restart.',
-            max_length=64,
-        ),
-    ] = ''
-    clients: Annotated[list[Client], Field(max_length=256, validate_default=True)] = []
-
-
 class Gamut(BaseModel):
     """
     Primaries as CIE xy; the defaults are sRGB's.
@@ -2620,6 +2921,69 @@ class Hello(BaseModel):
     ]
     node: NodeSummary
     purpose: Purpose1 | Purpose2 | Purpose3 | Purpose4
+
+
+class IngestBinding(BaseModel):
+    """
+    A surface of one zone. One that can't be read names nothing.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+    surface: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+
+
+class IngestToken(BaseModel):
+    """
+    What lets a program outside FOLO send surface frames (ADR-0050).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
+            max_length=64,
+        ),
+    ] = ''
+    name: Annotated[str, Field(max_length=64)] = 'Program'
+    kind: Annotated[
+        Literal['surfaces', 'local'],
+        Field(
+            description='surfaces: external ingest on a controller. local: local ingest on a source.'
+        ),
+    ] = 'surfaces'
+    surfaces: Annotated[
+        list[IngestBinding],
+        Field(
+            description='The surfaces it may draw on, in the order of their frame indices. None for a local token.',
+            max_length=16,
+            validate_default=True,
+        ),
+    ] = []
+    key_hash: Annotated[
+        str,
+        Field(
+            description="The token's hash; the token itself is never stored.",
+            max_length=128,
+        ),
+    ] = ''
+    created: Annotated[
+        int, Field(description='Unix seconds.', ge=0, le=9007199254740991)
+    ] = 0
+    last_used: Annotated[
+        int, Field(description='Unix seconds; 0 for never.', ge=0, le=9007199254740991)
+    ] = 0
 
 
 class InputList(BaseModel):
@@ -2845,6 +3209,7 @@ class NodeSettings(BaseModel):
     local_source: Annotated[LocalSource, Field(validate_default=True)] = {
         'enabled': True
     }
+    discovery: Annotated[Discovery, Field(validate_default=True)] = {'enabled': True}
 
 
 class NodeStatus(BaseModel):
@@ -3272,6 +3637,36 @@ class CapabilityOverrides(BaseModel):
     addressing: Literal['single', 'zoned', 'pixel'] | None = None
     delivery: Literal['streaming', 'state'] | None = None
     limits: CapabilityLimits | None = None
+
+
+class ClientsDocument(BaseModel):
+    """
+    clients.json: client keys and ingest tokens, stored hashed (docs/specs/config-model.md, docs/specs/pairing-and-connect.md).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    schema_version: Annotated[
+        int,
+        Field(
+            description='The document format version. A newer one than the reader knows is a structural error.',
+            ge=2,
+            le=2,
+        ),
+    ] = 2
+    revision: Annotated[int, Field(ge=0, le=9007199254740991)] = 0
+    server_id: Annotated[
+        str,
+        Field(
+            description='Changes when the controller starts, so clients notice a restart.',
+            max_length=64,
+        ),
+    ] = ''
+    clients: Annotated[list[Client], Field(max_length=256, validate_default=True)] = []
+    ingest_tokens: Annotated[
+        list[IngestToken], Field(max_length=64, validate_default=True)
+    ] = []
 
 
 class DisplayGeometry(BaseModel):
