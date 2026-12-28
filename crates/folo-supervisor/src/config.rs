@@ -276,7 +276,9 @@ fn wanted_surfaces<'a>(
         .collect()
 }
 
-fn published_size(surface: &Value) -> (u64, u64) {
+/// The size a surface's frames have: a large canvas is published smaller than it is.
+#[must_use]
+pub fn published_size(surface: &Value) -> (u64, u64) {
     let width = surface["resolution"]["width"].as_u64().unwrap_or(1).max(1);
     let height = surface["resolution"]["height"].as_u64().unwrap_or(1).max(1);
     if surface["kind"] == "canvas" {
