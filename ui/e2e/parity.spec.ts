@@ -33,11 +33,11 @@ const calm = {
 
 /**
  * The inspector and the tools beside the editor: on phones they are sheets, which
- * responsive.spec.ts opens. So a phone's browser is as wide as a tablet here.
+ * responsive.spec.ts opens. So a phone's browser is as wide as a small tablet here.
  */
 async function beside(page: Page): Promise<void> {
   const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
-  if (width < 600) await page.setViewportSize({ width: 810, height: Math.max(height, 1080) });
+  if (width < 600) await page.setViewportSize({ width: 640, height });
 }
 
 test("the brightness is one value in two places, clamped, and never written over while typed", async ({ page }) => {
