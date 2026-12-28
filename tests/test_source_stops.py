@@ -1,0 +1,288 @@
+"""
+The `folo-source` command stops cleanly (RB-03 steps 3 and 4), against a fake
+node: on SIGINT and SIGTERM, and on Windows on Ctrl+C, Ctrl+Break and when its
+console is closed. It stops its threads in time, tells the node, logs "stopped"
+as JSON lines and exits with status 0; also when the stop, or the node's
+`restart`, is sent straight after `config.apply`, so that it comes while the
+inputs start or just after (which of the two isn't forced).
+
+Everything here runs with `--demo`: synthetic music and a synthetic player, so
+no test captures this computer's sound or looks at its media sessions. That also
+means the platforms' own capture and media code isn't covered here.
+
+On Windows the engine gets a hidden console of its own, and a helper process
+attaches to it to send the event, so the test needs no console itself.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from folo_source.publish import link
+from folo_source.runtime.source import SourceEngine
+from tests.fake_node import FakeNode
+from tests.test_source_engine import config_apply
+
+TOKEN = 'e' * 43
+ROOT = Path(__file__).resolve().parent.parent
+START_TIMEOUT = 60.0
+STOP_TIMEOUT = 15.0
+CONTROL_C_EXIT = 0xC000013A  # how Windows ends a process whose console was closed
+
+# Attaches to the console of the process given, says so, and sends the event once
+# it is told to on stdin: 'ctrl-c' or 'break' (to everything attached; the helper
+# ignores Ctrl+C itself) or 'close' (closes the console window)
+HELPER = r"""
+import ctypes, sys
+kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+user32 = ctypes.WinDLL('user32', use_last_error=True)
+kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+pid, event = int(sys.argv[1]), sys.argv[2]
+kernel32.FreeConsole()
+if not kernel32.AttachConsole(pid):
+    sys.exit(f'AttachConsole failed: {ctypes.get_last_error()}')
+if event != 'close':
+    kernel32.SetConsoleCtrlHandler(None, True)
+hwnd = kernel32.GetConsoleWindow()
+print('ready', flush=True)
+sys.stdin.readline()
+if event in ('ctrl-c', 'break'):
+    if not kernel32.GenerateConsoleCtrlEvent(0 if event == 'ctrl-c' else 1, 0):
+        sys.exit(f'GenerateConsoleCtrlEvent failed: {ctypes.get_last_error()}')
+else:
+    kernel32.FreeConsole()
+    if not hwnd or not user32.PostMessageW(hwnd, 0x0010, 0, 0):
+        sys.exit(f'closing the console failed: {ctypes.get_last_error()}')
+"""
+
+STOPS = ['ctrl-c', 'break', 'close'] if sys.platform == 'win32' else ['sigint', 'sigterm']
+# What the engine logs as the reason of each
+REASONS = {
+    'ctrl-c': 'SIGINT',
+    'break': 'SIGBREAK',
+    'close': 'the console was closed',
+    'sigint': 'SIGINT',
+    'sigterm': 'SIGTERM',
+}
+
+
+@pytest.fixture
+def node() -> Iterator[FakeNode]:
+    node = FakeNode(TOKEN).start()
+    yield node
+    node.stop()
+
+
+def apply_params() -> dict[str, Any]:
+    """The contract's `config.apply` example, on the demo's default output."""
+    return {**config_apply(), 'inputs': {}}
+
+
+class Engine:
+    """A `folo-source --demo` process of this checkout, linked to `node`, and its log."""
+
+    def __init__(self, node: FakeNode, log: Path) -> None:
+        self.node = node
+        self.log = log
+        self.helper: subprocess.Popen[bytes] | None = None  # Stop's, on Windows
+        command = [sys.executable, '-m', 'folo_source', '--demo', '--seed', '1']
+        env = dict(os.environ, **{link.ENV_URL: node.url, link.ENV_TOKEN: TOKEN})
+        # This checkout's engine, also when the venv has another one installed
+        paths = [str(ROOT / 'source'), env.get('PYTHONPATH', '')]
+        env['PYTHONPATH'] = os.pathsep.join(p for p in paths if p)
+        creationflags, startup = 0, None
+        if sys.platform == 'win32':
+            # A venv's python.exe only launches the real one: start that directly, as
+            # multiprocessing does, so the exit status is the engine's own
+            base = str(getattr(sys, '_base_executable', sys.executable))
+            if base != sys.executable:
+                command[0] = base
+                env['__PYVENV_LAUNCHER__'] = sys.executable
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = 0  # SW_HIDE
+            creationflags = subprocess.CREATE_NEW_CONSOLE
+        with log.open('wb') as out:
+            self.process = subprocess.Popen(
+                command,
+                cwd=ROOT,
+                env=env,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+                startupinfo=startup,
+            )
+
+    def text(self) -> str:
+        return self.log.read_text(encoding='utf-8', errors='replace')
+
+    def wait_linked(self) -> None:
+        def status() -> bool:
+            assert self.process.poll() is None, self.text()
+            return bool(self.node.notifications('status'))
+
+        self.node.wait_for(status, timeout=START_TIMEOUT)
+
+    def wait_playing(self) -> None:
+        """Until the configuration is applied, and frames of it and the audio input's state came."""
+        assert self.node.request('config.apply', apply_params(), 1).get('result') == {}
+        self.node.wait_for(
+            lambda: self.node.received(link.TYPE_SURFACE) and self.node.notifications('input'),
+            timeout=START_TIMEOUT,
+        )
+
+    def check_stopped(self, reason: str) -> int:
+        """Waits for the end, checks what the engine logged, and returns its exit status."""
+        code = self.process.wait(timeout=STOP_TIMEOUT)
+        entries: list[dict[str, Any]] = []
+        for line in self.text().splitlines():
+            try:
+                entries.append(json.loads(line))
+            except ValueError:
+                pytest.fail(f'not a JSON line: {line!r}\n{self.text()}')
+        messages = [entry['msg'] for entry in entries]
+        assert [m for m in messages if m.startswith('stopping: ')] == [f'stopping: {reason}']
+        assert messages[-1] == 'stopped', messages
+        assert not [e for e in entries if e['level'] in ('error', 'critical')], entries
+        # lifecycle.join() says so when a thread takes longer than it may
+        assert not [m for m in messages if m.startswith('still running')], messages
+        return code
+
+
+@contextmanager
+def running(node: FakeNode, log: Path) -> Generator[Engine]:
+    engine = Engine(node, log)
+    try:
+        engine.wait_linked()
+        yield engine
+    finally:
+        for process in (engine.process, engine.helper):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=30)
+
+
+class Stop:
+    """One way to stop the engine, ready to go: `send()` takes no time to speak of."""
+
+    def __init__(self, engine: Engine, kind: str) -> None:
+        self.engine = engine
+        self.kind = kind
+        self.reason = REASONS[kind]
+        self.helper: subprocess.Popen[bytes] | None = None
+        if sys.platform == 'win32':
+            self.helper = engine.helper = subprocess.Popen(
+                [sys.executable, '-c', HELPER, str(engine.process.pid), kind],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            assert self.helper.stdout is not None
+            if self.helper.stdout.readline().strip() != b'ready':
+                pytest.fail(f'the helper did not attach: {self.helper.communicate()[1]!r}')
+
+    def send(self) -> None:
+        if self.helper is None:
+            stop = signal.SIGINT if self.kind == 'sigint' else signal.SIGTERM
+            self.engine.process.send_signal(stop)
+            return
+        assert self.helper.stdin is not None
+        self.helper.stdin.write(b'\n')
+        self.helper.stdin.flush()
+
+    def check(self) -> None:
+        """The engine stopped as it should, for this reason."""
+        try:
+            code = self.engine.check_stopped(self.reason)
+        finally:
+            if self.helper is not None:
+                errors = self.helper.communicate(timeout=30)[1]
+                # Ctrl+Break reaches the helper too, so only a failure it reports counts
+                assert b'failed' not in errors, errors
+        # Windows may end the process itself once its console's handler returns
+        allowed = (0, CONTROL_C_EXIT) if self.kind == 'close' else (0,)
+        assert code in allowed, f'exit status {code:#x}'
+
+
+@pytest.mark.parametrize('kind', STOPS)
+def test_it_stops_cleanly_while_playing(node: FakeNode, tmp_path: Path, kind: str) -> None:
+    with running(node, tmp_path / 'engine.log') as engine:
+        stop = Stop(engine, kind)
+        engine.wait_playing()
+        stop.send()
+        stop.check()
+        assert node.notifications('status')[-1]['params']['state'] == 'stopping'
+
+
+@pytest.mark.parametrize('kind', STOPS)
+def test_it_stops_cleanly_when_config_apply_was_just_sent(
+    node: FakeNode, tmp_path: Path, kind: str
+) -> None:
+    with running(node, tmp_path / 'engine.log') as engine:
+        stop = Stop(engine, kind)
+        node.send_request('config.apply', apply_params(), 1)  # and no waiting for the answer
+        stop.send()
+        stop.check()
+
+
+def test_a_restart_right_after_config_apply_ends_cleanly(node: FakeNode, tmp_path: Path) -> None:
+    """The order of a crash seen once on a Windows runner without a sound device."""
+    with running(node, tmp_path / 'engine.log') as engine:
+        node.send_request('config.apply', apply_params(), 1)
+        node.send_request('restart', {'component': 'engine'}, 2)
+        assert engine.check_stopped('the link ended: restart') == 0
+        for rid in (1, 2):
+            assert node.wait_for(lambda rid=rid: node.answer(rid)).get('result') == {}
+
+
+@pytest.mark.xfail(
+    raises=pytest.fail.Exception,
+    reason='stop() can pass audio.stop() before config.apply, on the link thread, starts the audio',
+)
+def test_no_input_outlives_a_stop_during_config_apply(
+    node: FakeNode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same overlap in one process, with the threads held in the order that goes wrong."""
+    engine = SourceEngine(node.url, TOKEN, lambda reason: None, seed=1, demo=True)
+    applying, stopped = threading.Event(), threading.Event()
+    apply, media_stop = engine.executor.apply, engine.media.stop
+
+    def slow_apply(params: dict[str, Any]) -> None:
+        apply(params)
+        applying.set()
+        stopped.wait(STOP_TIMEOUT)
+
+    def last_stop() -> None:  # stop() has stopped the audio by now
+        media_stop()
+        stopped.set()
+
+    monkeypatch.setattr(engine.executor, 'apply', slow_apply)
+    monkeypatch.setattr(engine.media, 'stop', last_stop)
+    engine.start()
+    try:
+        assert engine.link.wait_connected(START_TIMEOUT)
+        node.send_request('config.apply', apply_params(), 1)
+        assert applying.wait(START_TIMEOUT)
+        engine.stop(STOP_TIMEOUT)
+        assert engine.link.thread is not None and not engine.link.thread.is_alive()
+        time.sleep(0.2)
+        thread = engine.audio.thread
+        if thread is not None and thread.is_alive():
+            pytest.fail('the audio thread runs on after stop()')
+    finally:
+        engine.audio.stop()
+        if engine.audio.thread is not None:
+            engine.audio.thread.join(STOP_TIMEOUT)
