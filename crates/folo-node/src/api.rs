@@ -32,7 +32,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.10.0";
+pub const CLIENT_API_VERSION: &str = "1.12.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -446,8 +446,10 @@ pub(crate) fn with_list(document: &Value, items: Items, list: Vec<Value>) -> Val
 /// After a write: the engine gets its new configuration when the document
 /// is one it's built from.
 pub(crate) fn written(node: &Node, doc: Doc) {
-    if doc == Doc::Zones {
-        node.check_zones();
+    match doc {
+        Doc::Zones => node.check_zones(),
+        Doc::Sources => node.check_surfaces(),
+        _ => {}
     }
     if matches!(doc, Doc::Zones | Doc::Show | Doc::Sources) {
         node.refresh_engine();

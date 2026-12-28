@@ -27,7 +27,7 @@ Every request goes through these checks in order. The first that fails answers:
 | Check | Fails with |
 |---|---|
 | The `Host` header names the node: a loopback name or, while remote access is on, one of `remote_access.allowed_hosts`, the computer's name, that name with `.local`, or a private address ([security](../architecture/security.md#rules)) | 403 `host_not_allowed` |
-| An `Origin` header, when the request has one, names the node the same way, but a private address must be the request's own `Host`: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)) | 403 `origin_not_allowed` |
+| An `Origin` header, when the request has one, names the node the same way, but a private address must be the request's own `Host`: requests from pages on other sites, `null` origins included, are refused ([security](../architecture/security.md#rules)). Under `/api/`, the FOLO app's pages are let through ([CORS](#cors)) | 403 `origin_not_allowed` |
 | The client's address: loopback always; the private ranges only while remote access is on | 403 `client_not_allowed` |
 | Authentication: loopback clients that use a loopback name, and the unauthenticated endpoints, need no key; every other request to `/api/` does. The live channel may send it [in its first message](#keys-and-sessions). | 401 `unauthorized`; 429 `too_many_attempts` |
 | The key's [scope](#scopes) covers the request | 403 `insufficient_scope` |
@@ -36,7 +36,14 @@ Every request goes through these checks in order. The first that fails answers:
 | A mutating request sends `Content-Type: application/json`, with an empty body where it takes none; a pack install or a restore sends `application/zip` instead, which a page can't send without a preflight either | 415 `json_required` / `zip_required` |
 | The body fits the limit | 413 `body_too_large` |
 
-Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/join-request`, `/ingest/local`) answer others with 403 `loopback_only`.
+Routes that answer loopback clients only (`/system/status`, `/system/reload`, `/system/join`, `/system/leave`, `/system/join-request`, `/system/controllers/discover`, `/sources/handover`, `/ingest/local`) answer others with 403 `loopback_only`.
+
+### CORS
+
+Pages of the desktop and Android apps, at `http://tauri.localhost` and `tauri://localhost`, may call the API with a key ([security](../architecture/security.md#cors)):
+- **A preflight** (`OPTIONS` with `Access-Control-Request-Method`) from one of them gets 204 once the `Host` and address checks pass. It allows `GET`, `POST`, `PUT` and `DELETE` with the headers `Authorization`, `Content-Type` and `If-Match`, for 10 minutes.
+- **Every answer** to them, errors included, carries `Access-Control-Allow-Origin` with their origin and `Vary: Origin`, and lets them read `Retry-After` and `Content-Disposition`.
+- **They always need a key,** from loopback too, except where nobody does. A session cookie doesn't count. The live channel takes the key in its [first message](#keys-and-sessions).
 
 ### Documents
 
@@ -69,7 +76,7 @@ Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built i
 ### Scopes
 
 Loopback clients may do everything. A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
-- every `GET`, except `/clients...`, `/ingest/tokens`, `/auth/requests`, `/sources/join-requests`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
+- every `GET`, except `/clients...`, `/ingest/tokens`, `/auth/requests`, `/sources/join-requests`, `/system/identity`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
 - `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
@@ -125,6 +132,7 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/sources/{id}/media/art` | GET | The current album art image. Clients add the art id to bust caches. |
 | `/sources/{id}/media/control` | POST | `{"action": "play_pause" \| "next" \| "previous"}` on the source's shown media session |
 | `/sources/invites`, `/sources/invites/{id}` | GET, POST, DELETE | List, create and cancel [invites](#source-invites-and-joining) |
+| `/sources/handover` | POST | Hand this controller's sources over to another one ([switching roles](#switching-roles)); loopback only |
 | `/sources/join-requests`, `/{id}/approve`, `/{id}/reject` | GET, POST | Join requests |
 | `/library/packs`, `/library/packs/{pack}` | GET, POST (install), DELETE | Packs; export through `GET …/{pack}/export` ([library](#library)) |
 | `/library/packs/{pack}/items/{type}/{item}` | GET, PUT, DELETE | A pack's item; writing and removing in local packs only |
@@ -138,7 +146,10 @@ Loopback clients may do everything. A key or a session with the `control` scope 
 | `/system` | GET, PUT | Remote access, start at sign-in and service status (start at sign-in and service are loopback only) |
 | `/system/status` | GET | The node's status, `NodeStatus`, as `folo status --json` prints it ([control plane](../architecture/control-plane.md#status-and-health)); loopback only |
 | `/system/join` | POST | Join a controller with an invite, as `folo join` does ([joining](#source-invites-and-joining)); loopback only |
+| `/system/leave` | POST | Make a source a controller again ([switching roles](#switching-roles)); loopback only |
 | `/system/join-request`, `/system/join-request/confirm` | GET, POST, DELETE | Ask a controller without an invite ([joining](#source-invites-and-joining)); loopback only |
+| `/system/controllers/discover` | POST | Look for controllers to ask ([joining](#source-invites-and-joining)); loopback only |
+| `/system/identity` | GET | What a source needs to ask this controller ([joining](#source-invites-and-joining)) |
 | `/system/reload` | POST | Re-reads `node.toml` and the documents, as `folo reload` does, and lists what needs a restart; loopback only |
 | `/system/logs` | GET | Log viewer |
 | `/system/backup`, `/restore` | GET, POST | Backup and restore |
@@ -215,7 +226,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D21.
 Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both need `admin` from RB-15.
 - **Sources in a backup:** a restore brings their settings back, not their access. A source keeps its key only when the same key is paired at that moment; any other comes back unpaired, with an empty `public_key`, until it gets a new invite. Sources paired since the backup was made aren't in it, and are unpaired. A restore whose files couldn't all be moved is finished at the node's next start; documents changed in between stay as they are, so an unpairing lasts, and with them the LED counts and the bases of scenes applied in between. Packs become the backup's. The node doesn't start while one of them can't be read.
 - **`GET /system/backup`** answers a zip archive (`folo-backup-<UTC date and time>.zip`): `folo-backup.json` (a `BackupManifest`), `zones.json`, `show.json`, `providers.json`, `sources.json`, the installed and local packs under `library/` in their canonical form, the bases of applied scenes under `applied/`, and `led-counts.json` when the node has one ([ADR-0039](../decisions/ADR-0039-following-a-changed-led-count.md) D5). `secrets.json`, `clients.json`, `node.toml` and the built-in packs are never in it.
-- **`POST /system/restore`** (`application/zip`, at most 256 MB) checks the whole archive first: at most 10,000 entries and 512 MB uncompressed, only the paths a backup holds, the manifest and its hashes, every document, and every pack as an install checks it, in the folder its `id` names ([ADR-0038](../decisions/ADR-0038-content-library.md) D27). A failure gets 422 `structural_error` (`details`: `path`, `reason`), or 422 `incompatible` for a newer `format` or `schema_version`, and changes nothing. Then the four documents, the installed and local packs, the bases and the LED counts (empty when the backup has none) become exactly the backup's, each document with its next revision and this node's `server_id`; secrets, clients and `node.toml` stay. The answer is 204, after `config_changed` for each document and `event {kind: library, state: restored}`.
+- **`POST /system/restore`** (`application/zip`, at most 256 MB) checks the whole archive first: at most 10,000 entries and 512 MB uncompressed, only the paths a backup holds, the manifest and its hashes, every document, and every pack as an install checks it, in the folder its `id` names ([ADR-0038](../decisions/ADR-0038-content-library.md) D27). A failure gets 422 `structural_error` (`details`: `path`, `reason`), or 422 `incompatible` for a newer `format` or `schema_version`, and changes nothing. Then the four documents, the installed and local packs, the bases and the LED counts (empty when the backup has none) become exactly the backup's, each document with its next revision and this node's `server_id`; secrets, clients and `node.toml` stay. The answer is 204, after `config_changed` for each document and `event {kind: library, state: restored}`. While a restore, a handover or a [change of role](#switching-roles) runs, another gets 409 `switching`.
 
 ### Test patterns
 
@@ -243,15 +254,29 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D25 to D27. Both
 - **`POST /sources/invites`** with `{uses, ttl_s}` (an empty body: one use, 600 s) answers 201 with `{id, code, expires}`. The `code` is a [source invite](pairing-and-connect.md#source-invite): treat it like a password. Errors: 400 `bad_body`; 409 `list_full` with 64 usable invites; 409 `no_address` while remote access is on and the computer has no name or address to give; 409 `not_a_controller` on a source.
 - **`GET /sources/invites`** lists the invites that can still be used, `{id, uses, expires}` each, with the uses left. It never repeats a code.
 - **`DELETE /sources/invites/{id}`** cancels one (204), or answers 404 `not_found`. Sources that used it already stay paired.
-- **`DELETE /sources/{id}`** unpairs a source (204): its key is forgotten and its link ends at once. It answers after `sources.json` is on disk. Should that fail, it answers 500 `internal`, with the source unpaired in the running node, and so does every repetition until it is saved. 404 `not_found` then means that the disk doesn't have it either; 409 `not_paired` for `local`. The source keeps its side and is refused until it gets a new invite. One it could still use lets it in again, so cancel that too.
-- **`POST /system/join`** with `{code}` gives a source an invite to use, as `folo join` does; loopback only. It waits up to 10 s for the outcome and answers 200 with `{controller: {id, name}, state}`: `connected`, `rejected` (the invite was used, has expired or isn't known), or `connecting` while the source keeps trying. Errors: 400 `bad_body`; 400 `bad_invite`; 409 `not_a_source` on a controller; 409 `already_paired` when the source has another owner.
+- **`DELETE /sources/{id}`** unpairs a source (204): its key is forgotten and its link ends at once. It answers after `sources.json` is on disk. Should that fail, it answers 500 `internal`, with the source unpaired in the running node, and so does every repetition until it is saved. 404 `not_found` then means that the disk doesn't have it either; 409 `not_paired` for `local`. A linked source is told first, for up to 2 s, and forgets the controller ([ADR-0056](../decisions/ADR-0056-role-switching.md) D7). One that isn't linked keeps its side and is refused until it gets a new invite. One it could still use lets it in again, so cancel that too.
+- **`POST /system/join`** with `{code}` gives a source an invite to use, as `folo join` does; loopback only. It waits up to 10 s for the outcome and answers 200 with `{controller: {id, name}, state}`: `connected`, `rejected` (the invite was used, has expired or isn't known), or `connecting` while the source keeps trying. Errors: 400 `bad_body`; 400 `bad_invite`; 409 `not_a_source` on a controller, unless it is to [become a source](#switching-roles); 409 `already_paired` when the source has another owner.
 - **`GET /sources/join-requests`** answers `{requests, limited_until?}`. Each request has its `id`, the source's `node`, the `verification_code`, `expires`, and whether it is `confirmed` at the source and `approved` here. `limited_until` is there while no more requests are taken; offer an invite then.
 - **`POST /sources/join-requests/{id}/approve`** with `{verification_code}`, the code a person has compared (204). The source is paired once it has been confirmed there too. 409 `code_mismatch` when the request has another code. `.../reject` ends the request (204). Both answer 404 `not_found` when it has ended.
+- **`GET /system/identity`** on a controller answers `{id, fingerprint, public_key, name, addresses}`: what a person at a source needs to ask it, or to compare ([ADR-0058](../decisions/ADR-0058-picking-a-controller-to-ask.md) D8). The addresses are those of an invite, and may be none. Admin scope; 409 `not_a_controller` on a source.
+- **`POST /system/controllers/discover`** on a source looks for controllers over mDNS for 3 s and answers `{controllers, more}`; loopback only (ADR-0058). With `{id}`, a controller's node id, it takes only the answers for that one.
+  - Each controller has its `id`, the `fingerprint` made from it, its `public_key`, `name`, `addresses` (1 to 64, in the order to try them), `more` when addresses that were claimed for it are left out, and `last_seen`, when it answered this search. There is one entry per key, at most 64. The list's `more` is true when the search was full, so that one may be missing.
+  - **All of it is what the answers claim.** Names can be copied: show the fingerprint first and the name as what the controller calls itself, and prove nothing by the list. `name` is empty when it has none, when the answers for its key disagree, or when it looks like a fingerprint: say "no name".
+  - Errors: 409 `not_a_source` on a controller; 400 `bad_body`; 409 `discovery_off` while `discovery.enabled` is off; 503 `discovery_failed` when mDNS doesn't start. An empty list isn't an error.
 - **`/system/join-request`** is the source's side, loopback only ([ADR-0045](../decisions/ADR-0045-join-request-verification.md)):
-  - `POST` with `{address, public_key, name?}` asks a controller and answers with `{controller, state, verification_code?, expires?, message?}`, after at most 10 s. `state` is `connecting`, `pending`, `confirmed`, `connected`, `rejected` or `failed`. 409 `already_paired` with a controller or a waiting invite, `request_open` while another request is open, `not_a_source` on a controller.
-  - `GET` answers the same for the last request, and `DELETE` cancels it (204); 404 `not_found` without one.
+  - `POST` with `{address, addresses?, public_key, name?}` asks a controller. `addresses` are up to 63 others where a search found it. **Always send them for a found controller,** as an empty list when there are none: the source then dials only what is on the LAN, goes on with the first address that proves the key, and keeps only that one. Leave them out for an address that a person typed: an IP address or another name is then dialled as it is, but a `.local` name is still held to the LAN, and its IP address is kept. It answers with `{controller, state, verification_code?, expires?, message?}`, after at most 10 s. `state` is `connecting`, `pending`, `confirmed`, `connected`, `rejected` or `failed`. 409 `already_paired` with a controller or a waiting invite, `request_open` while another request is open, `not_a_source` on a controller.
+  - `GET` answers the same for the last request, and `DELETE` cancels it or clears a finished one; 404 `not_found` without one. 204 always means that the controller isn't kept. When it already is this source's owner, or is being stored, the answer is 409 `already_paired`: say so, and offer to release it.
   - `POST /system/join-request/confirm` with `{verification_code}` says that both screens show this code (204). 409 `code_mismatch`, or `not_pending` when it isn't waiting for that.
 - **`public_key`** of a source is its pinned key: `PUT /sources/{id}` keeps the stored one.
+
+### Switching roles
+
+Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md).
+
+- **`POST /sources/handover`** with `{code}`, an invite of another controller with a use for each source, hands this controller's linked sources over to that one; loopback only. It answers 200 with `{sources: [{id, name, state, message?}]}` once each has moved or refused, after at most 20 s. `state` is `handed_over`, `offline`, `refused`, or `failed` when a source didn't answer in time and may have moved. A source that moved stays in `sources.json` without its key. Errors: 400 `bad_body`; 400 `bad_invite`, also for an invite of this controller; 409 `not_a_controller` on a source; 409 `switching` while another handover, a switch or a restore runs.
+- **`POST /system/join`** with `{code, become_source: true}` makes a controller a source of the invite's controller; loopback only. The node pairs first, for up to 12 s, and changes nothing unless that worked: the answer is a `JoinResult` with `connected`, or `rejected` when the other controller refused. After `connected` it starts over as a source, which listens on loopback only. Errors as for a source, and 409 `overridden` (`details {setting, by}`) when a variable or a flag fixes the role; 409 `switching`; 504 `controller_unreachable` when the other controller didn't answer in time; 500 `internal` when the pairing or the role can't be written, with the node a controller still.
+- **`POST /system/leave`** makes a source forget its controller and start over as a controller, with the configuration it had as one (204); loopback only. It doesn't wait for anything the controller has asked for. Errors: 409 `not_a_source`; 409 `overridden`; 500 `internal`.
+- **A source released by its controller** (`DELETE /sources/{id}`) that was a controller before becomes one again by itself.
 
 ### Requests to sources
 

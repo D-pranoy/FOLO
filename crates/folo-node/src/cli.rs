@@ -11,6 +11,8 @@ use clap::{Args, CommandFactory as _, Parser, Subcommand};
 use folo_settings::folders::{self, Folders, Location, Platform};
 use folo_settings::{Launch, Layered};
 
+use crate::ask_cli::{self, AskArgs};
+
 /// Exit statuses.
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_FAILED: u8 = 1;
@@ -103,6 +105,9 @@ pub struct RunArgs {
     /// The local source: on or off.
     #[arg(long = "local-source", value_name = "ON|OFF")]
     pub local_source: Option<String>,
+    /// Finding each other on the LAN over mDNS: on or off.
+    #[arg(long, value_name = "ON|OFF")]
+    pub discovery: Option<String>,
     /// Not a flag: a listener already bound to `127.0.0.1` and [`port`](Self::port), served
     /// instead of binding the port again. A test that picks a free port and lets go of it can
     /// lose it to another process before the node binds it.
@@ -133,6 +138,7 @@ impl RunArgs {
         one("remote_access.enabled", &self.remote_access);
         one("log_level", &self.log_level);
         one("local_source.enabled", &self.local_source);
+        one("discovery.enabled", &self.discovery);
         for host in &self.allowed_host {
             out.push(("remote_access.allowed_hosts", host.clone()));
         }
@@ -173,6 +179,27 @@ pub enum Command {
     Pair {
         #[command(subcommand)]
         command: PairCommand,
+    },
+    /// The controllers this source finds on the network. Their names prove nothing.
+    Controllers {
+        /// Print them as JSON.
+        #[arg(long)]
+        json: bool,
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
+    /// Ask a controller to let this source in without an invite, by a code that people compare
+    /// on both screens.
+    Ask(AskArgs),
+    /// This controller's name, fingerprint, public key and addresses, for a source that asks.
+    Identity {
+        /// Print them as JSON.
+        #[arg(long)]
+        json: bool,
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
     },
     /// Join a controller with an invite: this node must run as a source.
     Join {
@@ -313,6 +340,13 @@ pub fn main() -> ExitCode {
         Some(Command::Pair {
             command: PairCommand::Reset,
         }) => crate::join::reset_command(&cli.location),
+        Some(Command::Controllers { json, port }) => {
+            ask_cli::controllers_command(&cli.location, port, json)
+        }
+        Some(Command::Ask(args)) => ask_cli::ask_command(&cli.location, args),
+        Some(Command::Identity { json, port }) => {
+            ask_cli::identity_command(&cli.location, port, json)
+        }
         Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
     ExitCode::from(status)
@@ -420,11 +454,35 @@ mod tests {
             "folo status",
             "folo reload",
             "folo config import",
+            "folo controllers",
+            "folo ask",
+            "folo identity",
             "folo join",
             "folo pair reset",
             "folo token show\\|rotate",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_controller_to_ask_is_given_in_one_way() {
+        for args in [
+            &["folo", "ask"][..],
+            &["folo", "ask", "k3xq-2mfa-q7tc-4pzr", "--port", "9000"],
+            &["folo", "ask", "--address", "a:1", "--public-key", "-k"],
+            &["folo", "ask", "--address", "a:1", "--public-key=-k"],
+            &["folo", "ask", "--cancel"],
+        ] {
+            assert!(Cli::try_parse_args(args).is_ok(), "{args:?}");
+        }
+        for args in [
+            &["folo", "ask", "--address", "a:1"][..],
+            &["folo", "ask", "--public-key", "k"],
+            &["folo", "ask", "x", "--address", "a:1", "--public-key", "k"],
+            &["folo", "ask", "x", "--cancel"],
+        ] {
+            assert!(Cli::try_parse_args(args).is_err(), "{args:?}");
         }
     }
 

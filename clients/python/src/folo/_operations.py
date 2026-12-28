@@ -620,6 +620,25 @@ class Operations(Transport):
             timeout=timeout,
         )
 
+    async def hand_over_sources(
+        self,
+        body: models.HandOverSources,
+        *,
+        timeout: float = 25,
+    ) -> models.HandedOverSources:
+        """
+        Hand this controller's sources over to another controller, with its invite; loopback only.
+        """
+        return await self._fetch_json(
+            'POST',
+            (
+                'sources',
+                'handover',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
     async def get_join_requests(
         self,
         *,
@@ -1126,6 +1145,23 @@ class Operations(Transport):
             body=body,
         )
 
+    async def leave_controller(
+        self,
+        body: dict[str, Any],
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        """Make this source forget its controller and become one itself; loopback only."""
+        await self._send(
+            'POST',
+            (
+                'system',
+                'leave',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
     async def get_asked_controller(
         self,
         *,
@@ -1189,6 +1225,42 @@ class Operations(Transport):
             ),
             timeout=timeout,
             body=body,
+        )
+
+    async def discover_controllers(
+        self,
+        body: models.DiscoverControllers | None = None,
+        *,
+        timeout: float = 20,
+    ) -> models.FoundControllers:
+        """Look for controllers to ask over mDNS, for 3 s; loopback only."""
+        return await self._fetch_json(
+            'POST',
+            (
+                'system',
+                'controllers',
+                'discover',
+            ),
+            timeout=timeout,
+            body=body,
+        )
+
+    async def get_controller_identity(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> models.ControllerIdentity:
+        """
+        This controller's name, fingerprint, public key and addresses, for a source without an
+        invite (admin).
+        """
+        return await self._fetch_json(
+            'GET',
+            (
+                'system',
+                'identity',
+            ),
+            timeout=timeout,
         )
 
     async def get_logs(

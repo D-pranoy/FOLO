@@ -665,7 +665,7 @@ pub fn needs_admin(method: &Method, path: &str) -> bool {
                 | ["ingest", "tokens", ..]
                 | ["auth", "requests", ..]
                 | ["sources", "join-requests", ..]
-                | ["system", "logs" | "backup"]
+                | ["system", "identity" | "logs" | "backup"]
                 | ["providers", _, "admin", ..]
         ),
         // What a zone's document may change is checked with its body (api.rs)
@@ -899,6 +899,9 @@ mod tests {
             ("DELETE", "ingest/tokens/ingest-0123abcd"),
             ("HEAD", "clients"),
             ("GET", "auth/requests"),
+            ("GET", "sources/join-requests"),
+            ("GET", "system/identity"),
+            ("POST", "system/controllers/discover"),
             ("GET", "system/logs"),
             ("GET", "system/backup"),
             ("GET", "providers/hue/admin/areas"),
