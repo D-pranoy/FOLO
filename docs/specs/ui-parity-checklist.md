@@ -37,7 +37,7 @@ In the new UI these live in the Home header on desktops and in Home cards on pho
 - [ ] Open groups remembered (`studio.openCategories`). Until one is chosen: My presets, and the group of the active effect, or else the first with effects. All groups open while searching.
 - [ ] Search: whitespace-separated terms, all required, matched against name, description, group, tags, range roles and reaction names.
 - [ ] Entry: a mini preview, name, source badge, ★ default, tempo dot; ▾ details with ranges (swatch, role, Hz, reaction), tags (hidden tags excluded) and the star toggle.
-  - **Previews animate only while hovered or focused.** New: on touch, while pressed or when the entry is the active effect.
+  - **Previews animate only while hovered or focused.** New: on touch, while pressed.
   - **New:** a "Flashing" badge on built-ins that flash quickly ([photosensitivity](../architecture/ui.md#photosensitivity)).
 - [ ] Saved presets:
   - **Save current:** name of up to 40 characters; genre chips; extra tags, deduplicated case-insensitively.
