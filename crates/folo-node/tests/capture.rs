@@ -813,6 +813,60 @@ async fn capture_runs_while_it_is_wanted_and_the_agent_is_stopped_when_it_isnt()
     assert_eq!(folo_node::lock::holder(&home.path.join("folo.lock")), None);
 }
 
+/// A zone that lost a target to another one is active in the file only: nothing shows it, so
+/// its Screen layer captures nothing until it takes the target over (ADR-0036 D3, ADR-0037 D3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suppressed_zone_captures_no_screen() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let node = Running::start(&home, "fake_agent_normal", false).await;
+    let zone = |name: &str| {
+        json!({"name": name, "targets": [{
+            "id": format!("target-{name}"), "kind": "line",
+            "provider": {"instance": "rec", "address": {"start": 0, "count": 10}},
+        }]})
+    };
+    let (status, _) = node
+        .json("POST", "/api/v1/zones", Some(zone("music")))
+        .await;
+    assert_eq!(status, 201);
+    let (status, _) = node
+        .json(
+            "PUT",
+            "/api/v1/sources/local",
+            Some(json!({"inputs": {"screens": [{"id": "fake-0", "enabled": true}]}})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    // The default surfaces name the local source; the first is the canvas `canvas.room`
+    let (status, tv) = node.json("POST", "/api/v1/zones", Some(zone("tv"))).await;
+    assert_eq!(status, 201);
+    assert_eq!(tv["active"], true, "active in the file");
+    let tv = tv["id"].as_str().unwrap();
+    node.set_layer(tv, true).await;
+
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        assert_eq!(node.capture_state().await, "stopped");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        home.read_record("agent-token").is_none(),
+        "no agent was started"
+    );
+
+    let (status, _) = node
+        .json(
+            "POST",
+            &format!("/api/v1/zones/{tv}/activate"),
+            Some(json!({"take_over": true})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    wait_until("capture.start", || starts(&home).len() == 1).await;
+    assert_eq!(node.stop().await, 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn screen_frames_reach_the_engine_unchanged() {
     let _serial = ONE_AT_A_TIME.lock().await;

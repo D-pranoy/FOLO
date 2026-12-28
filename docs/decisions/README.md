@@ -60,3 +60,4 @@ Architecture decision records (ADRs) are the highest authority in the [documenta
 | [0044](ADR-0044-client-access-in-detail.md) | Client access, in detail | Accepted |
 | [0045](ADR-0045-join-request-verification.md) | Verification codes that can't be forced | Accepted |
 | [0047](ADR-0047-update-manifest-and-verification.md) | The update manifest and its verification | Accepted |
+| [0057](ADR-0057-surfaces-a-source-renders.md) | Which surfaces a source renders | Proposed |

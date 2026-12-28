@@ -25,8 +25,8 @@ use tokio::net::TcpListener;
 use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
-    api, apply_api, asking, auth_api, backup_api, clients_api, join, join_requests, library_api,
-    live, pairing, source_links, system_api, ui,
+    api, apply_api, asking, auth_api, backup_api, clients_api, cors, found, ingest, ingest_api,
+    join, join_requests, library_api, live, pairing, source_links, switching, system_api, ui,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -46,10 +46,13 @@ const ZIP_ROUTES: [(Method, &str); 2] = [
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 /// Endpoints other machines may call without a key: they use their own
 /// proofs, or reveal nothing (ADR-0035 D1).
-const WITHOUT_KEY: [(Method, &str); 5] = [
+const WITHOUT_KEY: [(Method, &str); 7] = [
     (Method::GET, "/api/v1/health"),
     (Method::GET, "/api/v1/source-link"),
     (Method::GET, "/api/v1/capture-link"),
+    // They check an ingest token themselves, which no other route takes (ADR-0050 D2)
+    (Method::GET, ingest::SURFACES),
+    (Method::GET, ingest::LOCAL),
     (Method::POST, "/api/v1/auth/login"),
     (Method::POST, "/api/v1/auth/requests"),
 ];
@@ -144,6 +147,18 @@ fn access_routes() -> Router<Arc<Node>> {
         .route(&v1("/auth/requests/{id}/reject"), post(auth_api::reject))
 }
 
+/// The paths of ingest (RB-16 step 8), apart for `router`'s length.
+fn ingest_routes() -> Router<Arc<Node>> {
+    Router::new()
+        .route(ingest::SURFACES, get(ingest::surfaces))
+        .route(ingest::LOCAL, get(ingest::local))
+        .route(
+            "/api/v1/ingest/tokens",
+            get(ingest_api::tokens).post(ingest_api::issue),
+        )
+        .route("/api/v1/ingest/tokens/{id}", delete(ingest_api::revoke))
+}
+
 /// The sources' paths, apart for `router`'s length.
 fn source_routes() -> Router<Arc<Node>> {
     let v1 = |path: &str| format!("/api/v1{path}");
@@ -170,6 +185,7 @@ fn source_routes() -> Router<Arc<Node>> {
             &v1("/sources/invites/{id}"),
             delete(source_links::cancel_invite),
         )
+        .route(&v1("/sources/handover"), post(switching::hand_over))
         .route(&v1("/sources/join-requests"), get(join_requests::list))
         .route(
             &v1("/sources/join-requests/{id}/approve"),
@@ -179,6 +195,23 @@ fn source_routes() -> Router<Arc<Node>> {
             &v1("/sources/join-requests/{id}/reject"),
             post(join_requests::reject),
         )
+}
+
+/// The paths of joining a controller, apart for `router`'s length.
+fn joining_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/system/join"), post(join::join))
+        .route(&v1("/system/leave"), post(switching::leave))
+        .route(
+            &v1("/system/join-request"),
+            get(asking::state)
+                .post(asking::start)
+                .delete(asking::cancel),
+        )
+        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
+        .route(&v1("/system/controllers/discover"), post(found::discover))
+        .route(&v1("/system/identity"), get(source_links::identity))
 }
 
 /// Every path of specs/openapi.yaml, with the methods it lists.
@@ -230,14 +263,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .route(&v1("/system"), get(api::system).put(system_api::put))
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
-        .route(&v1("/system/join"), post(join::join))
-        .route(
-            &v1("/system/join-request"),
-            get(asking::state)
-                .post(asking::start)
-                .delete(asking::cancel),
-        )
-        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
+        .merge(joining_routes())
         .route(&v1("/system/logs"), get(api::system_logs))
         .route(&v1("/system/backup"), get(backup_api::backup))
         .route(
@@ -245,7 +271,7 @@ pub fn router(node: Arc<Node>) -> Router {
             post(backup_api::restore).layer(DefaultBodyLimit::max(RESTORE_BODY_LIMIT)),
         )
         .route(&v1("/live"), get(live::live))
-        .route(&v1("/ingest/surfaces"), later_get("RB-16"))
+        .merge(ingest_routes())
         .route(&v1("/source-link"), get(source_link))
         .route(&v1("/capture-link"), get(capture_link))
         // Only requests a route takes; the rest get their 404 or 405
@@ -296,8 +322,12 @@ async fn guard(
     next: Next,
 ) -> Response {
     let headers = request.headers().clone();
+    let app = cors::app_origin(&request);
     let mut by_session = false;
-    let mut response = checked(&node, peer, request, next, &mut by_session).await;
+    let mut response = checked(&node, peer, request, next, app, &mut by_session).await;
+    if let Some(origin) = app {
+        cors::let_read(origin, response.headers_mut());
+    }
     // Logging out sets the cookie itself
     if by_session
         && !response.headers().contains_key(header::SET_COOKIE)
@@ -309,13 +339,15 @@ async fn guard(
 }
 
 /// The Host and Origin checks, the client's address and authentication, in that order
-/// (docs/specs/client-api.md#request-checks). `by_session` tells whether the
-/// request relied on its session.
+/// (docs/specs/client-api.md#request-checks). `app` is the app's origin the
+/// request came from, if it did; `by_session` tells whether the request relied
+/// on its session.
 async fn checked(
     node: &Arc<Node>,
     peer: SocketAddr,
     mut request: Request,
     next: Next,
+    app: Option<&'static str>,
     by_session: &mut bool,
 ) -> Response {
     let remote_access = node.settings().settings.remote_access.enabled;
@@ -326,7 +358,7 @@ async fn checked(
             "the Host header isn't allowed",
         );
     }
-    if !origin_allowed(node, request.headers()) {
+    if app.is_none() && !origin_allowed(node, request.headers()) {
         return other_site();
     }
     // A dual-stack listener sees 127.0.0.1 as ::ffff:127.0.0.1
@@ -340,12 +372,17 @@ async fn checked(
             "this client's address isn't served",
         );
     }
+    if app.is_some() && cors::is_preflight(&request) {
+        return cors::preflight();
+    }
     let path = request.uri().path();
     let open = !path.starts_with("/api/")
         || WITHOUT_KEY
             .iter()
             .any(|(method, open)| method == request.method() && *open == path);
-    let caller = if loopback && by_loopback_names(request.headers()) {
+    // An app always needs its key: `tauri://localhost` only looks like a loopback
+    // name, and its cookies aren't this site's
+    let caller = if loopback && app.is_none() && by_loopback_names(request.headers()) {
         Caller::local()
     } else if open {
         return next.run(request).await;
@@ -354,7 +391,9 @@ async fn checked(
             Ok(caller) => caller,
             Err(denied) => return denied.response(),
         }
-    } else if let Some(caller) = node.access.session(node, request.headers()).await {
+    } else if app.is_none()
+        && let Some(caller) = node.access.session(node, request.headers()).await
+    {
         if !own_origin(request.headers()) {
             return other_site();
         }
@@ -459,7 +498,7 @@ fn other_site() -> Response {
 /// in its `Origin` when it has one. A page can't have such a name from
 /// elsewhere, while a LAN name could be taken over on the LAN: a client on
 /// this machine that uses one needs a key like any other (ADR-0044 D9).
-fn by_loopback_names(headers: &HeaderMap) -> bool {
+pub(crate) fn by_loopback_names(headers: &HeaderMap) -> bool {
     let text = |name| {
         headers
             .get(name)
