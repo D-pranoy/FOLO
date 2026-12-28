@@ -21,6 +21,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use crate::access::unix_now;
@@ -48,6 +50,8 @@ use table::{Activity, Row, tidy};
 
 /// How often the service looks at what has changed without being woken.
 const TICK: Duration = Duration::from_secs(1);
+/// How often [`Updates::undisturbed`] looks.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// A node checks at most this often (ADR-0052 D3).
 const CHECK_AT_MOST_EVERY: Duration = Duration::from_secs(60);
 /// `NodeUpdate`'s longest message (specs/schema/api.json).
@@ -100,6 +104,7 @@ struct State {
     wanted: bool,
     /// A check is under way.
     checking: bool,
+    check: Option<AbortHandle>,
     /// When the last check began, and what it went by.
     last: Option<(Instant, Basis)>,
     /// What this node is doing with its update.
@@ -131,6 +136,8 @@ pub struct Updates {
     applier: Option<Arc<dyn Applier>>,
     /// How the node goes on after it has stopped for an update.
     leave: watch::Sender<Option<Next>>,
+    /// This start is no trial of a new version, or not any more.
+    settled: AtomicBool,
 }
 
 impl Updates {
@@ -155,14 +162,50 @@ impl Updates {
             held: Mutex::default(),
             applier: None,
             leave: watch::Sender::new(None),
+            settled: AtomicBool::new(true),
         }
     }
 
     /// Lets this node install updates (RB-17 step 4).
     #[must_use]
     pub fn applying(mut self, applier: Arc<dyn Applier>) -> Self {
+        let trial = matches!(applier.started(), apply::Started::Trial { .. });
+        self.settled = AtomicBool::new(!trial);
         self.applier = Some(applier);
         self
+    }
+
+    /// Whether a new version is on trial, or being installed: the node mustn't
+    /// change its role then.
+    #[must_use]
+    pub fn unsettled(&self) -> bool {
+        !self.settled.load(Ordering::Acquire) || self.state().activity == Activity::Installing
+    }
+
+    /// Completes once nothing of that is under way. A trial ends within two
+    /// minutes, and an installer stops the node or counts as failed.
+    pub async fn undisturbed(&self) {
+        while self.unsettled() {
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+    }
+
+    /// The owner has no say any more: what it approved doesn't go on.
+    pub fn owner_gone(&self) {
+        self.state().ordered = None;
+        self.wake.notify_one();
+    }
+
+    /// Ends the check and the download that go on, when the node stops: they
+    /// hold it, and could keep it from starting over.
+    pub fn stop(&self) {
+        let mut state = self.state();
+        if let Some(check) = state.check.take() {
+            check.abort();
+        }
+        if let Some(job) = &state.job {
+            job.stop();
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -744,10 +787,15 @@ async fn step(node: &Arc<Node>) {
     }
     let basis = updates.basis(node, &kept);
     if updates.begin_check(basis) {
-        let node = Arc::clone(node);
-        tokio::spawn(async move { node.updates.check(basis).await });
+        let work = Arc::clone(node);
+        let task = tokio::spawn(async move { work.updates.check(basis).await });
+        updates.state().check = Some(task.abort_handle());
     }
     if !Updates::on_trial(node).await {
+        // One that goes back leaves for good
+        if updates.leave.borrow().is_none() {
+            updates.settled.store(true, Ordering::Release);
+        }
         let (own, kept) = (updates.own_row(node), updates.kept.now());
         let approved = own.available.clone().filter(|_| own.approved(&kept));
         let may_install = updates.order(node, &kept).waits_for(&own, &kept).is_empty();

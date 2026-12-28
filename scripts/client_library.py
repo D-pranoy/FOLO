@@ -36,6 +36,8 @@ SLOW = {
     'postProviderAdmin': 60,
     'pairHueBridge': 60,
     'joinController': 20,
+    'discoverControllers': 20,
+    'handOverSources': 25,
     'installPack': 300,
     'exportPack': 300,
     'getBackup': 300,

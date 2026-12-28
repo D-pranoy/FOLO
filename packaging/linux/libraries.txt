@@ -1,0 +1,25 @@
+# The system's shared libraries that FOLO's Linux programs link, and the package
+# that has each (RB-21 step 2). scripts/archives.py refuses a program that needs
+# another one, packaging/arch/check.sh looks the Arch packages up, and a test
+# compares the lists in the PKGBUILD and docs/architecture/platform-and-packaging.md.
+#
+# The Fedora column names what the rpm requires. Where a package's name changes
+# between releases it is the library itself, as rpm writes it: Fedora 45 has
+# OpenSSL 3 in openssl3-libs, earlier ones in openssl-libs.
+#
+# OpenSSL: provisional, ADR-0054 D6 proposes to build it into the node instead.
+#
+# library               Arch          Debian, Ubuntu        Fedora
+libc.so.6               glibc         libc6                 glibc
+libm.so.6               glibc         libc6                 glibc
+libdl.so.2              glibc         libc6                 glibc
+libpthread.so.0         glibc         libc6                 glibc
+librt.so.1              glibc         libc6                 glibc
+libutil.so.1            glibc         libc6                 glibc
+ld-linux-x86-64.so.2    glibc         libc6                 glibc
+ld-linux-aarch64.so.1   glibc         libc6                 glibc
+libgcc_s.so.1           gcc-libs      libgcc-s1             libgcc
+libz.so.1               zlib          zlib1g                zlib-ng-compat
+libssl.so.3             openssl-3     libssl3               libssl.so.3()(64bit)
+libcrypto.so.3          openssl-3     libssl3               libcrypto.so.3()(64bit)
+libpipewire-0.3.so.0    pipewire      libpipewire-0.3-0     pipewire-libs

@@ -32,9 +32,11 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use crate::api::{self, Refused, SOURCES};
+use crate::cli::SHARED_ADDRESSES;
 use crate::join_requests;
 use crate::node::Node;
 use crate::server::{self, error};
+use crate::switching;
 use crate::zones;
 
 /// How often a link checks its source is still paired.
@@ -58,8 +60,10 @@ pub struct SourceLinks {
     remotes: Mutex<Vec<(String, SourceLink)>>,
     /// Held while the configurations are made, so an older one can't win.
     configuring: Mutex<()>,
-    /// Addresses with connections in the handshake, and how many each has.
-    handshakes: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    /// Addresses with connections in the handshake, oldest first.
+    handshakes: Arc<Mutex<Handshakes>>,
+    /// Whether many machines may share an address ([`SHARED_ADDRESSES`]).
+    shared_addresses: bool,
     /// Held while a source is paired or unpaired, disk included, and while a
     /// restore replaces the documents: one at a time.
     pairing: Mutex<()>,
@@ -83,6 +87,7 @@ impl Default for SourceLinks {
             remotes: Mutex::default(),
             configuring: Mutex::default(),
             handshakes: Arc::default(),
+            shared_addresses: SHARED_ADDRESSES,
             pairing: Mutex::default(),
             stopping: watch::Sender::new(false),
             requests: join_requests::JoinRequests::default(),
@@ -160,22 +165,40 @@ impl SourceLinks {
 
     /// A place among the handshakes of other machines for one at `address`,
     /// while there is one and the address doesn't have its share already.
+    /// Where addresses are shared, a newcomer over the share takes the place of
+    /// the address's oldest instead, whose [`Evicted`] completes: a source is
+    /// done in a moment, so the oldest is the one that only waits (ADR-0055 D11).
     #[must_use]
-    pub fn handshake_turn(&self, address: IpAddr) -> Option<Turn> {
+    pub fn handshake_turn(&self, address: IpAddr) -> Option<(Turn, Evicted)> {
         let address = address.to_canonical();
         let mut taken = lock_turns(&self.handshakes);
-        let own = taken.get(&address).copied().unwrap_or(0);
-        let all: usize = taken.values().sum();
-        let near = taken.iter().filter(|(a, _)| same_network(**a, address));
-        let near: usize = near.map(|(_, count)| count).sum();
+        let own = taken.open.get(&address).map_or(0, Vec::len);
+        if self.shared_addresses && own >= HANDSHAKES_PER_ADDRESS {
+            let oldest = taken.open.get_mut(&address).map(|own| own.remove(0));
+            if let Some((_, evict)) = oldest {
+                let _ = evict.send(());
+            }
+        }
+        let own = taken.open.get(&address).map_or(0, Vec::len);
+        let all: usize = taken.open.values().map(Vec::len).sum();
+        let near = taken
+            .open
+            .iter()
+            .filter(|(a, _)| same_network(**a, address));
+        let near: usize = near.map(|(_, places)| places.len()).sum();
         if own >= HANDSHAKES_PER_ADDRESS || near >= HANDSHAKES_PER_NETWORK || all >= HANDSHAKES {
             return None;
         }
-        taken.insert(address, own + 1);
-        Some(Turn {
+        let (evict, evicted) = oneshot::channel();
+        taken.next += 1;
+        let number = taken.next;
+        taken.open.entry(address).or_default().push((number, evict));
+        let turn = Turn {
             address,
+            number,
             taken: Arc::clone(&self.handshakes),
-        })
+        };
+        Some((turn, Evicted(evicted)))
     }
 
     /// Ends every link, when the node stops.
@@ -206,25 +229,47 @@ impl SourceLinks {
     }
 }
 
+/// The connections of other machines that are in the handshake.
+#[derive(Default)]
+struct Handshakes {
+    next: u64,
+    /// By address, oldest first: each one's number, and what evicts it.
+    open: HashMap<IpAddr, Vec<(u64, oneshot::Sender<()>)>>,
+}
+
 /// A place among the handshakes, free again when dropped.
 pub struct Turn {
     address: IpAddr,
-    taken: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    number: u64,
+    taken: Arc<Mutex<Handshakes>>,
+}
+
+/// Tells a connection in the handshake that a newer one took its place.
+pub struct Evicted(oneshot::Receiver<()>);
+
+impl Evicted {
+    /// Completes when that happens; never once the handshake is done, which
+    /// gives the place back.
+    pub async fn wait(&mut self) {
+        if (&mut self.0).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         let mut taken = lock_turns(&self.taken);
-        match taken.get_mut(&self.address) {
-            Some(own) if *own > 1 => *own -= 1,
-            _ => {
-                taken.remove(&self.address);
+        if let Some(own) = taken.open.get_mut(&self.address) {
+            own.retain(|(number, _)| *number != self.number);
+            if own.is_empty() {
+                taken.open.remove(&self.address);
             }
         }
     }
 }
 
-fn lock_turns(taken: &Mutex<HashMap<IpAddr, usize>>) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+fn lock_turns(taken: &Mutex<Handshakes>) -> MutexGuard<'_, Handshakes> {
     taken.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -304,6 +349,22 @@ pub(crate) fn addresses(node: &Node) -> Vec<String> {
         }
     }
     addresses
+}
+
+/// `GET /system/identity`: what a person at a source types to ask this
+/// controller, or compares (ADR-0058 D8). None of it is secret.
+pub async fn identity(State(node): State<Arc<Node>>) -> Response {
+    if node.role != "controller" {
+        return not_a_controller(StatusCode::CONFLICT);
+    }
+    Json(json!({
+        "id": node.id,
+        "fingerprint": fingerprint(&node.id),
+        "public_key": node.identity.public_key(),
+        "name": folo_discovery::claimed_name(&node.name),
+        "addresses": addresses(&node),
+    }))
+    .into_response()
 }
 
 /// This machine's private address: the one it listens on or, listening on
@@ -405,6 +466,7 @@ pub async fn unpair(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Re
             "the local source isn't a paired one",
         );
     }
+    switching::release(&node, &id).await;
     let done = tokio::task::spawn_blocking(move || unpair_now(&node, &id)).await;
     done.unwrap_or_else(|_| {
         let why = "the source can't be unpaired";
@@ -430,6 +492,19 @@ fn unpair_now(node: &Node, id: &str) -> Response {
         );
     }
     answer
+}
+
+/// Forgets the key of a source that was handed over, and ends its link. Its
+/// settings stay (ADR-0056 D11).
+///
+/// # Errors
+///
+/// When `sources.json` can't be written yet.
+pub(crate) fn forget_key(node: &Node, id: &str) -> Result<(), StoreError> {
+    let _pairing = node.sources.pairing();
+    unpin(node, id, Some(&json!("")));
+    node.sources.end(id);
+    node.store.save(Doc::Sources)
 }
 
 /// Whether `sources.json` pins this key for the source `id`.
@@ -463,8 +538,8 @@ fn pin(node: &Node, id: &str, key: &str, name: &str) -> Result<Option<Value>, Re
     Ok(before)
 }
 
-/// Takes a pin back that couldn't be saved: the source has the key it had, or
-/// is gone.
+/// Gives a source the key it had, or none (""), or takes it out: for a pin that
+/// couldn't be saved, and for one handed over.
 fn unpin(node: &Node, id: &str, before: Option<&Value>) {
     let undone = node.store.update(Doc::Sources, |document| {
         let mut all = api::list(document, SOURCES).to_vec();
@@ -479,7 +554,7 @@ fn unpin(node: &Node, id: &str, before: Option<&Value>) {
         Ok::<_, StoreError>(api::with_list(document, SOURCES, all))
     });
     if let Err(why) = undone {
-        log::error!("the unsaved pairing can't be taken back: {why}");
+        log::error!("the pairing can't be taken back: {why}");
     }
     api::written(node, Doc::Sources);
 }
@@ -503,6 +578,11 @@ impl From<&str> for Refusal {
 /// alone; what can't be saved is taken back. One at a time, so taking one
 /// pairing back never touches another of the same source.
 pub(crate) fn pair(node: &Node, id: &str, key: &str, name: &str) -> Result<(), Refusal> {
+    // A controller that may be none in a moment takes no new source: two that
+    // join each other would both end as sources (ADR-0056 D1)
+    if node.switching.taken() {
+        return Err(Refusal::Later("this node is changing its role".into()));
+    }
     let _pairing = node.sources.pairing();
     let before = pin(node, id, key, name)
         .map_err(|_| Refusal::from("sources.json can't take another source"))?;
@@ -626,16 +706,18 @@ pub async fn serve(
     mut socket: WebSocket,
     first: &[u8],
     address: IpAddr,
-    mut turn: Option<Turn>,
+    turn: Option<(Turn, Evicted)>,
 ) {
     if node.role != "controller" {
         log::warn!("refused a source: this node is a source itself");
         return;
     }
     let mut stopping = node.sources.stopping.subscribe();
+    let (mut turn, mut evicted) = turn.unzip();
     let done = tokio::select! {
         done = handshake(&node, &mut socket, first, address, &mut turn) => done,
         _ = stopping.wait_for(|stop| *stop) => None,
+        () = until_evicted(evicted.as_mut()) => None,
     };
     drop(turn);
     if let Some((channel, id)) = done {
@@ -652,6 +734,14 @@ pub async fn serve(
         log::info!("source {} unlinked: {why}", fingerprint(&id));
     }
     let _ = timeout(CHECK_EVERY, socket.send(Message::Close(None))).await;
+}
+
+/// Completes when a connection in the handshake loses its place.
+pub async fn until_evicted(evicted: Option<&mut Evicted>) {
+    match evicted {
+        Some(evicted) => evicted.wait().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Completes once `sources.json` doesn't pin this key for the source any more.
@@ -808,7 +898,10 @@ mod tests {
 
     #[test]
     fn strangers_get_a_limited_number_of_handshakes() {
-        let links = SourceLinks::default();
+        let links = SourceLinks {
+            shared_addresses: false,
+            ..SourceLinks::default()
+        };
         let turn = |address: &str| links.handshake_turn(address.parse().unwrap());
         // One address gets its share only, however it is written
         let mut own: Vec<_> = (0..HANDSHAKES_PER_ADDRESS)
@@ -829,6 +922,39 @@ mod tests {
         assert_eq!(own.len(), HANDSHAKES);
         assert!(turn("10.0.2.1").is_none());
         own.clear();
-        assert!(lock_turns(&links.handshakes).is_empty());
+        assert!(lock_turns(&links.handshakes).open.is_empty());
+    }
+
+    /// Behind a container network's gateway a stranger that only holds
+    /// connections open can't keep the paired sources out.
+    #[tokio::test]
+    async fn a_newcomer_at_a_shared_address_takes_the_oldest_place() {
+        let links = SourceLinks {
+            shared_addresses: true,
+            ..SourceLinks::default()
+        };
+        let turn = || links.handshake_turn("172.18.0.1".parse().unwrap()).unwrap();
+        let mut idle: Vec<_> = (0..HANDSHAKES_PER_ADDRESS).map(|_| turn()).collect();
+        let (source, mut evicted) = turn();
+        let soon = Duration::from_secs(10);
+        timeout(soon, idle[0].1.wait())
+            .await
+            .expect("the oldest goes");
+        let count = || {
+            lock_turns(&links.handshakes)
+                .open
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+        };
+        assert_eq!(count(), HANDSHAKES_PER_ADDRESS);
+        // The one that went gives nothing back that isn't its own
+        drop(idle.remove(0));
+        assert_eq!(count(), HANDSHAKES_PER_ADDRESS);
+        // A handshake that is done isn't evicted by giving its place back
+        drop(source);
+        assert_eq!(count(), HANDSHAKES_PER_ADDRESS - 1);
+        let waited = timeout(Duration::from_millis(50), evicted.wait()).await;
+        assert!(waited.is_err());
     }
 }

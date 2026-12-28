@@ -27,6 +27,13 @@ pub(super) struct Job {
     installer: Option<Instant>,
 }
 
+impl Job {
+    /// Ends the download, if it goes on.
+    pub(super) fn stop(&self) {
+        self.download.abort();
+    }
+}
+
 /// This version runs for the first time.
 pub(super) struct Trial {
     version: ReleaseVersion,

@@ -21,7 +21,9 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::api::with_screens;
+use crate::local_ingest::LocalFrames;
 use crate::node::Node;
+use crate::switching;
 use crate::updates::{
     self,
     link::{Owned, Reported},
@@ -31,15 +33,17 @@ use crate::updates::{
 const PASS_ON_EVERY: Duration = Duration::from_micros(16_667);
 /// How long the controller has to take a part of a message.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the answer to the last request on a link has to go out.
+const LAST_WORD: Duration = Duration::from_millis(500);
 /// How often the node sends `status` while its engine isn't linked.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// Message type bytes (docs/specs/source-link.md#messages-inside-the-noise-channel).
 const TYPE_RPC: u8 = 0x01;
-const TYPE_SURFACE: u8 = 0x02;
+pub(crate) const TYPE_SURFACE: u8 = 0x02;
 /// JSON-RPC errors.
-const METHOD_NOT_FOUND: i64 = -32601;
-const INVALID_PARAMS: i64 = -32602;
-const NOT_AVAILABLE: i64 = -32000;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
+pub(crate) const NOT_AVAILABLE: i64 = -32000;
 
 /// The link, until it ends; returns why it did. It reads while it sends: with
 /// the controller sending a large configuration and this end its frames, both
@@ -103,10 +107,18 @@ pub(crate) async fn session<T: AsyncRead + AsyncWrite + Unpin>(
             // Taken and answered in one go, after every frame that waited:
             // none rendered under the old one goes out after the answer
             Some((id, config)) = configured.recv() => {
-                let result = config.map(|config| {
-                    node.take_config(config);
+                let key = link.channel.remote_key();
+                let result = config.and_then(|(revision, config)| {
+                    let taken = node.joiner.if_trusted(key, || {
+                        // Kept with the key the handshake proved (ADR-0051 D2)
+                        node.kept.keep(key, revision, &config);
+                        node.take_config(config);
+                    });
+                    if !taken {
+                        return Err(refusal(NOT_AVAILABLE, "this source has left"));
+                    }
                     link.newest.configured = true;
-                    json!({})
+                    Ok(json!({}))
                 });
                 link.queue(&answer(&id, result));
             }
@@ -170,13 +182,14 @@ impl Link<'_> {
         self.last_seen = Instant::now();
         let whole = self.assembler.push(plaintext);
         if let Some(message) = whole.map_err(|_| "its fragments don't fit together")? {
-            receive(self.node, &message, &self.answers, &self.configs);
+            let from = *self.channel.remote_key();
+            receive(self.node, from, &message, &self.answers, &self.configs);
         }
         Ok(())
     }
 }
 
-fn rpc(body: &Value) -> Vec<u8> {
+pub(crate) fn rpc(body: &Value) -> Vec<u8> {
     let mut out = vec![TYPE_RPC];
     out.extend_from_slice(body.to_string().as_bytes());
     out
@@ -195,7 +208,7 @@ fn answer(id: &Value, result: Result<Value, RpcError>) -> Vec<u8> {
     })
 }
 
-fn refusal(code: i64, message: &str) -> RpcError {
+pub(crate) fn refusal(code: i64, message: &str) -> RpcError {
     RpcError {
         code,
         message: message.to_owned(),
@@ -203,7 +216,7 @@ fn refusal(code: i64, message: &str) -> RpcError {
 }
 
 /// A `config.apply`'s id, and its configuration once checked.
-type Checked = (Value, Result<Value, RpcError>);
+type Checked = (Value, Result<(u64, Value), RpcError>);
 
 /// Checks configurations one after the other. A large one takes a while, which
 /// no async thread should be held up for.
@@ -225,10 +238,11 @@ async fn clamp_in_turn(
     }
 }
 
-/// Handles a message of the controller. A configuration goes to be checked;
+/// Handles a message of the controller with the key `from`. A configuration goes to be checked;
 /// the engine's answers come through `answers` when they're ready.
 fn receive(
     node: &Arc<Node>,
+    from: [u8; 32],
     message: &[u8],
     answers: &mpsc::UnboundedSender<Vec<u8>>,
     configs: &mpsc::UnboundedSender<(Value, Value)>,
@@ -251,20 +265,42 @@ fn receive(
     }
     if method.starts_with("update.") {
         // At once, so that they count in the order they came
-        let result = updates::link::answer(node, &method, &params);
+        let mut result = Err(refusal(NOT_AVAILABLE, "this source has left"));
+        // An owner that was left approves nothing any more
+        node.joiner.if_trusted(&from, || {
+            result = updates::link::answer(node, &method, &params);
+        });
         let _ = answers.send(answer(&id, result));
         return;
     }
     let (node, answers) = (Arc::clone(node), answers.clone());
     tokio::spawn(async move {
-        let result = call(&node, &method, params).await;
-        let _ = answers.send(answer(&id, result));
+        let moved = match method.as_str() {
+            "pair.with" => switching::pair_with(&node, &from, &params).await,
+            "pair.remove" => switching::pair_remove(&node, &from, &params).await,
+            _ => {
+                let result = if node.joiner.if_trusted(&from, || ()) {
+                    call(&node, &method, params).await
+                } else {
+                    Err(refusal(NOT_AVAILABLE, "this source has left"))
+                };
+                let _ = answers.send(answer(&id, result));
+                return;
+            }
+        };
+        let left = moved.as_ref().ok().copied();
+        let _ = answers.send(answer(&id, moved.map(|_| json!({}))));
+        if let Some(left) = left {
+            // The answer goes out first
+            tokio::time::sleep(LAST_WORD).await;
+            switching::move_on(&node, left);
+        }
     });
 }
 
-/// `config.apply`'s params as the engine gets them: clamped, without the
-/// revision, which this node's own link gives it.
-fn config_of(params: &Value) -> Result<Value, RpcError> {
+/// `config.apply`'s revision, and its params as the engine gets them: clamped,
+/// without the revision, which this node's own link gives it.
+pub(crate) fn config_of(params: &Value) -> Result<(u64, Value), RpcError> {
     let lists = [
         &params["surfaces"],
         &params["scenes"],
@@ -275,10 +311,11 @@ fn config_of(params: &Value) -> Result<Value, RpcError> {
     }
     let mut config = clamp("ConfigApplyParams", params, &mut folo_store::new_id)
         .map_err(|error| refusal(INVALID_PARAMS, &error.to_string()))?;
-    if let Some(config) = config.as_object_mut() {
-        config.remove("revision");
-    }
-    Ok(config)
+    let revision = config
+        .as_object_mut()
+        .and_then(|config| config.remove("revision"));
+    let revision = revision.and_then(|revision| revision.as_u64());
+    Ok((revision.unwrap_or_default(), config))
 }
 
 /// A request's result, from the engine.
@@ -324,20 +361,35 @@ struct Newest {
     configured: bool,
     /// The newest update passed on.
     update: u64,
+    /// The local programs' frames, in place of the engine's (ADR-0050 D20).
+    local: LocalFrames,
 }
 
 impl Newest {
     /// What the engine sent since the last time, the newest of each, in the
-    /// order it came.
+    /// order it came, with the local programs' frames for the surfaces they feed.
     fn take(&mut self, node: &Node) -> Vec<Vec<u8>> {
-        if !self.configured || !node.supervisor.linked() {
+        if !self.configured {
             return Vec::new();
         }
+        let chosen = self.local.choose(node);
+        let linked = node.supervisor.linked();
+        let engine = if linked {
+            self.engine(node, !chosen.is_empty())
+        } else {
+            Vec::new()
+        };
+        self.local.merge(engine, &chosen, linked)
+    }
+
+    /// What the engine sent since the last time. While local programs send,
+    /// its activity is left out: the node reports the source's itself.
+    fn engine(&mut self, node: &Node, programs: bool) -> Vec<Vec<u8>> {
         let since = self.update;
         let (mut messages, update) = node.supervisor.received(|received| {
             let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
             for (method, sent) in &received.notifications {
-                if sent.update > since {
+                if sent.update > since && !(programs && method == "activity") {
                     out.push((sent.update, notification(method, &sent.value)));
                 }
             }
@@ -378,7 +430,8 @@ mod tests {
         }
         let params = json!({"revision": 7, "inputs": {}, "surfaces": [], "scenes": [],
             "publish": {"surfaces": [], "signals": [], "levels": []}});
-        let config = config_of(&params).unwrap();
+        let (revision, config) = config_of(&params).unwrap();
+        assert_eq!(revision, 7);
         assert!(config.get("revision").is_none());
         assert_eq!(config["surfaces"], json!([]));
     }
@@ -400,6 +453,10 @@ mod tests {
             Initiator::start(node.identity.secret_key(), controller.public_key_bytes()).unwrap();
         let (mut theirs, answer) = respond(controller.secret_key(), &first).unwrap();
         let mut ours = initiator.finish(&answer).unwrap();
+        assert!(
+            node.joiner
+                .trust(controller.public_key_bytes(), node.joiner.departures())
+        );
         let (near, far) = tokio::io::duplex(64);
         let mut near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
         let mut far = WebSocketStream::from_raw_socket(far, Role::Server, None).await;

@@ -1035,6 +1035,8 @@ async fn owned_by(node: &Arc<Node>, requests: &[(&str, Value)]) -> Vec<Value> {
     let (mut theirs, answer) = respond(owner.secret_key(), &first).unwrap();
     let mut ours = initiator.finish(&answer).unwrap();
     let (near, far) = tokio::io::duplex(64 * 1024);
+    let departures = node.joiner.departures();
+    assert!(node.joiner.trust(owner.public_key_bytes(), departures));
     let mut near = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
     let mut far = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
     let peer = async {
@@ -1103,6 +1105,110 @@ async fn an_approval_never_outlives_the_cancel_or_the_link_after_it() {
         assert!(node.updates.kept.now().failed.is_empty());
         assert_eq!(node.updates.state().ordered, None, "{requests:?}");
     }
+    setup.stop().await;
+}
+
+/// The Docker image (RB-22): its container manager updates it. The node says so
+/// and never offers to do it itself, whatever the policy.
+#[tokio::test]
+async fn a_container_shows_an_update_and_never_installs_it() {
+    let releases = Releases::new().await;
+    releases.publish("1.1.1", "1.7");
+    let applier = Arc::new(FakeApplier {
+        by_hand: Some("docker compose pull".into()),
+        ..FakeApplier::default()
+    });
+    let installs: Arc<dyn Applier> = applier.clone();
+    let setup = Setup::updating("[local_source]\nenabled = false\n", |dir| {
+        let mut updates = releases.service(dir, "1.1.0").applying(installs);
+        updates.own.install_type = Ok(Some(InstallType::Docker));
+        updates
+    });
+    setup.node.updates.check(Channel::Stable).await;
+    let row = own(&setup).await;
+    assert_eq!(
+        (&row["available"], &row["installs"], &row["install_type"]),
+        (&json!("1.1.1"), &json!(false), &json!("docker"))
+    );
+    let message = row["message"].as_str().unwrap();
+    assert!(message.contains("docker compose pull"), "{message}");
+    let path = format!("/updates/{OWN}/approve");
+    let refused = setup.ask(LOCAL, "POST", &path, &[], &NONE).await;
+    refused.is(409, "not_installable");
+    let everything = json!({});
+    let all = setup.ask(LOCAL, "POST", "/updates/approve", &[], &everything);
+    assert_eq!(all.await.body["approved"], json!([]));
+    let mut policy = json!({"mode": "automatic"});
+    policy["window"] = json!({"enabled": false});
+    let put = setup
+        .ask(LOCAL, "PUT", "/updates/policy", &[], &policy)
+        .await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    for _ in 0..3 {
+        step(&setup.node).await;
+    }
+    assert_eq!(own(&setup).await["state"], "available");
+    assert!(
+        applier.urls.lock().unwrap().is_empty(),
+        "nothing downloaded"
+    );
+    assert!(!setup.node.updates.unsettled(), "nor is it on trial");
+    setup.stop().await;
+}
+
+/// Whoever leaves its owner, or was handed over, isn't updated by it any more:
+/// what that one approved stops, and it can't approve it again.
+#[tokio::test]
+async fn an_approval_doesnt_outlive_its_owner() {
+    let applier = Arc::new(FakeApplier {
+        never_done: true,
+        ..FakeApplier::default()
+    });
+    let (setup, _releases) = source(applier).await;
+    let node = &setup.node;
+    let approve = json!({"version": "1.2.0"});
+    link::answer(node, "update.approve", &approve).unwrap();
+    until(&setup, "downloading").await;
+    // As Leave, a release and a handover do, while the link is still up
+    node.joiner.trust_nobody();
+    node.rest();
+    let row = until(&setup, "available").await;
+    assert_eq!(row["approved"], false);
+    assert!(node.updates.state().job.is_none());
+    setup.stop().await;
+}
+
+/// The next start in this process would take a trial that goes on for a failed
+/// one: the node waits for its end.
+#[tokio::test]
+async fn starting_over_waits_for_the_trial_of_a_new_version() {
+    let releases = Releases::new().await;
+    let applier: Arc<dyn Applier> = Arc::new(FakeApplier {
+        trial: Some(std::time::Instant::now() + Duration::from_secs(60)),
+        ..FakeApplier::default()
+    });
+    let setup = Setup::updating("[local_source]\nenabled = false\n", |dir| {
+        releases.service(dir, "1.1.0").applying(applier)
+    });
+    let node = &setup.node;
+    Updates::after_start(node).await;
+    let short = Duration::from_millis(300);
+    let waits = tokio::time::timeout(short, node.updates.undisturbed()).await;
+    assert!(waits.is_err(), "it waits");
+    // A controller doesn't even begin to become a source
+    let other = Setup::new("");
+    let one_use = json!({});
+    let invite = other.ask(LOCAL, "POST", "/sources/invites", &[], &one_use);
+    let join = json!({"code": invite.await.body["code"], "become_source": true});
+    let refused = setup.ask(LOCAL, "POST", "/system/join", &[], &join).await;
+    refused.is(409, "updating");
+    other.stop().await;
+    step(node).await;
+    tokio::time::timeout(short, node.updates.undisturbed())
+        .await
+        .expect("the new version is well");
+    let ended = node.updates.state().result.clone().unwrap();
+    assert_eq!(ended["result"], "installed");
     setup.stop().await;
 }
 

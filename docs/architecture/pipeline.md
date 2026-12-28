@@ -24,7 +24,7 @@ The first half runs in a **source** (the effect engine and capture agent). The s
 | Media session | Now playing: title, artist, album art, cover colours, play state; player controls. Windows media sessions or Linux MPRIS ([ADR-0028](../decisions/ADR-0028-studio-features-carried-into-the-rebuild.md)). On Linux, art is read when the player names a local file (`file://`); art a player only has on the web isn't fetched. |
 | Screen | One selected screen per source in v1, captured on demand by the capture agent ([display capture](../integrations/display-capture.md)). Its small frames reach the engine through the node, in their own message type ([source link](../specs/source-link.md#screen-frames)); they are never published. |
 | Generator | Time, LFO, noise; for idle and ambient effects |
-| Local ingest | Signals or frames pushed by local programs over loopback ([source link](../specs/source-link.md#local-ingest)) |
+| Local ingest | Surface frames pushed by local programs over loopback. The node sends them in place of the engine's for a surface; no effect reads them, nor signals, yet ([source link](../specs/source-link.md#local-ingest)). |
 
 A source **lists every input available to it**. Each input is configured and enabled on its own. Inputs that are enabled but unused stay idle; display capture starts only when an active layer needs it.
 
@@ -129,6 +129,7 @@ Decided in [ADR-0005](../decisions/ADR-0005-pipeline-and-data-model.md) and [ADR
 1. **Intake:** the newest frame per source surface wins; a late or duplicate sequence number is dropped. A compressed (LZ4) frame is dropped with a log line: the controller asks no source for one ([source link](../specs/source-link.md#surface-frames)). At each `config.apply` the controller drops every frame it holds by index, because the surfaces are numbered afresh, and takes frames again from the engine's answer on. Frames the compositor already took are held by surface id, which the renumbering doesn't change, so they stay until newer ones replace them or they go stale. When a source's link is made or ends, the compositor forgets everything that source sent.
 2. **Compositor:** per surface, a priority list of sources.
    - For switching, a source is active when it reports activity, for example audio above the silence threshold within the last 2 s. A source that sends no frame for 500 ms counts as inactive. (The zone's silence below uses the activity notification as it is, without this hold.)
+   - A program that [ingests](../specs/client-api.md#external-surface-ingest) frames is a source too, with its token's id. It is active while its frames are fresh, and the surface's `master` is applied to them at intake ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md)).
    - The highest-priority active source wins, with a 300 ms crossfade on change.
    - **With no active source,** the surface shows the highest-priority source whose newest frame is at most 500 ms old, active or not, so a layer's idle glow shows in silence. With no fresh frame at all, it shows its background × `master`.
    - Blending all active sources is a per-surface option.

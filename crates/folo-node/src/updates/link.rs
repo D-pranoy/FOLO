@@ -384,8 +384,7 @@ pub struct Owned<'a>(pub &'a Updates);
 
 impl Drop for Owned<'_> {
     fn drop(&mut self) {
-        self.0.state().ordered = None;
-        self.0.wake.notify_one();
+        self.0.owner_gone();
     }
 }
 
