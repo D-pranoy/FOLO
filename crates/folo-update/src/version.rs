@@ -50,6 +50,14 @@ impl ReleaseVersion {
     pub fn is_beta(&self) -> bool {
         !self.0.pre.is_empty()
     }
+
+    /// Whether this is a later patch release of `current`'s minor version,
+    /// both stable (ADR-0052 D9).
+    #[must_use]
+    pub fn is_patch_of(&self, current: &Self) -> bool {
+        let minor = |version: &Self| (version.0.major, version.0.minor);
+        !self.is_beta() && !current.is_beta() && minor(self) == minor(current) && self > current
+    }
 }
 
 impl std::fmt::Display for ReleaseVersion {
@@ -139,6 +147,21 @@ mod tests {
         for channel in [stable, beta] {
             assert!(!channel.offers(&v("1.0.0"), &v("1.0.0")));
             assert!(!channel.offers(&v("0.9.0"), &v("1.0.0")));
+        }
+    }
+
+    #[test]
+    fn a_patch_release_changes_the_last_number_only() {
+        assert!(v("1.2.4").is_patch_of(&v("1.2.3")));
+        for (candidate, current) in [
+            ("1.2.3", "1.2.3"),
+            ("1.2.2", "1.2.3"),
+            ("1.3.0", "1.2.3"),
+            ("2.2.4", "1.2.3"),
+            ("1.2.4-beta.1", "1.2.3"),
+            ("1.2.3", "1.2.3-beta.1"),
+        ] {
+            assert!(!v(candidate).is_patch_of(&v(current)), "{candidate}");
         }
     }
 

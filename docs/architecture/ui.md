@@ -29,9 +29,17 @@ Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and host
 | **Scenes** | Gallery, apply to a zone, macros, **Edit** (the advanced editor) |
 | **Sources** | Sources and their **inputs**: the audio input (listen to output, input or app; meters, stats, gain, auto level), screens, media session. Pairing, per-surface priority, external ingest tokens. |
 | **Devices** | Providers: Hyperion, WLED, Hue. Discovery, pairing and basic administration. |
-| **System** | Client devices and keys, remote access, start at sign-in, service status, updates, logs, backup and restore |
+| **System** | Client devices and keys, remote access, start at sign-in, service status, updates, logs, backup and restore, [switching the role](#switching-the-role) |
 
 An **Advanced** switch reveals surfaces, mappings, calibration and raw configuration.
+
+### Switching the role
+
+Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md). The System page has one card for it, which only a browser on the node's own computer can use:
+- **Join another controller,** on a controller: paste the other one's invite. The page says what stops, offers to move this controller's sources first and lists what became of each, and then asks twice.
+- **Leave controller,** on a source: asks twice.
+
+Still missing: picking a controller from a list, and saving the scenes as a pack before the switch.
 
 ## Zone setup
 
@@ -110,6 +118,7 @@ The flash limiter is off by default ([ADR-0033](../decisions/ADR-0033-flash-limi
 - **First run:** the full warning, before any light is driven, with a primary button "Turn on the flash limiter for all zones" and a secondary "Continue without it".
 - **Zone settings:** the flash limiter switch, with a short warning and a link to the full text beside it while it's off.
 - **Settings:** the full warning and a switch that turns the limiter on or off for all zones.
+- **Ingest tokens:** a short warning where a token is made, as a program can flash the lights as it likes, naming the chosen zones whose limiter is off ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md) D15).
 - **Effects menu:** a "Flashing" badge on built-in effects that flash quickly: the beat trigger on half beats or every beat, Strobe, Bar and similar. The badge links to the warning.
 
 ## Visual design
