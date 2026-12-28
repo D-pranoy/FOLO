@@ -120,7 +120,7 @@ fn answer(request: &Value, publish: &Value) -> Value {
     let refused = |code: i64, message: &str| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
     match request["method"].as_str().unwrap_or_default() {
         "inputs.list" => ok(json!({
-            "default_output": asked(publish), "outputs": [], "inputs": [], "apps": [],
+            "default_output": asked(publish), "outputs": publish["assigned"], "inputs": [], "apps": [],
             "screens": [], "media": true,
         })),
         "media.art" if request["params"]["art_id"] == ART_ID => ok(json!({
@@ -157,7 +157,8 @@ async fn engine(url: &str, token: &str) -> i32 {
     if serde_json::from_str::<Value>(&welcome).unwrap()["result"] != "ok" {
         return 1;
     }
-    let mut publish = json!({"surfaces": [], "signals": [], "levels": []});
+    // `assigned` is the test's own: the ids of the assigned surfaces, as `inputs.list` reports them
+    let mut publish = json!({"surfaces": [], "signals": [], "levels": [], "assigned": []});
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut sequence = 0u32;
     loop {
@@ -202,6 +203,9 @@ async fn engine(url: &str, token: &str) -> i32 {
                 let request: Value = serde_json::from_slice(&bytes[1..]).unwrap();
                 if request["method"] == "config.apply" {
                     publish = request["params"]["publish"].clone();
+                    let assigned = request["params"]["surfaces"].as_array().unwrap().iter();
+                    let ids = assigned.map(|a| json!({"name": a["surface"]["id"]}));
+                    publish["assigned"] = ids.collect();
                 }
                 socket.send(rpc(&answer(&request, &publish))).await.unwrap();
                 if request["method"] == "restart" {
@@ -849,6 +853,67 @@ async fn the_engine_renders_active_zones_only(node: &Running, zone_id: &str) {
     asked_levels(node, "0").await;
 }
 
+/// Waits until the engine renders the surfaces `ids`, in this order.
+async fn renders(node: &Running, ids: &[&Value], when: &str) {
+    let wanted: Value = ids.iter().map(|id| json!({"name": id})).collect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let inputs = node.get("/api/v1/sources/local/inputs").await.json();
+        if inputs["outputs"] == wanted {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{when}: not {wanted} but {inputs}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A surface that names the source in its `sources` is rendered by it, whatever the source's
+/// own list says (ADR-0057): nothing but the zone is written at first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zones_surfaces_reach_the_sources_they_name() {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let home = Home::new();
+    let node = Running::start(&home, true).await;
+    node.wait_for("the engine to link", |s| {
+        s["workers"]["folo-source"]["state"] == "running"
+    })
+    .await;
+    let line = json!({"id": "strip", "kind": "line", "geometry": {"kind": "line", "count": 20}});
+    let zone = json!({"name": "Desk", "targets": [line]});
+    let created = node.send_json("POST", "/api/v1/zones", &zone).await;
+    assert_eq!(created.status, 201);
+    let zone = created.json();
+    let path = format!("/api/v1/zones/{}", zone["id"].as_str().unwrap());
+    let (room, strip) = (&zone["surfaces"][0]["id"], &zone["surfaces"][1]["id"]);
+    renders(&node, &[room, strip], "a new zone").await;
+
+    // Its priority changes: the strip is another source's now, then this one's too
+    let mut moved = zone.clone();
+    for (sources, wanted) in [
+        (json!(["attic"]), vec![room]),
+        (json!(["attic", "local"]), vec![room, strip]),
+    ] {
+        moved["surfaces"][1]["sources"] = sources;
+        let put = node.send_json("PUT", &path, &moved).await;
+        assert_eq!(put.status, 200);
+        renders(&node, &wanted, "a changed priority").await;
+    }
+
+    // The surfaces in the source's own list come first, in its order
+    let listed = json!({"surfaces": [strip]});
+    let put = node.send_json("PUT", "/api/v1/sources/local", &listed);
+    assert_eq!(put.await.status, 200);
+    renders(&node, &[strip, room], "a listed surface").await;
+
+    let deleted = node.send_json("DELETE", &path, &json!({})).await;
+    assert_eq!(deleted.status, 204);
+    renders(&node, &[], "a deleted zone").await;
+    assert_eq!(node.stop().await, 0);
+}
+
 /// Requests to the source go through its link.
 async fn requests_reach_the_source(node: &Running) {
     let inputs = node.get("/api/v1/sources/local/inputs").await;
@@ -1221,7 +1286,8 @@ async fn add_provider(node: &Running, body: Value) -> Answer {
 }
 
 /// A zone whose strip `main` (10 cells) feeds the line target `lamp` (10 LEDs on the instance
-/// `rec`) through a 1:1 manual mapping, rendered by the local source; and the instance.
+/// `rec`) through a 1:1 manual mapping; and the instance. The surface names the local source,
+/// whose own list stays empty (ADR-0057).
 async fn assign_lamp(node: &Running) -> String {
     let provider = json!({"id": "rec", "name": "Recorder", "kind": "hyperion", "settings": {"kind": "hyperion"}});
     assert_eq!(
@@ -1242,16 +1308,7 @@ async fn assign_lamp(node: &Running) -> String {
             "ranges": [{"cells": {"start": 0, "count": 10}, "elements": {"start": 0, "count": 10}}],
         }],
     });
-    let zone_id = add_zone(node, &zone).await;
-    let local = node
-        .send_json(
-            "PUT",
-            "/api/v1/sources/local",
-            &json!({"surfaces": ["main"]}),
-        )
-        .await;
-    assert_eq!(local.status, 200);
-    zone_id
+    add_zone(node, &zone).await
 }
 
 /// The recording provider the node made for `rec`.
