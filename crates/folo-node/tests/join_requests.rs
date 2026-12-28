@@ -63,7 +63,17 @@ impl Drop for Node {
 }
 
 impl Node {
+    /// A node on any free port.
     fn start(home: &Home, role: &str) -> Self {
+        loop {
+            let node = Self::spawn(home, role);
+            if node.is_the_one_that_answers(home) {
+                return node;
+            }
+        }
+    }
+
+    fn spawn(home: &Home, role: &str) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -76,17 +86,32 @@ impl Node {
         }
         let process = command
             .args(["run", "--role", role, "--port", &port.to_string()])
-            .args(["--local-source", "off", "--log-level", "debug"])
+            .args([
+                "--local-source",
+                "off",
+                "--discovery",
+                "off",
+                "--log-level",
+                "debug",
+            ])
             .env("PATH", "")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let node = Self { process, port };
+        Self { process, port }
+    }
+
+    /// Whether this node is the one that answers on its port. A test picks a free
+    /// port and lets go of it, so another test's node can have taken it: this one
+    /// ends then, and the test would talk to the other without noticing.
+    fn is_the_one_that_answers(&self, home: &Home) -> bool {
+        let folder = home.0.file_name().unwrap().to_string_lossy();
         until("the node answers", || {
-            client::request(port, "GET", "/api/v1/health", None).is_ok()
+            client::request(self.port, "GET", "/api/v1/health", None).is_ok()
         });
-        node
+        let (_, status) = self.call("GET", "/system/status", &Value::Null);
+        status["home"].as_str().unwrap().ends_with(&*folder)
     }
 
     fn call(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {

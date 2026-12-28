@@ -182,6 +182,8 @@ impl Node {
             port: Some(port.to_string()),
             role: Some(role.to_owned()),
             local_source: Some("off".to_owned()),
+            // Nothing here searches the LAN
+            discovery: Some("off".to_owned()),
             ..RunArgs::default()
         };
         let location = LocationArgs {
