@@ -3,6 +3,7 @@
 //! legacy `studio.json` on a first run, serves the node's port (RB-07),
 //! supervises the effect engine, and stops cleanly on a signal.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,7 +15,9 @@ use folo_provider::Registry;
 use folo_settings::{Launch, Layered, changes};
 use folo_store::{Doc, Store};
 use folo_supervisor::capture::{CaptureCommand, CaptureSink, CaptureSupervisor};
-use folo_supervisor::config::{LOCAL_SOURCE, capture_of, capture_request, local_config};
+use folo_supervisor::config::{
+    LOCAL_SOURCE, capture_of, capture_request, local_config, surfaces_left_out,
+};
 use folo_supervisor::{EngineCommand, LogSink, SourceLink, Supervisor};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -107,6 +110,8 @@ pub struct Node {
     configuring: Mutex<()>,
     /// Changes of the role and of who owns a source (ADR-0056).
     pub switching: switching::Switching,
+    /// How many surfaces each source left out when that was last logged (ADR-0057 D4).
+    left_out: Mutex<BTreeMap<String, usize>>,
 }
 
 impl Node {
@@ -148,6 +153,44 @@ impl Node {
         for (zone, holder) in zones::check(&self.store.get(Doc::Zones)).suppressed {
             log::warn!("zone {zone} is inactive: zone {holder} drives a target it shares");
         }
+        self.check_surfaces();
+    }
+
+    /// Logs the sources with more surfaces than their configuration holds,
+    /// when their number changed: the ones past it get no frames from them
+    /// (ADR-0057 D4).
+    pub fn check_surfaces(&self) {
+        for (id, left_out) in self.newly_left_out() {
+            log::warn!("source {id} has too many surfaces: {left_out} get no frames from it");
+        }
+    }
+
+    /// The sources that leave out another number of surfaces than at the last
+    /// call. Only the node's own engine while it runs, and paired sources, have
+    /// a configuration.
+    fn newly_left_out(&self) -> Vec<(String, usize)> {
+        if self.role != "controller" {
+            return Vec::new();
+        }
+        let mut known = locked(&self.left_out);
+        let zones = zones::with_effective(&self.store.get(Doc::Zones));
+        let sources = self.store.get(Doc::Sources);
+        let paired = sources["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["public_key"].as_str().is_some_and(|key| !key.is_empty()))
+            .filter_map(|s| s["id"].as_str())
+            .filter(|id| *id != LOCAL_SOURCE);
+        let now: BTreeMap<String, usize> = paired
+            .chain(self.engine_runs().then_some(LOCAL_SOURCE))
+            .map(|id| (id.to_owned(), surfaces_left_out(&zones, &sources, id)))
+            .filter(|(_, left_out)| *left_out > 0)
+            .collect();
+        let mut changed = now.clone();
+        changed.retain(|id, left_out| known.get(id) != Some(&*left_out));
+        *known = now;
+        changed.into_iter().collect()
     }
 
     /// Sends the engine its configuration again when it changed: after a
@@ -166,6 +209,7 @@ impl Node {
     /// Takes the configuration this source's controller sent (ADR-0043 D3), or
     /// the one kept from it, while it is linked.
     pub fn take_config(&self, config: Value) {
+        // A refresh that read the older one must not set capture after this
         let _order = locked(&self.configuring);
         self.supervisor.set_config(Some(config));
         self.capture.set_wanted(self.capture_wanted());
@@ -230,8 +274,9 @@ impl Node {
         if self.role != "controller" {
             return self.supervisor.with_config(|config| capture_of(config?));
         }
+        // The effective activation, as the engine gets it: a zone that lost a target shows no screen
         capture_request(
-            &self.store.get(Doc::Zones),
+            &zones::with_effective(&self.store.get(Doc::Zones)),
             &self.store.get(Doc::Show),
             &self.store.get(Doc::Sources),
         )
@@ -340,7 +385,13 @@ impl Node {
         let documents = self.store.reload().map_err(|e| e.to_string())?;
         let found = {
             let mut settings = self.settings();
-            let found = changes(&settings.json, &fresh.json);
+            let mut found = changes(&settings.json, &fresh.json);
+            // A controller advertises itself, or not, from its start on
+            let discovery = "discovery.enabled";
+            if self.role == "controller" && found.applied.contains(&discovery) {
+                found.applied.retain(|path| *path != discovery);
+                found.restart_required.push(discovery);
+            }
             // Settings that need a restart keep their running values until then
             let mut kept = fresh.clone();
             for path in &found.restart_required {
@@ -365,6 +416,10 @@ impl Node {
         }
         if documents.contains(&Doc::Zones) {
             self.check_zones();
+        } else if documents.contains(&Doc::Sources)
+            || found.applied.contains(&"local_source.enabled")
+        {
+            self.check_surfaces();
         }
         if !documents.is_empty() || found.applied.contains(&"local_source.enabled") {
             self.refresh_engine();
@@ -434,6 +489,7 @@ pub(crate) fn for_tests(dir: &std::path::Path, node_toml: &str) -> Arc<Node> {
         kept: kept_config::KeptConfig::in_dir(dir),
         configuring: Mutex::default(),
         switching: switching::Switching::default(),
+        left_out: Mutex::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         secrets,
@@ -772,6 +828,7 @@ async fn start(
         kept: kept_config::KeptConfig::in_dir(&place.folders.data),
         configuring: Mutex::default(),
         switching: switching::Switching::default(),
+        left_out: Mutex::default(),
         sources: source_links::SourceLinks::default(),
         identity,
         name: host_name(),
@@ -1135,6 +1192,92 @@ mod tests {
         node.supervisor.shutdown().await;
         drop(node);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node for a test, in a folder of its own.
+    fn node_of(node_toml: &str) -> (std::path::PathBuf, Arc<Node>) {
+        let dir = std::env::temp_dir().join(format!("folo-node-test-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_tests(&dir, node_toml);
+        (dir, node)
+    }
+
+    async fn end(dir: std::path::PathBuf, node: Arc<Node>) {
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+        drop(node);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A refresh works out what to capture from the configuration it reads: a new one waits
+    /// until that is set, or the refresh could switch a capture on again that it ended.
+    #[tokio::test]
+    async fn a_new_configuration_waits_for_a_refresh_under_way() {
+        let (dir, node) = node_of("role = \"source\"\n");
+        let refresh = locked(&node.configuring);
+        let (taken, after) = mpsc::channel();
+        let other = Arc::clone(&node);
+        let taking = std::thread::spawn(move || {
+            other.take_config(json!({"surfaces": []}));
+            taken.send(()).unwrap();
+        });
+        assert!(
+            after.recv_timeout(Duration::from_secs(1)).is_err(),
+            "the configuration didn't wait"
+        );
+        assert!(node.supervisor.with_config(|config| config.is_none()));
+        drop(refresh);
+        after.recv_timeout(Duration::from_secs(30)).unwrap();
+        taking.join().unwrap();
+        assert!(node.supervisor.with_config(|config| config.is_some()));
+        end(dir, node).await;
+    }
+
+    #[tokio::test]
+    async fn surfaces_left_out_are_told_once_and_only_of_sources_in_use() {
+        let (dir, node) = node_of("");
+        let zone = |surfaces: usize| {
+            let surface = |n| json!({"id": format!("s{n}"), "sources": ["local", "desk", "old"]});
+            let surfaces: Vec<Value> = (0..surfaces).map(surface).collect();
+            json!({"zones": [{"id": "a", "surfaces": surfaces[..surfaces.len().min(40)]},
+                {"id": "b", "surfaces": surfaces[surfaces.len().min(40)..]}]})
+        };
+        let write = |doc, value: &Value| {
+            let written = node
+                .store
+                .update(doc, |_| Ok::<_, folo_store::StoreError>(value.clone()));
+            written.unwrap();
+        };
+        let told = |ids: &[&str], left_out| -> Vec<(String, usize)> {
+            ids.iter().map(|id| ((*id).to_owned(), left_out)).collect()
+        };
+        // `old` came back from a backup without its key: it isn't paired
+        write(
+            Doc::Sources,
+            &json!({"sources": [{"id": "desk", "public_key": "a2V5"}, {"id": "old"}]}),
+        );
+        write(Doc::Zones, &zone(64));
+        assert_eq!(node.newly_left_out(), told(&[], 0));
+        write(Doc::Zones, &zone(66));
+        assert_eq!(node.newly_left_out(), told(&["desk", "local"], 2));
+        assert!(node.newly_left_out().is_empty(), "nothing changed since");
+        write(Doc::Zones, &zone(67));
+        assert_eq!(node.newly_left_out(), told(&["desk", "local"], 3));
+        // Unpaired, then too many again after it was fine
+        write(Doc::Sources, &json!({"sources": []}));
+        write(Doc::Zones, &zone(10));
+        assert_eq!(node.newly_left_out(), told(&[], 0));
+        write(Doc::Zones, &zone(67));
+        assert_eq!(node.newly_left_out(), told(&["local"], 3));
+        end(dir, node).await;
+
+        let (dir, off) = node_of("[local_source]\nenabled = false\n");
+        let written = off
+            .store
+            .update(Doc::Zones, |_| Ok::<_, folo_store::StoreError>(zone(67)));
+        written.unwrap();
+        assert!(off.newly_left_out().is_empty(), "the engine is off");
+        end(dir, off).await;
     }
 
     /// A node starts over only once nothing of it runs that could still write.

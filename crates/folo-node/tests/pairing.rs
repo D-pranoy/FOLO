@@ -83,7 +83,14 @@ impl Node {
     fn spawn(home: &Home, role: &str, port: u16, variables: &[(&str, &str)]) -> Self {
         let process = folo(&home.0)
             .args(["run", "--role", role, "--port", &port.to_string()])
-            .args(["--local-source", "off", "--log-level", "debug"])
+            .args([
+                "--local-source",
+                "off",
+                "--discovery",
+                "off",
+                "--log-level",
+                "debug",
+            ])
             .envs(variables.iter().copied())
             .stderr(Stdio::null())
             .spawn()

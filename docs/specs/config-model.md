@@ -136,7 +136,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 
 **Limits carried over:** 64 layers per surface, 16 lanes, 2000 elements per strip surface, 60 saved presets, 16 tags of up to 24 characters.
 
-**Source** (in `sources.json`): `id`, `name`, `role` (`owner` or `consumer`: this controller's relation to the source), `public_key` (base64url), `surfaces` (assigned surface ids) and `inputs`:
+**Source** (in `sources.json`): `id`, `name`, `role` (`owner` or `consumer`: this controller's relation to the source), `public_key` (base64url), `surfaces` (surface ids assigned to it first, in this order; it also renders every surface that names it in the surface's `sources`, [ADR-0057](../decisions/ADR-0057-surfaces-a-source-renders.md)) and `inputs`:
 
 | Field | Range / values | Default |
 |---|---|---|
@@ -189,6 +189,7 @@ Each document has `schema_version` (2), `revision` and `server_id`. Writes are a
 | `remote_access.allowed_hosts` | more host names and addresses for the Host check, besides the computer's own ([security](../architecture/security.md#rules)), up to 32 | none |
 | `log_level` | `error`, `warn`, `info`, `debug`, `trace` | `info` |
 | `local_source.enabled` | boolean | true |
+| `discovery.enabled` | boolean: a source looks for controllers over mDNS, and a controller advertises itself there ([discovery](../architecture/control-plane.md#discovery)) | true |
 
 ## Clamping rules
 

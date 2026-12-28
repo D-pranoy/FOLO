@@ -25,8 +25,8 @@ use tokio::net::TcpListener;
 use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::node::Node;
 use crate::{
-    api, apply_api, asking, auth_api, backup_api, clients_api, join, join_requests, library_api,
-    live, pairing, source_links, switching, system_api, ui,
+    api, apply_api, asking, auth_api, backup_api, clients_api, cors, found, join, join_requests,
+    library_api, live, pairing, source_links, switching, system_api, ui,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -182,6 +182,23 @@ fn source_routes() -> Router<Arc<Node>> {
         )
 }
 
+/// The paths of joining a controller, apart for `router`'s length.
+fn joining_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/system/join"), post(join::join))
+        .route(&v1("/system/leave"), post(switching::leave))
+        .route(
+            &v1("/system/join-request"),
+            get(asking::state)
+                .post(asking::start)
+                .delete(asking::cancel),
+        )
+        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
+        .route(&v1("/system/controllers/discover"), post(found::discover))
+        .route(&v1("/system/identity"), get(source_links::identity))
+}
+
 /// Every path of specs/openapi.yaml, with the methods it lists.
 pub fn router(node: Arc<Node>) -> Router {
     let v1 = |path: &str| format!("/api/v1{path}");
@@ -231,15 +248,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .route(&v1("/system"), get(api::system).put(system_api::put))
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
-        .route(&v1("/system/join"), post(join::join))
-        .route(&v1("/system/leave"), post(switching::leave))
-        .route(
-            &v1("/system/join-request"),
-            get(asking::state)
-                .post(asking::start)
-                .delete(asking::cancel),
-        )
-        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
+        .merge(joining_routes())
         .route(&v1("/system/logs"), get(api::system_logs))
         .route(&v1("/system/backup"), get(backup_api::backup))
         .route(
@@ -298,8 +307,12 @@ async fn guard(
     next: Next,
 ) -> Response {
     let headers = request.headers().clone();
+    let app = cors::app_origin(&request);
     let mut by_session = false;
-    let mut response = checked(&node, peer, request, next, &mut by_session).await;
+    let mut response = checked(&node, peer, request, next, app, &mut by_session).await;
+    if let Some(origin) = app {
+        cors::let_read(origin, response.headers_mut());
+    }
     // Logging out sets the cookie itself
     if by_session
         && !response.headers().contains_key(header::SET_COOKIE)
@@ -311,13 +324,15 @@ async fn guard(
 }
 
 /// The Host and Origin checks, the client's address and authentication, in that order
-/// (docs/specs/client-api.md#request-checks). `by_session` tells whether the
-/// request relied on its session.
+/// (docs/specs/client-api.md#request-checks). `app` is the app's origin the
+/// request came from, if it did; `by_session` tells whether the request relied
+/// on its session.
 async fn checked(
     node: &Arc<Node>,
     peer: SocketAddr,
     mut request: Request,
     next: Next,
+    app: Option<&'static str>,
     by_session: &mut bool,
 ) -> Response {
     let remote_access = node.settings().settings.remote_access.enabled;
@@ -328,7 +343,7 @@ async fn checked(
             "the Host header isn't allowed",
         );
     }
-    if !origin_allowed(node, request.headers()) {
+    if app.is_none() && !origin_allowed(node, request.headers()) {
         return other_site();
     }
     // A dual-stack listener sees 127.0.0.1 as ::ffff:127.0.0.1
@@ -342,12 +357,17 @@ async fn checked(
             "this client's address isn't served",
         );
     }
+    if app.is_some() && cors::is_preflight(&request) {
+        return cors::preflight();
+    }
     let path = request.uri().path();
     let open = !path.starts_with("/api/")
         || WITHOUT_KEY
             .iter()
             .any(|(method, open)| method == request.method() && *open == path);
-    let caller = if loopback && by_loopback_names(request.headers()) {
+    // An app always needs its key: `tauri://localhost` only looks like a loopback
+    // name, and its cookies aren't this site's
+    let caller = if loopback && app.is_none() && by_loopback_names(request.headers()) {
         Caller::local()
     } else if open {
         return next.run(request).await;
@@ -356,7 +376,9 @@ async fn checked(
             Ok(caller) => caller,
             Err(denied) => return denied.response(),
         }
-    } else if let Some(caller) = node.access.session(node, request.headers()).await {
+    } else if app.is_none()
+        && let Some(caller) = node.access.session(node, request.headers()).await
+    {
         if !own_origin(request.headers()) {
             return other_site();
         }
