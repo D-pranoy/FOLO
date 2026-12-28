@@ -17,7 +17,7 @@ Only the migration, the demo home and a client's own `PUT /sources/{id}` write t
 - **D1.** **A source renders the surfaces that name it.** Its `config.apply` holds the surfaces of effectively active zones whose `sources` include it, whether or not `sources.json` lists them, or lists the source at all.
 - **D2.** **`sources[].surfaces` keeps its meaning.** The surfaces it lists are assigned too, also when they don't name the source.
 - **D3.** **Order:** the listed surfaces first, in the list's order, then the others in the order of `zones.json`. Each surface is assigned once. A home whose list is complete, such as a migrated one, gets the same configuration as before.
-- **D4.** At most 64 surfaces are assigned, the limit of `config.apply` ([source link](../specs/source-link.md)). The ones past it are left out: they get no frames from this source, and the node logs a warning with the source and their number when it loads the documents, and after each change of the zones or sources.
+- **D4.** At most 64 surfaces are assigned, the limit of `config.apply` ([source link](../specs/source-link.md)). The ones past it are left out: they get no frames from this source, and the node logs a warning with the source and their number, once each time the number changes. It checks the sources that have a configuration: its own engine while it runs, and the paired ones.
 - **D5.** The node writes neither list to match the other. The assignment is worked out each time the configuration is built, so creating, editing, deleting and restoring zones, pairing and unpairing need no further step.
 
 ## Alternatives considered
