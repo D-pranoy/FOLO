@@ -477,14 +477,10 @@ async fn aborted_attempts_use_up_the_limit_and_requests_dont_replace_each_other(
 
 // ---------------------------------------------------------------- a controller of our own
 
-/// Accepts one source and says `script` to it: before its reveal when `early`,
-/// else after it.
-async fn dishonest(
-    listener: Arc<tokio::net::TcpListener>,
-    me: Arc<Identity>,
-    early: bool,
-    script: Value,
-) {
+type Accepted = WebSocketStream<TcpStream>;
+
+/// Accepts one source and reads its hello.
+async fn accept(listener: &tokio::net::TcpListener, me: &Identity) -> (Accepted, Channel) {
     let (stream, _) = listener.accept().await.unwrap();
     #[allow(clippy::result_large_err)] // the callback's own type
     let agree = |_: &Request, mut response: Response| {
@@ -505,18 +501,127 @@ async fn dishonest(
     };
     let hello: Value = serde_json::from_slice(&channel.open(&hello).unwrap()).unwrap();
     serde_json::from_value::<Hello>(hello.clone()).expect("a Hello");
-    let mut say = async |what: &Value| {
-        let sealed = channel.seal(what.to_string().as_bytes()).unwrap();
-        let _ = socket.send(Message::binary(sealed)).await;
-    };
+    (socket, channel)
+}
+
+async fn tell(socket: &mut Accepted, channel: &mut Channel, what: &Value) {
+    let sealed = channel.seal(what.to_string().as_bytes()).unwrap();
+    let _ = socket.send(Message::binary(sealed)).await;
+}
+
+fn pending_with_a_nonce() -> Value {
+    let nonce = Nonce::generate().unwrap().text();
+    json!({"version": "1.6", "result": "pending", "nonce": nonce})
+}
+
+/// Accepts one source and says `script` to it: before its reveal when `early`,
+/// else after it.
+async fn dishonest(
+    listener: Arc<tokio::net::TcpListener>,
+    me: Arc<Identity>,
+    early: bool,
+    script: Value,
+) {
+    let (mut socket, mut channel) = accept(&listener, &me).await;
     if !early {
-        let nonce = Nonce::generate().unwrap().text();
-        say(&json!({"version": "1.6", "result": "pending", "nonce": nonce})).await;
+        tell(&mut socket, &mut channel, &pending_with_a_nonce()).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    say(&script).await;
+    tell(&mut socket, &mut channel, &script).await;
     // Until the source closes the link
     while let Some(Ok(_)) = socket.next().await {}
+}
+
+/// Accepts one source and says `ok` as soon as it hears `confirmed`, as someone
+/// in between would.
+async fn hasty(listener: Arc<tokio::net::TcpListener>, me: Arc<Identity>) {
+    let (mut socket, mut channel) = accept(&listener, &me).await;
+    tell(&mut socket, &mut channel, &pending_with_a_nonce()).await;
+    while let Some(Ok(message)) = socket.next().await {
+        let Message::Binary(bytes) = message else {
+            continue;
+        };
+        if channel.open(&bytes).unwrap() == br#"{"confirmed":true}"# {
+            let ok = json!({"version": "1.6", "result": "ok"});
+            tell(&mut socket, &mut channel, &ok).await;
+        }
+    }
+}
+
+/// J1 of the review of #152: 204 means that nothing is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_says_whether_it_came_in_time() {
+    let me = Arc::new(Identity::generate().unwrap());
+    let key = URL_SAFE_NO_PAD.encode(me.public_key_bytes());
+    // Before the confirmation, right after it, and once the controller is the owner
+    for wait in [None, Some(0), Some(1), Some(3), Some(8), Some(1500)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let controller = tokio::spawn(hasty(Arc::new(listener), Arc::clone(&me)));
+        tokio::task::block_in_place(|| {
+            let home = Home::new();
+            let source = Node::start(&home, "source");
+            let (_, asked) = source.ask(&address, &key);
+            assert_eq!(asked["state"], "pending", "{asked}");
+            let shown = json!({"verification_code": asked["verification_code"]});
+            if let Some(wait) = wait {
+                let confirmation = "/system/join-request/confirm";
+                assert_eq!(source.call("POST", confirmation, &shown).0, 204);
+                std::thread::sleep(Duration::from_millis(wait));
+            }
+            let (status, body) = source.call("DELETE", "/system/join-request", &json!({}));
+            // Whatever was under way is over by then
+            std::thread::sleep(Duration::from_millis(500));
+            let kept = source.owner() != "";
+            match status {
+                204 => {
+                    assert!(!kept, "{wait:?}: cancelled, but the controller is kept");
+                    assert!(home.secrets().get("pairing").is_none(), "{wait:?}");
+                    assert_eq!(
+                        source.call("GET", "/system/join-request", &Value::Null).0,
+                        404
+                    );
+                }
+                409 => {
+                    assert_eq!(body["error"]["code"], "already_paired");
+                    assert!(kept, "{wait:?}: too late, but nothing is kept");
+                    assert_eq!(source.asked()["state"], "connected");
+                }
+                other => panic!("{other}: {body}"),
+            }
+            match wait {
+                None => assert_eq!(status, 204),
+                Some(1500) => assert_eq!(status, 409),
+                Some(_) => {}
+            }
+        });
+        controller.abort();
+    }
+}
+
+/// J2 of the review of #152: the controller's place is free at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_before_the_first_answer_drops_the_link() {
+    let home = Home::new();
+    let source = Node::start(&home, "source");
+    let me = Identity::generate().unwrap();
+    let key = URL_SAFE_NO_PAD.encode(me.public_key_bytes());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let source = Arc::new(source);
+    let asking = Arc::clone(&source);
+    let asked = tokio::task::spawn_blocking(move || asking.ask(&address, &key));
+    // Its hello has arrived, and gets no answer
+    let (mut socket, _channel) = accept(&listener, &me).await;
+    let status =
+        tokio::task::block_in_place(|| source.call("DELETE", "/system/join-request", &json!({})).0);
+    assert_eq!(status, 204);
+    let closed = async { while let Some(Ok(_)) = socket.next().await {} };
+    // The source would wait 5 s for the answer
+    tokio::time::timeout(Duration::from_secs(2), closed)
+        .await
+        .expect("the source drops the link");
+    assert_eq!(asked.await.unwrap().1["state"], "failed");
 }
 
 #[tokio::test(flavor = "multi_thread")]
