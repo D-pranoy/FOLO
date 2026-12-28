@@ -47,6 +47,10 @@ class ApproveRequest(TypedDict):
 class AskController(TypedDict):
     # host:port, or [IPv6]:port.
     address: str
+    # Others where a search found it, perhaps none. With this field every address is held to the
+    # LAN, and only the one that proves the key is kept; without it, address is dialled as it is,
+    # unless it is a .local name.
+    addresses: NotRequired[list[str]]
     # Its static X25519 key: 32 bytes, base64url.
     public_key: str
     name: NotRequired[str]
@@ -237,6 +241,21 @@ class ContractVersions(TypedDict):
     config: int
 
 
+# What a source needs to ask this controller to let it in.
+class ControllerIdentity(TypedDict):
+    id: str
+    fingerprint: str
+    public_key: str
+    name: str
+    # host:port, as in an invite.
+    addresses: list[str]
+
+
+class DiscoverControllers(TypedDict):
+    # Search only for the controller with this node id.
+    id: NotRequired[str]
+
+
 class DiscoverRequest(TypedDict):
     kinds: NotRequired[list[Literal['hyperion', 'wled', 'hue']]]
 
@@ -295,6 +314,30 @@ class FlashLimiter(TypedDict):
     enabled: bool
 
 
+# What an mDNS answer claims: it proves nothing, and anyone can use any name.
+class FoundController(TypedDict):
+    # Its node id, made from the key.
+    id: str
+    # The id in groups, to compare with the controller's own screen.
+    fingerprint: str
+    public_key: str
+    # What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its
+    # answers disagree, or it looks like a fingerprint.
+    name: str
+    # host:port, in the order to try them.
+    addresses: list[str]
+    # Some of the addresses that were claimed for it are left out.
+    more: bool
+    # Unix seconds.
+    last_seen: int
+
+
+class FoundControllers(TypedDict):
+    controllers: list[FoundController]
+    # The search was full: a controller may be missing.
+    more: bool
+
+
 # Primaries as CIE xy; the defaults are sRGB's.
 class Gamut(TypedDict):
     red: XY
@@ -312,6 +355,27 @@ class GridGeometry(TypedDict):
     width: int
     height: int
     wiring: Wiring
+
+
+# Hands this controller's linked sources to the invite's controller
+# (docs/decisions/ADR-0056-role-switching.md D8).
+class HandOverSources(TypedDict):
+    # folo://join?..., with a use for each source.
+    code: str
+
+
+class HandedOverSource(TypedDict):
+    id: str
+    name: str
+    # offline: it isn't linked. refused: the source didn't move, and message says why. failed: it
+    # didn't answer in time, so it may have moved.
+    state: Literal['handed_over', 'offline', 'refused', 'failed']
+    message: NotRequired[str]
+
+
+class HandedOverSources(TypedDict):
+    # Every paired source, in the order of sources.json.
+    sources: list[HandedOverSource]
 
 
 # Liveness only: no configuration.
@@ -366,6 +430,37 @@ class Info(TypedDict):
     contracts: ContractVersions
     # Optional features, for example hue or screen.
     capabilities: list[str]
+
+
+# A surface by its zone's id and its own: surface ids are unique within a zone only.
+class IngestPlace(TypedDict):
+    zone: str
+    surface: str
+
+
+class IngestPlaceInfo(TypedDict):
+    zone: str
+    surface: str
+    # False once the zone has no such surface: the token reaches nothing there.
+    exists: bool
+
+
+class IngestTokenInfo(TypedDict):
+    # Also the source id in its surfaces' `sources`.
+    id: str
+    name: str
+    kind: Literal['surfaces', 'local']
+    surfaces: list[IngestPlaceInfo]
+    created: int
+    last_used: int
+    # A program is connected with it now.
+    connected: bool
+
+
+class IngestTokenRequest(TypedDict):
+    name: str
+    # On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.
+    surfaces: NotRequired[list[IngestPlace]]
 
 
 # The inputs available on a source.
@@ -428,6 +523,13 @@ class IssuedClient(TypedDict):
     connect_code: str
 
 
+# Shown once: the token isn't stored.
+class IssuedIngestToken(TypedDict):
+    info: IngestTokenInfo
+    # folo_i_ + 32 random bytes, base64url.
+    token: str
+
+
 # A pack item type, as its folder is named.
 type ItemType = Literal['palettes', 'reactions', 'looks', 'scenes', 'zone-templates']
 
@@ -435,6 +537,9 @@ type ItemType = Literal['palettes', 'reactions', 'looks', 'scenes', 'zone-templa
 class JoinController(TypedDict):
     # folo://join?... (docs/specs/pairing-and-connect.md#source-invite).
     code: str
+    # Lets a controller become a source of the invite's controller; without it a controller refuses
+    # (docs/decisions/ADR-0056-role-switching.md D2).
+    become_source: NotRequired[bool]
 
 
 class JoinRequest(TypedDict):
