@@ -9,8 +9,9 @@
   import { pageStart } from "../a11y/focus";
 
   interface Props {
+    /** The section, or what has the page to itself. */
     name: string;
-    /** Something else, such as the first run, has the page to itself. */
+    /** Something else, the first run or a task, has the page to itself and takes the focus. */
     away?: boolean;
   }
 
@@ -25,7 +26,7 @@
   });
 </script>
 
-<svelte:head><title>{away ? "FOLO" : `${name} · FOLO`}</title></svelte:head>
+<svelte:head><title>{`${name} · FOLO`}</title></svelte:head>
 
 {#if !away}<p data-page-start tabindex="-1">{name} page</p>{/if}
 

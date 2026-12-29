@@ -80,7 +80,29 @@ The inspector is **generated from each effect's parameter schema**, so effects t
 - **First run on a source:** join a controller (scan or paste an invite, or pick a discovered controller and approve there); check inputs.
 - **First run on a client:** scan or paste a controller's connect code.
 - **Task wizards:** add WLED, pair Hue, add a source, create a zone, add a device, enable screen sync. The screen-sync wizard includes picking the screen, the operating system's consent step, a black-bar preview, and turning on start at sign-in. The preview is drawn from the black bars the capture agent reports, over the zone's surface; the UI never receives screen frames ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D9). A zone using screen sync shows a banner while the source reports protected content, and a link to the Windows privacy setting when that is what refuses capture.
-- **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped.
+  - **Where:** each section offers its own, and the first run opens them for its steps. A wizard has the page to itself, at `#/setup/<task>`, so a reload resumes it. "Finish later" keeps its place in this browser; codes are never kept.
+  - **Add a source:** by invite, or by the source's own [request](#join-requests); then its name and the surfaces it drives. "Joined" names the source that answered this invite or this request, with its fingerprint. The node does not say who used an invite, so when it was used and more than one source could have, or one that was listed before linked again, a person picks it by its fingerprint. Before the source gets a name or a surface, the wizard asks to check that the other computer shows the same fingerprint; a source shows its own in its Sources page and its setup, in the same form. An invite that was used, cancelled or is over takes its code off the screen; one left open is told on coming back, and a new one ends it.
+  - **Create a zone:** type, name, lights, places, test, turning it on, scene. The zone is made after the lights are chosen, turned off; what comes after can be left out.
+  - **Add WLED:** search or address, whether it answers and with which lights, then a zone for it.
+- **The first runs' steps** work on what the sections edit, so nothing is asked twice: Role explains both roles and how to start the other one, Audio and Check inputs hold the source's inputs, Find lights searches and adds devices, Create zone opens that task, and Pick a scene applies one at once. A source's Join step takes an invite, or [asks without one](#join-requests).
+- **Rules:** one decision per screen; large primary buttons; every wizard can be skipped and resumed. The photosensitivity warning is shown even when the rest of the first run is skipped. Until this browser has answered it, no section, task or later step opens, whatever the address or the stored progress says; the task in the address opens right after the answer. Once answered, every other step of the first run has a **Flashing lights** button that goes back to the warning and its limiter button, and then on from where it was; setup opened again without an answer starts there.
+
+## Join requests
+
+The screens of [pairing without an invite](../specs/pairing-and-connect.md#join-request), decided in [ADR-0045](../decisions/ADR-0045-join-request-verification.md). The node decides when there is a code; the UI never makes, guesses or remembers one.
+
+- **Controller, Sources → Requests:** each request with the source's name, fingerprint, platform, code and time left. While the controller takes no more requests, the page says until when, and offers an invite.
+- **Source, Sources → Join without an invite:** asks one controller once, each time a person presses the button: never on opening the page, on a reload or after a failure. It shows the code as soon as the node gives it.
+- **The comparison is one component on both screens,** so both show the code alike:
+  - It asks for both screens to be in view, or for a call with someone who sees the other one.
+  - The refusing button comes first. The confirming button isn't styled as the primary one, never gets the focus by itself, and takes a click only after it and its code have been in one place on the screen for a second. So neither a double click nor something that moves on the page can confirm.
+  - Confirming sends the code that is on the screen, never one that was read later.
+- **A request on screen is never replaced.** One that ended keeps its place and its height and says so until it is dismissed, and nothing that changes by itself is above the requests, so no other request moves under a pointer or finger. When the source's node answers with another code, another controller, or a request that has no code yet, the first one has ended: its code goes, the screen says so, and nothing takes its place until a person presses Ask again.
+- An approval or a rejection that the controller didn't take says so in its request until the next answer to it, and that the request is still open.
+- **How a request ended comes from the node:** the two people answer in either order, and the source is paired when the node lists it (one that was listed before: when it has linked again). Until the list tells, the screen says that it is looking, and it never says that nothing was paired because an answer is missing.
+- **"The codes differ"** ends the request, and says that someone may be in between and to use an invite.
+- **What the other computer says of itself can't pass for the code.** A request is named by the fingerprint of its key. The name comes below the answers, small, in a line that says it is what the computer calls itself, and in quotes. It is cut to one line of 32 characters, without direction marks, line breaks or stacked marks, and with every digit hidden when there are more than four. The system is shown only when it is one FOLO knows, in FOLO's words.
+- The header says when a source asks to join, with a link to the requests, on every page but Sources itself, wizards and the first run.
 
 ## Responsive and touch rules
 
@@ -137,8 +159,9 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 **Shortcuts.** Delete, Escape, Ctrl/⌘+D, Ctrl/⌘+Z, `[` and `]` do nothing while typing in a field. **Delete** removes a segment only with the focus on the segment: its row in the list, which removes that one, or the spectrum, strip or track, which removes the selected one. On a slider, a switch, a button or an open menu it does nothing. Ctrl/⌘+Z takes the Undo a message offers. `[` and `]` are single characters, so Settings can turn them off (WCAG 2.1.4).
 
 **Focus** is never lost when the page changes under it:
-- **Another section:** focus goes to the start of the page, and the document's title names the section. "Go to the page", which skips the header and the sections, is the first tab stop. During the first run it leads to the title of the step, never past the photosensitivity warning.
-- **A step of a wizard or of zone setup:** its title. When the first run closes: the start of the page.
+- **Another section:** focus goes to the start of the page, and the document's title names the section. "Go to the page", which skips the header and the sections, is the first tab stop. During the first run or a task it leads to the title of the step, never past the photosensitivity warning.
+- **A step of a wizard or of zone setup:** its title. When the first run or a task closes: the start of the page. The document's title names the task.
+- **A button that goes, or is unavailable while something is asked:** the button itself once it is back, else the title of the wizard or sheet around it, else the start of the page. A wizard's own buttons stay focusable while unavailable. Nothing moves the focus to a button that confirms a code.
 - **A confirmation or a form that opens in place:** its Cancel button or its first field. Escape cancels it. Closing returns focus to what opened it.
 - **One Escape does one thing, the innermost:** in a form with an armed confirm button, the first one disarms the button and the next one closes the form.
 - **A segment deleted or duplicated:** the row of the segment that is now selected, or **Add segment** when none is left.
@@ -149,7 +172,7 @@ WCAG 2.2 AA for everything outside the canvases' own drawing, and **a keyboard p
 - Every button that unfolds something has `aria-expanded` and `aria-controls`.
 - Canvases have a name, and a description of what the arrow keys do in the mode the canvas is in, how to change it (Enter starts editing, Escape ends it), and the item and part the keys move. After a key they say what the change came to.
 - On a zoomed track or map the view follows what the keys move, once that is out of sight.
-- Status changes (offline and back, a failed save and its recovery, the audio and output status) and messages are polite live regions. A region speaks only once its text has settled, so a held key, a meter or live data never announces at frame rate. "Unsaved" is shown but not spoken, since every edit passes through it.
+- Status changes (offline and back, a failed save and its recovery, a source that asks to join, the audio and output status) and messages are polite live regions. A region speaks only once its text has settled, so a held key, a meter or live data never announces at frame rate. "Unsaved" is shown but not spoken, since every edit passes through it.
 - Meters and beat dots are labelled images, never live regions.
 - Sliders with a curved scale say their value, not their position.
 

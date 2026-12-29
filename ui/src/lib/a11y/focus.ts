@@ -14,18 +14,27 @@ export const focusLost = (): boolean => !document.activeElement || document.acti
 
 type Finder = () => HTMLElement | null | undefined;
 
+/** The title of the open sheet or the wizard (Wizard.svelte) around an element: a sheet makes the page behind it inert. */
+function titleAround(element: Element | null): Finder {
+  const around = element?.closest("dialog, .wizard");
+  return () =>
+    around?.isConnected && !around.matches("dialog:not([open])") ? around.querySelector<HTMLElement>("h2") : null;
+}
+
 /**
- * Notes whether something has focus now. The returned function, called after
- * a change that may have removed it, focuses the first of the given elements
- * that is there, or the start of the page. Without focus to begin with (a
+ * Notes what has focus now. The returned function, called after a change that
+ * may have removed or disabled it, focuses the first that is there of: the
+ * given elements, the one that had it, the title of the sheet or wizard it was
+ * in, the start of the page. Without focus to begin with (a
  * press in Safari gives a button none) nothing moves, nor scrolls.
  */
 export function holdFocus(): (...finders: Finder[]) => Promise<void> {
-  const had = !focusLost();
+  const from = focusLost() ? null : (document.activeElement as HTMLElement);
+  const title = titleAround(from);
   return async (...finders) => {
     await tick();
-    for (const find of [...finders, pageStart]) {
-      if (!had || !focusLost()) return;
+    for (const find of [...finders, () => from, title, pageStart]) {
+      if (!from || !focusLost()) return;
       const element = find();
       if (element?.isConnected) element.focus();
     }

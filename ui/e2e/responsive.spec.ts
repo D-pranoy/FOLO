@@ -76,6 +76,15 @@ async function node(page: Page): Promise<Node> {
       output: "element",
       settings: { kind: "wled", host: "wled.test", transport: "ddp", timeout_s: 2 },
     },
+    {
+      id: "h1",
+      kind: "hue",
+      name: "The bridge in the living room",
+      enabled: true,
+      rate_hz: 40,
+      output: "element",
+      settings: { kind: "hue", bridge_id: "001788fffe000001", address: "bridge.test", streaming_mode: "managed" },
+    },
   ];
   const source = (id: string, name: string) => ({
     id,
@@ -95,6 +104,21 @@ async function node(page: Page): Promise<Node> {
     if (path === "/state") return route.fulfill({ json: now });
     if (path === "/library/items") return route.fulfill({ json: library[url.searchParams.get("type") ?? ""] ?? [] });
     if (path === "/library/packs/folo%2Fcore") return route.fulfill({ json: pack("core/folo-pack.json") });
+    if (path === "/providers/discover") {
+      return route.fulfill({
+        json: [
+          { kind: "wled", id: "aabbcc", name: "The shelf strip above the television", address: "192.0.2.14" },
+          { kind: "hue", id: "001788fffe000002", name: "The bridge in the hall", address: "192.0.2.15" },
+        ],
+      });
+    }
+    if (path === "/providers/h1/admin/entertainment") {
+      const area = (id: string, name: string) => ({ id, name, lights: ["Lamp"], in_use_by_another_app: true });
+      return route.fulfill({ json: { areas: [area("a1", "Television area"), area("a2", "Dining table")] } });
+    }
+    if (path === "/providers/w1/admin/info") {
+      return route.fulfill({ json: { name: "Shelf strip", leds: { count: 60, lc: 1 }, targets: ["strip"] } });
+    }
     if (path === "/show" && request.method() === "PUT") {
       now.show = { ...request.postDataJSON(), revision: now.show.revision + 1 };
       return route.fulfill({ json: now.show });
@@ -241,6 +265,69 @@ for (const [size, { viewport, touch }] of Object.entries(SIZES)) {
   });
 }
 
+/** Every step of the wizards, as this browser would keep it. */
+const STEPS: [name: string, address: string, stored: object][] = [
+  ...["role", "audio", "lights", "zone", "scene", "add"].map((at): [string, string, object] => [
+    `first run, ${at}`,
+    "/",
+    { controller: { at, done: ["welcome", "warning"] } },
+  ]),
+  ...["type", "name", "lights", "place", "test", "on", "scene"].map((at): [string, string, object] => [
+    `create a zone, ${at}`,
+    "/#/setup/create-zone",
+    { "create-zone": { at }, "create-zone-draft": { name: "Shelf", zone: "93fb610b" } },
+  ]),
+  ["add WLED, find", "/#/setup/add-wled", {}],
+  ["add WLED, check", "/#/setup/add-wled", { "add-wled": { at: "check" }, "add-wled-draft": { provider: "w1" } }],
+  ["add a source, how", "/#/setup/add-source", {}],
+  ["add a source, join", "/#/setup/add-source", { "add-source": { at: "join" } }],
+];
+
+for (const [size, { viewport, touch }] of Object.entries(SIZES)) {
+  test.describe(`wizards on a ${size}`, () => {
+    test.use({ viewport, hasTouch: touch, isMobile: touch });
+
+    test(`each step fits${touch ? ", and fingers hit its controls" : ""}`, async ({ page }, info) => {
+      // Many pages, one after the other
+      test.setTimeout(300_000);
+      const problems: string[] = [];
+      page.on("pageerror", (error) => problems.push(error.message));
+      await node(page);
+      await page.goto("/");
+      const wizard = page.locator(".wizard");
+      for (const [name, address, stored] of STEPS) {
+        const setUp = { controller: { done: ["warning"], closed: true }, ...stored };
+        await page.evaluate((value) => localStorage.setItem("folo.wizards", value), JSON.stringify(setUp));
+        await page.goto("about:blank");
+        await page.goto(address);
+        await expect(wizard, name).toBeVisible();
+        await expect(page.getByRole("navigation", { name: "Sections" })).toBeHidden();
+        const search = wizard.getByRole("button", { name: "Search the network" });
+        if (await search.count()) {
+          await search.click();
+          await expect(
+            wizard.getByRole("button", { name: /The bridge in the hall|Search again/ }).first(),
+          ).toBeVisible();
+        }
+        await page.screenshot({
+          path: `screenshots/responsive/${info.project.name}-${size}-${name.replace(/[ ,]+/g, "-")}.png`,
+          fullPage: true,
+        });
+        expect.soft(await overflowing(page), name).toEqual([]);
+        // A button too low for its text would show it over the next one
+        const cut = await wizard.evaluate((element) =>
+          [...element.querySelectorAll("button")]
+            .filter((button) => button.scrollHeight > button.clientHeight + 2)
+            .map((button) => button.textContent.trim()),
+        );
+        expect.soft(cut, name).toEqual([]);
+        if (touch) expect.soft(await small(page.locator("body")), name).toEqual([]);
+      }
+      expect(problems).toEqual([]);
+    });
+  });
+}
+
 test.describe("on a phone", () => {
   test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
 
@@ -302,6 +389,33 @@ test.describe("on a phone", () => {
     await expect.poll(() => server.segments()).toEqual(["Bass", "Mids", "Highs"]);
   });
 
+  test("Escape in a sheet disarms a button first, and closes the sheet after that", async ({ page }) => {
+    await node(page);
+    await settled(page, "editor");
+    const row = page.getByRole("button", { name: "Select Mids" });
+    await row.tap();
+    const sheet = page.getByRole("dialog", { name: "Selected segment" });
+    await sheet.getByRole("button", { name: "Delete" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(sheet.getByRole("button", { name: "Confirm delete" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sheet.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    // It went to the sheet alone: the segment is there, still selected, and has the focus
+    await expect(row).toHaveAttribute("aria-pressed", "true");
+    await expect(row).toBeFocused();
+
+    // Deleted from the sheet by keyboard, the focus goes to the segment that is selected now
+    await page.keyboard.press("Enter");
+    await sheet.getByRole("button", { name: "Delete", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(sheet).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Select Highs" })).toBeFocused();
+  });
+
   test("the tools are sheets, and their Undo is inside", async ({ page }, info) => {
     await node(page);
     await settled(page, "editor");
@@ -317,8 +431,15 @@ test.describe("on a phone", () => {
     await expect(strobe).toHaveAttribute("aria-pressed", "false");
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
-    await page.getByRole("button", { name: "Colours by range" }).tap();
-    expect(await small(page.getByRole("dialog", { name: "Colours by range" }))).toEqual([]);
+    for (const tool of ["Colours by range", "Knobs", "More layers"]) {
+      await page.getByRole("button", { name: tool }).tap();
+      const open = page.getByRole("dialog", { name: tool });
+      await expect(open.getByRole("heading", { name: tool })).toBeFocused();
+      expect(await small(open), tool).toEqual([]);
+      expect(await overflowing(page), tool).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(open).toHaveCount(0);
+    }
   });
 
   /** A finger that stays down for longer than a long press. */
@@ -395,7 +516,7 @@ test("a tablet has two panes, with the inspector beside the list", async ({ brow
   const context = await browser.newContext({ viewport, hasTouch: browserName === "chromium" });
   const page = await context.newPage();
   await page.addInitScript(() =>
-    localStorage.setItem("folo.wizards", JSON.stringify({ controller: { closed: true }, source: { closed: true } })),
+    localStorage.setItem("folo.wizards", JSON.stringify({ controller: { done: ["warning"], closed: true } })),
   );
   await node(page);
   await settled(page, "editor");
@@ -576,6 +697,52 @@ test.describe("two fingers", () => {
 });
 
 // Chromium saves it by itself when the field goes; WebKit, and so every iPhone, doesn't
+test.describe("the canvases with fingers and keys", () => {
+  test.use({ viewport: SIZES.tablet.viewport, hasTouch: true, isMobile: true });
+  test.skip(({ browserName }) => browserName !== "chromium", "touch is driven through the Chrome protocol");
+
+  test("a held finger draws, a tap leaves the keys to the page, and Escape ends editing", async ({ page }) => {
+    const server = await node(page);
+    await settled(page, "editor");
+    const track = page.getByLabel("Segment track");
+    await track.evaluate((canvas) => canvas.scrollIntoView({ block: "center" }));
+    const { x, y, width, height } = await box(track);
+    const touch = await fingers(page);
+    const mids = page.getByRole("button", { name: "Select Mids" });
+
+    // A tap on a segment picks it; the arrow keys are the page's until Enter
+    await touch([x + width * 0.5, y + 16]);
+    await touch();
+    await expect(mids).toHaveAttribute("aria-pressed", "true");
+    await expect(track).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(mids).toContainText("LED 20–39");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowRight");
+    await expect(mids).toContainText("LED 21–40");
+
+    // A finger on the empty row ends editing, and draws once it was held
+    const row = y + height - 14;
+    await touch([x + width * 0.2, row]);
+    await page.waitForTimeout(700);
+    await touch([x + width * 0.3, row]);
+    await touch([x + width * 0.4, row]);
+    await touch();
+    await expect.poll(() => server.segments().length).toBe(4);
+    await page.keyboard.press("ArrowRight");
+    await expect(mids).toContainText("LED 21–40");
+
+    // Escape: out of editing first, and only then does it let go of the segment
+    const picked = page.getByRole("button", { name: /^Select /, pressed: true });
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await expect(picked).toHaveCount(1);
+    await expect(track).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(picked).toHaveCount(0);
+  });
+});
+
 test.describe("a number being typed on a phone", () => {
   test.use({ viewport: SIZES.phone.viewport, hasTouch: true, isMobile: true });
 
@@ -910,7 +1077,8 @@ test.describe("sheets on a phone", () => {
       page.getByRole("button", { name: /^Move .* up/ }),
       page.getByRole("button", { name: /^Move .* down/ }),
     ];
-    expect((await box(up.first())).y).toBe((await box(down.first())).y);
+    // Asked together with what is above it still settling
+    await expect.poll(async () => (await box(up.first())).y - (await box(down.first())).y).toBe(0);
   });
 });
 

@@ -28,6 +28,21 @@ export function current<S extends Step>(steps: readonly S[], p: Progress): S {
   return steps.find((s) => s.id === p.at) ?? steps.find((s) => !settled(p, s.id)) ?? (steps[0] as S);
 }
 
+/** Whether a required step was never done, however the rest was left. */
+export const owes = (steps: readonly Step[], p: Progress): boolean =>
+  steps.some((s) => s.required && !p.done.includes(s.id));
+
+/**
+ * The progress with nothing past a required step that isn't done: neither a
+ * later step nor the end, whatever was stored.
+ */
+export function due(steps: readonly Step[], p: Progress): Progress {
+  const owed = steps.find((s) => s.required && !p.done.includes(s.id));
+  if (!owed) return p;
+  if (p.closed) return { ...p, at: owed.id, leaving: true, closed: false };
+  return steps.indexOf(current(steps, p)) > steps.indexOf(owed) ? { ...p, at: owed.id } : p;
+}
+
 /** Moves on from the current step: to the next open one, or to the end. */
 function advance(steps: readonly Step[], p: Progress): Progress {
   const at = steps.indexOf(current(steps, p));
@@ -63,9 +78,14 @@ export function back(steps: readonly Step[], p: Progress): Progress {
   return before ? { ...p, at: before.id } : p;
 }
 
-/** Opens it again, at the first step that isn't done; a finished one starts over. */
+/** Goes to a step out of its turn, done or not; what comes after it goes on where it was. */
+export const goTo = (steps: readonly Step[], p: Progress, id: string): Progress =>
+  steps.some((s) => s.id === id) ? { ...p, at: id, closed: false } : p;
+
+/** Opens it again: at a required step still owed, else at the first that isn't done; a finished one starts over. */
 export function resume(steps: readonly Step[], p: Progress): Progress {
-  const at = steps.find((s) => !p.done.includes(s.id));
+  const open = (s: Step): boolean => !p.done.includes(s.id);
+  const at = steps.find((s) => s.required && open(s)) ?? steps.find(open);
   if (!at) return START;
   return { ...p, at: at.id, skipped: [], leaving: false, closed: false };
 }

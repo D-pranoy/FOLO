@@ -122,7 +122,7 @@ select {
   border-color: var(--line-hover);
 }
 
-.btn:disabled {
+.btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.45;
   cursor: default;
 }

@@ -1,5 +1,6 @@
 <!-- The page the node serves: the header, the sections and the one that is open. -->
 <script lang="ts">
+  import { askingSaid } from "./lib/a11y/announce";
   import { reduceTransparency, setReduceTransparency } from "./lib/appearance";
   import NavIcon from "./lib/components/NavIcon.svelte";
   import PageStart from "./lib/components/PageStart.svelte";
@@ -25,6 +26,9 @@
   import { toast } from "./lib/stores/toasts";
   import { commitTyped } from "./lib/typing";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
+  import { BUILT } from "./lib/wizards/registry";
+  import TaskLinks from "./lib/wizards/TaskLinks.svelte";
+  import { fits, taskHref, taskOf, TASKS, type TaskId } from "./lib/wizards/tasks";
 
   const session = createSession({
     onNotice: ({ reason }) =>
@@ -36,9 +40,29 @@
   let route = $state(routeOf(location.hash));
   let subroute = $state(subrouteOf(location.hash));
   let firstRun = $state<FirstRun>();
-  let settingUp = $state(false);
+  // Until the first run has said otherwise: no section and no task is there
+  // before the photosensitivity warning is answered, whatever the address says
+  let settingUp = $state(true);
+  let warned = $state(false);
+  let task = $state(taskOf(location.hash));
+  const Task = $derived(warned && task && fits(task, $app.info?.role) ? BUILT[task] : undefined);
+
+  /** The first run or a task wizard has the page to itself. */
+  const alone = $derived(($app.loaded && settingUp) || !!Task);
+
+  const here = $derived(
+    Task && task ? TASKS[task].name : alone ? "Setup" : (ROUTES.find(([id]) => id === route)?.[1] ?? ""),
+  );
+
+  /** Back to the first run, which kept its place, or to the task's section. */
+  function closeTask(next?: TaskId): void {
+    location.hash = next ? taskHref(next) : routeHref(settingUp || !task ? "home" : TASKS[task].section);
+  }
   // The zone Home and Scenes show, kept while another section is open
   let picked = $state("");
+
+  /** Sources that ask to join, on any page: a request lasts 10 minutes. */
+  const asking = $derived(Object.values($live.status?.sources ?? {}).filter((s) => s.state === "pending").length);
 
   let reduce = $state(reduceTransparency());
   let palettes = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
@@ -87,19 +111,26 @@
     closeSheet();
     const next = routeOf(location.hash);
     // The bottom navigation is reached from anywhere on a page; the next one starts at its top
-    if (next !== route) scrollTo(0, 0);
+    const nextTask = taskOf(location.hash);
+    if (next !== route || nextTask !== task) scrollTo(0, 0);
     route = next;
     subroute = subrouteOf(location.hash);
+    task = nextTask;
   }}
 />
 
 <SkipLink />
-<div class={["shell", { solo: settingUp }]}>
+<div class={["shell", { solo: alone }]}>
   <header>
     <h1>FOLO</h1>
     <span class="pills">
       {#if $app.loaded && $live.state !== "online"}
         <Pill label="Offline" status="err" />
+      {/if}
+      {#if asking && !alone && route !== "sources"}
+        <a class="link" href={routeHref("sources")}>
+          <Pill label={askingSaid(asking)} status="warn" />
+        </a>
       {/if}
       {#if $saveState === "failed"}
         <Pill label="Save failed" status="err" />
@@ -107,15 +138,15 @@
       {:else if $saveState === "unsaved"}
         <Pill label="Unsaved" status="warn" />
       {/if}
-      {#if !settingUp}
+      {#if !alone}
         <Switch label="Advanced" checked={$advanced} onchange={setAdvanced} />
       {/if}
     </span>
-    <PageStatus connection={$live.state} save={$saveState} />
+    <PageStatus connection={$live.state} save={$saveState} asking={alone ? 0 : asking} />
   </header>
 
-  <!-- The first run has the page to itself. A row, a column or the bottom bar, by width -->
-  <nav aria-label="Sections" hidden={settingUp}>
+  <!-- A wizard has the page to itself. A row, a column or the bottom bar, by width -->
+  <nav aria-label="Sections" hidden={alone}>
     {#each ROUTES as [id, name] (id)}
       <a href={routeHref(id)} aria-current={route === id ? "page" : undefined}>
         <NavIcon route={id} />
@@ -126,14 +157,16 @@
 
   <main>
     {#if $app.loaded}
-      <FirstRun bind:this={firstRun} bind:open={settingUp} {session} />
+      <FirstRun bind:this={firstRun} bind:open={settingUp} bind:warned {session} paused={!!Task} />
     {/if}
 
-    <PageStart name={ROUTES.find(([id]) => id === route)?.[1] ?? ""} away={settingUp} />
+    <PageStart name={here} away={alone} />
     {#if !$app.loaded}
       <Panel>
         <p role="status">{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
       </Panel>
+    {:else if Task}
+      <Task {session} onclose={closeTask} />
     {:else if settingUp}
       <!-- Nothing else until it is done or skipped -->
     {:else if route === "home"}
@@ -142,13 +175,14 @@
       <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
     {:else}
       {const Section = $derived(SECTIONS[route])}
+      <TaskLinks section={route} role={$app.info?.role} />
       <Section {session} advanced={$advanced} />
     {/if}
 
     <footer>
       <Switch label="Reduce transparency" bind:checked={reduce} onchange={setReduceTransparency} />
       <a class="link" href="./gallery.html">Component gallery</a>
-      {#if $app.loaded && !settingUp}
+      {#if $app.loaded && !alone}
         <button type="button" class="btn" onclick={() => firstRun?.resume()}>Open setup</button>
       {/if}
     </footer>

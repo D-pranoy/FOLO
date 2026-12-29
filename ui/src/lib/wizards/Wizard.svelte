@@ -5,6 +5,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
+  import { rescueFocus } from "../a11y/focus";
   import Panel from "../components/Panel.svelte";
 
   interface Action {
@@ -21,24 +22,57 @@
     primary?: Action;
     secondary?: Action;
     onback?: () => void;
+    /** A step people look for again, from any other. */
+    find?: Action;
     /** Leaves this decision for later. */
     onskip?: () => void;
+    /** What leaving it is called. */
+    skip?: string;
     /** Leaves the whole wizard for later. */
     onskipall?: () => void;
+    /** What leaving the whole wizard is called. */
+    leave?: string;
     children: Snippet;
   }
 
-  let { title, step, steps, primary, secondary, onback, onskip, onskipall, children }: Props = $props();
+  let {
+    title,
+    step,
+    steps,
+    primary,
+    secondary,
+    onback,
+    find,
+    onskip,
+    skip = "Skip this step",
+    onskipall,
+    leave = "Skip setup",
+    children,
+  }: Props = $props();
   let heading = $state<HTMLHeadingElement>();
+  let frame: HTMLElement | undefined;
 
   // Each new step starts at its title, for keyboards and screen readers
   $effect(() => {
     void title;
     heading?.focus();
+    // One that opens above what was pressed: WebKit doesn't always follow the focus
+    heading?.scrollIntoView({ block: "nearest" });
   });
+
+  // The button that was pressed may go within a step, as while a bridge is asked
+  $effect.pre(() => {
+    void [primary, secondary, onback, onskip];
+    if (frame?.contains(document.activeElement)) void rescueFocus();
+  });
+
+  /** Unavailable, but still focusable: a disabled button would drop the focus it has. */
+  const press = (action: Action): void => {
+    if (!action.disabled) action.onclick();
+  };
 </script>
 
-<div class="wizard">
+<div class="wizard" bind:this={frame}>
   <Panel>
     <p class="section-label">Step {step} of {steps}</p>
     <h2 bind:this={heading} data-page-start tabindex="-1">{title}</h2>
@@ -47,22 +81,23 @@
     </div>
     <div class="answers">
       {#if primary}
-        <button type="button" class="btn primary" disabled={primary.disabled} onclick={primary.onclick}>
+        <button type="button" class="btn primary" aria-disabled={!!primary.disabled} onclick={() => press(primary)}>
           {primary.label}
         </button>
       {/if}
       {#if secondary}
-        <button type="button" class="btn" disabled={secondary.disabled} onclick={secondary.onclick}>
+        <button type="button" class="btn" aria-disabled={!!secondary.disabled} onclick={() => press(secondary)}>
           {secondary.label}
         </button>
       {/if}
     </div>
-    {#if onback || onskip || onskipall}
+    {#if onback || find || onskip || onskipall}
       <div class="ways">
         {#if onback}<button type="button" class="btn" onclick={onback}>Back</button>{/if}
+        {#if find}<button type="button" class="btn" onclick={find.onclick}>{find.label}</button>{/if}
         <span></span>
-        {#if onskip}<button type="button" class="btn" onclick={onskip}>Skip this step</button>{/if}
-        {#if onskipall}<button type="button" class="btn" onclick={onskipall}>Skip setup</button>{/if}
+        {#if onskip}<button type="button" class="btn" onclick={onskip}>{skip}</button>{/if}
+        {#if onskipall}<button type="button" class="btn" onclick={onskipall}>{leave}</button>{/if}
       </div>
     {/if}
   </Panel>
