@@ -30,6 +30,8 @@ pub struct DiscoveryConfig {
     pub cloud_roots: Vec<Vec<u8>>,
     /// How long the discovery service has to answer.
     pub cloud_timeout: Duration,
+    /// Answers with these bridges and asks nobody: the demo's.
+    pub fixed: Option<Vec<Candidate>>,
 }
 
 impl Default for DiscoveryConfig {
@@ -40,6 +42,7 @@ impl Default for DiscoveryConfig {
             cloud_url: Some("https://discovery.meethue.com/".to_owned()),
             cloud_roots: Vec::new(),
             cloud_timeout: Duration::from_secs(5),
+            fixed: None,
         }
     }
 }
@@ -198,6 +201,9 @@ pub fn candidates_from_cloud(answer: &Value) -> Vec<Candidate> {
 /// Finds bridges: mDNS, then (only if that found none) the discovery service. A source that
 /// fails is logged and counts as having found nothing.
 pub async fn discover(config: &DiscoveryConfig) -> Vec<Candidate> {
+    if let Some(fixed) = &config.fixed {
+        return fixed.clone();
+    }
     let mut found = match mdns(config).await {
         Ok(found) => found,
         Err(e) => {

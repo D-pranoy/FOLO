@@ -3,7 +3,6 @@
 //! zone is created through the API, only for what the client left out, and
 //! never when a document is loaded or migrated.
 
-use folo_supervisor::config::LOCAL_SOURCE;
 use serde_json::{Value, json};
 
 /// Makes a fresh id.
@@ -20,10 +19,11 @@ const MAX_MAPPINGS: usize = 512;
 
 /// Fills in `zone`, the clamped form of `sent`, with the defaults its `type`
 /// calls for. `surfaces` is filled in only when `sent` has no such key, and
-/// likewise `mappings`, so whatever the client sent stays as sent.
-pub fn apply(sent: &Value, zone: &mut Value, new_id: NewId) {
+/// likewise `mappings`, so whatever the client sent stays as sent. The new
+/// surfaces name `sources`, in that order.
+pub fn apply(sent: &Value, zone: &mut Value, sources: &[String], new_id: NewId) {
     if omitted(sent, "surfaces") {
-        zone["surfaces"] = Value::Array(surfaces(zone, new_id));
+        zone["surfaces"] = Value::Array(surfaces(zone, sources, new_id));
     }
     if omitted(sent, "mappings") {
         zone["mappings"] = Value::Array(mappings(zone, new_id));
@@ -59,14 +59,14 @@ fn strip_role(target: &Value) -> String {
 }
 
 /// A `canvas` surface of the default resolution on `plane`.
-fn canvas(role: &str, plane: &Value, id: &str) -> Value {
+fn canvas(role: &str, plane: &Value, sources: &[String], id: &str) -> Value {
     json!({
         "id": id,
         "kind": "canvas",
         "resolution": {"width": CANVAS_CELLS.0, "height": CANVAS_CELLS.1},
         "placement": {"kind": "plane", "plane": plane},
         "role": role,
-        "sources": [LOCAL_SOURCE],
+        "sources": sources,
     })
 }
 
@@ -131,11 +131,12 @@ fn has_tv(zone: &Value) -> bool {
 /// Every zone gets `canvas.room`, a screen zone with a TV also
 /// `canvas.screen`, and each line target a `strip.<target>`. The strips
 /// that would not fit under the schema's limit are left out.
-fn surfaces(zone: &Value, new_id: NewId) -> Vec<Value> {
-    let mut all = vec![canvas("canvas.room", &room_plane(zone), &new_id())];
+fn surfaces(zone: &Value, sources: &[String], new_id: NewId) -> Vec<Value> {
+    let room = canvas("canvas.room", &room_plane(zone), sources, &new_id());
+    let mut all = vec![room];
     if has_tv(zone) {
         let plane = screen_plane(&zone["reference"]);
-        all.push(canvas("canvas.screen", &plane, &new_id()));
+        all.push(canvas("canvas.screen", &plane, sources, &new_id()));
     }
     for target in zone["targets"]
         .as_array()
@@ -153,7 +154,7 @@ fn surfaces(zone: &Value, new_id: NewId) -> Vec<Value> {
             "resolution": {"width": target["geometry"]["count"].as_u64().unwrap_or(1), "height": 1},
             "placement": {"kind": "none"},
             "role": strip_role(target),
-            "sources": [LOCAL_SOURCE],
+            "sources": sources,
         }));
     }
     all
@@ -213,7 +214,13 @@ fn mappings(zone: &Value, new_id: NewId) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use folo_supervisor::config::LOCAL_SOURCE;
+
     use super::*;
+
+    fn local() -> Vec<String> {
+        vec![LOCAL_SOURCE.to_owned()]
+    }
 
     fn ids() -> impl FnMut() -> String {
         let mut next = 0;
@@ -248,16 +255,28 @@ mod tests {
     fn every_type_but_a_tv_screen_gets_the_room_canvas_only() {
         for kind in ["music", "screen", "desk", "room", "custom"] {
             let mut zone = zone(kind, "none", &[]);
-            apply(&json!({}), &mut zone, &mut ids());
+            apply(&json!({}), &mut zone, &local(), &mut ids());
             assert_eq!(roles(&zone), ["canvas.room"], "{kind}");
             assert_eq!(zone["surfaces"][0]["sources"], json!([LOCAL_SOURCE]));
         }
     }
 
     #[test]
+    fn every_new_surface_names_the_sources_it_is_given() {
+        for sources in [json!([]), json!(["pc", "laptop"])] {
+            let mut zone = zone("screen", "tv", &[line("t1", 30)]);
+            let given: Vec<String> = serde_json::from_value(sources.clone()).unwrap();
+            apply(&json!({}), &mut zone, &given, &mut ids());
+            let surfaces = zone["surfaces"].as_array().unwrap();
+            assert_eq!(surfaces.len(), 3);
+            assert!(surfaces.iter().all(|s| s["sources"] == sources), "{zone}");
+        }
+    }
+
+    #[test]
     fn the_room_canvas_covers_the_floor_with_row_zero_on_the_far_side() {
         let mut zone = zone("room", "none", &[]);
-        apply(&json!({}), &mut zone, &mut ids());
+        apply(&json!({}), &mut zone, &local(), &mut ids());
         let surface = &zone["surfaces"][0];
         assert_eq!(surface["resolution"], json!({"width": 64, "height": 36}));
         let plane = &surface["placement"]["plane"];
@@ -270,7 +289,7 @@ mod tests {
     fn a_screen_zone_with_a_tv_gets_the_screen_canvas_on_the_tv_plane() {
         let mut zone = zone("screen", "tv", &[]);
         zone["reference"]["position"] = json!({"x": 1.0, "y": 2.0, "z": 0.8});
-        apply(&json!({}), &mut zone, &mut ids());
+        apply(&json!({}), &mut zone, &local(), &mut ids());
         assert_eq!(roles(&zone), ["canvas.room", "canvas.screen"]);
         let plane = &zone["surfaces"][1]["placement"]["plane"];
         assert_eq!(plane["origin"], json!({"x": 0.4, "y": 2.0, "z": 1.14}));
@@ -282,7 +301,7 @@ mod tests {
     fn a_tv_outside_a_screen_zone_and_a_screen_without_a_tv_get_no_screen_canvas() {
         for (kind, reference) in [("desk", "tv"), ("screen", "desk"), ("screen", "none")] {
             let mut zone = zone(kind, reference, &[]);
-            apply(&json!({}), &mut zone, &mut ids());
+            apply(&json!({}), &mut zone, &local(), &mut ids());
             assert_eq!(roles(&zone), ["canvas.room"], "{kind} {reference}");
         }
     }
@@ -291,7 +310,7 @@ mod tests {
     fn the_orientation_turns_the_screen_about_its_centre() {
         let mut first = zone("screen", "tv", &[]);
         first["reference"]["orientation"]["yaw"] = json!(90.0);
-        apply(&json!({}), &mut first, &mut ids());
+        apply(&json!({}), &mut first, &local(), &mut ids());
         let plane = &first["surfaces"][1]["placement"]["plane"];
         assert_eq!(plane["u"], json!({"x": 0.0, "y": 1.2, "z": 0.0}));
         assert_eq!(plane["origin"], json!({"x": 0.0, "y": -0.6, "z": 0.34}));
@@ -305,7 +324,7 @@ mod tests {
         ] {
             let mut turned = zone("screen", "tv", &[]);
             turned["reference"]["orientation"][key] = json!(angle);
-            apply(&json!({}), &mut turned, &mut ids());
+            apply(&json!({}), &mut turned, &local(), &mut ids());
             let plane = &turned["surfaces"][1]["placement"]["plane"];
             assert_eq!(plane[field], expected, "{key}");
         }
@@ -324,7 +343,7 @@ mod tests {
     #[test]
     fn a_line_target_gets_a_strip_and_a_one_to_one_mapping() {
         let mut zone = zone("music", "none", &[line("t1", 30)]);
-        apply(&json!({}), &mut zone, &mut ids());
+        apply(&json!({}), &mut zone, &local(), &mut ids());
         assert_eq!(roles(&zone), ["canvas.room", "strip.t1"]);
         let strip = &zone["surfaces"][1];
         assert_eq!(strip["kind"], "strip");
@@ -348,9 +367,9 @@ mod tests {
     fn other_targets_map_from_the_room_or_from_the_screen() {
         let grid = json!({"id": "g", "kind": "grid"});
         let mut room = zone("room", "none", std::slice::from_ref(&grid));
-        apply(&json!({}), &mut room, &mut ids());
+        apply(&json!({}), &mut room, &local(), &mut ids());
         let mut tv = zone("screen", "tv", &[grid]);
-        apply(&json!({}), &mut tv, &mut ids());
+        apply(&json!({}), &mut tv, &local(), &mut ids());
         for (zone, role) in [(&room, "canvas.room"), (&tv, "canvas.screen")] {
             let mapping = &zone["mappings"][0];
             assert_eq!(mapping["surface"], surface_with_role(zone, role).unwrap());
@@ -363,7 +382,7 @@ mod tests {
     #[test]
     fn a_null_counts_as_left_out_and_a_display_gets_no_mapping() {
         let mut made = zone("room", "none", &[json!({"id": "d", "kind": "display"})]);
-        apply(&json!({"surfaces": null}), &mut made, &mut ids());
+        apply(&json!({"surfaces": null}), &mut made, &local(), &mut ids());
         assert_eq!(roles(&made), ["canvas.room"]);
         assert_eq!(made["mappings"], json!([]));
     }
@@ -375,7 +394,7 @@ mod tests {
             format!("{}b", "x".repeat(70)),
         );
         let mut made = zone("room", "none", &[line(&a, 5), line(&b, 5)]);
-        apply(&json!({}), &mut made, &mut ids());
+        apply(&json!({}), &mut made, &local(), &mut ids());
         let roles = roles(&made);
         assert!(
             roles[1..].iter().all(|role| role.len() <= MAX_ROLE),
@@ -394,6 +413,7 @@ mod tests {
         apply(
             &json!({"surfaces": [], "mappings": []}),
             &mut zone,
+            &local(),
             &mut ids(),
         );
         assert_eq!(zone["surfaces"], json!([]));
@@ -404,7 +424,7 @@ mod tests {
     fn only_the_missing_half_is_filled_in() {
         let mut zone = zone("room", "none", &[line("t1", 30)]);
         zone["surfaces"] = json!([{"id": "mine", "role": "strip.t1"}]);
-        apply(&json!({"surfaces": [{}]}), &mut zone, &mut ids());
+        apply(&json!({"surfaces": [{}]}), &mut zone, &local(), &mut ids());
         assert_eq!(zone["surfaces"][0]["id"], "mine");
         assert_eq!(zone["mappings"][0]["surface"], "mine");
     }
@@ -413,7 +433,7 @@ mod tests {
     fn surfaces_stop_at_the_schema_limit_and_their_targets_get_no_mapping() {
         let targets: Vec<Value> = (0..70).map(|n| line(&format!("t{n}"), 1)).collect();
         let mut zone = zone("room", "none", &targets);
-        apply(&json!({}), &mut zone, &mut ids());
+        apply(&json!({}), &mut zone, &local(), &mut ids());
         assert_eq!(zone["surfaces"].as_array().unwrap().len(), MAX_SURFACES);
         assert_eq!(zone["mappings"].as_array().unwrap().len(), MAX_SURFACES - 1);
     }

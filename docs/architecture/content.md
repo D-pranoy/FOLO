@@ -1,6 +1,6 @@
 # Content: palettes, reactions, looks, scenes and packs
 
-Status: Accepted · Implementation: Partial (the built-in packs and the alias table in `packs/`, generated and tested against the builders; the library service reads, installs, edits and exports packs; applying them and backup are not started)
+Status: Accepted · Implementation: Partial (the built-in packs and the alias table in `packs/`, generated and tested against the builders; the library service reads, installs, edits and exports packs, applies scenes, resets, backs up and restores)
 
 Decided in [ADR-0021](../decisions/ADR-0021-content-packs.md) and [ADR-0038](../decisions/ADR-0038-content-library.md). Formats are in [pack format](../specs/pack-format.md), and the library's routes in the [client API](../specs/client-api.md#library).
 
@@ -43,7 +43,9 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D16.
 - **Simple:** a gallery with animated previews; one click applies a scene; 2–5 macro knobs per scene (intensity, speed, sensitivity, colours).
 - **Mix and match:** swap the palette, reaction or effect of one role or layer.
 - **Full control:** every parameter of every layer, through the schema-driven inspector.
-- **No data is lost moving between levels.** Editing a parameter that a macro drives detaches that parameter only, and the UI marks it as overridden.
+- **No data is lost moving between levels.** Editing a parameter that a macro drives detaches that parameter only, and the UI marks it as overridden. No field stores this: a parameter whose value isn't what its knob writes is detached, and one that a knob passes on its way stays detached while the page is open. "Follow the knob" puts the knob's value back.
+- **A knob writes only what the node keeps.** It stops at the effect's limits and at the number a parameter is paired with (the other end of a band, a threshold's ceiling), which it leaves as it is, so turning a knob back restores what was there.
+- **New knobs** are made in the editor, over one parameter of a strip's layers. A new knob changes nothing until it is turned.
 
 **Applying copies and records provenance** (pack, version, item id). When a pack updates, the UI offers "re-apply, keeping my changes".
 
@@ -64,7 +66,7 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D11 to D16.
   | `folo/effects` | 32 scenes: the 14 effects and the 18 LedFx-inspired effects |
 
 - **Stable ids** replace links by name: `genre:edm` becomes `folo/genres:edm`, `fx:beat-sync` becomes `folo/effects:beat-sync`. The **alias table** (`packs/aliases.json`) keeps every existing `fx:*` and `genre:*` id working, in `default_scene` and when applying. A bare id names a scene of the show, else a saved preset in `local/my-presets` ([ADR-0038](../decisions/ADR-0038-content-library.md) D2).
-- **As data:** each built-in scene has one role, `strip.main`, and one `audio-visualizer` layer per segment its builder makes, placed by a `relative` region with `snap: nearest` at the builder's fractions, so it gives the builder's LEDs at every length. Until the UI's switch-over removes `web/`, `scripts/build_packs.py` generates the packs from the builders, and CI checks they are up to date and equivalent (the built-in golden frames byte for byte, and the layers at lengths from 1 to 2000).
+- **As data:** each built-in scene has one role, `strip.main`, and one `audio-visualizer` layer per segment its builder makes, placed by a `relative` region with `snap: nearest` at the builder's fractions, so it gives the builder's LEDs at every length. Until the UI's switch-over removes `web/`, `scripts/build_packs.py` generates the packs from the builders, and CI checks they are up to date and equivalent (the built-in golden frames byte for byte, and the layers at lengths from 1 to 2000). After that the packs are edited by hand: `scripts/packs.py stamp` writes the edited items and their hashes into the manifests, and `scripts/packs.py check` finds a pack that is not consistent, a missing pack or alias, stray files, and a licence that [ADR-0038](../decisions/ADR-0038-content-library.md) D17 does not allow while the clean-room gate is open.
 - The seven bands and six colour ranges of the editors stay in the UI.
 - **Reset all** moves to the controller (`POST /show/reset`), so it works from any client and without a UI: each zone gets the default scene, else `folo/core:default`, with master 1 and a black background.
 - The LedFx-inspired content is rewritten clean-room before the first public binary release ([ADR-0023](../decisions/ADR-0023-legacy-code-and-licensing.md)), tracked in the [effect specifications](../specs/effects/README.md).

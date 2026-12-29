@@ -212,6 +212,42 @@ impl SurfaceFrame {
             Pixels::RgbF32(values) => values.clone(),
         }
     }
+
+    /// Applies a surface's `master` (0–1) to frames that don't have it yet, as
+    /// a program outside FOLO sends them (ADR-0050 D15): whole numbers are
+    /// truncated, as the engine's are, and floats end up within 0–255, NaN as 0.
+    pub fn apply_master(&mut self, master: f64) {
+        let master = if master.is_nan() {
+            0.0
+        } else {
+            master.clamp(0.0, 1.0)
+        };
+        // Products of a channel value and 0–1: they fit the value's own type
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        match &mut self.pixels {
+            Pixels::Rgb8(values) if master < 1.0 => {
+                for value in values {
+                    *value = (f64::from(*value) * master) as u8;
+                }
+            }
+            Pixels::Rgb16(values) if master < 1.0 => {
+                for value in values {
+                    *value = (f64::from(*value) * master) as u16;
+                }
+            }
+            Pixels::Rgb8(_) | Pixels::Rgb16(_) => {}
+            Pixels::RgbF32(values) => {
+                for value in values {
+                    let kept = if value.is_nan() {
+                        0.0
+                    } else {
+                        value.clamp(0.0, 255.0)
+                    };
+                    *value = (f64::from(kept) * master) as f32;
+                }
+            }
+        }
+    }
 }
 
 /// A decoded signal frame (`FOLG`).
@@ -241,13 +277,33 @@ fn le_u64(data: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// Reads a surface frame. The reserved bytes aren't checked, as Python's
-/// decoder doesn't.
+/// A surface frame's header, read without its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceHeader {
+    /// How the cells are stored.
+    pub format: PixelFormat,
+    /// The header's flags, never with the LZ4 bit.
+    pub flags: u8,
+    /// The surface index.
+    pub index: u16,
+    /// Cells across.
+    pub width: u16,
+    /// Cells down.
+    pub height: u16,
+    /// Counts the frames sent for the surface.
+    pub sequence: u32,
+    /// The source's monotonic clock, µs.
+    pub timestamp_us: u64,
+    /// The reserved fields are all zero, as the layout wants them.
+    pub reserved_zero: bool,
+}
+
+/// Reads a surface frame's header and checks that the payload is there, without
+/// copying it. Whether the reserved bytes are zero is only told.
 ///
 /// # Errors
-/// A [`FrameError`] when the bytes aren't a version 1 surface frame, when the
-/// LZ4 flag is set, or when the payload isn't `width × height × 3` values.
-pub fn decode_surface(data: &[u8]) -> Result<SurfaceFrame, FrameError> {
+/// As [`decode_surface`].
+pub fn surface_header(data: &[u8]) -> Result<SurfaceHeader, FrameError> {
     if data.len() < SURFACE_HEADER_LEN {
         return Err(FrameError::TooShort);
     }
@@ -276,7 +332,28 @@ pub fn decode_surface(data: &[u8]) -> Result<SurfaceFrame, FrameError> {
             actual: payload.len(),
         });
     }
-    let pixels = match format {
+    Ok(SurfaceHeader {
+        format,
+        flags,
+        index,
+        width,
+        height,
+        sequence,
+        timestamp_us,
+        reserved_zero: data[7] == 0 && data[14..16] == [0, 0],
+    })
+}
+
+/// Reads a surface frame. The reserved bytes aren't checked, as Python's
+/// decoder doesn't.
+///
+/// # Errors
+/// A [`FrameError`] when the bytes aren't a version 1 surface frame, when the
+/// LZ4 flag is set, or when the payload isn't `width × height × 3` values.
+pub fn decode_surface(data: &[u8]) -> Result<SurfaceFrame, FrameError> {
+    let header = surface_header(data)?;
+    let payload = &data[SURFACE_HEADER_LEN..];
+    let pixels = match header.format {
         PixelFormat::Rgb8 => Pixels::Rgb8(payload.to_vec()),
         PixelFormat::Rgb16 => Pixels::Rgb16(
             payload
@@ -296,12 +373,12 @@ pub fn decode_surface(data: &[u8]) -> Result<SurfaceFrame, FrameError> {
         ),
     };
     Ok(SurfaceFrame {
-        index,
-        flags,
-        sequence,
-        timestamp_us,
-        width,
-        height,
+        index: header.index,
+        flags: header.flags,
+        sequence: header.sequence,
+        timestamp_us: header.timestamp_us,
+        width: header.width,
+        height: header.height,
         pixels,
     })
 }
@@ -443,6 +520,40 @@ mod tests {
             ])
         );
         assert_eq!(encode_surface(&frame).unwrap(), SURFACE_FIXTURE);
+    }
+
+    #[test]
+    fn a_header_is_read_without_the_cells_and_tells_of_reserved_bytes() {
+        let header = surface_header(SURFACE_FIXTURE).unwrap();
+        assert_eq!((header.index, header.width, header.height), (0, 4, 1));
+        assert_eq!((header.sequence, header.format), (42, PixelFormat::Rgb8));
+        assert!(header.reserved_zero);
+        for at in [7, 14, 15] {
+            let mut odd = SURFACE_FIXTURE.to_vec();
+            odd[at] = 1;
+            assert!(!surface_header(&odd).unwrap().reserved_zero, "byte {at}");
+            // Only told: the source link takes such a frame, as it did
+            assert!(decode_surface(&odd).is_ok());
+        }
+    }
+
+    #[test]
+    fn master_is_applied_and_floats_end_up_in_range() {
+        let mut frame = strip(Pixels::Rgb8(vec![255, 101, 0]), 1);
+        frame.apply_master(0.5);
+        assert_eq!(frame.pixels, Pixels::Rgb8(vec![127, 50, 0]));
+        let mut frame = strip(Pixels::Rgb16(vec![65_535, 3, 0]), 1);
+        frame.apply_master(0.5);
+        assert_eq!(frame.pixels, Pixels::Rgb16(vec![32_767, 1, 0]));
+        let odd = vec![f32::NAN, -4.0, f32::INFINITY];
+        let mut frame = strip(Pixels::RgbF32(odd), 1);
+        frame.apply_master(1.0);
+        assert_eq!(frame.pixels, Pixels::RgbF32(vec![0.0, 0.0, 255.0]));
+        for (master, value) in [(1.0, 200), (7.0, 200), (f64::NAN, 0), (-1.0, 0)] {
+            let mut frame = strip(Pixels::Rgb8(vec![200; 3]), 1);
+            frame.apply_master(master);
+            assert_eq!(frame.pixels, Pixels::Rgb8(vec![value; 3]), "{master}");
+        }
     }
 
     #[test]

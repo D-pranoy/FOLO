@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use folo_protocol::generated::{
-    DiscoveredDevice, ProviderInstance, ProviderInstanceKind, ProviderSecrets,
+    DiscoveredDevice, HueBridge, ProviderInstance, ProviderInstanceKind, ProviderSecrets,
 };
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 use crate::error::{AdminError, ProviderError};
 use crate::types::{BoxFuture, DeliveryPolicy, DescribedTarget, ElementFrame, TargetOutput};
@@ -27,6 +28,75 @@ pub trait ProviderKind: Send + Sync {
         instance: &ProviderInstance,
         secrets: Option<&ProviderSecrets>,
     ) -> Result<Arc<dyn Provider>, ProviderError>;
+
+    /// Pairs with an instance's device through its button, for a kind that does (Hue's link
+    /// button); `None` for one that doesn't. `waiting` is told what to do while the button is
+    /// waited for. The credentials are the caller's to keep; they are never logged.
+    fn pair<'a>(
+        &'a self,
+        instance: &'a ProviderInstance,
+        request: PairRequest,
+        waiting: mpsc::Sender<PairWaiting>,
+    ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
+        let _ = (instance, request, waiting);
+        None
+    }
+
+    /// Asks which device is at the address in the settings of `candidate`, an instance that
+    /// isn't stored: for a kind whose instances need an id that a person can't be expected to
+    /// know (a Hue bridge's); `None` for any other. The answer is the device's own claim. It is
+    /// to be confirmed by a person, and proves nothing to a later [`pair`](Self::pair) or
+    /// [`create`](Self::create). Nothing is stored and no credentials are sent.
+    fn probe<'a>(
+        &'a self,
+        candidate: &'a ProviderInstance,
+    ) -> Option<BoxFuture<'a, Result<HueBridge, ProviderError>>> {
+        let _ = candidate;
+        None
+    }
+}
+
+/// What a pairing is asked for.
+#[derive(Clone, Debug, Default)]
+pub struct PairRequest {
+    /// This computer's name, for the device's list of applications.
+    pub device_name: String,
+    /// The fingerprint of a certificate a person confirmed (SHA-256, hex), for a device whose
+    /// certificate no known authority signed.
+    pub certificate_sha256: Option<String>,
+    /// Whether the instance holds credentials of an earlier pairing: its device was trusted then.
+    pub paired_before: bool,
+    /// The address is the client's and not the stored one: until the device there is recognised,
+    /// a failure says no more than a [`probe`](ProviderKind::probe) does.
+    pub elsewhere: bool,
+}
+
+/// What a pairing waits for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairWaiting {
+    /// What to tell the person.
+    pub message: String,
+    /// How much longer the button is waited for.
+    pub seconds_left: u64,
+}
+
+/// Why a pairing gave no credentials.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PairFailure {
+    /// Nobody pressed the device's button in time.
+    TimedOut,
+    /// No known authority signed the device's certificate, and nobody confirmed it.
+    Unconfirmed {
+        /// What to tell the person.
+        message: String,
+        /// The certificate's fingerprint (SHA-256, lowercase hex), to confirm and send back as
+        /// [`PairRequest::certificate_sha256`].
+        certificate_sha256: String,
+        /// Whether the device was trusted before with another certificate.
+        changed: bool,
+    },
+    /// What to tell the person. It names no secret.
+    Failed(String),
 }
 
 /// Whether an administration request reads or changes.
@@ -76,6 +146,18 @@ pub trait Provider: Send + Sync {
     /// (Hyperion's token after a login that worked). The node keeps them in `secrets.json`
     /// after each change; a kind without credentials of its own answers `None`.
     fn secrets(&self) -> Option<ProviderSecrets> {
+        None
+    }
+
+    /// Watches what changes on the device itself, for a kind that can tell (Hue's entertainment
+    /// areas); `None` for one that can't. The future sends an empty list once it watches, then
+    /// the changed things' ids, the device's own, and ends when the device's stream does or the
+    /// receiver is gone.
+    fn watch_changes(
+        &self,
+        changed: mpsc::Sender<Vec<String>>,
+    ) -> Option<BoxFuture<'_, Result<(), ProviderError>>> {
+        let _ = changed;
         None
     }
 

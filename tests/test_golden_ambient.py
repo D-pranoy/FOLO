@@ -3,13 +3,12 @@ The inputs of the controller's ambient light (RB-08 step 3): what
 scripts/make_golden.py --only ambient wrote to tests/golden/ambient/ is what the
 engine's reactive frames and activity are today. The Rust tests
 (crates/folo-compositor/tests/ambient_golden.rs) apply the zone ambient light to
-them and compare with the legacy renderer's frames:
+them and compare with the frames of the reference light (tests/ambient_light.py):
 
 - the five ambient cases of tests/golden/renderer/ (master 1), whose PNGs this
   file only reads;
 - four cases with master below 1 and silence in the middle (fade in, fade out
-  from part way), whose expected frames the legacy renderer wrote beside their
-  inputs.
+  from part way), whose expected frames are beside their inputs.
 """
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ def test_inputs_unchanged(name: str) -> None:
 
 
 @pytest.mark.parametrize('name', MASTER_NAMES)
-def test_expected_frames_are_the_legacy_renderers(name: str) -> None:
+def test_expected_frames_are_the_reference_lights(name: str) -> None:
     case = CASES[name]
     entry = MANIFEST['cases'][name]
     stored = g.read_png(g.GOLDEN_DIR / entry['expected'])

@@ -60,9 +60,10 @@
         "providers": {"$ref": "providers.json"},
         "sources": {"$ref": "sources.json"},
         "effects": {"type": "array", "items": {"$ref": "#/$defs/EffectInfo"}},
-        "system": {"$ref": "#/$defs/SystemSettings"}
+        "system": {"$ref": "#/$defs/SystemSettings"},
+        "flash_warning": {"$ref": "#/$defs/FlashWarning"}
       },
-      "required": ["info", "zones", "show", "providers", "sources", "effects", "system"],
+      "required": ["info", "zones", "show", "providers", "sources", "effects", "system", "flash_warning"],
       "additionalProperties": false
     },
     "EffectInfo": {
@@ -99,7 +100,7 @@
     "TestRequest": {
       "type": "object",
       "properties": {
-        "pattern": {"enum": ["identify", "sweep", "position"], "default": "identify"},
+        "pattern": {"enum": ["identify", "sweep", "left_right", "front_back", "floor_ceiling", "position"], "default": "identify"},
         "target": {"description": "A target id; empty for all of the zone's targets.", "type": "string", "maxLength": 64, "default": ""},
         "seconds": {"type": "number", "minimum": 1, "maximum": 60, "default": 5}
       },
@@ -162,14 +163,46 @@
       "required": ["kind", "id", "name", "address"],
       "additionalProperties": false
     },
+    "HuePairRequest": {
+      "type": "object",
+      "properties": {
+        "certificate_sha256": {"description": "The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.", "type": "string", "pattern": "^(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})$"},
+        "address": {"description": "Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.", "type": "string", "maxLength": 255, "pattern": "^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"}
+      },
+      "additionalProperties": false
+    },
     "HuePairing": {
       "description": "Progress of the link-button pairing.",
       "type": "object",
       "properties": {
         "state": {"enum": ["waiting", "paired", "failed", "timeout"]},
-        "message": {"type": "string", "maxLength": 500}
+        "message": {"type": "string", "maxLength": 500},
+        "seconds_left": {"description": "While the link button is waited for: how much longer.", "type": "integer", "minimum": 0, "maximum": 3600},
+        "certificate_sha256": {"description": "When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.", "type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "certificate_changed": {"description": "With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place.", "type": "boolean"}
       },
       "required": ["state", "message"],
+      "additionalProperties": false
+    },
+    "HueProbeRequest": {
+      "type": "object",
+      "properties": {
+        "address": {"description": "Where to look: host, host:port or an IPv6 address, in brackets when it has a port.", "type": "string", "maxLength": 255, "pattern": "^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"}
+      },
+      "required": ["address"],
+      "additionalProperties": false
+    },
+    "HueBridge": {
+      "description": "Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it.",
+      "type": "object",
+      "properties": {
+        "bridge_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+        "name": {"type": "string", "maxLength": 64},
+        "model": {"type": "string", "maxLength": 32},
+        "address": {"type": "string", "maxLength": 255},
+        "signed": {"description": "Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint.", "type": "boolean"}
+      },
+      "required": ["bridge_id", "name", "model", "address", "signed"],
       "additionalProperties": false
     },
     "InputList": {
@@ -265,10 +298,57 @@
       "required": ["id", "name", "version", "platform"],
       "additionalProperties": false
     },
+    "InviteInfo": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "maxLength": 64},
+        "uses": {"description": "How many more sources may use it.", "type": "integer", "minimum": 1, "maximum": 64},
+        "expires": {"description": "Unix seconds.", "type": "integer", "minimum": 0}
+      },
+      "required": ["id", "uses", "expires"],
+      "additionalProperties": false
+    },
     "JoinController": {
       "type": "object",
-      "properties": {"code": {"description": "folo://join?... (docs/specs/pairing-and-connect.md#source-invite).", "type": "string", "maxLength": 2048}},
+      "properties": {
+        "code": {"description": "folo://join?... (docs/specs/pairing-and-connect.md#source-invite).", "type": "string", "maxLength": 2048},
+        "become_source": {"description": "Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2).", "type": "boolean", "default": false}
+      },
       "required": ["code"],
+      "additionalProperties": false
+    },
+    "HandOverSources": {
+      "description": "Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8).",
+      "type": "object",
+      "properties": {"code": {"description": "folo://join?..., with a use for each source.", "type": "string", "maxLength": 2048}},
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "HandedOverSources": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "description": "Every paired source, in the order of sources.json.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/HandedOverSource"},
+          "maxItems": 64
+        }
+      },
+      "required": ["sources"],
+      "additionalProperties": false
+    },
+    "HandedOverSource": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "maxLength": 64},
+        "name": {"type": "string", "maxLength": 64},
+        "state": {
+          "description": "offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.",
+          "enum": ["handed_over", "offline", "refused", "failed"]
+        },
+        "message": {"type": "string", "maxLength": 500}
+      },
+      "required": ["id", "name", "state"],
       "additionalProperties": false
     },
     "JoinResult": {
@@ -294,9 +374,112 @@
         "id": {"type": "string", "maxLength": 64},
         "node": {"$ref": "#/$defs/NodeSummary"},
         "verification_code": {"description": "6 digits, also shown on the source.", "type": "string", "pattern": "^[0-9]{6}$"},
-        "expires": {"type": "integer", "minimum": 0}
+        "expires": {"description": "Unix seconds.", "type": "integer", "minimum": 0},
+        "confirmed": {"description": "The person at the source has confirmed the code.", "type": "boolean"},
+        "approved": {"description": "An admin has approved it here.", "type": "boolean"}
       },
-      "required": ["id", "node", "verification_code", "expires"],
+      "required": ["id", "node", "verification_code", "expires", "confirmed", "approved"],
+      "additionalProperties": false
+    },
+    "JoinRequests": {
+      "type": "object",
+      "properties": {
+        "requests": {"type": "array", "items": {"$ref": "#/$defs/JoinRequest"}, "maxItems": 8},
+        "limited_until": {"description": "Unix seconds: no new request is taken before. Absent while one may come; invites always work.", "type": "integer", "minimum": 0}
+      },
+      "required": ["requests"],
+      "additionalProperties": false
+    },
+    "ComparedCode": {
+      "type": "object",
+      "properties": {"verification_code": {"description": "The code a person has compared on both screens.", "type": "string", "pattern": "^[0-9]{6}$"}},
+      "required": ["verification_code"],
+      "additionalProperties": false
+    },
+    "AskController": {
+      "description": "A controller to ask, as it advertises itself.",
+      "type": "object",
+      "properties": {
+        "address": {"description": "host:port, or [IPv6]:port.", "type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"},
+        "addresses": {
+          "description": "Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name.",
+          "type": "array",
+          "items": {"type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"},
+          "maxItems": 63
+        },
+        "public_key": {"description": "Its static X25519 key: 32 bytes, base64url.", "type": "string", "maxLength": 43, "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+        "name": {"type": "string", "maxLength": 64}
+      },
+      "required": ["address", "public_key"],
+      "additionalProperties": false
+    },
+    "DiscoverControllers": {
+      "type": "object",
+      "properties": {"id": {"description": "Search only for the controller with this node id.", "type": "string", "maxLength": 16, "pattern": "^[a-z2-7]{16}$"}},
+      "additionalProperties": false
+    },
+    "FoundController": {
+      "description": "What an mDNS answer claims: it proves nothing, and anyone can use any name.",
+      "type": "object",
+      "properties": {
+        "id": {"description": "Its node id, made from the key.", "type": "string", "maxLength": 16, "pattern": "^[a-z2-7]{16}$"},
+        "fingerprint": {"description": "The id in groups, to compare with the controller's own screen.", "type": "string", "pattern": "^[a-z2-7]{4}(-[a-z2-7]{4}){3}$"},
+        "public_key": {"type": "string", "maxLength": 43, "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+        "name": {"description": "What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint.", "type": "string", "maxLength": 64},
+        "addresses": {
+          "description": "host:port, in the order to try them.",
+          "type": "array",
+          "items": {"type": "string", "maxLength": 264, "pattern": "^([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"},
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "more": {"description": "Some of the addresses that were claimed for it are left out.", "type": "boolean"},
+        "last_seen": {"description": "Unix seconds.", "type": "integer", "minimum": 0}
+      },
+      "required": ["id", "fingerprint", "public_key", "name", "addresses", "more", "last_seen"],
+      "additionalProperties": false
+    },
+    "FoundControllers": {
+      "type": "object",
+      "properties": {
+        "controllers": {"type": "array", "items": {"$ref": "#/$defs/FoundController"}, "maxItems": 64},
+        "more": {"description": "The search was full: a controller may be missing.", "type": "boolean"}
+      },
+      "required": ["controllers", "more"],
+      "additionalProperties": false
+    },
+    "ControllerIdentity": {
+      "description": "What a source needs to ask this controller to let it in.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "maxLength": 64},
+        "fingerprint": {"type": "string", "maxLength": 64},
+        "public_key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+        "name": {"type": "string", "maxLength": 64},
+        "addresses": {"description": "host:port, as in an invite.", "type": "array", "items": {"type": "string", "maxLength": 264}, "maxItems": 64}
+      },
+      "required": ["id", "fingerprint", "public_key", "name", "addresses"],
+      "additionalProperties": false
+    },
+    "AskedController": {
+      "description": "This source's join request.",
+      "type": "object",
+      "properties": {
+        "controller": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "maxLength": 64},
+            "name": {"type": "string", "maxLength": 64}
+          },
+          "required": ["id", "name"],
+          "additionalProperties": false
+        },
+        "state": {"description": "pending: compare the codes. confirmed: confirmed here, waiting for the controller.", "enum": ["connecting", "pending", "confirmed", "connected", "rejected", "failed"]},
+        "verification_code": {"description": "While pending or confirmed: 6 digits, also shown on the controller.", "type": "string", "pattern": "^[0-9]{6}$"},
+        "expires": {"description": "Unix seconds, with the code.", "type": "integer", "minimum": 0},
+        "message": {"description": "Why it failed.", "type": "string", "maxLength": 500}
+      },
+      "required": ["controller", "state"],
       "additionalProperties": false
     },
     "ClientRequest": {
@@ -329,6 +512,65 @@
         "connect_code": {"description": "folo://connect?... (docs/specs/pairing-and-connect.md#client-connect-code).", "type": "string", "maxLength": 2048}
       },
       "required": ["client", "key", "connect_code"],
+      "additionalProperties": false
+    },
+    "IngestPlace": {
+      "description": "A surface by its zone's id and its own: surface ids are unique within a zone only.",
+      "type": "object",
+      "properties": {
+        "zone": {"type": "string", "minLength": 1, "maxLength": 64},
+        "surface": {"type": "string", "minLength": 1, "maxLength": 64}
+      },
+      "required": ["zone", "surface"],
+      "additionalProperties": false
+    },
+    "IngestPlaceInfo": {
+      "type": "object",
+      "properties": {
+        "zone": {"type": "string", "maxLength": 64},
+        "surface": {"type": "string", "maxLength": 64},
+        "exists": {"description": "False once the zone has no such surface: the token reaches nothing there.", "type": "boolean"}
+      },
+      "required": ["zone", "surface", "exists"],
+      "additionalProperties": false
+    },
+    "IngestTokenRequest": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "maxLength": 64},
+        "surfaces": {
+          "description": "On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/IngestPlace"},
+          "maxItems": 16,
+          "default": []
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "IngestTokenInfo": {
+      "type": "object",
+      "properties": {
+        "id": {"description": "Also the source id in its surfaces' `sources`.", "type": "string", "maxLength": 64},
+        "name": {"type": "string", "maxLength": 64},
+        "kind": {"enum": ["surfaces", "local"]},
+        "surfaces": {"type": "array", "items": {"$ref": "#/$defs/IngestPlaceInfo"}, "maxItems": 16},
+        "created": {"type": "integer", "minimum": 0},
+        "last_used": {"type": "integer", "minimum": 0},
+        "connected": {"description": "A program is connected with it now.", "type": "boolean"}
+      },
+      "required": ["id", "name", "kind", "surfaces", "created", "last_used", "connected"],
+      "additionalProperties": false
+    },
+    "IssuedIngestToken": {
+      "description": "Shown once: the token isn't stored.",
+      "type": "object",
+      "properties": {
+        "info": {"$ref": "#/$defs/IngestTokenInfo"},
+        "token": {"description": "folo_i_ + 32 random bytes, base64url.", "type": "string", "pattern": "^folo_i_[A-Za-z0-9_-]{43}$"}
+      },
+      "required": ["info", "token"],
       "additionalProperties": false
     },
     "PackInfo": {
@@ -398,16 +640,77 @@
         "current": {"type": "string", "maxLength": 32},
         "available": {"description": "Empty when up to date.", "type": "string", "maxLength": 32},
         "state": {"enum": ["idle", "available", "downloading", "ready", "installing", "failed"]},
-        "approved": {"type": "boolean"}
+        "approved": {"description": "By a person or by the policy.", "type": "boolean"},
+        "skipped": {"type": "boolean"},
+        "waiting": {"description": "What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing.", "enum": ["", "controller", "window", "offline"]},
+        "progress": {"description": "Of the download.", "type": "number", "minimum": 0, "maximum": 1},
+        "release_url": {"description": "The release's page. Empty when up to date.", "type": "string", "maxLength": 200},
+        "install_type": {"description": "The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.", "enum": ["", "windows-installer", "windows-portable", "windows-headless", "linux-headless", "appimage", "deb", "rpm", "aur", "docker"]},
+        "installs": {"description": "Whether the node installs its update itself once approved. Otherwise a person does, and message says how.", "type": "boolean"},
+        "message": {"description": "For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.", "type": "string", "maxLength": 1000},
+        "checked": {"description": "When the node last checked, in Unix seconds; 0 for never.", "type": "integer", "minimum": 0}
       },
-      "required": ["node", "role", "current", "available", "state", "approved"],
+      "required": ["node", "role", "current", "available", "state", "approved", "skipped", "waiting", "progress", "release_url", "install_type", "installs", "message", "checked"],
+      "additionalProperties": false
+    },
+    "ApproveUpdateRequest": {
+      "type": "object",
+      "properties": {
+        "version": {"description": "The version the client showed; another one is refused.", "type": "string", "maxLength": 32}
+      },
+      "additionalProperties": false
+    },
+    "ApproveUpdatesRequest": {
+      "type": "object",
+      "properties": {
+        "updates": {"description": "The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.", "type": "array", "items": {"$ref": "#/$defs/ShownUpdate"}, "maxItems": 256}
+      },
+      "additionalProperties": false
+    },
+    "ShownUpdate": {
+      "type": "object",
+      "properties": {
+        "node": {"type": "string", "maxLength": 64},
+        "version": {"description": "Another one is refused.", "type": "string", "maxLength": 32}
+      },
+      "required": ["node", "version"],
+      "additionalProperties": false
+    },
+    "ApprovedUpdates": {
+      "type": "object",
+      "properties": {
+        "approved": {"type": "array", "items": {"type": "string", "maxLength": 64}},
+        "refused": {"type": "array", "items": {"$ref": "#/$defs/RefusedUpdate"}}
+      },
+      "required": ["approved", "refused"],
+      "additionalProperties": false
+    },
+    "RefusedUpdate": {
+      "type": "object",
+      "properties": {
+        "node": {"type": "string", "maxLength": 64},
+        "code": {"enum": ["not_found", "up_to_date", "other_version", "not_installable", "cuts_off_sources"]}
+      },
+      "required": ["node", "code"],
       "additionalProperties": false
     },
     "UpdatePolicy": {
       "type": "object",
       "properties": {
         "channel": {"enum": ["stable", "beta"], "default": "stable"},
-        "mode": {"description": "What happens when an update is found.", "enum": ["notify", "approve", "automatic"], "default": "approve"}
+        "mode": {"description": "What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.", "enum": ["notify", "approve", "automatic"], "default": "approve"},
+        "window": {"$ref": "#/$defs/MaintenanceWindow", "default": {}}
+      },
+      "additionalProperties": false
+    },
+    "MaintenanceWindow": {
+      "description": "The time of day in which updates may start installing. It may cross midnight.",
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "start": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "maxLength": 5, "default": "03:00"},
+        "end": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "maxLength": 5, "default": "05:00"},
+        "time_zone": {"description": "An IANA name such as Europe/Paris. Empty for the controller's own.", "type": "string", "maxLength": 64, "default": ""}
       },
       "additionalProperties": false
     },
@@ -416,7 +719,9 @@
       "properties": {
         "remote_access": {"$ref": "node.json#/$defs/RemoteAccess"},
         "start_at_sign_in": {"description": "Loopback only.", "type": "boolean"},
-        "service": {"$ref": "#/$defs/ServiceStatus"}
+        "service": {"$ref": "#/$defs/ServiceStatus"},
+        "restart_required": {"description": "Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.", "type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 16},
+        "revision": {"description": "Stands for remote_access as it is set, for If-Match: the same setting has the same revision. Ignored in a request's body.", "type": "integer", "minimum": 0}
       },
       "required": ["remote_access", "start_at_sign_in", "service"],
       "additionalProperties": false
@@ -429,6 +734,27 @@
         "running": {"type": "boolean"}
       },
       "required": ["installed", "running"],
+      "additionalProperties": false
+    },
+    "FlashWarning": {
+      "description": "The answer to the photosensitivity warning, which a controller waits for before it drives a light (ADR-0049).",
+      "type": "object",
+      "properties": {
+        "answered": {"type": "boolean"},
+        "held": {"description": "Whether the light output waits for the answer.", "type": "boolean"},
+        "limiter": {"description": "Whether the flash limiter was chosen for all zones, those added later included.", "type": "boolean"},
+        "answered_at": {"description": "When it was answered last, in Unix seconds; 0 before that.", "type": "integer", "minimum": 0}
+      },
+      "required": ["answered", "held", "limiter", "answered_at"],
+      "additionalProperties": false
+    },
+    "FlashWarningAnswer": {
+      "description": "That the photosensitivity warning was read, and the choice about the flash limiter. There is no default: the choice is the person's.",
+      "type": "object",
+      "properties": {
+        "limiter": {"description": "true turns the flash limiter on in every zone, and in those added later. false leaves every zone as it is.", "type": "boolean"}
+      },
+      "required": ["limiter"],
       "additionalProperties": false
     },
     "NodeStatus": {
@@ -448,9 +774,10 @@
         "overrides": {"description": "The deployment overrides, with their sources.", "type": "array", "items": {"$ref": "#/$defs/NodeOverride"}, "maxItems": 64},
         "pairing": {"$ref": "#/$defs/PairingStatus"},
         "workers": {"description": "Worker name (folo-source, folo-capture): its state.", "type": "object", "additionalProperties": {"$ref": "#/$defs/WorkerStatus"}},
-        "providers": {"type": "array", "items": {"$ref": "#/$defs/ProviderStatus"}, "maxItems": 256}
+        "providers": {"type": "array", "items": {"$ref": "#/$defs/ProviderStatus"}, "maxItems": 256},
+        "flash_warning": {"$ref": "#/$defs/FlashWarning"}
       },
-      "required": ["running", "id", "version", "role", "launch", "mode", "home", "data", "log", "listen", "overrides", "pairing", "workers", "providers"],
+      "required": ["running", "id", "version", "role", "launch", "mode", "home", "data", "log", "listen", "overrides", "pairing", "workers", "providers", "flash_warning"],
       "additionalProperties": false
     },
     "NodeOverride": {
@@ -535,9 +862,35 @@
       "type": "object",
       "properties": {
         "name": {"type": "string", "maxLength": 64},
-        "request_id": {"description": "Random, shown to the client's user.", "type": "string", "maxLength": 64}
+        "request_id": {"description": "Random, shown to the client's user.", "type": "string", "pattern": "^[A-Za-z0-9_-]{4,64}$"}
       },
       "required": ["name", "request_id"],
+      "additionalProperties": false
+    },
+    "ClientKeyRequest": {
+      "description": "A client waiting for an admin's approval.",
+      "type": "object",
+      "properties": {
+        "id": {"description": "The request id its user sees.", "type": "string", "maxLength": 64},
+        "name": {"type": "string", "maxLength": 64},
+        "address": {"description": "Where the request came from.", "type": "string", "maxLength": 64},
+        "expires": {"description": "Unix seconds.", "type": "integer", "minimum": 0},
+        "instance": {"description": "Names this one request, for a decision on it: an id can come back with another request.", "type": "string", "maxLength": 64}
+      },
+      "required": ["id", "name", "address", "expires"],
+      "additionalProperties": false
+    },
+    "ApproveRequest": {
+      "type": "object",
+      "properties": {
+        "scope": {"description": "The new key's scope.", "enum": ["control", "admin"], "default": "control"},
+        "instance": {"description": "The instance of the request that was seen.", "type": "string", "maxLength": 64}
+      },
+      "additionalProperties": false
+    },
+    "RejectRequest": {
+      "type": "object",
+      "properties": {"instance": {"description": "The instance of the request that was seen.", "type": "string", "maxLength": 64}},
       "additionalProperties": false
     },
     "AuthResult": {
