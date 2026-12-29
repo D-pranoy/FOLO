@@ -9,14 +9,18 @@ from __future__ import annotations
 import numpy as np
 
 from .common import Array, Look, Mode, line_length, line_steps
+from .drops import Drops
 from .scan import Scan
 from .scroll import Scroll
+from .wipe import Wipe
 
 __all__ = ['MODES', 'Look', 'MovingLayer']
 
 MODES: dict[str, type[Mode]] = {
     'scroll': Scroll,
+    'drops': Drops,
     'scan': Scan,
+    'wipe': Wipe,
 }
 
 
