@@ -363,7 +363,7 @@ async fn turning_the_local_source_off_stops_the_engine() {
         .await;
     std::fs::write(
         home.0.join("node.toml"),
-        "[local_source]\nenabled = false\n",
+        "[local_source]\nenabled = false\n[discovery]\nenabled = false\n",
     )
     .unwrap();
     let port = node.port;
@@ -375,6 +375,8 @@ async fn turning_the_local_source_off_stops_the_engine() {
     .unwrap();
     let result: Value = serde_json::from_str(&reloaded.1).unwrap();
     assert_eq!(result["applied"], json!(["local_source.enabled"]));
+    // A controller advertises itself, or not, from its start on
+    assert_eq!(result["restart_required"], json!(["discovery.enabled"]));
     let status = node
         .wait_for("the engine to stop", |s| engine_state(s) == "stopped")
         .await;

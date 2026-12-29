@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ApiError, createClient } from "./client";
+import { ApiError, createClient, NEEDS_ADMIN } from "./client";
 
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -26,6 +26,14 @@ describe("the fetch client", () => {
     const keyed = setup(() => json({ status: "ok" }), "folo_c_test");
     await keyed.client.get("/health");
     expect(keyed.sent().headers).toEqual({ Authorization: "Bearer folo_c_test" });
+  });
+
+  it("reads the body of a 202, when it has one", async () => {
+    const answer = { approved: ["n"], refused: [{ node: "m", code: "other_version" }] };
+    const several = setup(() => json(answer, 202));
+    expect(await several.client.post("/updates/approve")).toEqual(answer);
+    const one = setup(() => new Response(null, { status: 202 }));
+    expect(await one.client.post("/updates/check")).toBeUndefined();
   });
 
   it("sends JSON on every mutating request, with If-Match when asked", async () => {
@@ -58,6 +66,28 @@ describe("the fetch client", () => {
     const failure = await client.get("/show").catch((e: unknown) => e);
     expect(failure).toBeInstanceOf(ApiError);
     expect(failure).toMatchObject({ status: 412, ...error });
+  });
+
+  it("tells of a 401, but not of a login's own", async () => {
+    const { client } = setup(() => json({ error: { code: "unauthorized", message: "a client key is needed" } }, 401));
+    client.onunauthorized = vi.fn();
+    await expect(client.post("/auth/login", { body: { key: "x" } })).rejects.toMatchObject({ status: 401 });
+    expect(client.onunauthorized).not.toHaveBeenCalled();
+    await expect(client.get("/show")).rejects.toMatchObject({ status: 401 });
+    expect(client.onunauthorized).toHaveBeenCalledOnce();
+  });
+
+  it("keeps how long to wait, and says what a scope lacks", async () => {
+    const limited = createClient({
+      fetch: async () =>
+        new Response('{"error":{"code":"too_many_attempts","message":"wait"}}', {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "8" },
+        }),
+    });
+    await expect(limited.post("/auth/login", { body: { key: "x" } })).rejects.toMatchObject({ retryAfter: 8 });
+    const { client } = setup(() => json({ error: { code: "insufficient_scope", message: "no" } }, 403));
+    await expect(client.get("/clients")).rejects.toMatchObject({ message: NEEDS_ADMIN, retryAfter: undefined });
   });
 
   it("reports no answer as status 0", async () => {

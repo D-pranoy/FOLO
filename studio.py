@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(BASE_DIR, 'source'))
 
 from folo_source.inputs.audio.analyzer import DISPLAY_BANDS, DISPLAY_MAX_HZ, DISPLAY_MIN_HZ
 from folo_source.legacy.json_client import fetch_server_info
-from folo_source.legacy.v1 import ConfigStore
+from folo_source.legacy.store import ConfigStore
 from folo_source.runtime import lifecycle, logs
 from folo_source.runtime.engine import StudioEngine, audio_sources
 

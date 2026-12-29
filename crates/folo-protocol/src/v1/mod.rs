@@ -1,4 +1,4 @@
-//! Version 1 (today's `studio.json`): a port of `folo_source/legacy/v1.py`'s
+//! Version 1 (today's `studio.json`): a port of `folo_source/migration/v1.py`'s
 //! `sanitize_config()`, statement by statement, so that it gives the same
 //! output on the RB-01 corpus (`tests/corpus/sanitize_config.json`). Version 1
 //! is looser about types than the v2 clamper: it reads numbers from strings,

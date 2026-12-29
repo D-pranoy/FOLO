@@ -1,6 +1,6 @@
 # Home Assistant
 
-Status: Accepted · Implementation: Not started (readiness in v1; integration after v1)
+Status: Accepted · Implementation: Partial (the client library, not yet published; the rest of the readiness in v1, the integration after v1)
 
 Decided in [ADR-0022](../decisions/ADR-0022-home-assistant-integration-strategy.md).
 
@@ -29,7 +29,7 @@ Home Assistant should control FOLO's **effects and effect controls**: zones, sce
    - An effect catalog with parameter schemas.
    - Pairing request and approval endpoints with scoped client keys.
    - OTA summary and release URL.
-   - An **async Python client library** (aiohttp, accepts an injected session, typed), published to PyPI from CI on tagged releases.
+   - An **async Python client library** (aiohttp, accepts an injected session, typed), published to PyPI from CI on tagged releases ([specification](../specs/client-library.md)).
 2. **Phase 1:** a HACS integration (`integration_type: hub`, `local_push`, zeroconf discovery):
    - one HA device per FOLO zone
    - a light per zone, whose `effect_list` lists the scenes and includes `EFFECT_OFF`

@@ -3,23 +3,35 @@
   interface Props {
     label: string;
     checked: boolean;
+    /** For a row that names itself: the label is read, not shown. */
+    hideLabel?: boolean;
     onchange?: (checked: boolean) => void;
   }
 
-  let { label, checked = $bindable(), onchange }: Props = $props();
+  let { label, checked = $bindable(), hideLabel = false, onchange }: Props = $props();
 </script>
 
 <label>
   <input type="checkbox" role="switch" bind:checked onchange={() => onchange?.(checked)} />
   <span class="track" aria-hidden="true"></span>
-  <span>{label}</span>
+  <span class={{ hidden: hideLabel }}>{label}</span>
 </label>
 
 <style>
+  .hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   label {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-width: 48px;
     min-height: 48px;
     cursor: pointer;
     user-select: none;

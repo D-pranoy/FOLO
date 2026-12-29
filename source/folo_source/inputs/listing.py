@@ -7,14 +7,20 @@ of them are enabled is in the source's input settings (sources.json).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from folo_source.inputs.audio import capture
 
 
-def list_inputs(media: bool) -> dict[str, Any]:
-    """`media`: whether the media input can read now playing here."""
-    sources = capture.sources()
+def list_inputs(
+    media: bool, sources_of: Callable[[], dict[str, Any]] = capture.sources
+) -> dict[str, Any]:
+    """
+    `media`: whether the media input can read now playing here. `sources_of`
+    lists the audio sources: this computer's, or the demo's.
+    """
+    sources = sources_of()
     devices = sources['devices']
     return {
         'default_output': sources['default'],

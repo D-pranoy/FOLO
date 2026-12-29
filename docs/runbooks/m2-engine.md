@@ -16,7 +16,7 @@ Status: Accepted · Implementation: Complete (RB-03, RB-04 and RB-05; the node c
    - `runtime/`: process lifecycle, idle rendering
 
    The ambient light stays in the legacy path until RB-08 moves it to the controller. Golden tests must still pass.
-2. Keep `app/studio_config.py` as `folo_source/legacy/v1.py`, the reference for migration and the clamp corpus.
+2. Keep `app/studio_config.py` as `folo_source/legacy/v1.py` (now `folo_source/migration/v1.py`), the reference for migration and the clamp corpus.
 3. **Logging:** stdlib `logging` with JSON lines for the node to collect. Replace every `print`.
 4. **Lifecycle:** clean shutdown on SIGINT, SIGTERM and Windows console control events; join threads with timeouts; seedable randomness.
 5. **Settings:** received from whoever runs the engine; no settings file of its own. Until the node starts it with its settings on the command line or over a loopback handshake ([RB-06](m3-controller-core.md#rb-06-node-core)), the legacy studio hands over its config store.

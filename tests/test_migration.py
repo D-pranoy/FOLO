@@ -19,12 +19,13 @@ from jsonschema import Draft202012Validator
 from folo_source.cli import main
 from folo_source.contracts import clamp
 from folo_source.inputs.audio.analyzer import Analyzer
-from folo_source.legacy import migrate
+from folo_source.migration import migrate
 from folo_source.publish import frames
 from folo_source.runtime.executor import Executor, Step
 from tests import golden_cases as g
 from tests import migration_cases
-from tests.test_executor import STEP_US, Media
+from tests.golden_cases import Media
+from tests.test_executor import STEP_US
 from tests.test_pipeline_parity import CASES, MANIFEST, ORDER
 
 DEFINITIONS = {

@@ -16,7 +16,7 @@ import pytest
 from folo_source.contracts import clamp
 from folo_source.core import now_us
 from folo_source.inputs.audio.analyzer import SAMPLERATE, Analyzer, Spectrum
-from folo_source.legacy.renderer import layers_from_v1, surface_from_v1
+from folo_source.migration.layers import layers_from_v1, surface_from_v1
 from folo_source.signals.beat import BeatSignal
 from folo_source.surfaces.renderer import SurfaceRenderer
 from tests import golden_cases as g

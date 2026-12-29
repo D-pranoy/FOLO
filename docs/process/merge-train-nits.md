@@ -19,7 +19,7 @@ None open.
 
 | PR | File | Severity | Suggested fix |
 |---|---|---|---|
-| #57 | crates/folo-node/src/server.rs (`later_subsystems_answer_501_with_their_run_book`) | Low | The test pins `GET /api/v1/updates` (RB-17), since applying and backup are now served. Repoint it when RB-17 lands. |
+| #57 | crates/folo-node/src/server.rs (`later_subsystems_answer_501_with_their_run_book`) | Low | The test pins `GET /api/v1/ingest/surfaces` (RB-16), the last such endpoint, since `/updates` is now served. Remove it when ingest lands. |
 
 ## Resolved during the train
 
