@@ -31,7 +31,8 @@ pub use registry::{
 };
 pub use sender::{Backoff, SenderConfig, SenderHandle, SenderTarget, spawn_sender};
 pub use traits::{
-    AdminMethod, ElementOutput, PairFailure, PairRequest, Provider, ProviderKind, RasterOutput,
+    AdminMethod, ElementOutput, PairFailure, PairRequest, PairWaiting, Provider, ProviderKind,
+    RasterOutput,
 };
 pub use types::{
     BoxFuture, BucketSpec, Cct, Delivery, DeliveryPolicy, DescribedLayout, DescribedTarget,

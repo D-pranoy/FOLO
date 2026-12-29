@@ -115,10 +115,10 @@
   /* Always shown: touch has no hover */
   .remove {
     position: absolute;
-    top: -7px;
-    right: -7px;
-    width: 20px;
-    height: 20px;
+    top: -9px;
+    right: -9px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     background: var(--glass-solid);
     border: 1px solid var(--line-2);
@@ -126,6 +126,28 @@
     color: var(--text);
     line-height: 1;
     cursor: pointer;
+  }
+
+  /* Too small to hit on a corner: the two are side by side */
+  @media (pointer: coarse) {
+    .chip {
+      display: flex;
+      width: auto;
+      height: auto;
+      overflow: hidden;
+    }
+
+    input {
+      width: 48px;
+    }
+
+    .remove {
+      position: static;
+      width: 48px;
+      border-width: 0 0 0 1px;
+      border-radius: 0;
+      font-size: 18px;
+    }
   }
 
   select {

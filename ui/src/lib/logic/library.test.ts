@@ -37,6 +37,27 @@ describe("the effects menu", () => {
     expect(new Set(groups.flatMap((g) => g.entries.map((e) => e.ref))).size).toBe(46);
   });
 
+  it("groups what no category lists under More, and saved presets under My presets", () => {
+    const [known] = entries;
+    if (!known) throw new Error("no entries");
+    const strange = { ...known, ref: "someone/pack:x", source: "Pack" as const };
+    const mine = { ...known, ref: "local/my-presets:m", source: "Saved" as const };
+    const groups = groupsOf([strange, mine], core.categories, "");
+    expect(groups.at(-1)).toMatchObject({ id: "more", name: "More", entries: [strange] });
+    expect(groups.find((g) => g.id === "mine")?.entries).toEqual([mine]);
+    expect(core.categories.map((c) => c.name)).toEqual([
+      "My presets",
+      // "LedFx-inspired" in the checklist; the name is the pack's
+      "LedFx",
+      "Electronic",
+      "Hip-hop & R&B",
+      "Pop & Rock",
+      "Jazz & Classical",
+      "Chill & Ambient",
+      "Visualizers",
+    ]);
+  });
+
   it("searches names, tags, roles and reactions, every term", () => {
     const edm = entries.find((e) => e.ref === "folo/genres:edm");
     if (!edm) throw new Error("no EDM");
@@ -64,6 +85,15 @@ describe("the effects menu", () => {
     expect(saved.source).toBe("Saved");
     expect(saved.item).toBe(item);
     expect(entrySegments(saved, 60).at(-1)?.end).toBeGreaterThanOrEqual(58);
+  });
+
+  it("saves the knobs with what they set, and none of what isn't saved", () => {
+    const layers = entries[0]?.scene.layers_by_role["strip.main"] ?? [];
+    const target = (layer: string) => ({ layer, param: "gain", min: 0, max: 2 });
+    const knob = { id: "k", name: "Gain", value: 0.5, targets: [target(layers[0]?.id ?? ""), target("elsewhere")] };
+    const other = { ...knob, id: "o", targets: [target("elsewhere")] };
+    const { macros } = savedItem("ab12", "Mine", [], layers, 30, [knob, other]).scene;
+    expect(macros).toEqual([{ ...knob, targets: [target(layers[0]?.id ?? "")] }]);
   });
 
   it("reads old ids and cleans tags", () => {

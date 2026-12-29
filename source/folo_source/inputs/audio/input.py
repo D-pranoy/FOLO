@@ -22,6 +22,10 @@ from folo_source.inputs.audio.common import CaptureBase, OnAudio
 from folo_source.inputs.base import InputKind, InputState
 
 MAX_DT = 0.1  # longest step a packet stands for after a gap in the audio
+# Without audio packets (nothing playing on some devices, or no device) the
+# engine still renders, so releases and the moving modes keep going
+IDLE_AFTER = 0.1  # seconds without a packet before idle rendering starts
+IDLE_FPS = 30
 
 # The capture's states as the source's status notification names them
 _STATES: dict[str, InputState] = {'ok': 'ok', 'waiting': 'waiting', 'error': 'error'}

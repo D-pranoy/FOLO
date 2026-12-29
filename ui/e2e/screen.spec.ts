@@ -292,7 +292,7 @@ const step = (page: Page, name: string) => expect(page.getByRole("heading", { na
 test("screen sync is set up, from the screen to its black bars", async ({ page }, info) => {
   const server = await node(page);
   await page.goto("/#/sources");
-  await page.getByRole("link", { name: "Set up screen sync" }).click();
+  await page.getByRole("link", { name: "Set up screen sync", exact: true }).click();
 
   await step(page, "Which screen?");
   await expect(page.getByRole("button", { name: /^Desk display/ })).toHaveAttribute("aria-pressed", "true");

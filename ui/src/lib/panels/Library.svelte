@@ -1,6 +1,8 @@
 <!-- The effects menu: every scene of the installed packs (parity checklist §2). -->
 <script lang="ts">
+  import { rescueFocus } from "../a11y/focus";
   import { fmtHz } from "../canvas/paint";
+  import { longPress } from "../gestures/longpress";
   import type { Layer } from "../logic/layers";
   import {
     entrySegments,
@@ -15,11 +17,13 @@
     visibleTags,
     type Category,
     type Entry,
+    type Scene,
   } from "../logic/library";
   import { matchesPreset } from "../logic/preset-match";
   import type { Reaction } from "../logic/reactions";
   import type { Segment } from "../logic/segment";
   import type { Session } from "../stores/session";
+  import { showMenu } from "../stores/sheets";
   import { toast, undoToast } from "../stores/toasts";
   import PresetForm from "./PresetForm.svelte";
 
@@ -27,6 +31,8 @@
     session: Session;
     segments: readonly Segment[];
     layers: readonly Layer[];
+    /** The knobs of the scene that plays, saved with it. */
+    macros: Scene["macros"];
     ledCount: number;
     reactions: readonly Reaction[];
     onapply: (entry: Entry) => void;
@@ -35,11 +41,13 @@
     newId: () => string;
   }
 
-  let { session, segments, layers, ledCount, reactions, onapply, onwarning, newId }: Props = $props();
+  let { session, segments, layers, macros, ledCount, reactions, onapply, onwarning, newId }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const show = session.show;
   const OPEN = "studio.openCategories";
+  const uid = $props.id();
+  let root: HTMLElement;
 
   let entries = $state.raw<Entry[]>([]);
   let categories = $state.raw<readonly Category[]>([]);
@@ -103,9 +111,13 @@
       }))
       .filter((g) => g.entries.length || (!terms && g.id === "mine")),
   );
-  // Without a choice of theirs: mine, and where the playing effect is
+  // Without a choice of theirs: mine, and where the playing effect is, or else the first with any
+  const playing = $derived(groups.filter((g) => g.entries.some((e) => active.has(e.ref))));
   const shownOpen = $derived(
-    open ?? ["mine", ...groups.filter((g) => g.entries.some((e) => active.has(e.ref))).map((g) => g.id)],
+    open ?? [
+      "mine",
+      ...(playing.length ? playing : groups.filter((g) => g.entries.length).slice(0, 1)).map((g) => g.id),
+    ],
   );
 
   const itemPath = (id: string) => ({ path: { pack: SAVED_PACK, type: "scenes", item: id } }) as const;
@@ -125,7 +137,7 @@
     const id = newId();
     saving = false;
     setOpen("mine", true);
-    const body = savedItem(id, name, tags, layers, ledCount);
+    const body = savedItem(id, name, tags, layers, ledCount, macros);
     void write(`Saved ${name} to My presets`, () =>
       session.client.put("/library/packs/{pack}/items/{type}/{item}", {
         ...itemPath(id),
@@ -153,6 +165,7 @@
 
   function remove(entry: Entry): void {
     editing = expanded = null;
+    void rescueFocus(() => root.querySelector("summary"));
     const wasDefault = defaultRef === entry.ref;
     if (wasDefault) session.show.edit("default", (doc) => (doc.default_scene = ""));
     const restore = (): void => {
@@ -169,25 +182,49 @@
     );
   }
 
+  /** A long press on an effect: what its details offer, without opening them first. */
+  function menu(entry: Entry): void {
+    const isDefault = defaultRef === entry.ref;
+    showMenu(entry.name, [
+      { label: "Apply", run: () => onapply(entry) },
+      { label: "Details", run: () => (expanded = entry.ref) },
+      {
+        label: isDefault ? "Stop using as the default" : "Make default",
+        run: () => setDefault(isDefault ? "" : entry.ref, entry.name),
+      },
+      ...(entry.source === "Saved" ? [{ label: "Edit", run: () => (expanded = editing = entry.ref) }] : []),
+    ]);
+  }
+
   const gradient = (entry: Entry): string => {
     const colors = (built.get(entry.ref)?.ranges ?? []).flatMap((r) => r.palette);
     return `linear-gradient(90deg, ${[...colors, colors[0] ?? "#4B00FF"].join(",")})`;
   };
 </script>
 
-<div class="body">
+<div class="body" bind:this={root}>
   <div class="top">
     <input type="search" placeholder="Search effects" aria-label="Search effects" bind:value={query} />
-    <button type="button" class="btn" aria-expanded={saving} onclick={() => (saving = !saving)}>Save current</button>
+    <button
+      type="button"
+      class="btn"
+      aria-expanded={saving}
+      aria-controls={saving ? `${uid}-save` : undefined}
+      onclick={() => (saving = !saving)}
+    >
+      Save current
+    </button>
   </div>
   <p class="note">Click an effect to apply it; Undo brings yours back. ★ marks the default that Reset all restores.</p>
   {#if saving}
-    <PresetForm
-      title="Save the current segments"
-      saveLabel="Save preset"
-      onsave={saveCurrent}
-      oncancel={() => (saving = false)}
-    />
+    <div id={`${uid}-save`}>
+      <PresetForm
+        title="Save the current segments"
+        saveLabel="Save preset"
+        onsave={saveCurrent}
+        oncancel={() => (saving = false)}
+      />
+    </div>
   {/if}
   {#each shown as group (group.id)}
     <details open={!!terms || shownOpen.includes(group.id)}>
@@ -203,7 +240,7 @@
         <span class="count">{group.entries.length}</span>
       </summary>
       {#if group.description}<p class="note">{group.description}</p>{/if}
-      <ul>
+      <ul class="entries">
         {#each group.entries as entry (entry.ref)}
           {const made = $derived(built.get(entry.ref))}
           <li class={{ active: active.has(entry.ref) }}>
@@ -214,6 +251,8 @@
                 aria-current={active.has(entry.ref) ? "true" : undefined}
                 aria-label={`Apply ${entry.name} (${entry.source}), ${entry.tempo}${defaultRef === entry.ref ? ", default" : ""}${made?.flashing && entry.source !== "Saved" ? ", flashing" : ""}`}
                 onclick={() => onapply(entry)}
+                data-long-press
+                {@attach longPress(() => menu(entry))}
               >
                 <span class="preview" aria-hidden="true"><i style:background={gradient(entry)}></i></span>
                 <span class="name">{entry.name}</span>
@@ -239,6 +278,7 @@
                 type="button"
                 class="btn"
                 aria-expanded={expanded === entry.ref}
+                aria-controls={expanded === entry.ref ? `${uid}-details` : undefined}
                 aria-label={`Details for ${entry.name}`}
                 onclick={() => {
                   expanded = expanded === entry.ref ? null : entry.ref;
@@ -249,7 +289,7 @@
               </button>
             </div>
             {#if expanded === entry.ref}
-              <div class="details">
+              <div class="details" id={`${uid}-details`}>
                 {#if entry.description}<small>{entry.description}</small>{/if}
                 <ul class="ranges">
                   {#each made?.ranges ?? [] as range, i (i)}
@@ -277,6 +317,7 @@
                       type="button"
                       class="btn"
                       aria-expanded={editing === entry.ref}
+                      aria-controls={editing === entry.ref ? `${uid}-edit` : undefined}
                       onclick={() => (editing = editing === entry.ref ? null : entry.ref)}
                     >
                       Edit
@@ -284,15 +325,17 @@
                   {/if}
                 </div>
                 {#if editing === entry.ref}
-                  <PresetForm
-                    title="Edit preset"
-                    saveLabel="Save changes"
-                    name={entry.name}
-                    tags={entry.tags}
-                    onsave={(name, tags) => saveEdit(entry, name, tags)}
-                    oncancel={() => (editing = null)}
-                    ondelete={() => remove(entry)}
-                  />
+                  <div id={`${uid}-edit`}>
+                    <PresetForm
+                      title="Edit preset"
+                      saveLabel="Save changes"
+                      name={entry.name}
+                      tags={entry.tags}
+                      onsave={(name, tags) => saveEdit(entry, name, tags)}
+                      oncancel={() => (editing = null)}
+                      ondelete={() => remove(entry)}
+                    />
+                  </div>
                 {/if}
               </div>
             {/if}
@@ -371,6 +414,32 @@
     list-style: none;
   }
 
+  /* As many columns as fit */
+  .entries {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+    align-items: start;
+    gap: 6px 14px;
+  }
+
+  .entries > li {
+    min-width: 0;
+    container-type: inline-size;
+  }
+
+  /* The name comes first. A phone leaves the source to its label for screen readers */
+  @media (max-width: 599.98px) {
+    .apply .badge {
+      display: none;
+    }
+  }
+
+  @container (max-width: 360px) {
+    .row:has(> .flash) .preview {
+      width: 28px;
+    }
+  }
+
   li.active > .row .apply {
     border-color: var(--accent);
     box-shadow: inset 0 0 0 1px var(--accent);
@@ -408,14 +477,15 @@
     height: 100%;
   }
 
-  /* Nothing moves at rest: only under the pointer or focus, and on touch while pressed or active */
+  /* Nothing moves at rest: only under the pointer or focus, and on touch while pressed */
   .apply:is(:hover, :focus-visible, :active) .preview i {
     animation: slide 2s linear infinite alternate;
   }
 
-  @media (pointer: coarse) {
-    li.active > .row .preview i {
-      animation: slide 2s linear infinite alternate;
+  /* A finger leaves :hover behind on what it tapped last */
+  @media (hover: none) {
+    .apply:hover:not(:active, :focus-visible) .preview i {
+      animation: none;
     }
   }
 
