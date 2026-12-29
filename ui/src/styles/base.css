@@ -1,4 +1,6 @@
 @import "./tokens.css";
+@import "./layout.css";
+@import "./touch.css";
 
 *,
 *::before,
@@ -48,6 +50,11 @@ a {
   color: var(--text);
 }
 
+/* A long option name doesn't widen the page */
+select {
+  max-width: 100%;
+}
+
 .mono {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -95,5 +102,39 @@ a {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+.btn {
+  min-height: 32px;
+  padding: 4px 14px;
+  background: var(--panel-3);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.btn:hover,
+.btn:active {
+  border-color: var(--line-hover);
+}
+
+.btn:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn.danger {
+  color: var(--err-text);
+}
+
+/* A link has no height of its own to grow */
+@media (pointer: coarse) {
+  .btn {
+    min-width: 48px;
+    min-height: 48px;
   }
 }

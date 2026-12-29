@@ -60,7 +60,7 @@ git tag -d v0.1 v1.0 v1.1.0                    # remove the ones already fetched
 
 ## Testing
 
-- **Layers:** unit, golden, contract and integration tests run on every pull request, and end-to-end UI tests once the new UI exists. Packaging tests run on release builds; live verification on real devices happens before milestones close and before releases. See [test layers](docs/process/testing-policy.md#test-layers).
+- **Layers:** unit, golden, contract and integration tests run on every pull request, and end-to-end tests of the new UI. Packaging tests run on release builds; live verification on real devices happens before milestones close and before releases. See [test layers](docs/process/testing-policy.md#test-layers).
 - **Golden files** pin behaviour: the studio's rendered frames (PNGs in `tests/golden/renderer/`, time down and LEDs across, so they can be looked at), the beat tracker on synthetic songs, and `sanitize_config`'s outputs. Regenerate them with `uv run python scripts/make_golden.py` only when behaviour is meant to change, and say why in the pull request. Review image goldens visually.
 - **No real audio or screens in the repository:** synthetic inputs and recorded fixtures are committed, recordings of real audio or screens never are.
 - **Without sound or devices:** synthetic songs for the beat tracker, an inaudible tone for app capture, fakes for every device and a fake media session for player controls. See [testing without sound or devices](docs/process/testing-policy.md#testing-without-sound-or-devices).
@@ -82,6 +82,11 @@ FOLO drives real lights in people's homes. Device-facing work is built and teste
 
 - FOLO is MIT-licensed ([LICENSE](LICENSE)), and contributions are accepted under the same licence.
 - Code copied from elsewhere must have a compatible licence and be recorded in `THIRD_PARTY_NOTICES`. Never copy diyHue's `Lights/` (CC BY-NC) or Signify's documentation.
+- **After adding, removing or updating a dependency,** build the UI with source maps and rewrite the generated half of `THIRD_PARTY_NOTICES`. CI fails when it is out of date.
+  ```
+  cd ui && npx vite build --sourcemap --outDir ../target/ui-maps && cd ..
+  uv run python scripts/notices.py generate --ui-maps target/ui-maps
+  ```
 - **LedFx is GPL-3.0.** Don't copy or translate its code. The LedFx-inspired modes and effects are rewritten clean-room from behaviour specifications ([ADR-0023](docs/decisions/ADR-0023-legacy-code-and-licensing.md)).
 
 ## Security

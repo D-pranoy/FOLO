@@ -13,18 +13,25 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any, cast
 
 from folo_source.contracts import clamp
 from folo_source.core import now_us
-from folo_source.inputs.audio.input import MAX_DT, AudioInput, AudioPacket
+from folo_source.inputs.audio.input import (
+    IDLE_AFTER,
+    IDLE_FPS,
+    MAX_DT,
+    AudioInput,
+    AudioPacket,
+)
+from folo_source.inputs.demo import DemoCapture, DemoPlayer, demo_sources
 from folo_source.inputs.listing import list_inputs
 from folo_source.inputs.media.input import MediaInput
 from folo_source.inputs.screen import ScreenInput
 from folo_source.publish import link as source_link
 from folo_source.publish.link import LocalLink, RpcError
 from folo_source.runtime import lifecycle
-from folo_source.runtime.engine import IDLE_AFTER, IDLE_FPS
 from folo_source.runtime.executor import Executor, Step
 
 log = logging.getLogger(__name__)
@@ -38,7 +45,9 @@ ACTIVITY_EVERY = 0.1
 INPUT_EVERY = 0.1
 METRICS_EVERY = 1.0
 # JSON-RPC: what the request asked for isn't there (no player, no such art)
-NOT_AVAILABLE = -32000
+NOT_AVAILABLE = source_link.NOT_CARRIED_OUT
+# Requests that ask the player or the sound system, which may take their time or hang
+SLOW_REQUESTS = ('inputs.list', 'media.control', 'media.art')
 MEDIA_ACTIONS = ('play_pause', 'next', 'previous')
 
 
@@ -47,20 +56,36 @@ class SourceEngine:
     The engine on the local link at `url` with `token`. `on_end(reason)` is
     called once it should exit: the link gave up (`refused`, `lost`,
     `failed`) or the node asked it to restart (`restart`). `seed` makes the
-    random modes repeatable.
+    random modes repeatable. With `demo`, a synthetic player stands in for the
+    audio capture and the media sessions (inputs/demo.py): nothing of this
+    computer's sound or players is read, listed or controlled.
     """
 
     def __init__(
-        self, url: str, token: str, on_end: Callable[[str], None], seed: int | None = None
+        self,
+        url: str,
+        token: str,
+        on_end: Callable[[str], None],
+        seed: int | None = None,
+        demo: bool = False,
     ) -> None:
+        player = DemoPlayer() if demo else None
+        self.demo = demo
         self.on_end = on_end
         self._inputs: dict[str, Any] = cast(dict[str, Any], clamp.clamp('SourceInputs', {}))
-        self.audio = AudioInput(lambda: self._inputs['audio'], self.submit)
+        if player is None:
+            self.audio = AudioInput(lambda: self._inputs['audio'], self.submit)
+        else:
+            self.audio = AudioInput(
+                lambda: self._inputs['audio'], self.submit, partial(DemoCapture, player)
+            )
         self.media = MediaInput(
-            lambda: self._inputs['media']['enabled'], lambda: self._inputs['audio']
+            lambda: self._inputs['media']['enabled'], lambda: self._inputs['audio'], player
         )
         self.screen = ScreenInput('', on_frame=self._screen_frame)
-        self.link = LocalLink(url, token, self.handle, on_end, on_screen=self.screen.push)
+        self.link = LocalLink(
+            url, token, self.handle, on_end, on_screen=self.screen.push, slow=SLOW_REQUESTS
+        )
         self.executor = Executor(
             self.audio.analyzer,
             lifecycle.random_generator(seed),
@@ -76,6 +101,8 @@ class SourceEngine:
         self._pending: list[AudioPacket] = []
         self._screen_new = False  # a screen frame came since the last step
         self._inputs_started = False
+        self._stopping = threading.Event()  # set for good once stop() begins
+        self._starting = threading.Lock()  # held while config.apply starts the inputs
         self._sent: dict[str, float] = {}  # when each notification last went out
         self._last: dict[str, Any] = {}  # what it said, for the ones sent on change
         self._renders = 0
@@ -92,17 +119,33 @@ class SourceEngine:
         self.link.start()
 
     def stop(self, timeout: float = lifecycle.JOIN_TIMEOUT) -> None:
-        """Stops every thread of the engine, waiting at most `timeout` seconds for them all."""
+        """
+        Stops every thread of the engine, waiting at most `timeout` seconds for them all.
+        No input starts once this has begun: it first waits, for at most half of
+        `timeout`, for one that `config.apply` is starting on the link's thread. One that
+        takes longer is stopped by _start_inputs() as soon as its start() returns.
+        The media thread ends before the audio is told to stop, unless it takes more
+        than half of the time that is left.
+        """
+        deadline = time.monotonic() + timeout
+        self._stopping.set()
+        if self._starting.acquire(timeout=timeout / 2.0):
+            self._starting.release()
         self.state = 'stopping'
         self._send_status()
         self.running = False
         with self._wake:
             self._wake.notify()
         self.link.stop()
-        self.audio.stop()
         self.media.stop()
+        media = self.media.thread
+        if media is not None and media.ident:
+            media.join(max(0.0, deadline - time.monotonic()) / 2.0)
+        self.audio.stop()
         lifecycle.join(
-            [self.thread, self.link.thread, self.audio.thread, self.media.thread], timeout
+            [media, self.audio.thread, self.thread, self.link.thread],
+            max(0.0, deadline - time.monotonic()),
+            limit=timeout,
         )
 
     def submit(self, packet: AudioPacket) -> None:
@@ -123,10 +166,12 @@ class SourceEngine:
     # ------------------------------------------------------------ the node's requests
 
     def handle(self, method: str, params: Mapping[str, Any]) -> Any:
-        """Answers a request from the node (on the link's thread)."""
+        """Answers a request: on the link's thread, SLOW_REQUESTS on a thread each."""
         if method == 'config.apply':
             return self._apply(params)
         if method == 'inputs.list':
+            if self.demo:
+                return list_inputs(self.media.available, demo_sources)
             return list_inputs(self.media.available)
         if method == 'media.control':
             return self._media_control(params)
@@ -144,17 +189,35 @@ class SourceEngine:
             clamped = cast(dict[str, Any], clamp.clamp('ConfigApplyParams', dict(params)))
         except clamp.StructuralError as error:
             raise RpcError(source_link.INVALID_PARAMS, str(error)) from error
+        if self._stopping.is_set():
+            raise RpcError(NOT_AVAILABLE, 'the engine is stopping')
         with self._lock:
             self._inputs = clamped['inputs']
             self._apply_screen(clamped['inputs'])
             self.executor.apply(clamped)
-        if not self._inputs_started:
-            self._inputs_started = True
-            self.audio.start()
-            self.media.start()
-        self.state = 'running'
+        if not self._start_inputs():
+            raise RpcError(NOT_AVAILABLE, 'the engine is stopping')
         log.info('applied configuration %d', self.executor.revision)
         return {}
+
+    def _start_inputs(self) -> bool:
+        """
+        Starts the inputs with the first configuration. False when the engine is
+        stopping: then no input was started, or it was stopped again. stop() waits for
+        `_starting`, so nothing that waits for stop() may run while it is held.
+        """
+        with self._starting:
+            if self._stopping.is_set():
+                return False
+            if not self._inputs_started:
+                self._inputs_started = True
+                for source in (self.audio, self.media):
+                    source.start()
+                    if self._stopping.is_set():
+                        source.stop()  # stop() may have given up waiting for its start
+                        return False
+            self.state = 'running'
+            return True
 
     def _apply_screen(self, inputs: Mapping[str, Any]) -> None:
         """The first enabled screen input of the source, or none (one in v1)."""

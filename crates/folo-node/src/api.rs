@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
@@ -18,10 +18,15 @@ use folo_protocol::generated::{DiscoverRequest, ProviderInstanceKind};
 use folo_provider::{AdminError, AdminMethod, runbook};
 use folo_store::{Doc, StoreError};
 use folo_supervisor::config::LOCAL_SOURCE;
-use folo_supervisor::{RequestError, RpcError};
+use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
+use crate::access::Caller;
+use crate::cli::HAS_LOCAL_SOURCE;
 use crate::defaults;
+use crate::flash_warning;
+use crate::hue_sync::{self, SyncError};
 use crate::node::Node;
 use crate::output::{ProviderAbsent, TestRefused};
 use crate::providers;
@@ -30,7 +35,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.5.0";
+pub const CLIENT_API_VERSION: &str = "1.15.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -65,7 +70,7 @@ fn info_of(node: &Node) -> Value {
         "role": node.role,
         "contracts": {
             "client_api": CLIENT_API_VERSION,
-            "source_link": folo_supervisor::link::VERSIONS[0],
+            "source_link": folo_supervisor::link::REMOTE_VERSIONS[0],
             "config": SCHEMA_VERSION,
         },
         "capabilities": [],
@@ -80,16 +85,38 @@ pub async fn effects() -> Json<Value> {
     Json(EFFECTS.clone())
 }
 
-/// `GET /system`, before the desktop app and the service exist
-/// (docs/specs/client-api.md#before-their-run-books).
-fn system_of(node: &Node) -> Value {
+/// The revision of the remote access setting (docs/specs/client-api.md#changing-the-system-settings).
+/// `node.toml` counts no changes, so it is worked out from the setting itself:
+/// it holds over a restart, and a setting that was changed and changed back is
+/// the one that was seen. 53 bits, so that JavaScript reads it exactly.
+fn remote_revision(enabled: bool, hosts: &Value) -> u64 {
+    let digest = Sha256::digest(json!([enabled, hosts]).to_string());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(first) >> 11
+}
+
+/// The setting's revision now, as [`system_of`] shows it.
+pub(crate) fn system_revision(node: &Node) -> u64 {
+    system_of(node)["revision"].as_u64().unwrap_or(0)
+}
+
+/// `GET /system`: remote access as it is set, and what waits for a restart
+/// (docs/specs/client-api.md#changing-the-system-settings). The desktop app
+/// and the service don't exist yet (#before-their-run-books).
+pub(crate) fn system_of(node: &Node) -> Value {
+    let waiting = node.restart_required();
     let settings = node.settings();
     let remote = &settings.settings.remote_access;
+    // The node runs with the other value until its restart
+    let enabled = remote.enabled != waiting.contains(&"remote_access.enabled");
     let service = node.place.service;
     json!({
-        "remote_access": {"enabled": remote.enabled, "allowed_hosts": remote.allowed_hosts},
+        "revision": remote_revision(enabled, &json!(remote.allowed_hosts)),
+        "remote_access": {"enabled": enabled, "allowed_hosts": remote.allowed_hosts},
         "start_at_sign_in": false,
         "service": {"installed": service, "running": service},
+        "restart_required": waiting,
     })
 }
 
@@ -107,6 +134,7 @@ pub async fn state(State(node): Shared) -> Json<Value> {
         "sources": doc(Doc::Sources),
         "effects": EFFECTS.clone(),
         "system": system_of(&node),
+        "flash_warning": node.flash_warning.view(),
     }))
 }
 
@@ -142,7 +170,15 @@ pub async fn system_status(
     if let Some(refused) = loopback_only(peer) {
         return refused;
     }
-    Json(status::of_running(&node)).into_response()
+    // It reads `secrets.json`: off the async threads, which a slow disk would hold up
+    match tokio::task::spawn_blocking(move || status::of_running(&node)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the status can't be read",
+        ),
+    }
 }
 
 /// `POST /system/reload`; its body is `{}` (openapi.yaml).
@@ -209,6 +245,12 @@ pub async fn system_logs(
 
 // ---------------------------------------------------------------- documents
 
+/// Whether the request has no body, where one may be left out. Only spaces are a body, and one
+/// that isn't JSON.
+pub(crate) fn no_body(body: &Body) -> bool {
+    matches!(body, Ok(bytes) if bytes.is_empty())
+}
+
 /// A body as JSON, or the answer refusing it.
 pub(crate) fn read_json(body: Body) -> Result<Value, Refusal> {
     let bytes = body.map_err(|rejection| {
@@ -240,6 +282,8 @@ pub(crate) enum Refused {
     Store(StoreError),
     /// `If-Match` named another revision than the document's.
     Stale(u64),
+    /// Turning a zone's flash limiter off without naming the current revision, which is this.
+    LimiterOff(u64),
     NotFound,
     /// The list holds as many items as its schema allows.
     Full,
@@ -278,13 +322,12 @@ impl Refused {
                 &why.to_string(),
             ),
             Self::Stale(revision) => {
-                let body = json!({"error": {
-                    "code": "revision_mismatch",
-                    "message": "the document changed since that revision",
-                    "details": {"revision": revision},
-                }});
-                (StatusCode::PRECONDITION_FAILED, Json(body)).into_response()
+                revision_mismatch(revision, "the document changed since that revision")
             }
+            Self::LimiterOff(revision) => revision_mismatch(
+                revision,
+                "turning a flash limiter off needs If-Match with the zones' current revision",
+            ),
             Self::NotFound => error(StatusCode::NOT_FOUND, "not_found", "no such item"),
             Self::Answered(body) => Json(body).into_response(),
             Self::Full => error(
@@ -319,12 +362,22 @@ impl Refused {
     }
 }
 
+/// `412`, with the document's revision.
+fn revision_mismatch(revision: u64, message: &str) -> Response {
+    let body = json!({"error": {
+        "code": "revision_mismatch",
+        "message": message,
+        "details": {"revision": revision},
+    }});
+    (StatusCode::PRECONDITION_FAILED, Json(body)).into_response()
+}
+
 /// The longest `If-Match` the API reads (`IfMatch` in specs/openapi.yaml).
 const IF_MATCH_MAX: usize = 32;
 
 /// What `If-Match` asks for.
 #[derive(Debug, PartialEq, Eq)]
-enum IfMatch {
+pub(crate) enum IfMatch {
     /// No `If-Match`: the last writer wins.
     Absent,
     /// The revision the writer last saw, as `12` or `"12"`.
@@ -333,7 +386,7 @@ enum IfMatch {
     Unreadable,
 }
 
-fn if_match(headers: &HeaderMap) -> IfMatch {
+pub(crate) fn if_match(headers: &HeaderMap) -> IfMatch {
     let Some(value) = headers.get(header::IF_MATCH) else {
         return IfMatch::Absent;
     };
@@ -356,6 +409,13 @@ pub(crate) fn check_revision(headers: &HeaderMap, current: &Value) -> Result<(),
     }
 }
 
+/// The sources a surface may name (its schema's `maxItems`).
+const MAX_SURFACE_SOURCES: usize = 32;
+
+/// Fills in a new item's defaults, given the body as sent, the item and the
+/// sources a new surface names.
+type Fill = fn(&Value, &mut Value, &[String], defaults::NewId);
+
 /// The items of a list document.
 #[derive(Clone, Copy)]
 pub(crate) struct Items {
@@ -364,8 +424,9 @@ pub(crate) struct Items {
     pub(crate) key: &'static str,
     /// The schema definition of one item.
     pub(crate) definition: &'static str,
-    /// Fills in what a new item gets by default, given the body as sent.
-    defaults: Option<fn(&Value, &mut Value, defaults::NewId)>,
+    /// Fills in what a new item gets by default, given the body as sent and
+    /// the sources a new surface names.
+    defaults: Option<Fill>,
 }
 
 pub(crate) const ZONES: Items = Items {
@@ -374,7 +435,19 @@ pub(crate) const ZONES: Items = Items {
     definition: "Zone",
     defaults: Some(defaults::apply),
 };
-const PROVIDERS: Items = Items {
+pub(crate) const CLIENTS: Items = Items {
+    doc: Doc::Clients,
+    key: "clients",
+    definition: "Client",
+    defaults: None,
+};
+pub(crate) const INGEST_TOKENS: Items = Items {
+    doc: Doc::Clients,
+    key: "ingest_tokens",
+    definition: "IngestToken",
+    defaults: None,
+};
+pub(crate) const PROVIDERS: Items = Items {
     doc: Doc::Providers,
     key: "providers",
     definition: "ProviderInstance",
@@ -413,8 +486,10 @@ pub(crate) fn with_list(document: &Value, items: Items, list: Vec<Value>) -> Val
 /// After a write: the engine gets its new configuration when the document
 /// is one it's built from.
 pub(crate) fn written(node: &Node, doc: Doc) {
-    if doc == Doc::Zones {
-        node.check_zones();
+    match doc {
+        Doc::Zones => node.check_zones(),
+        Doc::Sources => node.check_surfaces(),
+        _ => {}
     }
     if matches!(doc, Doc::Zones | Doc::Show | Doc::Sources) {
         node.refresh_engine();
@@ -433,6 +508,20 @@ fn get_item(node: &Node, items: Items, id: &str) -> Response {
     }
 }
 
+/// The sources a new zone's surfaces name: this machine's own, or in a build
+/// that has none the paired ones, in their order (ADR-0055 D12).
+fn new_zone_sources(node: &Node) -> Vec<String> {
+    if HAS_LOCAL_SOURCE {
+        return vec![LOCAL_SOURCE.to_owned()];
+    }
+    let paired = |s: &&Value| s["public_key"].as_str().is_some_and(|key| !key.is_empty());
+    let document = node.store.get(Doc::Sources);
+    let ids = list(&document, SOURCES).iter().filter(paired);
+    ids.filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .take(MAX_SURFACE_SOURCES)
+        .collect()
+}
+
 /// `POST`: adds an item; an id that is missing, empty or taken gets a new one.
 fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) -> Response {
     let mut body = match read_json(body) {
@@ -441,6 +530,8 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
     };
     defaults(&mut body);
     let mut id = String::new();
+    // Before the update, which holds the documents' lock
+    let sources = new_zone_sources(node);
     let stored = node.store.update(items.doc, |document| {
         let mut item = clamp(items.definition, &body, &mut folo_store::new_id).map_err(|e| {
             StoreError::Structural {
@@ -448,8 +539,18 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
                 why: e.to_string(),
             }
         })?;
+        if items.doc == Doc::Zones
+            && let Some(name) = hue_sync::newly_taken(document, &item)
+        {
+            return Err(Refused::Raw(Box::new(area_taken(&name))));
+        }
         if let Some(fill) = items.defaults {
-            fill(&body, &mut item, &mut folo_store::new_id);
+            fill(&body, &mut item, &sources, &mut folo_store::new_id);
+        }
+        // Chosen for all zones (ADR-0049 D9); asked under the store's lock, so that a zone made
+        // while the warning is answered is limited here or by the answer
+        if items.doc == Doc::Zones && node.flash_warning.limits_new_zones() {
+            item["flash_limiter"] = json!({"enabled": true});
         }
         let taken = |id: &Value| list(document, items).iter().any(|i| &i["id"] == id);
         while taken(&item["id"]) {
@@ -473,8 +574,48 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
     }
 }
 
+/// What a zone's `control` writers can't change: the devices it drives, and
+/// the limiter that protects people (docs/specs/client-api.md#scopes).
+const ADMIN_FIELDS: [&str; 3] = ["targets", "hue_sync", "flash_limiter"];
+/// And what the node sends to the Hue bridge by itself while the zone is synced to it: its
+/// area's name and type, and the lights' positions, which the bounds scale.
+const SYNCED_FIELDS: [&str; 3] = ["name", "type", "bounds"];
+
+/// The field that takes an `admin` to put `body` in the place of the zone `stored`, if one does
+/// (ADR-0059).
+fn admins_only(stored: &Value, body: &Value) -> Option<&'static str> {
+    let synced = SYNCED_FIELDS
+        .iter()
+        .filter(|_| hue_sync::writes_to_bridge(stored));
+    let mut fields = ADMIN_FIELDS.iter().chain(synced);
+    fields.find(|f| stored[**f] != body[**f]).copied()
+}
+
+/// Keeps `zone`, a clamped `sent` that replaces `stored`, from turning the flash limiter off by an
+/// oversight (ADR-0049 D21, D22): a body that doesn't say keeps the zone's own, and one that turns
+/// it off needs `If-Match`. [`check_revision`] has refused an outdated one before.
+fn keep_limiter(
+    headers: &HeaderMap,
+    document: &Value,
+    stored: &Value,
+    sent: &Value,
+    zone: &mut Value,
+) -> Result<(), Refused> {
+    if !sent["flash_limiter"]["enabled"].is_boolean() {
+        zone["flash_limiter"] = stored["flash_limiter"].clone();
+    }
+    let on = |zone: &Value| zone["flash_limiter"]["enabled"] == true;
+    if on(stored) && !on(zone) && if_match(headers) == IfMatch::Absent {
+        return Err(Refused::LimiterOff(
+            document["revision"].as_u64().unwrap_or(0),
+        ));
+    }
+    Ok(())
+}
+
 /// `PUT`: replaces the item with that id, which keeps the id in the path.
-/// `add` adds it when there is none.
+/// `add` adds it when there is none. Without `admin`, a change that [`admins_only`] names is
+/// refused.
 fn put_item(
     node: &Node,
     items: Items,
@@ -482,8 +623,9 @@ fn put_item(
     headers: &HeaderMap,
     body: Body,
     add: bool,
+    admin: bool,
 ) -> Response {
-    let body = match read_json(body) {
+    let sent = match read_json(body) {
         Ok(body) => body,
         Err(refused) => return *refused,
     };
@@ -491,7 +633,7 @@ fn put_item(
         check_revision(headers, document)?;
         // Clamped as an item first, so a body that isn't one is refused
         // rather than dropped from the list with the item it replaces
-        let mut body = clamp(items.definition, &body, &mut folo_store::new_id).map_err(|e| {
+        let mut body = clamp(items.definition, &sent, &mut folo_store::new_id).map_err(|e| {
             StoreError::Structural {
                 file: items.doc.file().into(),
                 why: e.to_string(),
@@ -503,9 +645,31 @@ fn put_item(
             let pinned = find(document, items, id).map(|source| source["public_key"].clone());
             body["public_key"] = pinned.unwrap_or_else(|| Value::String(String::new()));
         }
+        if items.doc == Doc::Zones
+            && let Some(name) = hue_sync::newly_taken(document, &body)
+        {
+            return Err(Refused::Raw(Box::new(area_taken(&name))));
+        }
         let mut all = list(document, items).to_vec();
-        match all.iter().position(|item| item["id"] == id) {
-            Some(at) => all[at] = body,
+        let place = all.iter().position(|item| item["id"] == id);
+        let mut limiter = Ok(());
+        if let Some(at) = place.filter(|_| items.doc == Doc::Zones) {
+            limiter = keep_limiter(headers, document, &all[at], &sent, &mut body);
+        }
+        let refused = place.filter(|_| !admin);
+        if let Some(field) = refused.and_then(|at| admins_only(&all[at], &body)) {
+            return Err(Refused::Raw(Box::new(error(
+                StatusCode::FORBIDDEN,
+                "insufficient_scope",
+                &format!("changing the zone's {field} needs a key with the admin scope"),
+            ))));
+        }
+        match place {
+            Some(at) => {
+                // After the scope: a control key can't do it with any revision
+                limiter?;
+                all[at] = body;
+            }
             None if add && all.len() >= room(items) => return Err(Refused::Full),
             None if add => all.push(body),
             None => return Err(Refused::NotFound),
@@ -522,7 +686,7 @@ fn put_item(
     }
 }
 
-fn delete_item(node: &Node, items: Items, id: &str) -> Response {
+pub(crate) fn delete_item(node: &Node, items: Items, id: &str) -> Response {
     let stored = node.store.update(items.doc, |document| {
         let all = list(document, items);
         if !all.iter().any(|item| item["id"] == id) {
@@ -544,11 +708,44 @@ fn delete_item(node: &Node, items: Items, id: &str) -> Response {
     }
 }
 
+/// Takes a key or token out of `clients.json`, on disk too before the answer: a
+/// crash right after must not bring it back (ADR-0050 D17). `ended` runs once
+/// it is gone from the running node.
+pub(crate) async fn revoke(
+    node: Arc<Node>,
+    items: Items,
+    id: String,
+    ended: impl FnOnce(&Node, &str) + Send + 'static,
+) -> Response {
+    let done = tokio::task::spawn_blocking(move || {
+        let answer = delete_item(&node, items, &id);
+        if answer.status() == StatusCode::NO_CONTENT {
+            ended(&node, &id);
+        }
+        // Also when it is gone already: the disk may still have it, after a
+        // revocation that couldn't be saved
+        if let Err(why) = node.store.save(items.doc) {
+            log::error!("{} can't be written yet: {why}", items.doc.file());
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "it is revoked, but this isn't saved yet: try again",
+            );
+        }
+        answer
+    });
+    done.await.unwrap_or_else(|_| {
+        let why = "it can't be revoked";
+        error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why)
+    })
+}
+
 pub async fn zones(State(node): Shared) -> Json<Value> {
     get_document(&node, Doc::Zones)
 }
 
 pub async fn create_zone(State(node): Shared, body: Body) -> Response {
+    let _turn = hue_sync::relinking(&node, None, &body).await;
     create_item(&node, ZONES, body, |_| {})
 }
 
@@ -559,10 +756,12 @@ pub async fn zone(State(node): Shared, Path(id): Path<String>) -> Response {
 pub async fn put_zone(
     State(node): Shared,
     Path(id): Path<String>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    put_item(&node, ZONES, &id, &headers, body, false)
+    let _turn = hue_sync::relinking(&node, Some(&id), &body).await;
+    put_item(&node, ZONES, &id, &headers, body, false, caller.admin)
 }
 
 pub async fn delete_zone(State(node): Shared, Path(id): Path<String>) -> Response {
@@ -579,9 +778,7 @@ fn activation_of(zone: &str, active: bool, conflicts: &[String]) -> Value {
 /// `take_over` from the body of `POST /zones/{id}/activate`, which may be
 /// empty (`ActivateRequest`: only `take_over`, a boolean).
 fn take_over_of(body: Body) -> Result<bool, Refusal> {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     if empty {
         return Ok(false);
     }
@@ -674,9 +871,7 @@ fn test_request_of(body: Body) -> Result<(Pattern, String, f64), Refusal> {
             "the body isn't a TestRequest",
         ))
     };
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty { json!({}) } else { read_json(body)? };
     let fields = request.as_object().ok_or_else(refused)?;
     let known = ["pattern", "target", "seconds"];
@@ -713,6 +908,7 @@ fn test_request_of(body: Body) -> Result<(Pattern, String, f64), Refusal> {
 fn start_test(node: &Node, zone: &str, pattern: Pattern, target: &str, seconds: f64) -> Response {
     match node.output.test(node, zone, target, pattern, seconds) {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(TestRefused::Held) => flash_warning::output_held(),
         Err(TestRefused::UnknownZone) => error(StatusCode::NOT_FOUND, "not_found", "no such zone"),
         Err(TestRefused::UnknownTarget(target)) => error(
             StatusCode::NOT_FOUND,
@@ -802,14 +998,53 @@ pub async fn put_provider(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    put_item(&node, PROVIDERS, &id, &headers, body, false)
+    let _saving = node.pairings.saving();
+    let held = node.secrets.credentials(&id);
+    let other_bridge = held.is_some() && names_another_bridge(&node, &id, &body);
+    if other_bridge {
+        // Before the write, which makes the provider again: the keys are the old bridge's
+        node.secrets.forget_provider(&id);
+        if node.secrets.credentials(&id).is_some() {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the old bridge's keys can't be removed, so nothing was changed",
+            );
+        }
+    }
+    let answer = put_item(&node, PROVIDERS, &id, &headers, body, false, true);
+    if let Some(held) = held.filter(|_| other_bridge && !answer.status().is_success()) {
+        node.secrets.keep_provider(&id, &held);
+    }
+    answer
+}
+
+/// Whether a write of the Hue instance `id` gives it another bridge than it has.
+fn names_another_bridge(node: &Node, id: &str, body: &Body) -> bool {
+    let Some(new) = body
+        .as_ref()
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+    else {
+        return false;
+    };
+    let document = node.store.get(Doc::Providers);
+    let bridge = |instance: &Value| {
+        let id = instance["settings"]["bridge_id"].as_str();
+        id.unwrap_or_default().to_ascii_lowercase()
+    };
+    find(&document, PROVIDERS, id).is_some_and(|old| {
+        old["kind"] == "hue" && !bridge(old).is_empty() && bridge(old) != bridge(&new)
+    })
 }
 
 pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Response {
+    let _saving = node.pairings.saving();
     let answer = delete_item(&node, PROVIDERS, &id);
     if answer.status() == StatusCode::NO_CONTENT {
         // A later instance with the same id must not inherit the credentials
         node.secrets.forget_provider(&id);
+        node.pairings.end(&id);
     }
     answer
 }
@@ -817,9 +1052,7 @@ pub async fn delete_provider(State(node): Shared, Path(id): Path<String>) -> Res
 /// `POST /providers/discover`: every registered kind among the request's `kinds` (all of them
 /// by default); empty until a provider arrives. It changes no configuration.
 pub async fn discover_providers(State(node): Shared, body: Body) -> Response {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty {
         Ok(DiscoverRequest::default())
     } else {
@@ -850,6 +1083,79 @@ pub async fn discover_providers(State(node): Shared, body: Body) -> Response {
     Json(json!(found)).into_response()
 }
 
+/// Whether `link` can be the `hue_sync` of a linked zone, as it is.
+fn is_link(link: &Value) -> bool {
+    let mode = link["mode"].as_str().unwrap_or_default();
+    ["import", "export", "two_way"].contains(&mode)
+        && link.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| match key.as_str() {
+                "mode" => true,
+                "configuration_id" => value.as_str().is_some_and(|id| id.len() <= 64),
+                _ => false,
+            })
+        })
+}
+
+/// The zone and what is asked of its sync, from the body of a `zone_sync` by `zone_id`; or why
+/// the body isn't one.
+fn asked_of(body: &Value) -> Result<(&str, hue_sync::Asked), &'static str> {
+    let known = ["zone_id", "resolutions", "dry_run", "if_seen", "link"];
+    let alone = body
+        .as_object()
+        .is_some_and(|b| b.keys().all(|k| known.contains(&k.as_str())));
+    let (Some(zone), true) = (body["zone_id"].as_str(), alone) else {
+        return Err("with zone_id, the body takes only resolutions, dry_run, if_seen and link");
+    };
+    let dry_run = match body.get("dry_run") {
+        None => false,
+        Some(Value::Bool(dry_run)) => *dry_run,
+        Some(_) => return Err("dry_run is true or false"),
+    };
+    let if_seen = match body.get("if_seen") {
+        None => None,
+        Some(Value::String(seen)) => Some(seen.clone()),
+        Some(_) => return Err("if_seen is text"),
+    };
+    let link = body.get("link");
+    if !link.is_none_or(is_link) {
+        return Err("link is a mode other than off and, at most, a configuration_id");
+    }
+    let asked = hue_sync::Asked {
+        resolutions: body["resolutions"].clone(),
+        dry_run,
+        if_seen,
+        link: link.cloned(),
+    };
+    Ok((zone, asked))
+}
+
+/// `409 area_taken`: the linked zone `name` has the Hue area.
+fn area_taken(name: &str) -> Response {
+    error(
+        StatusCode::CONFLICT,
+        "area_taken",
+        &format!("the zone {name} is linked to this Hue area: switch its Hue sync off first"),
+    )
+}
+
+/// The answer to a sync that didn't run, unless it is the provider's to give.
+fn sync_failure(why: SyncError) -> Result<AdminError, Refusal> {
+    match why {
+        SyncError::Admin(failure) => Ok(failure),
+        SyncError::Taken(name) => Err(Box::new(area_taken(&name))),
+        SyncError::Unkept(why) => Err(Box::new(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &why,
+        ))),
+        SyncError::NoZone => Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such zone",
+        ))),
+    }
+}
+
 /// `GET` and `POST /providers/{id}/admin/{action}` through the instance's provider
 /// (docs/architecture/providers.md#describe-discover-and-administration).
 async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: Value) -> Response {
@@ -857,6 +1163,10 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
     let Some(kind) = kind else {
         return error(StatusCode::NOT_FOUND, "not_found", "no such provider");
     };
+    // The light itself blinks (ADR-0049 D3)
+    if action == "light_identify" && method == AdminMethod::Change && node.flash_warning.held() {
+        return flash_warning::output_held();
+    }
     let provider = match node.output.provider(node, id) {
         Ok(provider) => provider,
         Err(ProviderAbsent::NotImplemented) => {
@@ -886,7 +1196,29 @@ async fn admin(node: &Node, id: &str, action: &str, method: AdminMethod, body: V
             return error(StatusCode::NOT_FOUND, "not_found", "no such provider");
         }
     };
-    match provider.admin(action, method, body).await {
+    // `zone_sync` of a stored zone, by `zone_id`: the node fills in the request and keeps the answer
+    let result = match body.get("zone_id") {
+        Some(_) if action == "zone_sync" && method == AdminMethod::Change => {
+            let (zone, asked) = match asked_of(&body) {
+                Ok(asked) => asked,
+                Err(why) => return error(StatusCode::BAD_REQUEST, "bad_body", why),
+            };
+            hue_sync::sync_zone(node, &*provider, id, zone, asked).await
+        }
+        None if action == "zone_sync" && method == AdminMethod::Change => {
+            hue_sync::sync_as_asked(node, &*provider, body).await
+        }
+        _ => provider
+            .admin(action, method, body)
+            .await
+            .map_err(SyncError::Admin),
+    };
+    let result = match result.map_err(sync_failure) {
+        Ok(answer) => Ok(answer),
+        Err(Ok(failure)) => Err(failure),
+        Err(Err(answer)) => return *answer,
+    };
+    match result {
         Ok(answer) => {
             // A login that worked is kept: the next start reads it from secrets.json
             if method == AdminMethod::Change
@@ -908,7 +1240,7 @@ fn admin_error(failure: &AdminError) -> Response {
             json!({"runbook": runbook}),
         ),
         AdminError::UnknownAction(action) => (format!("no action {action}"), json!({})),
-        AdminError::BadRequest(why) => (why.clone(), json!({})),
+        AdminError::BadRequest(why) | AdminError::Changed(why) => (why.clone(), json!({})),
         AdminError::Provider(why) => (why.to_string(), json!({})),
     };
     let body = json!({"error": {"code": failure.code(), "message": message, "details": details}});
@@ -927,9 +1259,7 @@ pub async fn post_provider_admin(
     Path((id, action)): Path<(String, String)>,
     body: Body,
 ) -> Response {
-    let empty = body
-        .as_ref()
-        .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace));
+    let empty = no_body(&body);
     let request = if empty {
         json!({})
     } else {
@@ -980,14 +1310,13 @@ pub async fn put_source(
     body: Body,
 ) -> Response {
     let add = local_runs(&node, &id);
-    put_item(&node, SOURCES, &id, &headers, body, add)
+    put_item(&node, SOURCES, &id, &headers, body, add, true)
 }
 
-/// Whether a request can go to the source `id`: only the local engine
-/// answers requests before RB-16 step 5.
-fn reachable(node: &Node, id: &str) -> Result<(), Refusal> {
-    if local_runs(node, id) {
-        return Ok(());
+/// The link a request to the source `id` goes through.
+fn reachable(node: &Node, id: &str) -> Result<SourceLink, Refusal> {
+    if let Some(link) = node.source_link(id) {
+        return Ok(link);
     }
     if find(&node.store.get(Doc::Sources), SOURCES, id).is_some() {
         return Err(Box::new(offline()));
@@ -1025,10 +1354,13 @@ fn request_failed(failure: &RequestError, not_available: StatusCode) -> Response
 }
 
 pub async fn source_inputs(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    match node.supervisor.request("inputs.list", json!({})).await {
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    match link.request("inputs.list", json!({})).await {
+        // Another node has put its own screens in
+        Ok(inputs) if id != LOCAL_SOURCE => Json(inputs).into_response(),
         Ok(inputs) => Json(with_screens(&node, inputs).await).into_response(),
         Err(failure) => request_failed(&failure, StatusCode::NOT_FOUND),
     }
@@ -1046,37 +1378,34 @@ pub async fn with_screens(node: &Node, mut inputs: Value) -> Value {
 }
 
 /// The source's latest `media` notification, while it's linked.
-fn media_of(node: &Node) -> Option<Value> {
-    if !node.supervisor.linked() {
+fn media_of(link: &SourceLink) -> Option<Value> {
+    if !link.linked() {
         return None;
     }
-    node.supervisor
-        .received(|r| r.notifications.get("media").map(|m| m.value.clone()))
+    link.received(|r| r.notifications.get("media").map(|m| m.value.clone()))
 }
 
 pub async fn source_media(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    media_of(&node).map_or_else(offline, |media| Json(media).into_response())
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    media_of(&link).map_or_else(offline, |media| Json(media).into_response())
 }
 
 pub async fn source_media_art(State(node): Shared, Path(id): Path<String>) -> Response {
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    let Some(media) = media_of(&node) else {
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    let Some(media) = media_of(&link) else {
         return offline();
     };
     let art_id = media["art"].as_u64().unwrap_or(0);
     if art_id == 0 {
         return error(StatusCode::NOT_FOUND, "not_available", "no album art");
     }
-    let art = match node
-        .supervisor
-        .request("media.art", json!({"art_id": art_id}))
-        .await
-    {
+    let art = match link.request("media.art", json!({"art_id": art_id})).await {
         Ok(art) => art,
         Err(failure) => return request_failed(&failure, StatusCode::NOT_FOUND),
     };
@@ -1130,11 +1459,11 @@ pub async fn source_media_control(
             "the body must be {\"action\": \"play_pause\" | \"next\" | \"previous\"}",
         );
     };
-    if let Err(refused) = reachable(&node, &id) {
-        return *refused;
-    }
-    match node
-        .supervisor
+    let link = match reachable(&node, &id) {
+        Ok(link) => link,
+        Err(refused) => return *refused,
+    };
+    match link
         .request("media.control", json!({"action": action}))
         .await
     {

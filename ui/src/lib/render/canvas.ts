@@ -1,7 +1,7 @@
 // Canvases at the screen's pixel density, with their static parts cached
 // offscreen and redrawn only when they are resized or invalidated.
 
-import { frames, type Scheduler } from "./scheduler";
+import { frames, type Job, type Scheduler } from "./scheduler";
 
 export interface Surface2D {
   ctx: CanvasRenderingContext2D;
@@ -82,31 +82,31 @@ export function watchSize(element: Element, changed: () => void): () => void {
   };
 }
 
-export interface Drawing {
-  draw: () => void;
-  /** Read by the component's effect: a new value redraws. */
-  version?: unknown;
-  scheduler?: Scheduler;
-}
+/** A live source: told how to ask for a redraw, returns the remover. */
+export type Watch = (invalidate: () => void) => () => void;
 
 /**
- * Svelte action: draws a canvas when it appears, changes size or gets a new
- * `version`. A canvas without a size (a collapsed card) isn't drawn.
+ * A canvas's drawing: `attach` goes on the element with `{@attach}`, and draws
+ * it when it appears, changes size, gets live data or is invalidated. A canvas
+ * without a size (a collapsed card) isn't drawn.
  */
-export function drawing(canvas: HTMLCanvasElement, options: Drawing) {
-  let current = options;
-  const job = (options.scheduler ?? frames).add(() => {
-    if (canvas.clientWidth) current.draw();
-  });
-  const unwatch = watchSize(canvas, job.invalidate);
+export function createDrawing(draw: () => void, watch?: () => Watch, scheduler: Scheduler = frames) {
+  let job: Job | null = null;
+  const invalidate = (): void => job?.invalidate();
   return {
-    update(next: Drawing) {
-      current = next;
-      job.invalidate();
-    },
-    destroy() {
-      unwatch();
-      job.dispose();
+    invalidate,
+    attach(canvas: HTMLCanvasElement): () => void {
+      job = scheduler.add(() => {
+        if (canvas.clientWidth) draw();
+      });
+      const unsize = watchSize(canvas, invalidate);
+      const unfeed = watch?.()(invalidate);
+      return () => {
+        unsize();
+        unfeed?.();
+        job?.dispose();
+        job = null;
+      };
     },
   };
 }

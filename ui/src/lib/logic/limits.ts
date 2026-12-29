@@ -2,6 +2,8 @@ import { clamp, roundDb, type Segment } from "./segment";
 
 export const HZ_MIN = 10;
 export const HZ_MAX = 24000;
+/** How far apart the editor keeps a band's ends; the node asks for 1.01. */
+export const BAND_RATIO = 1.02;
 // Level and beat thresholds are dB levels; hits thresholds are dB above the
 // band's recent average (same limits as the server)
 export const HITS_MAX_DB = 40;
@@ -22,11 +24,11 @@ export function enforce(seg: Segment, key: keyof Segment | null, ledCount: numbe
     if (key === "start") seg.end = seg.start;
     else seg.start = seg.end;
   }
-  seg.freq_lo = clamp(seg.freq_lo, HZ_MIN, HZ_MAX / 1.02);
-  seg.freq_hi = clamp(seg.freq_hi, HZ_MIN * 1.02, HZ_MAX);
-  if (seg.freq_hi < seg.freq_lo * 1.02) {
-    if (key === "freq_hi") seg.freq_lo = seg.freq_hi / 1.02;
-    else seg.freq_hi = seg.freq_lo * 1.02;
+  seg.freq_lo = clamp(seg.freq_lo, HZ_MIN, HZ_MAX / BAND_RATIO);
+  seg.freq_hi = clamp(seg.freq_hi, HZ_MIN * BAND_RATIO, HZ_MAX);
+  if (seg.freq_hi < seg.freq_lo * BAND_RATIO) {
+    if (key === "freq_hi") seg.freq_lo = seg.freq_hi / BAND_RATIO;
+    else seg.freq_hi = seg.freq_lo * BAND_RATIO;
   }
   const limits = dbLimits(seg);
   seg.threshold = clamp(seg.threshold, ...limits.threshold);
