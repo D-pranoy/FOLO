@@ -45,7 +45,7 @@ Status: Accepted · Implementation: Partial (RB-11 steps 1 to 7; of step 8, the 
    - placement map: drag, draw, grids, height snaps, imported positions
    - the live position test pattern (after confirmation); identify and sweeps; quick fixes
 10. **Wizards:** first run for controller, source and client; the add-WLED, pair-Hue, add-source, create-zone, add-device and enable-screen-sync tasks. One decision per screen; skippable and resumable.
-    - **Screen sync** ([RB-14](m6-screen.md)): pick the screen, the operating system's consent step, a black-bar preview drawn from the reported bars over the zone's surface, and start at sign-in. The screen's state comes from the source's `screen` status, which carries no pixels.
+    - **Screen sync** ([RB-14](m6-screen.md)): pick the screen, the operating system's consent step, a black-bar preview drawn from the reported bars over the zone's surface, and start at sign-in. The screen's state comes from the source's `screen` status, which carries no pixels. The steps are in [user interface](../architecture/ui.md#wizards). Start at sign-in waits for RB-19, which brings its API.
     - **Protected content:** a banner on the zone when the status says `protected`; the Windows privacy-setting hint when the status gives a `settings_uri`.
 11. **Responsive and touch:**
     - breakpoints at 600 and 1024 px; bottom navigation and glass bottom sheets on phones

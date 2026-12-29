@@ -2,7 +2,7 @@
 // `TaskProps`, and name it here; its section, the first run and `#/setup/<id>`
 // then offer it. A task left out is offered nowhere.
 //
-// Still to come: "screen-sync" and "add-device".
+// Still to come: "add-device".
 
 import type { Component } from "svelte";
 
@@ -11,6 +11,7 @@ import AddSource from "./tasks/AddSource.svelte";
 import AddWled from "./tasks/AddWled.svelte";
 import CreateZone from "./tasks/CreateZone.svelte";
 import PairHue from "./tasks/PairHue.svelte";
+import SyncScreen from "./tasks/SyncScreen.svelte";
 import type { TaskId } from "./tasks";
 
 export interface TaskProps {
@@ -24,4 +25,5 @@ export const BUILT: Partial<Record<TaskId, Component<TaskProps>>> = {
   "create-zone": CreateZone,
   "add-wled": AddWled,
   "pair-hue": PairHue,
+  "screen-sync": SyncScreen,
 };

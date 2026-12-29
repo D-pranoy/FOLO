@@ -25,7 +25,7 @@
   import { startPairing, type PairingDraft } from "./hue/draft";
   import { BUILT } from "./registry";
   import ScenePicker from "./ScenePicker.svelte";
-  import { taskHref, TASKS, type TaskId } from "./tasks";
+  import { fits, taskHref, TASKS, type TaskId } from "./tasks";
 
   interface Props {
     session: Session;
@@ -35,7 +35,7 @@
   let { session, page }: Props = $props();
 
   // svelte-ignore state_referenced_locally
-  const { zones, providers, sources, live } = session;
+  const { app, zones, providers, sources, live } = session;
 
   /** Which job is being read about; choosing changes nothing here. */
   let job = $state<"controller" | "source">("controller");
@@ -64,7 +64,7 @@
 </script>
 
 {#snippet task(id: TaskId)}
-  {#if BUILT[id]}<a class="btn" href={taskHref(id)}>{TASKS[id].name}</a>{/if}
+  {#if BUILT[id] && fits(id, $app.info?.role)}<a class="btn" href={taskHref(id)}>{TASKS[id].name}</a>{/if}
 {/snippet}
 
 {#snippet audio()}
@@ -148,6 +148,8 @@
     {#key zone.id}
       <ScenePicker {session} {zone} />
     {/key}
+    <p>Or let its lights follow a screen:</p>
+    <div class="row">{@render task("screen-sync")}</div>
   {:else}
     <p>A scene is what a zone plays. Go back to create a zone, or pick one later in Scenes.</p>
   {/if}
@@ -160,7 +162,6 @@
   {@render audio()}
   <h3 class="section-label">Screens</h3>
   {#if local?.inputs}<ScreenInputs {session} source={local} />{/if}
-  <div class="row">{@render task("screen-sync")}</div>
 {/if}
 
 <style>

@@ -281,6 +281,7 @@ const STEPS: [name: string, address: string, stored: object][] = [
   ["add WLED, check", "/#/setup/add-wled", { "add-wled": { at: "check" }, "add-wled-draft": { provider: "w1" } }],
   ["add a source, how", "/#/setup/add-source", {}],
   ["add a source, join", "/#/setup/add-source", { "add-source": { at: "join" } }],
+  ["screen sync, screen", "/#/setup/screen-sync", {}],
   ["pair a bridge, find", "/#/setup/pair-hue", {}],
   ["pair a bridge, button", "/#/setup/pair-hue", { "pair-hue-draft": { instance: "h1" } }],
 ];

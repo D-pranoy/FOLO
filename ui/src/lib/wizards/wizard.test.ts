@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  halfway,
   back,
   complete,
   current,
@@ -125,6 +126,14 @@ describe("what is remembered", () => {
       setItem: (key: string, value: string) => void values.set(key, value),
     });
   };
+
+  it("tells what was left half way from what was finished", () => {
+    let progress = complete(STEPS, START);
+    expect([START, progress].map(halfway)).toEqual([false, true]);
+    while (!progress.closed) progress = complete(STEPS, progress);
+    expect(halfway(progress)).toBe(false);
+    expect(halfway({ ...START, at: "role", closed: true })).toBe(true);
+  });
 
   it("is read back", () => {
     storage();

@@ -12,6 +12,7 @@
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
   import HueSync from "../wizards/hue/HueSync.svelte";
+  import ScreenBanner from "../wizards/screen/ScreenBanner.svelte";
   import AddLights from "./AddLights.svelte";
   import { activate, BOUNDS, newZone, TYPES, type ZoneType } from "./draft";
   import { clash, layOut, type Candidate } from "./lights";
@@ -183,6 +184,7 @@
           <p class="note">
             {item.targets.length} light{item.targets.length === 1 ? "" : "s"} · {item.active ? "On" : "Off"}
           </p>
+          <ScreenBanner {session} zone={item} />
           <div class="row">
             <button type="button" class="btn" data-zone={item.id} onclick={() => open(item.id)}>Edit</button>
             <ConfirmButton label="Delete" confirm="Delete zone" onconfirm={() => void remove(item)} />
@@ -224,6 +226,7 @@
       </div>
     </Panel>
   {:else if zone}
+    <ScreenBanner {session} {zone} />
     <!-- The map and the picked light; beside them, what is the whole zone's -->
     <div class="panes">
       <Panel title={`Place the lights of ${zone.name}`}>

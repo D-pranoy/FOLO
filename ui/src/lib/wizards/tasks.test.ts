@@ -20,9 +20,9 @@ describe("the task in the hash", () => {
   });
 });
 
-it("offers a source only what a source can do", () => {
+it("offers a source nothing, as each task needs zones or devices", () => {
   const ids = Object.keys(TASKS) as TaskId[];
-  expect(ids.filter((id) => fits(id, "source"))).toEqual(["screen-sync"]);
+  expect(ids.filter((id) => fits(id, "source"))).toEqual([]);
   expect(ids.every((id) => fits(id, "controller"))).toBe(true);
   expect(ids.some((id) => fits(id, undefined))).toBe(false);
 });

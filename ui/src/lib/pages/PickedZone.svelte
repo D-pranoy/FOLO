@@ -9,6 +9,7 @@
   import { routeHref } from "../logic/routes";
   import { stripZones } from "../logic/strip-zones";
   import type { Session } from "../stores/session";
+  import ScreenBanner from "../wizards/screen/ScreenBanner.svelte";
 
   interface Props {
     session: Session;
@@ -77,6 +78,7 @@
 {/if}
 
 {#if zone && surface}
+  <ScreenBanner {session} {zone} />
   {#key `${zone.id}/${surface.id}/${surface.sources[0] ?? ""}`}
     {@render children(zone, surface)}
   {/key}

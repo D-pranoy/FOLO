@@ -10,7 +10,11 @@
   const offered = $derived(
     (Object.keys(TASKS) as TaskId[])
       .filter((id) => TASKS[id].section === section && BUILT[id] && fits(id, role))
-      .map((id) => ({ id, name: TASKS[id].name, started: !!wizard.load(id, wizard.START).at })),
+      .map((id) => ({
+        id,
+        name: TASKS[id].name,
+        started: wizard.halfway(wizard.load(TASKS[id].kept ?? id, wizard.START)),
+      })),
   );
 </script>
 
