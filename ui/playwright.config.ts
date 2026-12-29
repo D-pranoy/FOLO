@@ -26,6 +26,8 @@ export default defineConfig({
   outputDir: "test-results",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
+  // For a whole test; each expectation keeps its own 5 s. CI's WebKit is several times slower
+  timeout: process.env.CI ? 60_000 : 30_000,
   reporter: process.env.CI ? "github" : "list",
   use: {
     baseURL: `http://127.0.0.1:${port}`,
