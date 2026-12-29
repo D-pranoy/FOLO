@@ -99,6 +99,11 @@
     overflow-y: auto;
   }
 
+  /* The list scrolls; its rows keep their height */
+  .list > :global(*) {
+    flex: none;
+  }
+
   .grow {
     display: flex;
     flex: 1;

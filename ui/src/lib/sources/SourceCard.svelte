@@ -9,6 +9,7 @@
   import type { Session } from "../stores/session";
   import { writeSource, type Source } from "../stores/source";
   import { toast } from "../stores/toasts";
+  import { wizardHref } from "../wizards/screen/screen";
   import ScreenInputs from "./ScreenInputs.svelte";
   import { link, LOCAL, sourceName } from "./sources";
 
@@ -21,7 +22,7 @@
   let { session, source, startDrag }: Props = $props();
 
   // svelte-ignore state_referenced_locally
-  const live = session.live;
+  const { app, live } = session;
   const state = $derived(link($live.status?.sources[source.id]?.state));
   const title = $derived(sourceName([source], source.id));
 
@@ -70,6 +71,9 @@
 
   <h3 class="section-label">Screens</h3>
   <ScreenInputs {session} {source} />
+  {#if $app.info?.role === "controller"}
+    <a class="btn" href={wizardHref(source.id)}>Set up screen sync</a>
+  {/if}
 
   {#if source.id !== LOCAL}
     <p class="note">
@@ -97,6 +101,13 @@
 
   .unpair {
     align-self: flex-start;
+  }
+
+  a.btn {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    text-decoration: none;
   }
 
   .name {

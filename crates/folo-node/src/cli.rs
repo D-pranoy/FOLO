@@ -2,7 +2,7 @@
 //! the commands, their flags and exit statuses, and finding the home and
 //! settings every command starts from.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -20,6 +20,20 @@ pub const EXIT_USAGE: u8 = 2;
 /// `run`: another node holds the home. `status`, `reload`: no node runs.
 /// `config import`: the node runs.
 pub const EXIT_NOT_HERE: u8 = 3;
+
+/// Whether this build can run an effect engine and a capture agent on this
+/// machine. A controller-only build can't (ADR-0055 D1).
+pub const HAS_LOCAL_SOURCE: bool = cfg!(feature = "local-source");
+
+/// Whether a client on loopback needs a key like any other: in the
+/// controller-only build, where a proxy or a container network can make a
+/// stranger look like this machine (ADR-0055 D8, provisional).
+pub const LOOPBACK_NEEDS_KEY: bool = !HAS_LOCAL_SOURCE;
+
+/// Whether many clients may share one address, as behind the gateway of a
+/// container network: what one of them does wrong mustn't shut out the others
+/// (ADR-0055 D11).
+pub const SHARED_ADDRESSES: bool = !HAS_LOCAL_SOURCE;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -150,6 +164,13 @@ impl RunArgs {
 pub enum Command {
     /// Run the node until it is stopped.
     Run(RunArgs),
+    /// Whether the node on this machine answers: exit status 0 or 1. For a container's
+    /// health check.
+    Health {
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
     /// The node's status, from the running node or from the home's files.
     Status {
         /// Print the status as JSON.
@@ -281,6 +302,26 @@ pub fn locate(
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from))
         .unwrap_or_default();
+    locate_from(exe_dir, location, flags, launch)
+}
+
+/// The folder a person put the program in, where `portable.ini` and a portable
+/// install's `data` are: the launcher's for a program in a version's folder,
+/// `<folder>/versions/<version>/`, which the next update deletes. Otherwise
+/// the program's own (docs/architecture/control-plane.md#folders).
+fn install_dir(exe_dir: &Path) -> PathBuf {
+    // Any file of the version's folder will do
+    folo_update_apply::launcher_folder(&exe_dir.join("folo")).unwrap_or_else(|| exe_dir.to_owned())
+}
+
+/// [`locate`] for the program in `exe_dir`.
+fn locate_from(
+    exe_dir: PathBuf,
+    location: &LocationArgs,
+    flags: &[(&'static str, String)],
+    launch: Launch,
+) -> Result<Place, Failure> {
+    let install_dir = install_dir(&exe_dir);
     let cwd = std::env::current_dir().unwrap_or_default();
     let home_override = location.home.clone().or_else(|| match launch {
         Launch::Foreground => env_var("FOLO_HOME")
@@ -291,8 +332,8 @@ pub fn locate(
     let place = Location {
         home: home_override,
         service: location.service,
-        portable: exe_dir.join("portable.ini").is_file(),
-        exe_dir: exe_dir.clone(),
+        portable: install_dir.join("portable.ini").is_file(),
+        exe_dir: install_dir,
         cwd: cwd.clone(),
         env: &env_var,
         platform: Platform::current(),
@@ -312,6 +353,7 @@ pub fn locate(
     };
     let layered = folo_settings::layer(file.as_deref(), &env_var, flags, launch)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", settings_file.display())))?;
+    let layered = fit_build(layered);
     let folders = folders::folders(&place, mode, &home, &layered.settings.data_dir)
         .map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     Ok(Place {
@@ -324,6 +366,24 @@ pub fn locate(
     })
 }
 
+/// The settings this build can follow: a controller-only build has no local
+/// source, whatever they say (ADR-0055 D1).
+pub(crate) fn fit_build(mut layered: Layered) -> Layered {
+    if HAS_LOCAL_SOURCE {
+        return layered;
+    }
+    let asked =
+        |o: &folo_settings::Override| o.setting == "local_source.enabled" && o.value == true;
+    if layered.overrides.iter().any(asked) {
+        layered.warnings.push(
+            "local_source.enabled is ignored: this is a controller-only build, without an effect engine".into(),
+        );
+    }
+    layered.json["local_source"]["enabled"] = false.into();
+    layered.settings.local_source.enabled = false;
+    layered
+}
+
 /// Runs the command line, as `main` does.
 #[must_use]
 pub fn main() -> ExitCode {
@@ -331,6 +391,7 @@ pub fn main() -> ExitCode {
     let status = match cli.command {
         None => crate::node::main(&cli.location, &cli.run),
         Some(Command::Run(run)) => crate::node::main(&cli.location, &run),
+        Some(Command::Health { port }) => crate::status::health_command(&cli.location, port),
         Some(Command::Status { json, port }) => crate::status::command(&cli.location, port, json),
         Some(Command::Reload { port }) => crate::status::reload_command(&cli.location, port),
         Some(Command::Config {
@@ -355,6 +416,58 @@ pub fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The home and data folder of the program in `exe_dir`.
+    fn folders_of(exe_dir: &Path) -> Folders {
+        let anywhere = LocationArgs {
+            home: None,
+            service: false,
+        };
+        // Managed, so that this process's variables don't matter
+        let place = locate_from(exe_dir.to_owned(), &anywhere, &[], Launch::Managed).unwrap();
+        assert_eq!(place.exe_dir, exe_dir, "the workers are beside the program");
+        place.folders
+    }
+
+    /// An update deletes the old version's folder: the data mustn't be in it.
+    #[test]
+    fn a_portable_install_keeps_its_data_when_its_version_changes() {
+        let root = std::env::temp_dir().join(format!("folo-portable-{}", folo_store::new_id()));
+        let old = root.join("versions").join("1.1.0");
+        let new = root.join("versions").join("1.2.0-beta.1");
+        for folder in [&old, &new] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(root.join("portable.ini"), "").unwrap();
+        std::fs::write(root.join("launcher.json"), "{}").unwrap();
+        for version in [&old, &new] {
+            let folders = folders_of(version);
+            assert_eq!(folders.home, root.join("data"), "{}", version.display());
+            assert_eq!(folders.data, root.join("data"));
+        }
+        // The settings the person made are still read after the update
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/node.toml"), "log_level = \"debug\"\n").unwrap();
+        std::fs::remove_dir_all(&old).unwrap();
+        let settings = folders_of(&new).settings_file();
+        let kept = std::fs::read_to_string(settings).unwrap();
+        assert!(kept.contains("debug"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn without_a_launcher_portable_data_is_beside_the_program() {
+        let root = std::env::temp_dir().join(format!("folo-portable-{}", folo_store::new_id()));
+        let plain = root.join("FOLO");
+        // Looks like a version's folder, but no launcher is there
+        let lookalike = root.join("versions").join("1.1.0");
+        for folder in [&plain, &lookalike] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("portable.ini"), "").unwrap();
+            assert_eq!(folders_of(folder).home, folder.join("data"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_command_line_is_consistent() {
@@ -451,6 +564,7 @@ mod tests {
         }
         for command in [
             "folo run",
+            "folo health",
             "folo status",
             "folo reload",
             "folo config import",

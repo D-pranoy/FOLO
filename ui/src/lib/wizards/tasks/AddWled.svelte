@@ -1,5 +1,6 @@
 <!-- Add WLED: find it, check that it answers, and put it to use. -->
 <script lang="ts">
+  import { holdFocus } from "../../a11y/focus";
   import Pill from "../../components/Pill.svelte";
   import { readAdmin } from "../../devices/admin";
   import FindDevices from "../../devices/FindDevices.svelte";
@@ -34,6 +35,7 @@
   let failed = $state("");
 
   async function check(id: string): Promise<void> {
+    const rescue = holdFocus();
     reading = true;
     failed = "";
     try {
@@ -45,6 +47,7 @@
       failed = (cause as Error).message;
     }
     reading = false;
+    void rescue();
   }
 
   const id = $derived(provider?.id);

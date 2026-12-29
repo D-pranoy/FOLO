@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import { ApiError } from "../api/client";
+  import { holdFocus } from "../a11y/focus";
   import { fingerprint } from "../codes/link";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
@@ -102,6 +103,7 @@
   });
 
   async function answer(each: Shown, what: string, act: () => Promise<unknown>): Promise<void> {
+    const rescue = holdFocus();
     const { id } = each.request;
     busy = id;
     refused = { ...refused, [id]: "" };
@@ -115,6 +117,19 @@
     }
     busy = "";
     reader?.now();
+    void rescue(() => row(each));
+  }
+
+  const uid = $props.id();
+  /** Its place in the list, which the buttons that were pressed go from. */
+  const row = (each: Shown): HTMLElement | null => document.getElementById(`${uid}-${each.request.id}`);
+
+  function dismiss(each: Shown): void {
+    const rescue = holdFocus();
+    const at = shown.indexOf(each);
+    shown = shown.filter((other) => other !== each);
+    const next = shown[Math.min(at, shown.length - 1)];
+    void rescue(() => (next ? row(next) : document.getElementById(uid)));
   }
 
   const approve = (each: Shown, code: string): Promise<void> =>
@@ -138,18 +153,12 @@
 <!-- Nothing that changes by itself goes above the requests: they stay where they are -->
 {#each shown as each (each.request.id)}
   {const request = $derived(each.request)}
-  <Steady label={`Request of computer ${fingerprint(request.node.id)}`}>
+  <Steady id={`${uid}-${request.id}`} label={`Request of computer ${fingerprint(request.node.id)}`}>
     <Fingerprint id={request.node.id} />
     {#if isOver(each)}
       <p role="status">{outcome(each)}</p>
       {#if !settling(each)}
-        <button
-          type="button"
-          class="btn"
-          onclick={() => (shown = shown.filter((other) => other.request.id !== request.id))}
-        >
-          Dismiss
-        </button>
+        <button type="button" class="btn" onclick={() => dismiss(each)}> Dismiss </button>
       {/if}
     {:else if each.approved}
       <p class="mono" role="status">
@@ -179,7 +188,7 @@
   </Steady>
 {/each}
 
-<p class="note" role="status">
+<p class="note" role="status" id={uid} tabindex="-1">
   {#if open.length}
     {open.length === 1 ? "One computer asks" : `${open.length} computers ask`} to join.
   {:else}

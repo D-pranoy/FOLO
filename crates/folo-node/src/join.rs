@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 use std::io::{BufRead as _, IsTerminal as _, Read as _};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, State};
@@ -38,7 +39,7 @@ use crate::found::Search;
 use crate::node::Node;
 use crate::providers::SecretsFile;
 use crate::server::error;
-use crate::{api, client, discovery, lock, source_session, status};
+use crate::{api, client, discovery, lock, source_session, status, switching};
 
 /// Reconnecting (docs/specs/source-link.md#transport): the first delay, which
 /// doubles up to the longest; each is cut by up to a quarter at random.
@@ -46,6 +47,8 @@ const BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_se
 const JITTER: f64 = 0.25;
 /// How long `POST /system/join` waits for the outcome.
 const JOIN_WAIT: Duration = Duration::from_secs(10);
+/// How long closing a link in good order may take.
+const SAY_GOODBYE: Duration = Duration::from_secs(1);
 
 pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -58,6 +61,15 @@ pub enum LinkState {
     Connected,
     /// The controller refused this node.
     Rejected,
+}
+
+/// How [`Joiner::pair_once`] ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PairedOnce {
+    Paired,
+    Rejected,
+    /// Nobody answered as the invite's controller in time, and why.
+    Unreachable(String),
 }
 
 /// Why a join didn't start.
@@ -101,13 +113,7 @@ impl Target {
         if let Some(code) = pairing["invite"].as_str()
             && let Ok(invite) = Invite::parse(code)
         {
-            return Some(Self {
-                key: invite.public_key,
-                name: invite.name,
-                addresses: invite.addresses,
-                invite: Some((code.to_owned(), invite.secret)),
-                moved: false,
-            });
+            return Some(Self::invited(code, invite));
         }
         let owner = &pairing["owner"];
         let key = URL_SAFE_NO_PAD.decode(owner["public_key"].as_str()?).ok()?;
@@ -122,6 +128,17 @@ impl Target {
             invite: None,
             moved: false,
         })
+    }
+
+    /// The controller of an invite, with the code it was read from.
+    pub fn invited(code: &str, invite: Invite) -> Self {
+        Self {
+            key: invite.public_key,
+            name: invite.name,
+            addresses: invite.addresses,
+            invite: Some((code.to_owned(), invite.secret)),
+            moved: false,
+        }
     }
 
     pub fn id(&self) -> String {
@@ -213,6 +230,15 @@ enum Reached {
     Refused,
 }
 
+/// Whose configurations the source takes.
+#[derive(Default)]
+struct Trusted {
+    key: Option<[u8; 32]>,
+    /// How often the source let a controller go. A link made for a pairing
+    /// that was read before the last time isn't trusted.
+    departures: u64,
+}
+
 /// The source's link to its controller.
 pub struct Joiner {
     secrets: Arc<SecretsFile>,
@@ -222,6 +248,9 @@ pub struct Joiner {
     joins: watch::Sender<u64>,
     /// The state, and the invite count it is about.
     state: watch::Sender<(u64, LinkState)>,
+    /// The key of the controller this source takes configurations from now
+    /// (ADR-0056 D10): the linked one, until it lets the source go.
+    trusted: Mutex<Trusted>,
     /// The request to join without an invite (ADR-0045).
     pub(crate) asking: Asking,
     /// Looking for controllers to ask (ADR-0058).
@@ -238,6 +267,7 @@ impl Joiner {
             name: name.chars().take(MAX_NAME).collect(),
             joins: watch::Sender::new(0),
             state: watch::Sender::new((0, LinkState::Idle)),
+            trusted: Mutex::default(),
             asking: Asking::default(),
             search: Search::default(),
             doubts: Mutex::default(),
@@ -282,6 +312,47 @@ impl Joiner {
             return Ok(false);
         }
         self.join(code).map(|_| true)
+    }
+
+    fn trusted(&self) -> MutexGuard<'_, Trusted> {
+        self.trusted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How often the source let a controller go, to be read before the pairing
+    /// that [`trust`](Self::trust) is about.
+    pub(crate) fn departures(&self) -> u64 {
+        self.trusted().departures
+    }
+
+    /// Takes configurations from the controller with `key`, and from no other;
+    /// false when the source has let a controller go since `departures` was read.
+    pub(crate) fn trust(&self, key: &[u8; 32], departures: u64) -> bool {
+        let mut trusted = self.trusted();
+        let same = trusted.departures == departures;
+        if same {
+            trusted.key = Some(*key);
+        }
+        same
+    }
+
+    /// Takes no configuration from anyone until the next link, and refuses
+    /// links for a pairing read before now. A configuration being taken now is
+    /// taken first.
+    pub(crate) fn trust_nobody(&self) {
+        let mut trusted = self.trusted();
+        trusted.key = None;
+        trusted.departures += 1;
+    }
+
+    /// Does `act` only while the controller with `key` is trusted, which can't
+    /// change meanwhile; false when it isn't. Keep `act` short.
+    pub(crate) fn if_trusted(&self, key: &[u8; 32], act: impl FnOnce()) -> bool {
+        let trusted = self.trusted();
+        let is = trusted.key.as_ref() == Some(key);
+        if is {
+            act();
+        }
+        is
     }
 
     /// Reads the pairing again and links by it.
@@ -370,6 +441,8 @@ impl Joiner {
     async fn keep_link(&self, node: &Arc<Node>, join: u64) {
         let mut attempt = 0;
         loop {
+            // Before the pairing is read: see `trust`
+            let departures = self.departures();
             let target = match self.target().await {
                 Ok(Some(target)) => target,
                 Ok(None) => {
@@ -387,17 +460,18 @@ impl Joiner {
                 self.state.send_replace((join, LinkState::Connecting));
             }
             let controller = fingerprint(&target.id());
+            let turn = (join, departures);
             let known = target.addresses.iter();
             let (doubted, known): (Vec<_>, Vec<_>) = known.partition(|a| self.doubted(a));
-            let mut ended = self.dial_known(node, &target, &known, join).await;
+            let mut ended = self.dial_known(node, &target, &known, turn).await;
             // It may have another address now. Not at once: most often it only restarts
             let search = attempt > 0 || !doubted.is_empty();
             if ended.is_none() && search && node.settings().settings.discovery.enabled {
                 let found = discovery::addresses_of(target.key, &target.addresses).await;
-                ended = self.dial_found(node, &target, found, join).await;
+                ended = self.dial_found(node, &target, found, turn).await;
             }
             if ended.is_none() {
-                ended = self.dial_known(node, &target, &doubted, join).await;
+                ended = self.dial_known(node, &target, &doubted, turn).await;
             }
             match ended {
                 Some(Reached::Linked) => {
@@ -415,6 +489,11 @@ impl Joiner {
                         );
                     }
                     self.state.send_replace((join, LinkState::Rejected));
+                    // It said so inside the channel, as the holder of the
+                    // pinned key: this source isn't its any more (ADR-0051 D6)
+                    let unpaired = Arc::clone(node);
+                    let forget = move || unpaired.forget_config();
+                    let _ = tokio::task::spawn_blocking(forget).await;
                 }
                 None => {}
             }
@@ -431,10 +510,10 @@ impl Joiner {
         node: &Arc<Node>,
         target: &Target,
         addresses: &[&String],
-        join: u64,
+        turn: (u64, u64),
     ) -> Option<Reached> {
         for address in addresses {
-            let ended = self.reached(node, target, address, join, None).await;
+            let ended = self.reached(node, target, address, turn, None).await;
             if ended.is_some() {
                 return ended;
             }
@@ -452,7 +531,7 @@ impl Joiner {
         node: &Arc<Node>,
         target: &Target,
         found: Vec<String>,
-        join: u64,
+        turn: (u64, u64),
     ) -> Option<Reached> {
         let limit = Instant::now() + FOUND_LIMIT;
         let mut until = Instant::now() + FOUND_TIME;
@@ -474,7 +553,7 @@ impl Joiner {
                 moved: true,
             };
             let ended = self
-                .reached(node, &moved, &address, join, Some(found.proven))
+                .reached(node, &moved, &address, turn, Some(found.proven))
                 .await;
             if ended.is_some() {
                 return ended;
@@ -495,10 +574,10 @@ impl Joiner {
         node: &Arc<Node>,
         target: &Target,
         address: &str,
-        join: u64,
+        turn: (u64, u64),
         proven: Option<Proven>,
     ) -> Option<Reached> {
-        match self.dial(node, target, address, join, proven).await {
+        match self.dial(node, target, address, turn, proven).await {
             Ended::Lost => Some(Reached::Linked),
             Ended::Rejected => Some(Reached::Refused),
             Ended::Unreachable(why) => {
@@ -517,19 +596,19 @@ impl Joiner {
         node: &Arc<Node>,
         target: &Target,
         address: &str,
-        join: u64,
+        turn: (u64, u64),
         proven: Option<Proven>,
     ) -> Ended {
         let Some((code, secret)) = &target.invite else {
-            return self.link(node, target, address, None, join, proven).await;
+            return self.link(node, target, address, None, turn, proven).await;
         };
         let ended = self
-            .link(node, target, address, Some(secret), join, proven)
+            .link(node, target, address, Some(secret), turn, proven)
             .await;
         if ended != Ended::Rejected {
             return ended;
         }
-        let ended = self.link(node, target, address, None, join, None).await;
+        let ended = self.link(node, target, address, None, turn, None).await;
         if ended == Ended::Rejected {
             let code = code.clone();
             self.store(move |secrets| forget_invite(secrets, &code))
@@ -538,45 +617,44 @@ impl Joiner {
         ended
     }
 
-    /// One connection: the handshake, and the link until it ends.
+    /// One connection: the handshake, and the link until it ends. `turn` is the
+    /// invite count it is about, and the [`departures`](Self::departures) from
+    /// before `target` was read.
     async fn link(
         &self,
         node: &Arc<Node>,
         target: &Target,
         address: &str,
         invite: Option<&Secret>,
-        join: u64,
+        (join, departures): (u64, u64),
         proven: Option<Proven>,
     ) -> Ended {
-        let (mut socket, mut channel) = match proven {
-            Some(proven) => proven,
-            None => match self.connect(target, address).await {
-                Ok(connected) => connected,
-                Err(why) => return Ended::Unreachable(why),
-            },
+        let introduced = self.introduce(target, address, invite, proven).await;
+        let (mut socket, mut channel, version) = match introduced {
+            Ok(linked) => linked,
+            Err(ended) => return ended,
         };
-        let purpose = invite.map_or_else(
-            || json!({"kind": "connect"}),
-            |secret| json!({"kind": "invite", "proof": secret.proof(channel.handshake_hash())}),
-        );
-        let hello = self.hello(&purpose);
-        let welcome = match exchange(&mut socket, &mut channel, &hello).await {
-            Ok(welcome) => welcome,
-            Err(why) => return Ended::Unreachable(why),
-        };
-        let version = welcome["version"].as_str().unwrap_or_default();
-        match welcome["result"].as_str() {
-            Some("ok") if VERSIONS.contains(&version) => {}
-            Some("rejected") => return Ended::Rejected,
-            _ => return Ended::Unreachable("it answered with something unknown".into()),
-        }
         if let Some((code, _)) = &target.invite {
             let (owner, code) = (target.as_owner(), code.clone());
+            let given_up = Arc::new(AtomicBool::new(false));
+            let another = Arc::new(AtomicBool::new(false));
+            let (told, new) = (Arc::clone(&given_up), Arc::clone(&another));
             self.store(move |secrets| {
-                set(secrets, "owner", owner);
+                // Forgotten, or handed over, while the controller was answering
+                if secrets["pairing"]["invite"] != code.as_str() {
+                    told.store(true, Ordering::Relaxed);
+                    return;
+                }
+                new.store(switching::set_owner(secrets, owner), Ordering::Relaxed);
                 forget_invite(secrets, &code);
             })
             .await;
+            if given_up.load(Ordering::Relaxed) {
+                return Ended::Lost;
+            }
+            if another.load(Ordering::Relaxed) {
+                node.forget_consent();
+            }
         } else if target.moved {
             let (id, addresses) = (target.id(), target.addresses.clone());
             self.store(move |secrets| {
@@ -589,17 +667,102 @@ impl Joiner {
             })
             .await;
         }
+        // Closed is looked at first: whoever leaves closes, and then lets go
+        if node.switching.closed() || !self.trust(&target.key, departures) {
+            return Ended::Lost;
+        }
         log::info!(
             "linked to controller {} at {address} (source link {version})",
             fingerprint(&target.id())
         );
         self.state.send_replace((join, LinkState::Connected));
+        // However this ends, also when it is cut off
+        let _resting = RestsAtTheEnd(node);
+        if let Some(kept) = node.kept.newest(&target.key) {
+            // At once: the controller's own follows, and replaces it
+            self.if_trusted(&target.key, || node.take_config(kept));
+        }
         let linked = Instant::now();
         let why = source_session::session(node, &mut socket, &mut channel).await;
         log::info!("the controller's link: {why}");
         self.lasted(address, linked.elapsed());
         self.state.send_replace((join, LinkState::Connecting));
         Ended::Lost
+    }
+
+    /// Dials `address` and says what for: with the invite's secret, or as a
+    /// paired source without one. The link is up when the controller says `ok`.
+    async fn introduce(
+        &self,
+        target: &Target,
+        address: &str,
+        invite: Option<&Secret>,
+        proven: Option<Proven>,
+    ) -> Result<(Socket, Channel, String), Ended> {
+        let (mut socket, mut channel) = if let Some(proven) = proven {
+            proven
+        } else {
+            let connected = self.connect(target, address).await;
+            connected.map_err(Ended::Unreachable)?
+        };
+        let purpose = invite.map_or_else(
+            || json!({"kind": "connect"}),
+            |secret| json!({"kind": "invite", "proof": secret.proof(channel.handshake_hash())}),
+        );
+        let hello = self.hello(&purpose);
+        let welcome = exchange(&mut socket, &mut channel, &hello).await;
+        let welcome = welcome.map_err(Ended::Unreachable)?;
+        let version = welcome["version"].as_str().unwrap_or_default();
+        match welcome["result"].as_str() {
+            Some("ok") if VERSIONS.contains(&version) => Ok((socket, channel, version.to_owned())),
+            Some("rejected") => Err(Ended::Rejected),
+            _ => Err(Ended::Unreachable(
+                "it answered with something unknown".into(),
+            )),
+        }
+    }
+
+    /// Pairs this node with an invite's controller within `within`, and keeps
+    /// nothing here: that is the caller's, once the controller has it on disk
+    /// (ADR-0056 D1, D10). A code whose `ok` was lost works again (ADR-0040 D5).
+    pub(crate) async fn pair_once(&self, target: &Target, within: Duration) -> PairedOnce {
+        let Some((_, secret)) = &target.invite else {
+            return PairedOnce::Rejected;
+        };
+        let why = Mutex::new("the invite has no address".to_owned());
+        let trying = async {
+            loop {
+                for address in &target.addresses {
+                    let mut ended = self.introduce(target, address, Some(secret), None).await;
+                    if matches!(ended, Err(Ended::Rejected)) {
+                        ended = self.introduce(target, address, None, None).await;
+                    }
+                    match ended {
+                        Ok((mut socket, ..)) => {
+                            // It has paired this node: closing takes no part of the time
+                            tokio::spawn(async move {
+                                let _ = timeout(SAY_GOODBYE, socket.close(None)).await;
+                            });
+                            return PairedOnce::Paired;
+                        }
+                        Err(Ended::Rejected) => return PairedOnce::Rejected,
+                        Err(Ended::Unreachable(this)) => {
+                            log::warn!(
+                                "controller {} at {address}: {this}",
+                                fingerprint(&target.id())
+                            );
+                            *why.lock().unwrap_or_else(PoisonError::into_inner) = this;
+                        }
+                        Err(Ended::Lost) => {}
+                    }
+                }
+                tokio::time::sleep(BACKOFF.0).await;
+            }
+        };
+        let paired = timeout(within, trying).await;
+        paired.unwrap_or_else(|_| {
+            PairedOnce::Unreachable(why.into_inner().unwrap_or_else(PoisonError::into_inner))
+        })
     }
 
     /// Dials `address` and finishes the Noise handshake, which only the holder
@@ -742,6 +905,15 @@ pub(crate) async fn first_proven(
     timeout_at(until, first).await.ok().flatten()
 }
 
+/// Without a link to its controller a source captures nothing (ADR-0051 D1).
+struct RestsAtTheEnd<'a>(&'a Node);
+
+impl Drop for RestsAtTheEnd<'_> {
+    fn drop(&mut self) {
+        self.0.rest();
+    }
+}
+
 /// Sets a key of the stored pairing.
 fn set(secrets: &mut Value, key: &str, value: Value) {
     if !secrets["pairing"].is_object() {
@@ -808,6 +980,19 @@ pub(crate) async fn exchange(
 
 // ---------------------------------------------------------------- the API and the command
 
+/// A `JoinController`: the code, and whether a controller may become a source.
+fn join_of(body: &Value) -> Option<(String, bool)> {
+    let fields = body.as_object()?;
+    if !fields.keys().all(|k| k == "code" || k == "become_source") {
+        return None;
+    }
+    let become_source = match fields.get("become_source") {
+        None => false,
+        Some(value) => value.as_bool()?,
+    };
+    Some((fields.get("code")?.as_str()?.to_owned(), become_source))
+}
+
 /// `POST /system/join` (docs/specs/client-api.md#source-invites-and-joining).
 pub async fn join(
     State(node): State<Arc<Node>>,
@@ -821,14 +1006,14 @@ pub async fn join(
         Ok(body) => body,
         Err(refused) => return *refused,
     };
-    let code = match body.as_object() {
-        Some(map) if map.len() == 1 => map.get("code").and_then(Value::as_str),
-        _ => None,
-    };
-    let Some(code) = code.map(str::to_owned) else {
-        let why = "the body must be {\"code\": \"folo://join?...\"}";
+    let Some((code, become_source)) = join_of(&body) else {
+        let why =
+            "the body must be {\"code\": \"folo://join?...\"}, with \"become_source\" or without";
         return error(StatusCode::BAD_REQUEST, "bad_body", why);
     };
+    if node.role != "source" && become_source {
+        return switching::become_source(node, code).await;
+    }
     if node.role != "source" {
         return error(
             StatusCode::CONFLICT,
@@ -880,8 +1065,8 @@ fn code_of(given: Option<String>) -> std::io::Result<String> {
     Ok(line.trim().to_owned())
 }
 
-/// `folo pair reset`: makes a source forget its controller and any waiting
-/// invite, for when the controller can't release it. The node must be stopped,
+/// `folo pair reset`: makes a source forget its controller, that one's
+/// configuration (ADR-0051) and any waiting invite, for when the controller can't release it. The node must be stopped,
 /// so this takes the rights to its files, which nobody has from afar (ADR-0008
 /// D7). 0 when it isn't paired (any more), 1 on a failure, 3 while the node runs.
 #[must_use]
@@ -913,12 +1098,21 @@ pub fn reset_command(location: &LocationArgs) -> u8 {
             return EXIT_FAILED;
         }
     };
+    // First, so that no failure leaves it without the pairing it belongs to
+    if let Err(error) = folo_store::source_config::remove(&folders.data) {
+        eprintln!("{error}");
+        return EXIT_FAILED;
+    }
     let mut forgotten = None;
     let secrets = SecretsFile::in_dir(&folders.data, &folo_store::new_id());
     let reset = secrets.update(|secrets| {
         forgotten = secrets
             .as_object_mut()
             .and_then(|all| all.remove("pairing"));
+        // Given for the controller it had (ADR-0056 D14)
+        if forgotten.is_some() {
+            switching::forget_consent(secrets);
+        }
     });
     if let Err(error) = reset {
         eprintln!("{error}");
@@ -963,12 +1157,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, code: Option<Strin
         }
     };
     let body = json!({"code": code}).to_string();
-    let answer = client::request(
-        status::port_of(&place),
-        "POST",
-        "/api/v1/system/join",
-        Some(&body),
-    );
+    let answer = client::command(&place, "POST", "/api/v1/system/join", Some(&body));
     let (code, answer) = match answer {
         Ok((code, answer)) => (code, serde_json::from_str(&answer).unwrap_or(Value::Null)),
         Err(error) => {
@@ -1006,6 +1195,9 @@ pub(crate) mod tests {
     use folo_protocol::generated::Hello;
 
     use super::*;
+
+    /// No invite was given, and no controller let go.
+    const TURN: (u64, u64) = (0, 0);
 
     #[test]
     fn delays_double_up_to_a_minute_with_jitter() {
@@ -1122,7 +1314,7 @@ pub(crate) mod tests {
         let (door, forged) = listen().await;
         let someone_else = tokio::spawn(controller(door, Identity::generate().unwrap()));
         let ended = joiner
-            .dial_found(&node, &target, vec![forged.clone()], 0)
+            .dial_found(&node, &target, vec![forged.clone()], TURN)
             .await;
         assert_eq!(ended, None);
         assert_eq!(stored()["addresses"], json!([old]), "nothing is kept");
@@ -1135,7 +1327,7 @@ pub(crate) mod tests {
         let key = me.public_key();
         let real = tokio::spawn(controller(door, me));
         let found = vec![forged, moved.clone(), "192.0.2.2:8777".into()];
-        let ended = joiner.dial_found(&node, &target, found, 0).await;
+        let ended = joiner.dial_found(&node, &target, found, TURN).await;
         assert_eq!(ended, Some(Reached::Linked));
         assert_eq!(stored()["addresses"], json!([moved, old]));
         assert_eq!(
@@ -1149,7 +1341,7 @@ pub(crate) mod tests {
         joiner.store(|secrets| secrets["pairing"] = json!({})).await;
         let (door, late) = listen().await;
         let real = tokio::spawn(controller(door, again));
-        joiner.dial_found(&node, &target, vec![late], 0).await;
+        joiner.dial_found(&node, &target, vec![late], TURN).await;
         assert_eq!(joiner.secrets.try_read().unwrap()["pairing"], json!({}));
         real.await.unwrap();
 
@@ -1183,7 +1375,7 @@ pub(crate) mod tests {
             found.push(address);
         }
         let started = Instant::now();
-        let nobody = node.joiner.dial_found(&node, &target, found.clone(), 0);
+        let nobody = node.joiner.dial_found(&node, &target, found.clone(), TURN);
         assert_eq!(nobody.await, None);
         // One by one they would take a minute
         assert!(started.elapsed() < FOUND_TIME + Duration::from_secs(2));
@@ -1192,7 +1384,7 @@ pub(crate) mod tests {
         found.push(real);
         let served = tokio::spawn(controller(door, me));
         let started = Instant::now();
-        let linked = node.joiner.dial_found(&node, &target, found, 0).await;
+        let linked = node.joiner.dial_found(&node, &target, found, TURN).await;
         assert_eq!(linked, Some(Reached::Linked));
         // Behind all of them, and before the first of them is given up
         assert!(
@@ -1234,7 +1426,7 @@ pub(crate) mod tests {
             while !take(&door, &me).await {}
         });
         let found = vec![relay, real.clone()];
-        let ended = node.joiner.dial_found(&node, &target, found, 0).await;
+        let ended = node.joiner.dial_found(&node, &target, found, TURN).await;
         assert_eq!(ended, Some(Reached::Linked));
         let secrets = node.joiner.secrets.try_read().unwrap();
         assert_eq!(secrets["pairing"]["owner"]["addresses"], json!([real, old]));
@@ -1286,7 +1478,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let ended = node
             .joiner
-            .dial_found(&node, &target, vec![one, two, real], 0);
+            .dial_found(&node, &target, vec![one, two, real], TURN);
         assert_eq!(ended.await, Some(Reached::Linked));
         assert!(started.elapsed() < FOUND_LIMIT, "{:?}", started.elapsed());
         assert!(relays.iter().all(|relay| node.joiner.doubted(relay)));
@@ -1446,7 +1638,7 @@ pub(crate) mod tests {
         let (door, real) = listen().await;
         let served = tokio::spawn(controller(door, me));
         let found = vec![real.replace("127.0.0.1", "localhost")];
-        let ended = node.joiner.dial_found(&node, &target, found, 0).await;
+        let ended = node.joiner.dial_found(&node, &target, found, TURN).await;
         assert_eq!(ended, Some(Reached::Linked));
         let secrets = node.joiner.secrets.try_read().unwrap();
         assert_eq!(secrets["pairing"]["owner"]["addresses"], json!([real, old]));

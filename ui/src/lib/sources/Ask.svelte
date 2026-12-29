@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { ApiError } from "../api/client";
+  import { holdFocus } from "../a11y/focus";
   import { fingerprint, isAddress } from "../codes/link";
   import type { Session } from "../stores/session";
   import CompareCodes from "./CompareCodes.svelte";
@@ -24,6 +25,9 @@
   let { session, asked = $bindable(null) }: Props = $props();
 
   const POLL_MS = 1000;
+
+  /** The open request, or the form to make one: what a pressed button goes from. */
+  let place = $state<HTMLElement>();
 
   let failed = $state("");
   let busy = $state(false);
@@ -85,6 +89,7 @@
 
   /** Once for each press: the node never searches by itself (ADR-0058 D1). */
   async function look(): Promise<void> {
+    const rescue = holdFocus();
     searching = true;
     failed = "";
     // The new rows come in another order: none may take an old one's place under a pointer
@@ -96,15 +101,17 @@
       failed = whyNotFound(cause);
     }
     searching = false;
+    void rescue();
   }
 
   async function ask(controller: Controller, more = false): Promise<void> {
+    const rescue = holdFocus();
     asking = true;
     failed = "";
     differed = late = false;
     cut = more;
     // The answer takes up to 10 s, and until then it can be cancelled
-    const early = setTimeout(() => void read(), 500);
+    const early = setTimeout(() => void read().then(() => asked && rescue(() => place)), 500);
     const { address, addresses, public_key, name } = controller;
     try {
       // A name with nothing left to show of it isn't kept as the controller's either
@@ -123,10 +130,12 @@
     clearTimeout(early);
     await read();
     asking = false;
+    void rescue(() => place);
   }
 
   /** Clears an ended request away, but not an open one that another window made. */
   async function again(): Promise<void> {
+    const rescue = holdFocus();
     const before = asked?.controller.id;
     asked = null;
     await read();
@@ -135,9 +144,11 @@
     if (current?.controller.id !== before) late = differed = false;
     // One that was paired after all is what there is to see
     if (current && !isOpen(current) && current.state !== "connected") await cancel();
+    void rescue(() => place);
   }
 
   async function confirm(code: string): Promise<void> {
+    const rescue = holdFocus();
     busy = true;
     failed = "";
     try {
@@ -147,9 +158,11 @@
     }
     await read();
     busy = false;
+    void rescue(() => place);
   }
 
   async function cancel(differ = false): Promise<void> {
+    const rescue = holdFocus();
     busy = true;
     failed = "";
     try {
@@ -174,11 +187,12 @@
     asked = null;
     differed = differ;
     busy = false;
+    void rescue(() => place);
   }
 </script>
 
 {#if asked}
-  <div class="asked" role="group" aria-label="Request to join">
+  <div class="asked" role="group" aria-label="Request to join" tabindex="-1" bind:this={place}>
     <Fingerprint id={asked.controller.id} />
     {#if asked.state === "connecting"}
       <p role="status">Asking. The code comes as soon as the controller answers.</p>
@@ -275,6 +289,9 @@
     </div>
   {/each}
   <form
+    aria-label="Ask a controller"
+    tabindex="-1"
+    bind:this={place}
     onsubmit={(event) => {
       event.preventDefault();
       if (fits) void ask({ address: manual.address.trim(), public_key: manual.public_key.trim() });

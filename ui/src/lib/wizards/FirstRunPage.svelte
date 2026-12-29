@@ -22,9 +22,10 @@
   import { LOCAL } from "../sources/sources";
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
+  import { startPairing, type PairingDraft } from "./hue/draft";
   import { BUILT } from "./registry";
   import ScenePicker from "./ScenePicker.svelte";
-  import { taskHref, TASKS, type TaskId } from "./tasks";
+  import { fits, taskHref, TASKS, type TaskId } from "./tasks";
 
   interface Props {
     session: Session;
@@ -34,7 +35,7 @@
   let { session, page }: Props = $props();
 
   // svelte-ignore state_referenced_locally
-  const { zones, providers, sources, live } = session;
+  const { app, zones, providers, sources, live } = session;
 
   /** Which job is being read about; choosing changes nothing here. */
   let job = $state<"controller" | "source">("controller");
@@ -54,11 +55,16 @@
   let picked = $state("");
   const zone = $derived(all.find((z) => z.id === picked) ?? all[0]);
 
-  const pair = BUILT["pair-hue"] ? (): void => void (location.hash = taskHref("pair-hue")) : undefined;
+  const pair = BUILT["pair-hue"]
+    ? (from: Partial<PairingDraft>): void => {
+        startPairing({ instance: "", ...from });
+        location.hash = taskHref("pair-hue");
+      }
+    : undefined;
 </script>
 
 {#snippet task(id: TaskId)}
-  {#if BUILT[id]}<a class="btn" href={taskHref(id)}>{TASKS[id].name}</a>{/if}
+  {#if BUILT[id] && fits(id, $app.info?.role)}<a class="btn" href={taskHref(id)}>{TASKS[id].name}</a>{/if}
 {/snippet}
 
 {#snippet audio()}
@@ -97,14 +103,26 @@
     {const status = $derived(stateOf(provider, $live.status))}
     <div class="row">
       <span>{provider.name} <span class="note">{KIND_NAMES[provider.kind]}</span></span>
-      <Pill label={status.label} status={status.pill} />
+      <!-- A bridge's error may say what to do, which a pill has no room for -->
+      <Pill label={provider.kind === "hue" && status.pill === "err" ? "Error" : status.label} status={status.pill} />
+      {#if pair && provider.kind === "hue" && provider.enabled && status.pill !== "ok"}
+        <button
+          type="button"
+          class="btn"
+          aria-label={`Pair ${provider.name}`}
+          onclick={() => pair({ instance: provider.id })}
+        >
+          Pair
+        </button>
+      {/if}
     </div>
+    {#if provider.kind === "hue" && status.pill === "err"}<p role="status">{status.label}</p>{/if}
   {/each}
   <FindDevices
     {session}
     kinds={["hyperion", "wled", "hue"]}
     onadded={() => undefined}
-    {...pair ? { onpair: pair } : {}}
+    {...pair ? { onpair: ({ id, name, address }) => pair({ bridge: { id, name, address } }) } : {}}
   />
 {:else if page === "zone"}
   {#each all as each (each.id)}
@@ -130,6 +148,8 @@
     {#key zone.id}
       <ScenePicker {session} {zone} />
     {/key}
+    <p>Or let its lights follow a screen:</p>
+    <div class="row">{@render task("screen-sync")}</div>
   {:else}
     <p>A scene is what a zone plays. Go back to create a zone, or pick one later in Scenes.</p>
   {/if}
@@ -142,7 +162,6 @@
   {@render audio()}
   <h3 class="section-label">Screens</h3>
   {#if local?.inputs}<ScreenInputs {session} source={local} />{/if}
-  <div class="row">{@render task("screen-sync")}</div>
 {/if}
 
 <style>

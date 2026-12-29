@@ -19,7 +19,7 @@ Covers roles, ports, pairing, links, settings, supervision and status. Decided i
 | Path | How |
 |---|---|
 | UI | On controller B: System → **Join another controller**. Scan or paste controller A's invite, or pick A from the discovered list and approve on A. |
-| Environment | `FOLO_ROLE=source` with `FOLO_JOIN=<invite>` (Docker, headless installs) |
+| Environment | `FOLO_ROLE=source` with `FOLO_JOIN=<invite>` (headless installs; the [controller image](platform-and-packaging.md#docker-controller) has no effect engine and refuses the role) |
 | CLI | `folo --role source`, then `folo join <invite>` |
 
 When a controller becomes a source:
@@ -28,6 +28,8 @@ When a controller becomes a source:
 3. It offers to upload its scenes to the new controller as a pack.
 
 Going back: the owner controller releases the source, or someone at the machine chooses **Leave controller**. The node returns to the controller role with its dormant configuration.
+
+[ADR-0056](../decisions/ADR-0056-role-switching.md) has the details: a controller hands its sources over and pairs with the other one first, switches only when that worked, and then starts over within its process. The role is written to `node.toml`, so it can't be switched while a variable or a flag fixes it.
 
 ## Ports
 
@@ -85,7 +87,7 @@ Recovery: `folo pair reset` or the local UI. You must be at the machine; it can'
   - source-to-controller status, activity, metrics and update progress
   - binary surface frames
 - Specified in [source link](../specs/source-link.md).
-- **Central management:** the controller stores every source's configuration (inputs, assigned surfaces, scenes, packs) and pushes it by revision. A source keeps the last configuration it applied.
+- **Central management:** the controller stores every source's configuration (inputs, assigned surfaces, scenes, packs) and pushes it by revision. A source keeps the last configuration it applied, with its owner's key, and starts from it as soon as its controller is linked. Without that link it captures neither the screen nor sound and renders nothing. It forgets the configuration when its controller refuses it as unpaired, and with `folo pair reset` ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
 
 ## Settings layering
 
@@ -129,17 +131,19 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | User, Windows | `%LOCALAPPDATA%\FOLO` | the home | `logs` in the data folder |
 | User, Linux | `$XDG_CONFIG_HOME/folo` | `$XDG_DATA_HOME/folo` | `$XDG_STATE_HOME/folo/logs`, or `logs` in the data folder when `data_dir` is set |
 
+- **Archive installs with a launcher** keep each version in a folder of its own, `versions/<version>/`, which updates replace. There, "beside the executable" means beside the launcher: the folder that holds `versions/` and `launcher.json`. So `portable.ini` and `data` stay when the version changes.
 - `data_dir` moves the data folder. The XDG variables take their XDG Base Directory defaults when unset. The Docker image sets `FOLO_HOME=/data`.
 - **One node per home:** a running node holds an operating-system lock on `folo.lock` in its home, which holds its process id. The lock ends with the process, also when it crashes. Experiments beside a live node use a home and a port of their own.
 
 ## Command line
 
-`folo` without a command runs the node, as `folo run` does. Every command takes `--home <folder>` and `--service`, so it finds the same home as the node it is about. `folo status` and `folo reload` reach a running node through its loopback API, at `127.0.0.1` and the port that `node.toml`, `FOLO_LISTEN_PORT` and `--port` give, in that order ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D5).
+`folo` without a command runs the node, as `folo run` does. Every command takes `--home <folder>` and `--service`, so it finds the same home as the node it is about. `folo health`, `folo status` and `folo reload` reach a running node through its loopback API, at `127.0.0.1` and the port that `node.toml`, `FOLO_LISTEN_PORT` and `--port` give, in that order ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D5).
 
 | Command | What it does | Exit status |
 |---|---|---|
 | `folo run [flags]` | Runs the node until it is stopped | 0 after a clean stop; 1 on a failure; 3 when another node holds the home |
 | `folo run --demo [--port <port>] [--log-level <level>]` | Runs the node in [demo mode](../process/testing-policy.md#demo-mode) until it is stopped: a temporary home, synthetic inputs and fake devices | as `folo run`; 2 with any other flag |
+| `folo health` | Whether the node on this machine answers `/api/v1/health`, for a container's health check ([ADR-0055](../decisions/ADR-0055-controller-image.md) D3) | 0 when it does; 1 when it doesn't |
 | `folo status [--json]` | The [status](#status-and-health), from the running node or, when none runs, from the home's files | 0 while a node runs; 1 when it doesn't answer; 3 when none runs |
 | `folo reload` | Applies `node.toml` and the documents to the running node, and lists what needs a restart | 0 when reloaded; 1 on a failure; 3 when no node runs |
 | `folo config import [<studio.json>]` | Imports a legacy `studio.json`, from the given file or else as a first run would. It takes the home's lock, so the node must be stopped. | 0 when imported; 1 on a failure; 3 while the node runs |
@@ -148,7 +152,7 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo controllers [--json]` | The controllers that the running source finds over mDNS, with their fingerprints. The names prove nothing (ADR-0058 D3). | 0 when it searched, also without a find; 1 on a failure; 3 when no node runs |
 | `folo ask [<fingerprint>]`, `folo ask --address <address> --public-key <key>` | Asks a controller to let the running source in without an invite: found by its fingerprint, picked from a list without one, or given in full. Shows the 6-digit code, and asks a person to type `yes` if the controller shows the same one; needs a terminal for its input and output (ADR-0058 D7). `folo ask --cancel` ends a request that was left open. | 0 when paired, or cancelled with `--cancel`; 1 when refused, stopped or on a failure; 3 when no node runs |
 | `folo identity [--json]` | The running controller's name, fingerprint, public key and addresses, for a person at a source (ADR-0058 D8) | 0 when printed; 1 on a failure; 3 when no node runs |
-| `folo pair reset` | Makes a source forget its controller and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
+| `folo pair reset` | Makes a source forget its controller, that controller's configuration and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
 
 A usage error exits with status 2.
 
@@ -159,16 +163,16 @@ A usage error exits with status 2.
 - The desktop app supervises a managed node, or a service manager (Windows service, systemd) supervises the node.
 - The node supervises `folo-source`: it checks a heartbeat, restarts it with backoff, and stops it when disabled. Source logs appear in the controller's log viewer.
   - **Link:** the node starts it with the URL of its loopback source link and a launch token in its environment, and the engine connects back with that token. Its `status` messages, at least once a second, are the heartbeat ([source link](../specs/source-link.md#the-local-link), [ADR-0032](../decisions/ADR-0032-local-source-link.md)).
-  - **Logs:** `folo-source` writes them to stderr as JSON lines, one object per record: `ts` (UTC, RFC 3339 with milliseconds), `level` (`debug`, `info`, `warning`, `error` or `critical`), `logger`, `msg`, and `exc` with the traceback when there is one.
-  - **Stopping:** it shuts down cleanly on SIGINT, SIGTERM and Windows console control events (Ctrl+C, Ctrl+Break, closing its console), and joins its threads with timeouts.
+  - **Logs:** `folo-source` writes them to stderr as JSON lines, one object per record: `ts` (UTC, RFC 3339 with milliseconds), `level` (`debug`, `info`, `warning`, `error` or `critical`), `logger`, `msg`, and `exc` with the traceback when there is one. `folo-source --dump-crashes`, for finding a crash in native code, adds the Python traceback of every thread as plain lines. It is off by default and the node never sets it: on Windows it also reports native errors that were handled, so a report alone does not mean the engine crashed.
+  - **Stopping:** it shuts down cleanly on SIGINT, SIGTERM and Windows console control events (Ctrl+C, Ctrl+Break, closing its console), and joins its threads with timeouts. Once a stop has begun no input starts: a `config.apply` that is starting them is waited for, within the same time limit, and answered with an error. The media input ends before the audio input; one that takes more than half of the time left does not hold up the rest.
 - **Starting the engine** ([ADR-0034](../decisions/ADR-0034-the-node-process.md) D9):
   - The node runs `folo-source` from its own executable's folder, or else from the `PATH`, with its own environment minus the `FOLO_*` variables, plus the link's URL and launch token.
-  - It runs in the controller role while `local_source.enabled` is on. In the source role it always runs, and it gets no configuration until the node's owner controller sends one (RB-16).
+  - It runs in the controller role while `local_source.enabled` is on. In the source role it always runs, and it has a configuration only while the owner controller is linked; when that link ends, the node starts the engine again without one, which closes its inputs ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)).
   - **Restarts:** when it exits without being asked to, or is hung (5 s without a message or without reading one, or 30 s without linking after it starts or its link ends), the node starts a new one after 1 s, doubling up to 60 s, each delay cut by up to 25% at random. The delay starts over once the engine has stayed linked for 60 s. A hung engine is killed first.
   - **Stopping:** the node sends `restart {component: engine}`, which ends the engine with status 0, and kills it if it hasn't exited after 5 s.
 - **The engine's configuration** is the `config.apply` the node builds from its documents. It sends it after the handshake, and again when a document it comes from changes or a zone is activated or deactivated:
   - `inputs`: the inputs of the source `local` in `sources.json`, or the defaults when there is none
-  - `surfaces`: the surfaces in that source's `surfaces`, in that order, indexed from 0, **of effectively active zones only**: a zone that is inactive ([activation](spatial-model.md#zone-activation-rules)) has no surface assigned and nothing rendered, so a client can't preview it ([ADR-0036](../decisions/ADR-0036-controller-output.md) D6). Activating or deactivating a zone renumbers the later surfaces: the node drops the engine's frames it holds by index when the surfaces move, takes no surface frame from then until the engine answers the newest `config.apply` (an error answer counts), and the engine sends none under the old numbering after answering it. Each carries its zone's `beat_offset_ms` and `album_colors`, its role, and its zone's active scene in `show.json`.
+  - `surfaces`: the surfaces in that source's `surfaces`, in that order, then the others that name the source in their own `sources`, in the order of `zones.json` ([ADR-0057](../decisions/ADR-0057-surfaces-a-source-renders.md)), at most 64, indexed from 0, **of effectively active zones only**: a zone that is inactive ([activation](spatial-model.md#zone-activation-rules)) has no surface assigned and nothing rendered, so a client can't preview it ([ADR-0036](../decisions/ADR-0036-controller-output.md) D6). Activating or deactivating a zone renumbers the later surfaces: the node drops the engine's frames it holds by index when the surfaces move, takes no surface frame from then until the engine answers the newest `config.apply` (an error answer counts), and the engine sends none under the old numbering after answering it. Each carries its zone's `beat_offset_ms` and `album_colors`, its role, and its zone's active scene in `show.json`.
   - `scenes`: the scenes those surfaces render
   - `publish`: each surface at its resolution (canvases at most 128 × 72), at 60 Hz, as `rgb8` and without LZ4 on loopback; the `spectrum` and `beat` signals and the surfaces' `levels`, while a live client subscribes to them ([client API](../specs/client-api.md#topics-and-delivery))
   - `revision`: the count of configurations the node has sent since it started

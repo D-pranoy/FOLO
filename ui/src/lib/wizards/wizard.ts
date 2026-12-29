@@ -82,6 +82,9 @@ export function back(steps: readonly Step[], p: Progress): Progress {
 export const goTo = (steps: readonly Step[], p: Progress, id: string): Progress =>
   steps.some((s) => s.id === id) ? { ...p, at: id, closed: false } : p;
 
+/** Whether it was left before its end, also by skipping the rest. */
+export const halfway = (p: Progress): boolean => !!p.at && !(p.closed && p.done.includes(p.at));
+
 /** Opens it again: at a required step still owed, else at the first that isn't done; a finished one starts over. */
 export function resume(steps: readonly Step[], p: Progress): Progress {
   const open = (s: Step): boolean => !p.done.includes(s.id);

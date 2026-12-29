@@ -51,7 +51,10 @@ async fn pairing_waits_for_the_button_then_yields_the_credentials() {
         progress.last().unwrap().api().state,
         HuePairingState::Paired
     );
-    assert_eq!(progress[0].api().state, HuePairingState::Waiting);
+    let waiting = progress[0].api();
+    assert_eq!(waiting.state, HuePairingState::Waiting);
+    assert!(matches!(waiting.seconds_left, Some(4..=5)), "{waiting:?}");
+    assert_eq!(progress.last().unwrap().api().seconds_left, None);
 
     // The device type is `folo#<host>`, and key generation was asked for
     let (_, _, body) = bridge

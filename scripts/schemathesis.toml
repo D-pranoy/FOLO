@@ -26,8 +26,6 @@ include-operation-id = [
   "applyScene", "resetShow", "getPacks", "getPack", "removePack", "exportPack",
   "getPackItem", "putPackItem", "deletePackItem", "getPackPreview", "getLibraryItems",
   "getBackup",
-  "ingestSurfaces",
-  "getUpdates", "approveUpdate", "skipUpdate", "getUpdatePolicy", "putUpdatePolicy",
 ]
 checks.not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
 checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "412", "429", "501"]
@@ -51,9 +49,23 @@ checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403",
 checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", "405", "406", "409", "412", "415", "422", "428", "429", "503", "504"]
 
 # The controller to ask: 400 for an IPv6 address that isn't one, which the
-# schema's pattern can't tell. It says everything else that the node refuses
+# schema's pattern can't tell. It says everything else that the node refuses.
+# The same goes for a code that isn't an invite, when a controller is to become
+# a source or to hand its sources over (docs/specs/client-api.md#switching-roles)
 [[operations]]
-include-operation-id = ["askController"]
+include-operation-id = ["askController", "joinController", "handOverSources"]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429"]
+
+# An ingest token needs surfaces on a controller, and none on a source: 400, which
+# the one schema for both can't tell
+[[operations]]
+include-operation-id = ["issueIngestToken"]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429"]
+
+# The update policy: 400 for a time zone that doesn't exist and a window that
+# starts when it ends, which its schema can't tell
+[[operations]]
+include-operation-id = ["putUpdatePolicy"]
 checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "412", "429"]
 
 # Documents are clamped, never rejected (docs/specs/config-model.md#clamping-rules)
@@ -74,6 +86,12 @@ checks.negative_data_rejection.expected-statuses = ["400", "401", "403", "404", 
 # one: crates/folo-node/tests/api.rs covers it, with recording kinds
 [[operations]]
 include-operation-id = ["discoverProviders"]
+enabled = false
+
+# It asks whatever address it is given: crates/folo-node/tests/hue_pairing.rs covers
+# it, against the fake bridge
+[[operations]]
+include-operation-id = ["probeHueBridge"]
 enabled = false
 
 # The call waits up to 3 minutes for an admin, whom the harness doesn't have:

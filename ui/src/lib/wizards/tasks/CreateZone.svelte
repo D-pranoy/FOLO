@@ -1,5 +1,6 @@
 <!-- Create a zone: type, name, lights, where they are, a test, and a scene (docs/architecture/ui.md#zone-setup). -->
 <script lang="ts">
+  import { holdFocus } from "../../a11y/focus";
   import Row from "../../components/Row.svelte";
   import ConfirmChange from "../../devices/ConfirmChange.svelte";
   import AddLights from "../../zones/AddLights.svelte";
@@ -10,7 +11,7 @@
   import { BUILT, type TaskProps } from "../registry";
   import ScenePicker from "../ScenePicker.svelte";
   import Task from "../Task.svelte";
-  import { CREATE_ZONE, taskHref } from "../tasks";
+  import { CREATE_ZONE, taskHref, TASKS } from "../tasks";
   import * as wizard from "../wizard";
 
   let { session, onclose }: TaskProps = $props();
@@ -19,6 +20,9 @@
   const zones = session.zones;
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
+
+  /** What brings in lights, for a controller that has none. */
+  const firsts = (["add-wled", "pair-hue"] as const).filter((id) => BUILT[id]);
 
   const DRAFT = "create-zone-draft";
   /** `zone` is the id once it is made; until then nothing is saved on the controller. */
@@ -39,6 +43,7 @@
   }
 
   async function attempt(what: string, action: () => Promise<void>): Promise<void> {
+    const rescue = holdFocus();
     busy = true;
     problem = "";
     try {
@@ -47,6 +52,7 @@
       problem = `${what}: ${(cause as Error).message}`;
     }
     busy = false;
+    void rescue();
   }
 
   const create = (forward: () => void): Promise<void> =>
@@ -123,8 +129,11 @@
         }}
       />
     {:else if step === "lights"}
-      {#if !$documents.doc?.providers.some((p) => p.enabled) && BUILT["add-wled"]}
-        <p><a href={taskHref("add-wled")}>Add WLED</a> first. This wizard keeps its place.</p>
+      {#if !$documents.doc?.providers.some((p) => p.enabled) && firsts.length}
+        <p>
+          {#each firsts as id, i (id)}{i ? " or " : ""}<a class="link" href={taskHref(id)}>{TASKS[id].name}</a>{/each} first.
+          This wizard keeps its place.
+        </p>
       {/if}
       <AddLights
         client={session.client}

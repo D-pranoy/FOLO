@@ -10,6 +10,8 @@ const QUARTER: f32 = 255.0 * 0.25;
 const IDENTIFY_PERIOD_US: u64 = 1_000_000;
 /// `sweep` passes over the elements once in 2 s.
 const SWEEP_PERIOD_US: u64 = 2_000_000;
+/// How near a room sweep's plane lights an element, as a share of the zone's box.
+const PLANE_REACH: f64 = 0.05;
 
 /// A test pattern (`TestRequest.pattern`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,12 @@ pub enum Pattern {
     Identify,
     /// One element lit white at 25%, moving along the elements in their order, one pass in 2 s.
     Sweep,
+    /// A plane through the zone's box from left to right, one pass in 2 s.
+    LeftRight,
+    /// The same from the front (+y) to the back.
+    FrontBack,
+    /// The same from the floor to the ceiling.
+    FloorCeiling,
     /// Each element's position in the zone's box as red, green and blue.
     Position,
 }
@@ -29,6 +37,9 @@ impl Pattern {
         match name {
             "identify" => Some(Self::Identify),
             "sweep" => Some(Self::Sweep),
+            "left_right" => Some(Self::LeftRight),
+            "front_back" => Some(Self::FrontBack),
+            "floor_ceiling" => Some(Self::FloorCeiling),
             "position" => Some(Self::Position),
             _ => None,
         }
@@ -61,6 +72,26 @@ impl Pattern {
                 let lit = (phase * out.len() as f64) as usize;
                 if let Some(element) = out.get_mut(lit) {
                     *element = [QUARTER; 3];
+                }
+            }
+            Self::LeftRight | Self::FrontBack | Self::FloorCeiling => {
+                let phase = (elapsed_us % SWEEP_PERIOD_US) as f64 / SWEEP_PERIOD_US as f64;
+                let plane = phase.mul_add(1.0 + 2.0 * PLANE_REACH, -PLANE_REACH);
+                let share = |v: f64, size: f64| {
+                    if size > 0.0 {
+                        (v / size).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                };
+                for (i, element) in out.iter_mut().enumerate() {
+                    let at = layout.position(i).map(|p| match self {
+                        Self::LeftRight => share(p[0] + bounds.x / 2.0, bounds.x),
+                        Self::FrontBack => share(bounds.y / 2.0 - p[1], bounds.y),
+                        _ => share(p[2], bounds.z),
+                    });
+                    let lit = at.is_some_and(|at| (at - plane).abs() < PLANE_REACH);
+                    *element = if lit { [QUARTER; 3] } else { [0.0; 3] };
                 }
             }
             Self::Position => {

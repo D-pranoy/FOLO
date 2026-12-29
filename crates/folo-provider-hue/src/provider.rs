@@ -9,19 +9,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use folo_protocol::generated::{
-    DiscoveredDevice, HueSettings, HueSettingsStreamingMode, ProviderInstance,
+    DiscoveredDevice, HueBridge, HueSettings, HueSettingsStreamingMode, ProviderInstance,
     ProviderInstanceKind, ProviderSecrets, ProviderSettings,
 };
 use folo_provider::{
     AdminError, AdminMethod, BoxFuture, DeliveryPolicy, DescribedTarget, ElementOutput,
-    PairFailure, PairRequest, Provider, ProviderError, ProviderKind,
+    PairFailure, PairRequest, PairWaiting, Provider, ProviderError, ProviderKind,
 };
 use futures_util::StreamExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::areas::{AreaStore, MemoryAreas};
-use crate::bridge::{BridgeInfo, ProbeTrust, client_for, probe};
+use crate::bridge::{BridgeInfo, Probe, ProbeTrust, client_for, probe};
 use crate::discovery::{DiscoveryConfig, discover};
 use crate::dtls::DtlsSettings;
 use crate::endpoint::Endpoint;
@@ -31,7 +31,8 @@ use crate::rest::{BridgeClient, RestError, RestLimits};
 use crate::restore::Restores;
 use crate::stream::StreamState;
 use crate::trust::{
-    Anchors, BridgeTrust, Fingerprint, MemoryPins, PinStore, fingerprint_hex, parse_fingerprint,
+    Anchors, BridgeTrust, Fingerprint, MemoryPins, NO_CHAIN, PinStore, fingerprint_hex,
+    parse_fingerprint,
 };
 
 /// What a node can choose about Hue; the defaults are a real bridge's.
@@ -53,7 +54,8 @@ pub struct HueOptions {
     /// How long pairing waits for the link button, and how often it asks.
     pub pairing_window: Duration,
     pub pairing_poll: Duration,
-    /// Certificates people confirmed.
+    /// Certificates people confirmed: what a pairing doesn't ask about again. An instance
+    /// connects by the certificate its own keys came with, not by these.
     pub pins: Arc<dyn PinStore>,
     /// The entertainment areas FOLO created, by bridge.
     pub areas: Arc<dyn AreaStore>,
@@ -97,12 +99,6 @@ impl HueKind {
     pub fn new(options: HueOptions) -> Self {
         Self { options }
     }
-
-    /// Remembers that a person confirmed this certificate for this bridge (trust on first use).
-    /// The node keeps the pin with the instance and puts it back through [`HueOptions::pins`].
-    pub fn pin_certificate(&self, bridge_id: &str, fingerprint: Fingerprint) {
-        self.options.pins.pin(bridge_id, fingerprint);
-    }
 }
 
 impl ProviderKind for HueKind {
@@ -139,7 +135,7 @@ impl ProviderKind for HueKind {
         &'a self,
         instance: &'a ProviderInstance,
         request: PairRequest,
-        waiting: mpsc::Sender<String>,
+        waiting: mpsc::Sender<PairWaiting>,
     ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
         let ProviderSettings::HueSettings(settings) = &instance.settings else {
             return None;
@@ -151,15 +147,115 @@ impl ProviderKind for HueKind {
             waiting,
         )))
     }
+
+    fn probe<'a>(
+        &'a self,
+        candidate: &'a ProviderInstance,
+    ) -> Option<BoxFuture<'a, Result<HueBridge, ProviderError>>> {
+        let ProviderSettings::HueSettings(settings) = &candidate.settings else {
+            return None;
+        };
+        Some(Box::pin(probe_address(&self.options, &settings.address)))
+    }
+}
+
+/// What an instance says whose keys are from before they were tied to a certificate.
+const PAIR_AGAIN: &str = "Pair this bridge again: FOLO now ties a bridge's keys to its \
+                          certificate, and these keys are from before. On the Devices page, \
+                          press Pair, then the button on the bridge";
+
+/// The longest name the client API takes.
+const MAX_NAME: usize = 64;
+
+/// What a client is told of every probe that found no usable bridge.
+const NO_BRIDGE: &str = "no Hue bridge that FOLO can use answered at this address. It takes the \
+                         square bridge (v2) or the Bridge Pro, with current software";
+
+/// Which bridge says it is at `address`, when FOLO can use it. A claim for a person to confirm:
+/// it reads and writes no pin, and [`pair_bridge`] judges the bridge again. Every failure has the
+/// one message, so this isn't a way to look around a network; the log has the reason.
+async fn probe_address(options: &HueOptions, address: &str) -> Result<HueBridge, ProviderError> {
+    quietly(options, claim_at(options, address)).await
+}
+
+/// What `asked` finds at an address, in the time of one request; every failure as [`NO_BRIDGE`].
+async fn quietly<T>(
+    options: &HueOptions,
+    asked: impl Future<Output = Result<T, ProviderError>>,
+) -> Result<T, ProviderError> {
+    let why = match tokio::time::timeout(options.rest.timeout, asked).await {
+        Ok(Ok(found)) => return Ok(found),
+        Ok(Err(why)) => why.to_string(),
+        Err(_) => "no answer in time".to_owned(),
+    };
+    // Some of it may be the device's own words
+    let why: String = why.chars().take(300).collect();
+    log::debug!("no Hue bridge to use at the address asked about: {why:?}");
+    Err(ProviderError::Failed(NO_BRIDGE.into()))
+}
+
+/// [`probe_address`] with the reason of a failure.
+async fn claim_at(options: &HueOptions, address: &str) -> Result<HueBridge, ProviderError> {
+    let endpoint = Endpoint::parse(address)?;
+    let found = probe(&endpoint, &options.anchors, options.rest).await?;
+    let bridge_id = found.info.bridge_id.to_ascii_lowercase();
+    if bridge_id.len() != 16 || !bridge_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ProviderError::Failed("its bridge id isn't one".into()));
+    }
+    found.info.check_supported()?;
+    let signed = match found.trust {
+        ProbeTrust::Trusted => true,
+        ProbeTrust::NeedsConfirmation(_) => false,
+        ProbeTrust::Rejected(why) => return Err(ProviderError::Refused(why.to_string())),
+    };
+    // Whatever answered chose the name, and a person reads it
+    let name: String = found
+        .info
+        .name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME)
+        .collect();
+    let name = name.trim();
+    serde_json::from_value(json!({
+        "bridge_id": bridge_id,
+        "name": if name.is_empty() { "Hue bridge" } else { name },
+        "model": found.info.model_id.to_ascii_uppercase(),
+        "address": address.trim(),
+        "signed": signed,
+    }))
+    .map_err(|e| ProviderError::Failed(format!("the bridge's answer: {e}")))
+}
+
+/// Asks who is at the instance's address: its own bridge, one FOLO can use, and with a
+/// certificate that is named for it.
+async fn recognise(
+    options: &HueOptions,
+    settings: &HueSettings,
+) -> Result<(Endpoint, Probe), ProviderError> {
+    let endpoint = Endpoint::parse(&settings.address)?;
+    let found = probe(&endpoint, &options.anchors, options.rest).await?;
+    let bridge_id = settings.bridge_id.as_str();
+    if !found.info.bridge_id.eq_ignore_ascii_case(bridge_id) {
+        return Err(ProviderError::Failed(format!(
+            "the device at {} is bridge {}, not {bridge_id}",
+            endpoint.host, found.info.bridge_id
+        )));
+    }
+    found.info.check_supported()?;
+    if let ProbeTrust::Rejected(why) = &found.trust {
+        return Err(ProviderError::Refused(why.to_string()));
+    }
+    Ok((endpoint, found))
 }
 
 /// Finds out who is at the instance's address, decides whether to believe it and pairs with its
-/// link button.
+/// link button. It stores nothing: the certificate it accepted goes back with the keys.
 async fn pair_bridge(
     options: &HueOptions,
     settings: &HueSettings,
     request: PairRequest,
-    waiting: mpsc::Sender<String>,
+    waiting: mpsc::Sender<PairWaiting>,
 ) -> Result<ProviderSecrets, PairFailure> {
     let failed = |e: &dyn std::fmt::Display| PairFailure::Failed(e.to_string());
     let bridge_id = (*settings.bridge_id).clone();
@@ -168,18 +264,16 @@ async fn pair_bridge(
             "the instance has no bridge id: choose a bridge from discovery".into(),
         ));
     }
-    let endpoint = Endpoint::parse(&settings.address).map_err(|e| failed(&e))?;
-    let found = probe(&endpoint, &options.anchors, options.rest)
-        .await
-        .map_err(|e| failed(&e))?;
-    if !found.info.bridge_id.eq_ignore_ascii_case(&bridge_id) {
-        return Err(PairFailure::Failed(format!(
-            "the device at {} is bridge {}, not {bridge_id}",
-            endpoint.host, found.info.bridge_id
-        )));
+    let recognised = recognise(options, settings);
+    let (endpoint, found) = if request.elsewhere {
+        quietly(options, recognised).await
+    } else {
+        recognised.await
     }
-    found.info.check_supported().map_err(|e| failed(&e))?;
-    let mut pinned = options.pins.pinned(&bridge_id);
+    .map_err(|e| failed(&e))?;
+    let pinned = options.pins.pinned(&bridge_id);
+    // The unsigned certificate this pairing may talk to
+    let mut accepted = None;
     match found.trust {
         ProbeTrust::Trusted => {}
         ProbeTrust::Rejected(e) => return Err(failed(&e)),
@@ -192,22 +286,26 @@ async fn pair_bridge(
                 .certificate_sha256
                 .as_deref()
                 .and_then(parse_fingerprint);
-            if confirmed == Some(presented) {
-                options.pins.pin(&bridge_id, presented);
-                pinned = Some(presented);
-            } else if pinned != Some(presented) {
-                return Err(PairFailure::Failed(format!(
-                    "the bridge's certificate isn't signed by Signify. If this is your bridge, \
-                     pair again with certificate_sha256 {}",
-                    fingerprint_hex(&presented)
-                )));
+            if confirmed == Some(presented) || pinned == Some(presented) {
+                accepted = Some(presented);
+            } else {
+                let certificate_sha256 = fingerprint_hex(&presented);
+                return Err(PairFailure::Unconfirmed {
+                    message: format!(
+                        "the bridge's certificate isn't signed by Signify. If this is your \
+                         bridge, pair again with certificate_sha256 {certificate_sha256}"
+                    ),
+                    certificate_sha256,
+                    // The pin is another one, or Signify had signed what the keys came from
+                    changed: pinned.is_some() || request.paired_before,
+                });
             }
         }
     }
     let trust = BridgeTrust {
         bridge_id,
         anchors: options.anchors.clone(),
-        pinned,
+        pinned: accepted,
     };
     let client = client_for(&endpoint, trust, None, options.rest).map_err(|e| failed(&e))?;
     let how = PairingSettings {
@@ -216,9 +314,12 @@ async fn pair_bridge(
         ..PairingSettings::new(request.device_name)
     };
     let mut progress = |progress: PairingProgress| {
-        if matches!(progress, PairingProgress::Waiting { .. }) {
+        if let PairingProgress::Waiting { remaining } = progress {
             // A full channel already says to press the button
-            let _ = waiting.try_send((*progress.api().message).clone());
+            let _ = waiting.try_send(PairWaiting {
+                message: (*progress.api().message).clone(),
+                seconds_left: remaining.as_secs(),
+            });
         }
     };
     let credentials = pair(&client, &how, &mut progress)
@@ -227,7 +328,19 @@ async fn pair_bridge(
             PairingError::TimedOut => PairFailure::TimedOut,
             other => failed(&other),
         })?;
-    credentials.secrets().map_err(|e| failed(&e))
+    let mut secrets = credentials.secrets().map_err(|e| failed(&e))?;
+    secrets.bridge_id = Some(
+        settings
+            .bridge_id
+            .to_ascii_lowercase()
+            .parse()
+            .map_err(|e| failed(&e))?,
+    );
+    secrets.certificate_sha256 = accepted
+        .map(|certificate| fingerprint_hex(&certificate).parse())
+        .transpose()
+        .map_err(|e| failed(&e))?;
+    Ok(secrets)
 }
 
 /// A connected bridge.
@@ -250,6 +363,8 @@ pub struct HueProvider {
     pub(crate) streaming_mode: HueSettingsStreamingMode,
     app_key: Option<String>,
     client_key: Option<String>,
+    /// The unsigned certificate the keys were given under: the only one they are sent to.
+    certificate: Option<Fingerprint>,
     pub(crate) connection: Mutex<Option<Connection>>,
     pub(crate) targets: Mutex<HashMap<String, HueTarget>>,
     pub(crate) stream: tokio::sync::Mutex<StreamState>,
@@ -273,6 +388,12 @@ impl HueProvider {
                 "the instance has no bridge id: choose a bridge from discovery".into(),
             ));
         }
+        // Keys that another bridge gave are none
+        let secrets = secrets.filter(|held| {
+            held.bridge_id
+                .as_ref()
+                .is_none_or(|of| of.eq_ignore_ascii_case(&settings.bridge_id))
+        });
         let mut endpoint = Endpoint::parse(&settings.address)?;
         endpoint.dtls_port = options.dtls_port;
         Ok(Self {
@@ -287,6 +408,9 @@ impl HueProvider {
             client_key: secrets
                 .and_then(|s| s.client_key.as_ref())
                 .map(|k| (**k).clone()),
+            certificate: secrets
+                .and_then(|s| s.certificate_sha256.as_ref())
+                .and_then(|c| parse_fingerprint(c)),
             connection: Mutex::new(None),
             targets: Mutex::new(HashMap::new()),
             stream: tokio::sync::Mutex::new(StreamState::default()),
@@ -304,7 +428,7 @@ impl HueProvider {
         BridgeTrust {
             bridge_id: self.bridge_id.clone(),
             anchors: self.options.anchors.clone(),
-            pinned: self.options.pins.pinned(&self.bridge_id),
+            pinned: self.certificate,
         }
     }
 
@@ -329,6 +453,19 @@ impl HueProvider {
         Ok(settings)
     }
 
+    /// Says what to do about a bridge that a person confirmed on a build which didn't keep the
+    /// certificate with the keys: they are used no more, and the plain error reads like an attack.
+    fn explained(&self, error: RestError) -> ProviderError {
+        let unsigned = matches!(&error, RestError::Untrusted(why) if why.starts_with(NO_CHAIN));
+        if unsigned
+            && self.certificate.is_none()
+            && self.options.pins.pinned(&self.bridge_id).is_some()
+        {
+            return ProviderError::Refused(PAIR_AGAIN.into());
+        }
+        error.into()
+    }
+
     async fn open(&self) -> Result<Connection, ProviderError> {
         let app_key = self.app_key.clone().ok_or_else(|| {
             ProviderError::Refused("not paired with the bridge: press its link button".into())
@@ -339,7 +476,11 @@ impl HueProvider {
             Some(app_key.clone()),
             self.options.rest,
         )?;
-        let info = BridgeInfo::from_config(&client.public_config().await?)?;
+        let config = client
+            .public_config()
+            .await
+            .map_err(|e| self.explained(e))?;
+        let info = BridgeInfo::from_config(&config)?;
         if !info.bridge_id.eq_ignore_ascii_case(&self.bridge_id) {
             return Err(ProviderError::Refused(format!(
                 "the device at {} is bridge {}, not {}",

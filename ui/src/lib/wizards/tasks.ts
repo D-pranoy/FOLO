@@ -12,11 +12,13 @@ export interface Task {
   section: Route;
   /** A source can do it too; the others need a controller. */
   onSource?: boolean;
+  /** Where its progress is stored, when that isn't its id. */
+  kept?: string;
 }
 
 export const TASKS: Record<TaskId, Task> = {
   "add-source": { name: "Add a source", section: "sources" },
-  "screen-sync": { name: "Set up screen sync", section: "sources", onSource: true },
+  "screen-sync": { name: "Set up screen sync", section: "sources", kept: "screen" },
   "create-zone": { name: "Create a zone", section: "zones" },
   "add-wled": { name: "Add WLED", section: "devices" },
   "pair-hue": { name: "Pair a Hue bridge", section: "devices" },

@@ -44,7 +44,7 @@ async function node(page: Page, role: string, serve: (method: string, path: stri
     if (answer) return route.fulfill(answer);
     if (path === "/state") return route.fulfill({ json: state });
     if (path === "/sources") return route.fulfill({ json: state.sources });
-    if (path === "/library/items" || path === "/sources/invites") return route.fulfill({ json: [] });
+    if (["/library/items", "/sources/invites", "/ingest/tokens"].includes(path)) return route.fulfill({ json: [] });
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
   });
   return { state, problems };

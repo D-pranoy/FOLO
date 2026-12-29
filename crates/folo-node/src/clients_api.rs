@@ -77,5 +77,5 @@ pub async fn issue(State(node): State<Arc<Node>>, body: api::Body) -> Response {
 }
 
 pub async fn revoke(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Response {
-    api::delete_item(&node, CLIENTS, &id)
+    api::revoke(node, CLIENTS, id, |_, _| {}).await
 }

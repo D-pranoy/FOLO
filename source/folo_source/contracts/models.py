@@ -96,6 +96,27 @@ class ApproveRequest(BaseModel):
     scope: Annotated[
         Literal['control', 'admin'], Field(description="The new key's scope.")
     ] = 'control'
+    instance: Annotated[
+        str | None,
+        Field(description='The instance of the request that was seen.', max_length=64),
+    ] = None
+
+
+class ApproveUpdateRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    version: Annotated[
+        str | None,
+        Field(
+            description='The version the client showed; another one is refused.',
+            max_length=32,
+        ),
+    ] = None
+
+
+class ApprovedItem(RootModel[str]):
+    root: Annotated[str, Field(max_length=64)]
 
 
 class Address1(RootModel[str]):
@@ -530,6 +551,13 @@ class ClientKeyRequest(BaseModel):
         str, Field(description='Where the request came from.', max_length=64)
     ]
     expires: Annotated[int, Field(description='Unix seconds.', ge=0)]
+    instance: Annotated[
+        str | None,
+        Field(
+            description='Names this one request, for a decision on it: an id can come back with another request.',
+            max_length=64,
+        ),
+    ] = None
 
 
 class ClientRequest(BaseModel):
@@ -801,6 +829,50 @@ class FoundControllers(BaseModel):
     ]
 
 
+class HandOverSources(BaseModel):
+    """
+    Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    code: Annotated[
+        str,
+        Field(
+            description='folo://join?..., with a use for each source.', max_length=2048
+        ),
+    ]
+
+
+class HandedOverSource(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[str, Field(max_length=64)]
+    name: Annotated[str, Field(max_length=64)]
+    state: Annotated[
+        Literal['handed_over', 'offline', 'refused', 'failed'],
+        Field(
+            description="offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved."
+        ),
+    ]
+    message: Annotated[str | None, Field(max_length=500)] = None
+
+
+class HandedOverSources(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sources: Annotated[
+        list[HandedOverSource],
+        Field(
+            description='Every paired source, in the order of sources.json.',
+            max_length=64,
+        ),
+    ]
+
+
 class Health(BaseModel):
     """
     Liveness only: no configuration.
@@ -812,6 +884,26 @@ class Health(BaseModel):
     status: Literal['ok']
 
 
+class HueBridge(BaseModel):
+    """
+    Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    bridge_id: Annotated[str, Field(pattern='^[0-9a-f]{16}$')]
+    name: Annotated[str, Field(max_length=64)]
+    model: Annotated[str, Field(max_length=32)]
+    address: Annotated[str, Field(max_length=255)]
+    signed: Annotated[
+        bool,
+        Field(
+            description='Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint.'
+        ),
+    ]
+
+
 class HuePairRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -819,8 +911,16 @@ class HuePairRequest(BaseModel):
     certificate_sha256: Annotated[
         str | None,
         Field(
-            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal).",
-            max_length=95,
+            description="The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.",
+            pattern='^(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})$',
+        ),
+    ] = None
+    address: Annotated[
+        str | None,
+        Field(
+            description="Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.",
+            max_length=255,
+            pattern='^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$',
         ),
     ] = None
 
@@ -835,6 +935,41 @@ class HuePairing(BaseModel):
     )
     state: Literal['waiting', 'paired', 'failed', 'timeout']
     message: Annotated[str, Field(max_length=500)]
+    seconds_left: Annotated[
+        int | None,
+        Field(
+            description='While the link button is waited for: how much longer.',
+            ge=0,
+            le=3600,
+        ),
+    ] = None
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.",
+            pattern='^[0-9a-f]{64}$',
+        ),
+    ] = None
+    certificate_changed: Annotated[
+        bool | None,
+        Field(
+            description='With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place.'
+        ),
+    ] = None
+
+
+class HueProbeRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    address: Annotated[
+        str,
+        Field(
+            description='Where to look: host, host:port or an IPv6 address, in brackets when it has a port.',
+            max_length=255,
+            pattern='^(?:(?:[A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?|[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$',
+        ),
+    ]
 
 
 class HueSettings(BaseModel):
@@ -907,6 +1042,125 @@ class Info(BaseModel):
         list[Capability],
         Field(description='Optional features, for example hue or screen.'),
     ]
+
+
+class IngestPlace(BaseModel):
+    """
+    A surface by its zone's id and its own: surface ids are unique within a zone only.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64, min_length=1)]
+    surface: Annotated[str, Field(max_length=64, min_length=1)]
+
+
+class IngestPlaceInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[str, Field(max_length=64)]
+    surface: Annotated[str, Field(max_length=64)]
+    exists: Annotated[
+        bool,
+        Field(
+            description='False once the zone has no such surface: the token reaches nothing there.'
+        ),
+    ]
+
+
+class IngestSurface(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    index: Annotated[
+        int,
+        Field(
+            description='The surface index to put in frames. It stays the same for the connection.',
+            ge=0,
+            le=65535,
+        ),
+    ]
+    zone: Annotated[
+        str | None,
+        Field(description="The surface's zone. Left out on a source.", max_length=64),
+    ] = None
+    id: Annotated[str, Field(max_length=64)]
+    width: Annotated[
+        int, Field(description='Cells across that frames must have.', ge=1, le=2000)
+    ]
+    height: Annotated[
+        int, Field(description='Cells down (1 for strips).', ge=1, le=1024)
+    ]
+    active: Annotated[
+        bool,
+        Field(
+            description="Whether the surface's zone is active. Frames for one that isn't show nowhere."
+        ),
+    ]
+
+
+class IngestSurfaces(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    surfaces: list[IngestSurface]
+    stale_ms: Annotated[
+        int,
+        Field(
+            description='A surface without a new frame for this long goes to its next source.',
+            ge=1,
+        ),
+    ]
+    max_fps: Annotated[
+        int,
+        Field(
+            description='More frames a second for a surface than this gain nothing.',
+            ge=1,
+        ),
+    ]
+
+
+class IngestSurfacesMessage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    type: Literal['surfaces']
+    data: IngestSurfaces
+
+
+class IngestTokenInfo(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description="Also the source id in its surfaces' `sources`.", max_length=64
+        ),
+    ]
+    name: Annotated[str, Field(max_length=64)]
+    kind: Literal['surfaces', 'local']
+    surfaces: Annotated[list[IngestPlaceInfo], Field(max_length=16)]
+    created: Annotated[int, Field(ge=0)]
+    last_used: Annotated[int, Field(ge=0)]
+    connected: Annotated[bool, Field(description='A program is connected with it now.')]
+
+
+class IngestTokenRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    name: Annotated[str, Field(max_length=64)]
+    surfaces: Annotated[
+        list[IngestPlace],
+        Field(
+            description='On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.',
+            max_length=16,
+            validate_default=True,
+        ),
+    ] = []
 
 
 class InputStatus(BaseModel):
@@ -999,6 +1253,24 @@ class IssuedClient(BaseModel):
     ]
 
 
+class IssuedIngestToken(BaseModel):
+    """
+    Shown once: the token isn't stored.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    info: IngestTokenInfo
+    token: Annotated[
+        str,
+        Field(
+            description='folo_i_ + 32 random bytes, base64url.',
+            pattern='^folo_i_[A-Za-z0-9_-]{43}$',
+        ),
+    ]
+
+
 class JoinConfirmed(BaseModel):
     """
     The person at the source has confirmed that the codes match (ADR-0045 D6).
@@ -1021,6 +1293,12 @@ class JoinController(BaseModel):
             max_length=2048,
         ),
     ]
+    become_source: Annotated[
+        bool,
+        Field(
+            description="Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2)."
+        ),
+    ] = False
 
 
 class JoinResult(BaseModel):
@@ -1212,6 +1490,30 @@ class LogsTailParams(BaseModel):
     follow: bool
 
 
+class MaintenanceWindow(BaseModel):
+    """
+    The time of day in which updates may start installing. It may cross midnight.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    enabled: bool = False
+    start: Annotated[
+        str, Field(max_length=5, pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')
+    ] = '03:00'
+    end: Annotated[str, Field(max_length=5, pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')] = (
+        '05:00'
+    )
+    time_zone: Annotated[
+        str,
+        Field(
+            description="An IANA name such as Europe/Paris. Empty for the controller's own.",
+            max_length=64,
+        ),
+    ] = ''
+
+
 class MediaArt(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -1347,7 +1649,45 @@ class NodeUpdate(BaseModel):
         str, Field(description='Empty when up to date.', max_length=32)
     ]
     state: Literal['idle', 'available', 'downloading', 'ready', 'installing', 'failed']
-    approved: bool
+    approved: Annotated[bool, Field(description='By a person or by the policy.')]
+    skipped: bool
+    waiting: Annotated[
+        Literal['', 'controller', 'window', 'offline'],
+        Field(
+            description="What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing."
+        ),
+    ]
+    progress: Annotated[float, Field(description='Of the download.', ge=0.0, le=1.0)]
+    release_url: Annotated[
+        str,
+        Field(description="The release's page. Empty when up to date.", max_length=200),
+    ]
+    install_type: Annotated[
+        Literal['', 'windows-installer', 'windows-portable', 'windows-headless', 'linux-headless', 'appimage', 'deb', 'rpm', 'aur', 'docker'],
+        Field(
+            description="The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown."
+        ),
+    ]
+    installs: Annotated[
+        bool,
+        Field(
+            description='Whether the node installs its update itself once approved. Otherwise a person does, and message says how.'
+        ),
+    ]
+    message: Annotated[
+        str,
+        Field(
+            description='For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say.',
+            max_length=1000,
+        ),
+    ]
+    checked: Annotated[
+        int,
+        Field(
+            description='When the node last checked, in Unix seconds; 0 for never.',
+            ge=0,
+        ),
+    ]
 
 
 class OnOff(BaseModel):
@@ -1554,6 +1894,12 @@ class PairingSecrets(BaseModel):
         ),
     ] = None
     owner: PairedController | None = None
+    was_controller: Annotated[
+        bool | None,
+        Field(
+            description="This node was a controller before it joined its owner, and is one again when that releases it (docs/decisions/ADR-0056-role-switching.md D5). Absent when it wasn't."
+        ),
+    ] = None
 
 
 class PairingStatus(BaseModel):
@@ -1624,6 +1970,20 @@ class ProviderSecrets(BaseModel):
     client_key: Annotated[
         str | None,
         Field(description='Hue entertainment client key (PSK).', max_length=128),
+    ] = None
+    bridge_id: Annotated[
+        str | None,
+        Field(
+            description='The Hue bridge that gave the keys, lowercase. They go to no other.',
+            max_length=32,
+        ),
+    ] = None
+    certificate_sha256: Annotated[
+        str | None,
+        Field(
+            description="The confirmed certificate of the Hue bridge that gave the keys, when Signify didn't sign it (SHA-256, lowercase hex). The keys go to no bridge with another one.",
+            pattern='^[0-9a-f]{64}$',
+        ),
     ] = None
     pin: Annotated[str | None, Field(description='WLED settings PIN.', max_length=16)] = (
         None
@@ -1755,6 +2115,24 @@ class ReferenceSize(BaseModel):
     )
     width: Annotated[float, Field(ge=0.01, le=1000.0)] = 1.2
     height: Annotated[float, Field(ge=0.01, le=1000.0)] = 0.68
+
+
+class RefusedUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    node: Annotated[str, Field(max_length=64)]
+    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable', 'cuts_off_sources']
+
+
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    instance: Annotated[
+        str | None,
+        Field(description='The instance of the request that was seen.', max_length=64),
+    ] = None
 
 
 class RelativeRegion(BaseModel):
@@ -2111,6 +2489,14 @@ class ShowResetRequest(BaseModel):
     zones: Annotated[list[Zone], Field(max_length=256, validate_default=True)] = []
 
 
+class ShownUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    node: Annotated[str, Field(max_length=64)]
+    version: Annotated[str, Field(description='Another one is refused.', max_length=32)]
+
+
 class SignalFrameHeader(BaseModel):
     """
     Header of a signal frame (FOLG), little-endian; count float32 values follow.
@@ -2224,6 +2610,13 @@ class SystemSettings(BaseModel):
             max_length=16,
         ),
     ] = None
+    revision: Annotated[
+        int | None,
+        Field(
+            description="Stands for remote_access as it is set, for If-Match: the same setting has the same revision. Ignored in a request's body.",
+            ge=0,
+        ),
+    ] = None
 
 
 class Tag(RootModel[str]):
@@ -2234,7 +2627,9 @@ class TestRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    pattern: Literal['identify', 'sweep', 'position'] = 'identify'
+    pattern: Literal['identify', 'sweep', 'left_right', 'front_back', 'floor_ceiling', 'position'] = (
+        'identify'
+    )
     target: Annotated[
         str,
         Field(
@@ -2288,13 +2683,48 @@ class UpdateApproveParams(BaseModel):
     version: Annotated[str, Field(max_length=32)]
 
 
+class UpdateCheckParams(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    channel: Annotated[
+        Literal['stable', 'beta'] | None,
+        Field(description='Kept by the source for its later checks.'),
+    ] = None
+
+
 class UpdateParams(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    version: Annotated[str, Field(max_length=32)]
+    version: Annotated[
+        str,
+        Field(
+            description='Empty in update.available when there is nothing to install.',
+            max_length=32,
+        ),
+    ]
     progress: Annotated[float | None, Field(ge=0.0, le=1.0)] = None
     result: Literal['installed', 'failed', 'rolled_back'] | None = None
+    failed_at: Annotated[
+        int | None,
+        Field(
+            description="In update.result: when it failed, in Unix milliseconds by the source's clock. A failure that is sent again has the same one.",
+            ge=0,
+        ),
+    ] = None
+    installs: Annotated[
+        bool | None,
+        Field(
+            description='In update.available: whether the source installs updates itself. Otherwise message says how a person does. Left out: no.'
+        ),
+    ] = None
+    install_type: Annotated[
+        Literal['windows-installer', 'windows-portable', 'windows-headless', 'linux-headless', 'appimage', 'deb', 'rpm', 'aur', 'docker'] | None,
+        Field(
+            description="The source's, in update.available. Left out without a marker."
+        ),
+    ] = None
     message: Annotated[str | None, Field(max_length=1000)] = None
 
 
@@ -2305,8 +2735,16 @@ class UpdatePolicy(BaseModel):
     channel: Literal['stable', 'beta'] = 'stable'
     mode: Annotated[
         Literal['notify', 'approve', 'automatic'],
-        Field(description='What happens when an update is found.'),
+        Field(
+            description='What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.'
+        ),
     ] = 'approve'
+    window: Annotated[MaintenanceWindow, Field(validate_default=True)] = {
+        'enabled': False,
+        'start': '03:00',
+        'end': '05:00',
+        'time_zone': '',
+    }
 
 
 class UpdateStatus(BaseModel):
@@ -2567,6 +3005,27 @@ class Ambient(BaseModel):
     on_pause: bool = True
 
 
+class ApproveUpdatesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    updates: Annotated[
+        list[ShownUpdate] | None,
+        Field(
+            description='The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed.',
+            max_length=256,
+        ),
+    ] = None
+
+
+class ApprovedUpdates(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    approved: list[ApprovedItem]
+    refused: list[RefusedUpdate]
+
+
 class AudioVisualizerParams(BaseModel):
     """
     The audio-visualizer effect's parameters: today's segment fields, unchanged. threshold and ceiling show the widest range here; the thresholds rule applies the limits of the trigger.
@@ -2701,33 +3160,6 @@ class Client(BaseModel):
     ] = 0
 
 
-class ClientsDocument(BaseModel):
-    """
-    clients.json: client keys, stored hashed (docs/specs/config-model.md, docs/specs/pairing-and-connect.md).
-    """
-
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    schema_version: Annotated[
-        int,
-        Field(
-            description='The document format version. A newer one than the reader knows is a structural error.',
-            ge=2,
-            le=2,
-        ),
-    ] = 2
-    revision: Annotated[int, Field(ge=0, le=9007199254740991)] = 0
-    server_id: Annotated[
-        str,
-        Field(
-            description='Changes when the controller starts, so clients notice a restart.',
-            max_length=64,
-        ),
-    ] = ''
-    clients: Annotated[list[Client], Field(max_length=256, validate_default=True)] = []
-
-
 class Gamut(BaseModel):
     """
     Primaries as CIE xy; the defaults are sRGB's.
@@ -2755,6 +3187,69 @@ class Hello(BaseModel):
     ]
     node: NodeSummary
     purpose: Purpose1 | Purpose2 | Purpose3 | Purpose4
+
+
+class IngestBinding(BaseModel):
+    """
+    A surface of one zone. One that can't be read names nothing.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    zone: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+    surface: Annotated[
+        str,
+        Field(description='The id of another entity; empty for none.', max_length=64),
+    ] = ''
+
+
+class IngestToken(BaseModel):
+    """
+    What lets a program outside FOLO send surface frames (ADR-0050).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Annotated[
+        str,
+        Field(
+            description="An id of 1-64 characters, other than '.' and '..' (HTTP clients remove those from a path). Missing, empty, '.', '..' or duplicate ids get a new one (8 lowercase hex characters).",
+            max_length=64,
+        ),
+    ] = ''
+    name: Annotated[str, Field(max_length=64)] = 'Program'
+    kind: Annotated[
+        Literal['surfaces', 'local'],
+        Field(
+            description='surfaces: external ingest on a controller. local: local ingest on a source.'
+        ),
+    ] = 'surfaces'
+    surfaces: Annotated[
+        list[IngestBinding],
+        Field(
+            description='The surfaces it may draw on, in the order of their frame indices. None for a local token.',
+            max_length=16,
+            validate_default=True,
+        ),
+    ] = []
+    key_hash: Annotated[
+        str,
+        Field(
+            description="The token's hash; the token itself is never stored.",
+            max_length=128,
+        ),
+    ] = ''
+    created: Annotated[
+        int, Field(description='Unix seconds.', ge=0, le=9007199254740991)
+    ] = 0
+    last_used: Annotated[
+        int, Field(description='Unix seconds; 0 for never.', ge=0, le=9007199254740991)
+    ] = 0
 
 
 class InputList(BaseModel):
@@ -3410,6 +3905,36 @@ class CapabilityOverrides(BaseModel):
     limits: CapabilityLimits | None = None
 
 
+class ClientsDocument(BaseModel):
+    """
+    clients.json: client keys and ingest tokens, stored hashed (docs/specs/config-model.md, docs/specs/pairing-and-connect.md).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    schema_version: Annotated[
+        int,
+        Field(
+            description='The document format version. A newer one than the reader knows is a structural error.',
+            ge=2,
+            le=2,
+        ),
+    ] = 2
+    revision: Annotated[int, Field(ge=0, le=9007199254740991)] = 0
+    server_id: Annotated[
+        str,
+        Field(
+            description='Changes when the controller starts, so clients notice a restart.',
+            max_length=64,
+        ),
+    ] = ''
+    clients: Annotated[list[Client], Field(max_length=256, validate_default=True)] = []
+    ingest_tokens: Annotated[
+        list[IngestToken], Field(max_length=64, validate_default=True)
+    ] = []
+
+
 class DisplayGeometry(BaseModel):
     """
     Reserved for projection mapping: validated but never executed in v1 (docs/architecture/projection-mapping-groundwork.md).
@@ -3715,7 +4240,7 @@ class ShowDocument(BaseModel):
 
 class StudioV1(BaseModel):
     """
-    Today's studio.json (version 1), as sanitize_config() in folo_source/legacy/v1.py makes it. Version 1 keeps its own, looser rules (docs/specs/config-model.md#clamping-rules): this schema records its limits and defaults for the migration (RB-05), and the v1 module of folo-protocol ports the rules. threshold and ceiling show the widest range; the trigger picks the limits.
+    Today's studio.json (version 1), as sanitize_config() in folo_source/migration/v1.py makes it. Version 1 keeps its own, looser rules (docs/specs/config-model.md#clamping-rules): this schema records its limits and defaults for the migration (RB-05), and the v1 module of folo-protocol ports the rules. threshold and ceiling show the widest range; the trigger picks the limits.
     """
 
     model_config = ConfigDict(
