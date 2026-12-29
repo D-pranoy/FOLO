@@ -300,9 +300,12 @@ test("with nobody asking the page rests, and the live channel names who asks", a
 /** A source whose controller answers with `012345`. */
 async function asking(page: Page) {
   let asked: Record<string, unknown> | null = null;
-  let owned = false;
+  let late = false;
   let codes = true;
   const sent: [string, string, unknown][] = [];
+  const own = (): void => {
+    asked = { ...asked, state: "connected", verification_code: undefined, expires: undefined };
+  };
   const { problems } = await node(page, "source", (method, path, body) => {
     if (!path.startsWith("/system/join-request")) return null;
     if (method !== "GET") sent.push([method, path.slice("/system/join-request".length), body]);
@@ -315,7 +318,8 @@ async function asking(page: Page) {
     } else if (method === "POST" && asked) {
       asked = { ...asked, state: "confirmed" };
       return { status: 204 };
-    } else if (method === "DELETE" && owned) {
+    } else if (method === "DELETE" && late) {
+      own();
       return { status: 409, json: { error: { code: "already_paired", message: "too late to cancel" } } };
     } else if (method === "DELETE") {
       asked = null;
@@ -332,10 +336,9 @@ async function asking(page: Page) {
     /** No address has answered yet, so there is no code. */
     silent: () => (codes = false),
     /** The controller is this source's owner now. */
-    own() {
-      owned = true;
-      asked = { ...asked, state: "connected", verification_code: undefined, expires: undefined };
-    },
+    own,
+    /** It is by the time the next cancel arrives; until then the page can't have read it. */
+    ownFirst: () => (late = true),
     async ask() {
       await page.getByRole("textbox", { name: "Controller's address" }).fill("folo.local:8777");
       await page.getByRole("textbox", { name: "Controller's public key" }).fill(KEY);
@@ -495,7 +498,7 @@ test("a cancel that comes too late says so, and how to release the controller", 
   const server = await asking(page);
   await server.ask();
   // Confirmed in another window and approved, just before the press here
-  server.own();
+  server.ownFirst();
   await button(page, "The codes differ").click();
   const said = page.getByRole("alert");
   await expect(said).toContainText("Too late to cancel: that controller owns this computer now.");

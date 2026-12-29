@@ -61,6 +61,7 @@ async function node(page: Page, role: string) {
     }
     if (path.startsWith("/system/join-request")) {
       if (method === "DELETE" && owned) {
+        asked = { ...asked, state: "connected", verification_code: undefined, expires: undefined };
         const error = { code: "already_paired", message: "too late to cancel" };
         return route.fulfill({ status: 409, json: { error } });
       }
@@ -82,11 +83,8 @@ async function node(page: Page, role: string) {
   return {
     sent,
     problems,
-    /** The controller is this source's owner now, just before the press that comes next. */
-    own() {
-      owned = true;
-      asked = { ...asked, state: "connected", verification_code: undefined, expires: undefined };
-    },
+    /** The controller is this source's owner by the time the next cancel arrives; until then the page can't read it. */
+    own: () => (owned = true),
   };
 }
 
