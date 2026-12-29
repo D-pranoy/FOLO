@@ -13,7 +13,7 @@ from typing import Any
 
 HEX_COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 
-# The last six move by themselves, after LedFx effects (see effects/visualizers.py)
+# The last six move by themselves (see effects/moving/)
 MODES = ('fill', 'pulse', 'spectrum', 'shift', 'scroll', 'drops', 'scan', 'wipe', 'flow', 'fire')
 DIRECTIONS = ('forward', 'reverse', 'center', 'edges')
 # level: threshold and ceiling are dB levels of the band.

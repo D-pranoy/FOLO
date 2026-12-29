@@ -1,11 +1,10 @@
 """
 The audio-visualizer effect (RB-04 step 4): turns the spectrum into colours
 along each layer's line, with today's segment semantics (band, trigger,
-shaping, smoothing and the modes), the state of the moving modes and the
-beat trigger. The surface blends the lines into its stack.
+shaping, smoothing and the modes) and the beat trigger. The moving modes are
+in effects/moving/. The surface blends the lines into its stack.
 """
 
-import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -15,6 +14,7 @@ import numpy.typing as npt
 from folo_source.contracts import clamp
 from folo_source.effects.base import EffectInfo, LayerSpec, Levels, Line, register
 from folo_source.effects.colors import cover_palette, palette_colors
+from folo_source.effects.moving import MODES, Look, MovingLayer
 from folo_source.inputs.audio.analyzer import Spectrum, smoothing
 
 EFFECT_ID = 'audio-visualizer'
@@ -24,14 +24,8 @@ AVERAGE_MS = 1000  # "recent average" that hits are measured against
 PEAK_HOLD = 0.5  # seconds the peak marker of fill mode holds
 PEAK_FALL = 0.8  # peak marker fall speed in line lengths/second
 
-# Moving modes ported from LedFx effects. They draw colors per step
-# themselves; drops and wipe fire on hits (the level jumping past HIT_ON
-# after falling below HIT_OFF).
-MOTION_MODES = ('scroll', 'drops', 'scan', 'wipe', 'flow', 'fire')
-HIT_ON = 0.5
-HIT_OFF = 0.25
-HIT_GAP = 0.06  # shortest time between two hits of a layer
-MAX_DROPS = 32
+# The modes that move by themselves (docs/specs/effects/modes-common.md)
+MOTION_MODES = tuple(MODES)
 
 # Beat trigger: a layer flashes on the beats of its BeatTracker, as bright as
 # its band has been lately (its level, holding its peaks for about a beat)
@@ -50,15 +44,7 @@ class LayerState:
         self.average = None
         self.shown_average = None  # hits: average of the level the UI's spectrum shows
         self.band_average = None
-        # moving modes
-        self.armed = True
-        self.since_hit = 1.0
-        self.buffer = None  # scroll trail colors or fire heat, per step
-        self.carry = 0.0  # fraction of a step not moved yet
-        self.drops = []  # [center step, age s, rgb, strength]
-        self.pos = 0.0  # scan eye start, wipe progress or flow phase
-        self.heading = 1.0
-        self.color_index = 0
+        self.motion: tuple[str, MovingLayer] | None = None  # moving modes: the mode and its state
         # beat trigger
         self.held = None  # the band's level, holding its peaks
         self.pulse = 0.0  # seconds the current beat still shows
@@ -78,6 +64,7 @@ class _Part:
         'id',
         'index',
         'length',
+        'look',
         'pos',
         'seg',
         'steps',
@@ -99,6 +86,7 @@ class _Part:
         # static gradient of fill, pulse and spectrum
         self.colors: npt.NDArray[np.float64] | None = None
         self.bands: Any = None  # band plan of spectrum mode
+        self.look: Look | None = None  # settings of a moving mode
 
 
 class AudioVisualizer:
@@ -147,6 +135,14 @@ class AudioVisualizer:
                 if mode in ('fill', 'pulse', 'spectrum'):
                     t = pos / float(max(1, steps - 1))
                     part.colors = self.static_gradient(seg['palette'], size, seg['direction'], t)
+                if mode in MOTION_MODES:
+                    part.look = Look(
+                        palette_colors(seg['palette']),
+                        floor=seg['floor'],
+                        speed=seg['speed'],
+                        width=seg['width'],
+                        release=seg['release'],
+                    )
                 if mode == 'spectrum':
                     edges = np.geomspace(seg['freq_lo'], seg['freq_hi'], part.steps + 1)
                     part.bands = self.analyzer.band_plan(edges, fast=part.hits)
@@ -204,19 +200,15 @@ class AudioVisualizer:
 
     def static_gradient(self, palette, size, direction, t):
         """
-        gradient() cached by palette, size and direction. `t` may be a
-        function returning it, called only when the colors aren't cached.
+        gradient() cached by palette, size and direction.
         """
         key = (tuple(palette), size, direction)
         colors = self._gradients.get(key)
         if colors is None:
             if len(self._gradients) > 256:
                 self._gradients.clear()
-            colors = self._gradients[key] = self.gradient(palette, t() if callable(t) else t)
+            colors = self._gradients[key] = self.gradient(palette, t)
         return colors
-
-    def step_gradient(self, palette, steps):
-        return self.static_gradient(palette, steps, 'steps', lambda: np.linspace(0.0, 1.0, steps))
 
     @staticmethod
     def shape(level, seg):
@@ -282,194 +274,16 @@ class AudioVisualizer:
         state.bands += (target - state.bands) * rate
         return state.bands
 
-    @staticmethod
-    def _hit(state, target, dt):
+    def _moving(self, mode, state, part, target, dt):
         """
-        True when the level jumps past HIT_ON after having dropped below
-        HIT_OFF, so one hit fires once.
+        The frame of a moving mode, which keeps its state while the layer
+        stays in that mode.
         """
-        state.since_hit += dt
-        if state.armed and target >= HIT_ON and state.since_hit >= HIT_GAP:
-            state.armed = False
-            state.since_hit = 0.0
-            return True
-        if target < HIT_OFF:
-            state.armed = True
-        return False
-
-    @staticmethod
-    def _buffer(state, shape):
-        if state.buffer is None or state.buffer.shape != shape:
-            state.buffer = np.zeros(shape)
-            state.carry = 0.0
-        return state.buffer
-
-    @staticmethod
-    def _advance(state, speed, dt):
-        """
-        Whole steps to move this frame at speed steps/second.
-        """
-        state.carry += speed * dt
-        moved = int(state.carry)
-        state.carry -= moved
-        return moved
-
-    def _scroll(self, state, seg, steps, dt):
-        """
-        LedFx Scroll: the color of the moment streams away from the start
-        and fades out over `width` percent of the line.
-        """
-        trail = self._buffer(state, (steps, 3))
-        moved = min(steps, self._advance(state, seg['speed'], dt))
-        if moved:
-            trail[moved:] = trail[:-moved]
-        length = max(1.0, steps * seg['width'] / 100.0)
-        fade = length / max(1.0, seg['speed']) / 3.0  # ~5% left at the end
-        trail *= math.exp(-dt / fade)
-        color = self.color_at(seg['palette'], state.value) * state.value
-        if moved:
-            trail[:moved] = color
-        else:
-            np.maximum(trail[0], color, out=trail[0])
-        return np.maximum(trail, self.step_gradient(seg['palette'], steps) * seg['floor'])
-
-    def _drops(self, state, seg, steps, dt, hit, target):
-        """
-        LedFx Rain and Spotlight: every hit drops a ripple at a random spot.
-        It grows at `speed`, is `width` percent wide and fades with release.
-        """
-        if hit and len(state.drops) < MAX_DROPS:
-            color = self.color_at(seg['palette'], float(self.rng.random(1)[0]))
-            state.drops.append([self.rng.uniform(0, steps - 1), 0.0, color, target])
-        k = np.arange(steps)
-        half = max(0.75, steps * seg['width'] / 200.0)
-        life = max(20.0, seg['release']) / 1000.0
-        rgb = self.step_gradient(seg['palette'], steps) * seg['floor']
-        alive = []
-        for drop in state.drops:
-            center, age, color, strength = drop
-            drop[1] = age = age + dt
-            radius = seg['speed'] * age
-            fade = strength * math.exp(-age / life)
-            if fade < 0.02 or radius - half > steps:
-                continue
-            alive.append(drop)
-            ring = np.clip(1.0 - np.abs(np.abs(k - center) - radius) / half, 0.0, 1.0)
-            np.maximum(rgb, color * (ring * fade)[:, None], out=rgb)
-        state.drops = alive
-        return rgb
-
-    def _scan(self, state, seg, steps, dt):
-        """
-        LedFx Scan: an eye `width` percent long bounces between the ends,
-        moving faster the louder the band is.
-        """
-        length = min(float(steps), max(1.0, steps * seg['width'] / 100.0))
-        travel = steps - length
-        state.pos += state.heading * seg['speed'] * state.value * dt
-        if state.pos >= travel:
-            state.pos, state.heading = travel, -1.0
-        elif state.pos <= 0.0:
-            state.pos, state.heading = 0.0, 1.0
-        k = np.arange(steps) + 0.5
-        inside = np.minimum(k - state.pos, state.pos + length - k)
-        soft = max(0.5, min(2.0, length / 4.0))
-        eye = np.clip(inside / soft + 0.5, 0.0, 1.0)
-        color = self.color_at(seg['palette'], (state.pos + length / 2.0) / steps)
-        level = seg['floor'] + (1.0 - seg['floor']) * state.value
-        return color * (eye * level)[:, None]
-
-    def _wipe(self, state, seg, steps, dt, hit):
-        """
-        LedFx Multicolor Bar and Bar: every hit sweeps the next palette color
-        across, turning around each time. Below 100% `width` only a bar that
-        long travels.
-        """
-        palette = seg['palette']
-        if hit:
-            state.color_index = (state.color_index + 1) % len(palette)
-            state.heading = -state.heading
-            state.pos = 0.0
-        state.pos = min(1.0, max(0.0, state.pos) + seg['speed'] * dt / steps)
-        front = (1.0 - (1.0 - state.pos) ** 2) * steps  # eases out like LedFx
-        k = np.arange(steps) + 0.5
-        s = k if state.heading > 0 else steps - k
-        behind = np.clip(front - s + 0.5, 0.0, 1.0)
-        colors = palette_colors(palette)
-        new = colors[state.color_index % len(palette)]
-        if seg['width'] >= 100:
-            old = colors[(state.color_index - 1) % len(palette)]
-            rgb = new * behind[:, None] + old * (1.0 - behind)[:, None]
-        else:
-            length = max(1.0, steps * seg['width'] / 100.0)
-            rgb = new * (behind * np.clip(s - (front - length) + 0.5, 0.0, 1.0))[:, None]
-        return rgb * (seg['floor'] + (1.0 - seg['floor']) * state.value)
-
-    def _flow(self, state, seg, steps, dt):
-        """
-        LedFx Lava lamp and Marching: palette blobs `width` percent long
-        drift along at `speed`, pushed faster and brighter by the band.
-        """
-        state.pos += seg['speed'] * dt * (0.4 + 2.6 * state.value)
-        size = max(2.0, steps * seg['width'] / 100.0)
-        k = np.arange(steps, dtype=np.float64)
-        p = state.pos
-        wave = (
-            np.sin(2 * np.pi * (k - p) / size)
-            + 0.8 * np.sin(2 * np.pi * (0.73 * k + 0.41 * p) / (1.37 * size) + 1.7)
-            + 0.5 * np.sin(2 * np.pi * (k + 0.3 * p) / (2.3 * size) + 4.1)
+        if state.motion is None or state.motion[0] != mode:
+            state.motion = (mode, MovingLayer(mode, self.rng))
+        return state.motion[1].frame(
+            target, state.value, dt, part.look, part.seg['direction'], part.length
         )
-        blob = np.clip((wave / 2.3 + 1.0) / 2.0, 0.0, 1.0) ** 1.6
-        hue = k / steps + p / (3.0 * steps) + 0.25 * blob
-        hue = 1.0 - np.abs(np.mod(hue, 2.0) - 1.0)  # back and forth, no seam
-        level = seg['floor'] + (1.0 - seg['floor']) * state.value
-        return self.gradient(seg['palette'], hue) * (blob * level)[:, None]
-
-    def _fire(self, state, seg, steps, dt):
-        """
-        LedFx Fire: sparks at the start heat up the line, the heat rises
-        at `speed` and cools on the way. The louder the band, the higher the
-        flames reach. Colors go from the first (cool) to the last (hot).
-        """
-        heat = self._buffer(state, (steps,))
-        level = seg['floor'] + (1.0 - seg['floor']) * state.value
-        state.pos += dt
-        moved = min(steps, self._advance(state, seg['speed'], dt))
-        if moved:
-            heat[moved:] = heat[:-moved]
-            heat[:moved] = 0.0
-        if steps > 2:
-            heat[1:-1] = heat[1:-1] * 0.5 + (heat[:-2] + heat[2:]) * 0.25
-        # Cooling, uneven along the line so the flames form tongues
-        k = np.arange(steps) / float(steps)
-        swirl = np.sin(2 * np.pi * (k / 0.23 - state.pos * 1.3)) * np.sin(
-            2 * np.pi * (k / 0.11 + state.pos * 0.7)
-        )
-        height = max(2.0, steps * (0.2 + 0.8 * level))
-        fade = height / max(1.0, seg['speed']) / 1.4  # ~25% left at the tip
-        heat *= np.exp(-dt / fade * (1.0 + 0.7 * swirl))
-        # Bursts of sparks at the base, more and hotter when it's loud
-        if self.rng.random() < 0.3 + 0.5 * level:
-            base = max(1, round(steps * 0.06))
-            burst = self.rng.uniform(0.6, 1.0) * (0.55 + 0.45 * level)
-            spread = burst * self.rng.uniform(0.85, 1.0, base)
-            np.maximum(heat[:base], spread, out=heat[:base])
-        np.clip(heat, 0.0, 1.0, out=heat)
-        bright = np.clip(heat * 1.8, 0.0, 1.0)
-        return self.gradient(seg['palette'], heat) * bright[:, None]
-
-    def _motion(self, mode, state, seg, steps, dt, hit, target):
-        if mode == 'scroll':
-            return self._scroll(state, seg, steps, dt)
-        if mode == 'drops':
-            return self._drops(state, seg, steps, dt, hit, target)
-        if mode == 'scan':
-            return self._scan(state, seg, steps, dt)
-        if mode == 'wipe':
-            return self._wipe(state, seg, steps, dt, hit)
-        if mode == 'flow':
-            return self._flow(state, seg, steps, dt)
-        return self._fire(state, seg, steps, dt)
 
     def render(
         self, spectrum: Spectrum, dt: float, beat: Any = None
@@ -510,7 +324,6 @@ class AudioVisualizer:
             ms = seg['attack'] if target > state.value else seg['release']
             state.value += (target - state.value) * smoothing(ms, dt)
             self._update_peak(state, dt)
-            hit = self._hit(state, target, dt)
             shown_average = state.average
             if part.hits:
                 if state.shown_average is None:
@@ -523,9 +336,9 @@ class AudioVisualizer:
                 continue
             mode = seg['mode']
             if mode in MOTION_MODES:
-                motion = self._motion(mode, state, seg, part.steps, dt, hit, target)
-                lines[part.index] = motion[part.pos]
+                lines[part.index] = self._moving(mode, state, part, target, dt)
                 continue
+            state.motion = None
 
             floor = seg['floor']
             if mode == 'pulse':

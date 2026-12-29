@@ -1,6 +1,6 @@
 # Moving modes: what they share
 
-Status: Proposed · Implementation: Partial (the rewrite is in `source/folo_source/effects/moving/`; the engine still draws today's ported modes)
+Status: Proposed · Implementation: Done (`source/folo_source/effects/moving/`)
 
 Read this with each moving mode's specification: [scroll](mode-scroll.md), [drops](mode-drops.md), [scan](mode-scan.md), [wipe](mode-wipe.md), [flow](mode-flow.md) and [fire](mode-fire.md). A mode specification and this document together are the whole description of the mode.
 
