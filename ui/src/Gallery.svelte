@@ -7,6 +7,7 @@
   import Segmented from "./lib/components/Segmented.svelte";
   import Switch from "./lib/components/Switch.svelte";
   import Well from "./lib/components/Well.svelte";
+  import Canvases from "./lib/gallery/Canvases.svelte";
 
   const segments = [
     { name: "Lows", meta: "30–250 Hz · LEDs 0–19", color: "#0033cc" },
@@ -71,6 +72,8 @@
       {/each}
     </div>
   </Panel>
+
+  <Canvases />
 </main>
 
 <style>

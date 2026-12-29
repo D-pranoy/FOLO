@@ -2,13 +2,16 @@
 //! the commands, their flags and exit statuses, and finding the home and
 //! settings every command starts from.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
 use folo_settings::folders::{self, Folders, Location, Platform};
 use folo_settings::{Launch, Layered};
+
+use crate::ask_cli::{self, AskArgs};
 
 /// Exit statuses.
 pub const EXIT_OK: u8 = 0;
@@ -17,6 +20,20 @@ pub const EXIT_USAGE: u8 = 2;
 /// `run`: another node holds the home. `status`, `reload`: no node runs.
 /// `config import`: the node runs.
 pub const EXIT_NOT_HERE: u8 = 3;
+
+/// Whether this build can run an effect engine and a capture agent on this
+/// machine. A controller-only build can't (ADR-0055 D1).
+pub const HAS_LOCAL_SOURCE: bool = cfg!(feature = "local-source");
+
+/// Whether a client on loopback needs a key like any other: in the
+/// controller-only build, where a proxy or a container network can make a
+/// stranger look like this machine (ADR-0055 D8, provisional).
+pub const LOOPBACK_NEEDS_KEY: bool = !HAS_LOCAL_SOURCE;
+
+/// Whether many clients may share one address, as behind the gateway of a
+/// container network: what one of them does wrong mustn't shut out the others
+/// (ADR-0055 D11).
+pub const SHARED_ADDRESSES: bool = !HAS_LOCAL_SOURCE;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -74,6 +91,10 @@ pub struct RunArgs {
     /// Started by the desktop app: node.toml only, no other flags.
     #[arg(long)]
     pub managed: bool,
+    /// Try FOLO without lights: a temporary home, synthetic music and screen, and fake
+    /// Hyperion, WLED and Hue devices on this computer. Takes --port and --log-level only.
+    #[arg(long)]
+    pub demo: bool,
     /// controller or source.
     #[arg(long, value_name = "ROLE")]
     pub role: Option<String>,
@@ -98,13 +119,21 @@ pub struct RunArgs {
     /// The local source: on or off.
     #[arg(long = "local-source", value_name = "ON|OFF")]
     pub local_source: Option<String>,
+    /// Finding each other on the LAN over mDNS: on or off.
+    #[arg(long, value_name = "ON|OFF")]
+    pub discovery: Option<String>,
+    /// Not a flag: a listener already bound to `127.0.0.1` and [`port`](Self::port), served
+    /// instead of binding the port again. A test that picks a free port and lets go of it can
+    /// lose it to another process before the node binds it.
+    #[arg(skip)]
+    pub listener: Option<Arc<std::net::TcpListener>>,
 }
 
 impl RunArgs {
     /// Whether any of these flags was given.
     #[must_use]
     pub fn is_given(&self) -> bool {
-        self.managed || !self.flags().is_empty()
+        self.managed || self.demo || !self.flags().is_empty()
     }
 
     /// The overrides as setting paths and values.
@@ -123,6 +152,7 @@ impl RunArgs {
         one("remote_access.enabled", &self.remote_access);
         one("log_level", &self.log_level);
         one("local_source.enabled", &self.local_source);
+        one("discovery.enabled", &self.discovery);
         for host in &self.allowed_host {
             out.push(("remote_access.allowed_hosts", host.clone()));
         }
@@ -134,6 +164,13 @@ impl RunArgs {
 pub enum Command {
     /// Run the node until it is stopped.
     Run(RunArgs),
+    /// Whether the node on this machine answers: exit status 0 or 1. For a container's
+    /// health check.
+    Health {
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
     /// The node's status, from the running node or from the home's files.
     Status {
         /// Print the status as JSON.
@@ -154,20 +191,51 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// The master admin key (arrives with RB-15).
+    /// The master admin key: print it, or replace it and print the new one.
     Token {
         #[command(subcommand)]
         command: TokenCommand,
     },
-    /// Pairing recovery (arrives with RB-16).
+    /// The photosensitivity warning: read it, see whether light output waits for its answer, and
+    /// answer it.
+    FlashWarning {
+        /// Answer it: on turns the flash limiter on in every zone, off goes on without it.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        limiter: Option<String>,
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
+    /// Pairing recovery.
     Pair {
         #[command(subcommand)]
         command: PairCommand,
     },
+    /// The controllers this source finds on the network. Their names prove nothing.
+    Controllers {
+        /// Print them as JSON.
+        #[arg(long)]
+        json: bool,
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
+    /// Ask a controller to let this source in without an invite, by a code that people compare
+    /// on both screens.
+    Ask(AskArgs),
+    /// This controller's name, fingerprint, public key and addresses, for a source that asks.
+    Identity {
+        /// Print them as JSON.
+        #[arg(long)]
+        json: bool,
+        /// The port the node listens on, if not node.toml's.
+        #[arg(long, value_name = "PORT")]
+        port: Option<String>,
+    },
     /// Join a controller with an invite: this node must run as a source.
     Join {
-        /// The invite link.
-        code: String,
+        /// The invite link; without it, or with `-`, it is read from standard input.
+        code: Option<String>,
         /// The port the node listens on, if not node.toml's.
         #[arg(long, value_name = "PORT")]
         port: Option<String>,
@@ -191,6 +259,7 @@ pub enum TokenCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum PairCommand {
+    /// Forget this source's controller. The node must be stopped.
     Reset,
 }
 
@@ -243,6 +312,26 @@ pub fn locate(
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from))
         .unwrap_or_default();
+    locate_from(exe_dir, location, flags, launch)
+}
+
+/// The folder a person put the program in, where `portable.ini` and a portable
+/// install's `data` are: the launcher's for a program in a version's folder,
+/// `<folder>/versions/<version>/`, which the next update deletes. Otherwise
+/// the program's own (docs/architecture/control-plane.md#folders).
+fn install_dir(exe_dir: &Path) -> PathBuf {
+    // Any file of the version's folder will do
+    folo_update_apply::launcher_folder(&exe_dir.join("folo")).unwrap_or_else(|| exe_dir.to_owned())
+}
+
+/// [`locate`] for the program in `exe_dir`.
+fn locate_from(
+    exe_dir: PathBuf,
+    location: &LocationArgs,
+    flags: &[(&'static str, String)],
+    launch: Launch,
+) -> Result<Place, Failure> {
+    let install_dir = install_dir(&exe_dir);
     let cwd = std::env::current_dir().unwrap_or_default();
     let home_override = location.home.clone().or_else(|| match launch {
         Launch::Foreground => env_var("FOLO_HOME")
@@ -253,8 +342,8 @@ pub fn locate(
     let place = Location {
         home: home_override,
         service: location.service,
-        portable: exe_dir.join("portable.ini").is_file(),
-        exe_dir: exe_dir.clone(),
+        portable: install_dir.join("portable.ini").is_file(),
+        exe_dir: install_dir,
         cwd: cwd.clone(),
         env: &env_var,
         platform: Platform::current(),
@@ -274,6 +363,7 @@ pub fn locate(
     };
     let layered = folo_settings::layer(file.as_deref(), &env_var, flags, launch)
         .map_err(|e| Failure::new(EXIT_FAILED, format!("{}: {e}", settings_file.display())))?;
+    let layered = fit_build(layered);
     let folders = folders::folders(&place, mode, &home, &layered.settings.data_dir)
         .map_err(|e| Failure::new(EXIT_FAILED, e.to_string()))?;
     Ok(Place {
@@ -286,6 +376,24 @@ pub fn locate(
     })
 }
 
+/// The settings this build can follow: a controller-only build has no local
+/// source, whatever they say (ADR-0055 D1).
+pub(crate) fn fit_build(mut layered: Layered) -> Layered {
+    if HAS_LOCAL_SOURCE {
+        return layered;
+    }
+    let asked =
+        |o: &folo_settings::Override| o.setting == "local_source.enabled" && o.value == true;
+    if layered.overrides.iter().any(asked) {
+        layered.warnings.push(
+            "local_source.enabled is ignored: this is a controller-only build, without an effect engine".into(),
+        );
+    }
+    layered.json["local_source"]["enabled"] = false.into();
+    layered.settings.local_source.enabled = false;
+    layered
+}
+
 /// Runs the command line, as `main` does.
 #[must_use]
 pub fn main() -> ExitCode {
@@ -293,27 +401,86 @@ pub fn main() -> ExitCode {
     let status = match cli.command {
         None => crate::node::main(&cli.location, &cli.run),
         Some(Command::Run(run)) => crate::node::main(&cli.location, &run),
+        Some(Command::Health { port }) => crate::status::health_command(&cli.location, port),
         Some(Command::Status { json, port }) => crate::status::command(&cli.location, port, json),
         Some(Command::Reload { port }) => crate::status::reload_command(&cli.location, port),
         Some(Command::Config {
             command: ConfigCommand::Import { path },
         }) => crate::import::command(&cli.location, path),
-        Some(Command::Token { .. }) => not_yet("folo token", "RB-15"),
-        Some(Command::Pair { .. }) => not_yet("folo pair reset", "RB-16"),
-        Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, &code),
+        Some(Command::Token { command }) => crate::access::command(&cli.location, &command),
+        Some(Command::FlashWarning { limiter, port }) => {
+            crate::flash_warning::command(&cli.location, port, limiter.as_deref())
+        }
+        Some(Command::Pair {
+            command: PairCommand::Reset,
+        }) => crate::join::reset_command(&cli.location),
+        Some(Command::Controllers { json, port }) => {
+            ask_cli::controllers_command(&cli.location, port, json)
+        }
+        Some(Command::Ask(args)) => ask_cli::ask_command(&cli.location, args),
+        Some(Command::Identity { json, port }) => {
+            ask_cli::identity_command(&cli.location, port, json)
+        }
+        Some(Command::Join { code, port }) => crate::join::command(&cli.location, port, code),
     };
     ExitCode::from(status)
-}
-
-/// A command whose run book hasn't landed yet.
-fn not_yet(command: &str, run_book: &str) -> u8 {
-    eprintln!("{command} isn't available yet: it arrives with {run_book}.");
-    EXIT_FAILED
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The home and data folder of the program in `exe_dir`.
+    fn folders_of(exe_dir: &Path) -> Folders {
+        let anywhere = LocationArgs {
+            home: None,
+            service: false,
+        };
+        // Managed, so that this process's variables don't matter
+        let place = locate_from(exe_dir.to_owned(), &anywhere, &[], Launch::Managed).unwrap();
+        assert_eq!(place.exe_dir, exe_dir, "the workers are beside the program");
+        place.folders
+    }
+
+    /// An update deletes the old version's folder: the data mustn't be in it.
+    #[test]
+    fn a_portable_install_keeps_its_data_when_its_version_changes() {
+        let root = std::env::temp_dir().join(format!("folo-portable-{}", folo_store::new_id()));
+        let old = root.join("versions").join("1.1.0");
+        let new = root.join("versions").join("1.2.0-beta.1");
+        for folder in [&old, &new] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(root.join("portable.ini"), "").unwrap();
+        std::fs::write(root.join("launcher.json"), "{}").unwrap();
+        for version in [&old, &new] {
+            let folders = folders_of(version);
+            assert_eq!(folders.home, root.join("data"), "{}", version.display());
+            assert_eq!(folders.data, root.join("data"));
+        }
+        // The settings the person made are still read after the update
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/node.toml"), "log_level = \"debug\"\n").unwrap();
+        std::fs::remove_dir_all(&old).unwrap();
+        let settings = folders_of(&new).settings_file();
+        let kept = std::fs::read_to_string(settings).unwrap();
+        assert!(kept.contains("debug"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn without_a_launcher_portable_data_is_beside_the_program() {
+        let root = std::env::temp_dir().join(format!("folo-portable-{}", folo_store::new_id()));
+        let plain = root.join("FOLO");
+        // Looks like a version's folder, but no launcher is there
+        let lookalike = root.join("versions").join("1.1.0");
+        for folder in [&plain, &lookalike] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("portable.ini"), "").unwrap();
+            assert_eq!(folders_of(folder).home, folder.join("data"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_command_line_is_consistent() {
@@ -368,6 +535,19 @@ mod tests {
     }
 
     #[test]
+    fn demo_goes_after_run_or_without_a_command() {
+        for args in [&["folo", "run", "--demo"][..], &["folo", "--demo"][..]] {
+            let cli = Cli::try_parse_args(args).unwrap();
+            let run = match cli.command {
+                Some(Command::Run(run)) => run,
+                _ => cli.run,
+            };
+            assert!(run.demo, "{args:?}");
+        }
+        assert!(Cli::try_parse_args(["folo", "--demo", "status"]).is_err());
+    }
+
+    #[test]
     fn list_flags_repeat() {
         let cli =
             Cli::try_parse_args(["folo", "run", "--allowed-host", "a", "--allowed-host", "b"])
@@ -397,13 +577,56 @@ mod tests {
         }
         for command in [
             "folo run",
+            "folo health",
             "folo status",
             "folo reload",
             "folo config import",
+            "folo controllers",
+            "folo ask",
+            "folo identity",
             "folo join",
+            "folo pair reset",
+            "folo flash-warning",
+            "folo token show\\|rotate",
         ] {
             assert!(text.contains(&format!("`{command}")), "{command}");
         }
+    }
+
+    #[test]
+    fn a_controller_to_ask_is_given_in_one_way() {
+        for args in [
+            &["folo", "ask"][..],
+            &["folo", "ask", "k3xq-2mfa-q7tc-4pzr", "--port", "9000"],
+            &["folo", "ask", "--address", "a:1", "--public-key", "-k"],
+            &["folo", "ask", "--address", "a:1", "--public-key=-k"],
+            &["folo", "ask", "--cancel"],
+        ] {
+            assert!(Cli::try_parse_args(args).is_ok(), "{args:?}");
+        }
+        for args in [
+            &["folo", "ask", "--address", "a:1"][..],
+            &["folo", "ask", "--public-key", "k"],
+            &["folo", "ask", "x", "--address", "a:1", "--public-key", "k"],
+            &["folo", "ask", "x", "--cancel"],
+        ] {
+            assert!(Cli::try_parse_args(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_warning_is_answered_with_a_choice() {
+        for args in [
+            &["folo", "flash-warning", "--limiter"][..],
+            &["folo", "flash-warning", "--limiter", "yes"][..],
+        ] {
+            assert!(Cli::try_parse_args(args).is_err(), "{args:?}");
+        }
+        let cli = Cli::try_parse_args(["folo", "flash-warning", "--limiter", "on"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::FlashWarning { limiter: Some(choice), .. }) if choice == "on"
+        ));
     }
 
     #[test]

@@ -150,6 +150,8 @@ struct Inner {
     silent: bool,
     connections: u32,
     log: Vec<Received>,
+    /// How many commands `log` keeps, the newest.
+    keep: usize,
 }
 
 struct Shared {
@@ -199,6 +201,7 @@ impl FakeHyperion {
                 silent: false,
                 connections: 0,
                 log: Vec::new(),
+                keep: usize::MAX,
             }),
             drop_all,
         });
@@ -280,6 +283,11 @@ impl FakeHyperion {
     /// hangs.
     pub fn set_silent(&self, silent: bool) {
         self.shared.lock().silent = silent;
+    }
+
+    /// Keeps only the newest `count` commands, for a fake that runs for long.
+    pub fn keep_last(&self, count: usize) {
+        self.shared.lock().keep = count;
     }
 
     /// How many connections were accepted so far.
@@ -443,6 +451,8 @@ fn handle(shared: &Shared, session: &mut Session, line: &str) -> Option<Value> {
         line: line.to_owned(),
         command: command.clone(),
     });
+    let extra = inner.log.len().saturating_sub(inner.keep);
+    inner.log.drain(..extra);
     if inner.silent {
         return None;
     }

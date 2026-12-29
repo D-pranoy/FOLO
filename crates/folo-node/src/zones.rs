@@ -142,21 +142,28 @@ pub fn busy(zones: &Value, zone: &str, target: &str) -> bool {
         .any(|other| same_target(wanted, other))
 }
 
-/// Whether two zones share a target ([ADR-0036](../../../docs/decisions/ADR-0036-controller-output.md) D4).
+/// Whether two zones share a target ([ADR-0046](../../../docs/decisions/ADR-0046-same-target-id.md)).
 fn shares(a: &Value, b: &Value) -> bool {
     let targets = |zone: &'_ Value| zone["targets"].as_array().map_or(Vec::new(), Clone::clone);
     let (a, b) = (targets(a), targets(b));
     a.iter().any(|x| b.iter().any(|y| same_target(x, y)))
 }
 
-/// The same target id, or overlapping addresses on one provider instance.
+/// On the same provider instance, or both on none yet: the same target id, or overlapping
+/// addresses. An id alone says little: every WLED device names its strip `strip`.
 fn same_target(a: &Value, b: &Value) -> bool {
+    let instance = |target: &'_ Value| {
+        let named = target["provider"]["instance"].as_str();
+        named.unwrap_or_default().to_owned()
+    };
+    if instance(a) != instance(b) {
+        return false;
+    }
     if !a["id"].as_str().unwrap_or_default().is_empty() && a["id"] == b["id"] {
         return true;
     }
-    let instance = a["provider"]["instance"].as_str().unwrap_or_default();
-    // A target without an instance isn't bound to anything yet
-    if instance.is_empty() || a["provider"]["instance"] != b["provider"]["instance"] {
+    // Without an instance the addresses mean nothing yet
+    if instance(a).is_empty() {
         return false;
     }
     overlap(&a["provider"]["address"], &b["provider"]["address"])
@@ -257,12 +264,26 @@ mod tests {
     }
 
     #[test]
-    fn the_same_id_is_shared_whatever_the_address() {
+    fn the_same_id_on_one_instance_is_shared_whatever_the_address() {
         let zones = doc(vec![
             zone("a", true, vec![leds("t", "p", 0, 10)]),
-            zone("b", true, vec![leds("t", "q", 50, 10)]),
+            zone("b", true, vec![leds("t", "p", 50, 10)]),
         ]);
         assert_eq!(check(&zones).active, ["a"]);
+    }
+
+    /// Every WLED device calls its strip `strip`.
+    #[test]
+    fn the_same_id_on_two_instances_is_two_targets() {
+        let zones = doc(vec![
+            zone("a", true, vec![leds("strip", "p", 0, 10)]),
+            zone("b", true, vec![leds("strip", "q", 0, 10)]),
+        ]);
+        let found = check(&zones);
+        assert_eq!(found.active, ["a", "b"]);
+        assert_eq!(found.suppressed.len(), 0);
+        assert_eq!(conflicts(&zones, "b").len(), 0);
+        assert!(!busy(&zones, "b", "strip"));
     }
 
     #[test]

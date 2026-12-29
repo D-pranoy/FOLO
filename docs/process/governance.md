@@ -67,5 +67,6 @@ CodeQL runs from GitHub's default setup only. A CodeQL job in a workflow conflic
 | Update signing key | GitHub secret; offline backup with the repository owner | A rotation ships a release signed by the old key that adds the new public key, then switches |
 | Release App private key | GitHub secret (with the app id); the App is created and owned by the repository owner | Generate a new key in the App's settings, update the secret, delete the old key |
 | Node identity keys | Each node, in its `secrets.json` | `folo pair reset` (re-pairing required) |
-| Client keys | Hashed on the controller | Revoke per client; master key with `folo token rotate` |
+| Client keys | Hashed on the controller | Revoke per client |
+| Master admin key | The controller's owner-only `master-key` file | `folo token rotate` |
 | Device credentials (Hue app keys and client keys, WLED PINs, Hyperion tokens) | The controller's `secrets.json` | Re-pair or re-enter |

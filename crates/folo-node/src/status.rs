@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, Failure, LocationArgs, Place, locate};
 use crate::node::Node;
-use crate::{client, lock};
+use crate::{client, flash_warning, lock};
 
 /// What a status is made of.
 struct Parts<'a> {
@@ -33,6 +33,8 @@ struct Parts<'a> {
     capture: Option<WorkerStatus>,
     /// The owner controller's id, in the source role.
     owner: String,
+    /// The photosensitivity warning's state (ADR-0049).
+    flash_warning: Value,
 }
 
 fn build(parts: &Parts<'_>) -> Value {
@@ -56,9 +58,11 @@ fn build(parts: &Parts<'_>) -> Value {
             json!({"id": p["id"], "kind": p["kind"], "enabled": p["enabled"], "state": state})
         })
         .collect();
-    let paired = parts.sources["sources"]
-        .as_array()
-        .map_or(0, |s| s.iter().filter(|s| s["id"] != "local").count());
+    let paired = parts.sources["sources"].as_array().map_or(0, |s| {
+        // A restored source has no key until it is paired again
+        let paired = |s: &&Value| s["public_key"].as_str().is_some_and(|key| !key.is_empty());
+        s.iter().filter(paired).count()
+    });
     let mut workers = Map::new();
     for (name, worker) in [(WORKER, parts.worker), (CAPTURE_WORKER, parts.capture)] {
         if let Some(worker) = worker {
@@ -83,6 +87,7 @@ fn build(parts: &Parts<'_>) -> Value {
         "pairing": {"owner": parts.owner, "sources": paired},
         "workers": workers,
         "providers": providers,
+        "flash_warning": parts.flash_warning,
     })
 }
 
@@ -96,7 +101,10 @@ fn owner_of(role: &str, secrets: &Value) -> String {
 /// The running node's status.
 #[must_use]
 pub fn of_running(node: &Node) -> Value {
-    let settings = node.settings();
+    // Every request looks at the settings: their lock isn't held over the
+    // file, nor over the locks below
+    let owner = owner_of(&node.role, &node.secrets.read());
+    let overrides = node.settings().overrides.clone();
     let providers = node.store.get(Doc::Providers);
     let sources = node.store.get(Doc::Sources);
     let state = |id: &str| json!(node.output.provider_status(id).state.api());
@@ -106,13 +114,14 @@ pub fn of_running(node: &Node) -> Value {
         role: &node.role,
         place: &node.place,
         listen: (node.listen.ip().to_string(), node.listen.port()),
-        overrides: &settings.overrides,
+        overrides: &overrides,
         providers: &providers,
         provider_state: Some(&state),
         sources: &sources,
         worker: Some(node.supervisor.status()),
         capture: Some(node.capture.status()),
-        owner: owner_of(&node.role, &node.secrets.read()),
+        owner,
+        flash_warning: node.flash_warning.view(),
     })
 }
 
@@ -148,6 +157,7 @@ fn of_files(place: &Place) -> Value {
         worker: None,
         capture: None,
         owner: owner_of(role, &secrets),
+        flash_warning: flash_warning::of_files(data, role),
     })
 }
 
@@ -185,6 +195,34 @@ pub(crate) fn port_of(place: &Place) -> u16 {
     u16::try_from(place.layered.settings.listen.port.get()).unwrap_or(u16::MAX)
 }
 
+/// `folo health`: 0 when the node answers its health endpoint, 1 when it
+/// doesn't. It needs no shell or HTTP client beside it (ADR-0055 D3), and it
+/// sends no key: that endpoint is open to all and says only that it is up.
+#[must_use]
+pub fn health_command(location: &LocationArgs, port: Option<String>) -> u8 {
+    let port = match place_for(location, port) {
+        Ok(place) => port_of(&place),
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            return EXIT_FAILED;
+        }
+    };
+    match client::request(port, "GET", "/api/v1/health", None) {
+        Ok((200, _)) => {
+            println!("ok");
+            EXIT_OK
+        }
+        Ok((code, _)) => {
+            eprintln!("the node answered {code}");
+            EXIT_FAILED
+        }
+        Err(error) => {
+            eprintln!("no answer on port {port}: {error}");
+            EXIT_FAILED
+        }
+    }
+}
+
 /// `folo status [--json]`: 0 while a node runs, 1 when it doesn't answer,
 /// 3 when none runs.
 #[must_use]
@@ -199,7 +237,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, as_json: bool) -> 
     let (status, exit) = if lock::holder(&place.folders.lock_file()).is_none() {
         (of_files(&place), EXIT_NOT_HERE)
     } else {
-        match client::request(port_of(&place), "GET", "/api/v1/system/status", None) {
+        match client::command(&place, "GET", "/api/v1/system/status", None) {
             Ok((200, body)) => match serde_json::from_str::<Value>(&body) {
                 Ok(status) => (status, EXIT_OK),
                 Err(error) => {
@@ -235,7 +273,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, as_json: bool) -> 
 /// `folo status` for people.
 fn human(status: &Value) -> String {
     let text = |key: &str| status[key].as_str().unwrap_or_default().to_owned();
-    let id = text("id");
+    let (id, role) = (text("id"), text("role"));
     let mut out = format!(
         "FOLO node {} ({}): {}\n",
         text("version"),
@@ -278,6 +316,15 @@ fn human(status: &Value) -> String {
     let owner = status["pairing"]["owner"].as_str().unwrap_or_default();
     if !owner.is_empty() {
         line(&mut out, "owner", fingerprint(owner));
+    }
+    // A source drives no lights, so nobody has to answer there
+    if role == "controller" {
+        let state = flash_warning::in_words(&status["flash_warning"]);
+        line(&mut out, "warning", state.to_owned());
+        if status["flash_warning"]["answered"] != true {
+            let how = "open FOLO in a browser, or run `folo flash-warning`";
+            line(&mut out, "", how.to_owned());
+        }
     }
     for (name, label) in [(WORKER, "engine"), (CAPTURE_WORKER, "capture")] {
         if let Some(worker) = status["workers"].get(name) {
@@ -322,7 +369,7 @@ pub fn reload_command(location: &LocationArgs, port: Option<String>) -> u8 {
         eprintln!("no node runs on {}", place.folders.home.display());
         return EXIT_NOT_HERE;
     }
-    match client::request(port_of(&place), "POST", "/api/v1/system/reload", Some("{}")) {
+    match client::command(&place, "POST", "/api/v1/system/reload", Some("{}")) {
         Ok((200, body)) => {
             let result: Value = serde_json::from_str(&body).unwrap_or_default();
             let list = |key: &str| -> String {
