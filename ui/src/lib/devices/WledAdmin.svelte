@@ -47,7 +47,7 @@
         {info.on === true ? "Turn off" : "Turn on"}
       </button>
       <button type="button" class="btn danger" onclick={() => actions.ask(wled.reboot())}>Restart device</button>
-      {#if link}<a href={link} target="_blank" rel="noreferrer noopener">Open WLED's own page</a>{/if}
+      {#if link}<a class="link" href={link} target="_blank" rel="noreferrer noopener">Open WLED's own page</a>{/if}
     </div>
 
     <label>

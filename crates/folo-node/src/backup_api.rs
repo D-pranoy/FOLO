@@ -14,6 +14,7 @@ use crate::library_api::refused;
 use crate::node::Node;
 use crate::restore;
 use crate::server::error;
+use crate::switching;
 
 type Shared = State<Arc<Node>>;
 
@@ -60,8 +61,16 @@ pub async fn restore(State(node): Shared, body: Result<Bytes, BytesRejection>) -
             );
         }
     };
+    let Some(turn) = node.switching.begin() else {
+        return switching::busy();
+    };
     let work = Arc::clone(&node);
-    match tokio::task::spawn_blocking(move || restore::restore(&work, &bytes)).await {
+    let restored = tokio::task::spawn_blocking(move || {
+        // Held to the end, also when the client hangs up
+        let _turn = turn;
+        restore::restore(&work, &bytes)
+    });
+    match restored.await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(failure)) => refused(&failure),
         Err(_) => error(

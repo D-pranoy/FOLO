@@ -1,7 +1,8 @@
 // The lights a zone can take, from what each provider answers. A zone's target keeps the
 // provider's own target id: the node sends frames by it.
 
-import { list, number, record, text, type Values } from "../devices/admin";
+import type { Client } from "../api/client";
+import { list, number, readAdmin, record, text, type Values } from "../devices/admin";
 import type { components } from "../api/schema";
 import type { Zone } from "../api/types";
 
@@ -87,6 +88,13 @@ export function wledLights(instance: string, info: Values): Candidate[] {
   return made;
 }
 
+/** The LEDs a WLED line has now; `null` when the device no longer offers it. */
+export async function countOf(client: Client, target: Target): Promise<number | null> {
+  const { instance } = target.provider;
+  const now = wledLights(instance, await readAdmin(client, instance, "info")).find((l) => l.target.id === target.id);
+  return now?.target.geometry.kind === "line" ? now.target.geometry.count : null;
+}
+
 /** One Hyperion instance; its LED count is typed, no read gives it. */
 export function hyperionLight(instance: string, running: number, name: string, count: number): Candidate {
   return {
@@ -127,10 +135,9 @@ export function clash(chosen: readonly Target[], next: Target): string | null {
 }
 
 /** Lines across the room one behind another, points in a row in front: all inside the bounds. */
-export function layOut(targets: readonly Candidate[], bounds: Bounds): Target[] {
+export function layOut(targets: readonly Candidate[], bounds: Bounds, placed = { lines: 0, points: 0 }): Target[] {
   const z = Math.min(1, bounds.z);
-  let lines = 0;
-  let points = 0;
+  let { lines, points } = placed;
   return targets.map(({ target: t, unplaced }) => {
     if (!unplaced) return t;
     const g = t.geometry;

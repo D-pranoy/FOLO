@@ -81,7 +81,7 @@ pub struct Setting {
 }
 
 /// Every setting that can be overridden (docs/architecture/control-plane.md#settings-layering).
-pub const SETTINGS: [Setting; 8] = [
+pub const SETTINGS: [Setting; 9] = [
     Setting {
         path: "role",
         variable: "FOLO_ROLE",
@@ -130,13 +130,20 @@ pub const SETTINGS: [Setting; 8] = [
         flag: "--local-source",
         kind: Kind::Boolean,
     },
+    Setting {
+        path: "discovery.enabled",
+        variable: "FOLO_DISCOVERY_ENABLED",
+        flag: "--discovery",
+        kind: Kind::Boolean,
+    },
 ];
 
 /// Settings applied while the node runs; the others need a restart (ADR-0034 D7).
-const HOT: [&str; 3] = [
+const HOT: [&str; 4] = [
     "log_level",
     "remote_access.allowed_hosts",
     "local_source.enabled",
+    "discovery.enabled",
 ];
 
 /// The setting with that path.
@@ -269,6 +276,20 @@ pub fn with_remote_access(
         set(table, "enabled", enabled.into());
     }
     set(table, "allowed_hosts", allowed_hosts.iter().collect());
+    Ok(document.to_string())
+}
+
+/// `file` (the text of `node.toml`) with another role and everything else,
+/// comments included, as it was.
+///
+/// # Errors
+///
+/// [`SettingsError::File`] when `file` isn't TOML.
+pub fn with_role(file: &str, role: &str) -> Result<String, SettingsError> {
+    let mut document: toml_edit::DocumentMut = file
+        .parse()
+        .map_err(|e: toml_edit::TomlError| SettingsError::File(e.to_string()))?;
+    set(document.as_table_mut(), "role", role.into());
     Ok(document.to_string())
 }
 
@@ -460,6 +481,21 @@ mod tests {
         );
         assert!(with_remote_access("remote_access = 1", None, &[]).is_err());
         assert!(with_remote_access("= broken", None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_role_is_set_beside_what_the_file_has() {
+        let file = "# mine\nrole = \"source\" # for now\n\n[listen]\nport = 9000\n";
+        assert_eq!(
+            with_role(file, "controller").unwrap(),
+            file.replace("source", "controller")
+        );
+        let made = with_role("[listen]\nport = 9000\n", "source").unwrap();
+        let read = layer(Some(&made), &|_| None, &[], Launch::Managed).unwrap();
+        assert_eq!(read.json["role"], "source");
+        assert_eq!(read.json["listen"]["port"], 9000);
+        assert_eq!(with_role("", "source").unwrap(), "role = \"source\"\n");
+        assert!(with_role("= broken", "source").is_err());
     }
 
     #[test]

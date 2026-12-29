@@ -23,7 +23,9 @@ mod version;
 pub use error::UpdateError;
 pub use install::{InstallType, MARKER_FILE};
 pub use manifest::{Artifact, FORMAT, MAX_ARTIFACT_BYTES, MAX_MANIFEST_BYTES, Update};
-pub use release::{Asset, MANIFEST_FILE, MANIFEST_SIGNATURE_FILE, Release, newest, parse_releases};
+pub use release::{
+    Asset, MANIFEST_FILE, MANIFEST_SIGNATURE_FILE, Release, newest, offered, parse_releases,
+};
 pub use schedule::{first_check, next_check};
 pub use verify::{ArtifactVerifier, MAX_SIGNATURE_BYTES, TrustedKeys};
 pub use version::{Channel, ReleaseVersion};

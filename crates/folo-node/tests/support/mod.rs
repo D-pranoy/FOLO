@@ -3,11 +3,19 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use folo_node::cli::RunArgs;
 use tokio::task::JoinHandle;
+
+/// Answers the photosensitivity warning in a home whose node hasn't run yet, without the flash
+/// limiter: its light output isn't held then (ADR-0049).
+pub fn answer_the_warning(home: &Path) {
+    let answer = r#"{"state": "answered", "limiter": false, "answered_at": 1766600000}"#;
+    std::fs::write(home.join("flash-warning.json"), answer).unwrap();
+}
 
 /// Arguments for a node on a free port, and the port. The port stays bound from here until the
 /// node has ended, so no other test or process gets it in between.
