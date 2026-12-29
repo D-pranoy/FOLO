@@ -21,7 +21,14 @@ from functools import cache
 from pathlib import Path
 from typing import Any, TypeGuard, cast
 
-BUNDLE = Path(__file__).resolve().parents[3] / 'specs' / 'generated' / 'folo.schema.json'
+# An installed package carries its own copy beside this module (pyproject.toml's
+# force-include); a checkout has none and reads the one in specs/
+_PACKAGED = Path(__file__).resolve().with_name('folo.schema.json')
+BUNDLE = (
+    _PACKAGED
+    if _PACKAGED.is_file()
+    else Path(__file__).resolve().parents[3] / 'specs' / 'generated' / 'folo.schema.json'
+)
 SCHEMA_VERSION = 2
 # Ids a clamper replaces: none, and the two an HTTP client removes from a path (RFC 3986, 5.2.4)
 UNUSABLE_IDS = frozenset({'', '.', '..'})

@@ -12,8 +12,11 @@
 //!   glow); with none fresh, the surface's `background × master`.
 //! - **Crossfade:** each source has a weight that moves to 1 (the winner) or 0
 //!   (the others) in [`CROSSFADE_US`], and the frame is the weights' average.
-//!   With `blend_sources` every active source is a winner and they blend by
-//!   per-channel maximum, the surfaces' own default blend.
+//!   The weights add up to 1: the winner rises at that rate and the others
+//!   give up what it gains, in proportion. With `blend_sources` every active
+//!   source is a winner and they blend by per-channel maximum, the surfaces'
+//!   own default blend. When a source drops out, what is left is the whole
+//!   picture, so the next fade takes its full time.
 //!
 //! The frames' `master` is already in them, so the compositor never applies it,
 //! except to the background.
@@ -396,20 +399,30 @@ impl Compositor {
             (0..active.len()).map(|i| i == first_fresh).collect()
         };
 
-        let anyone_showing = state
-            .slots
-            .iter()
-            .zip(&fresh)
-            .any(|(slot, &f)| f && slot.weight > 0.0);
-        if anyone_showing {
+        // stale and forgotten sources are at 0 by now
+        let showing = state.slots.iter().filter(|s| s.weight > 0.0).count();
+        if showing > 0 {
+            // a source that dropped out mid-fade leaves the others with part of the weight,
+            // and they are shown as the whole picture: give it to them, or the next change of
+            // winner would fade over that part only (a blend mixes several at their own levels)
+            if !settings.blend_sources || showing == 1 {
+                let total: f64 = state.slots.iter().map(|s| s.weight).sum();
+                for slot in &mut state.slots {
+                    slot.weight /= total;
+                }
+            }
             // µs to a share of the crossfade: far below 2^53
             #[allow(clippy::cast_precision_loss)]
             let step = dt_us as f64 / CROSSFADE_US as f64;
-            for ((slot, &is_fresh), &win) in state.slots.iter_mut().zip(&fresh).zip(&wins) {
-                if is_fresh {
-                    let target = if win { 1.0 } else { 0.0 };
-                    slot.weight += (target - slot.weight).clamp(-step, step);
+            if settings.blend_sources {
+                for ((slot, &is_fresh), &win) in state.slots.iter_mut().zip(&fresh).zip(&wins) {
+                    if is_fresh {
+                        let target = if win { 1.0 } else { 0.0 };
+                        slot.weight += (target - slot.weight).clamp(-step, step);
+                    }
                 }
+            } else if let Some(winner) = wins.iter().position(|&w| w) {
+                hand_over(&mut state.slots, winner, step);
             }
         } else {
             // nothing to fade from: the winners are shown at once
@@ -439,6 +452,25 @@ impl Compositor {
             winner,
             mixing: showing.len() > 1,
         })
+    }
+}
+
+/// Moves up to `step` of the weight to the winner, taken from the others in
+/// proportion, so that the weights still add up to 1.
+fn hand_over(slots: &mut [Slot], winner: usize, step: f64) {
+    let rest = 1.0 - slots[winner].weight;
+    if rest <= 0.0 {
+        return;
+    }
+    let gain = step.min(rest);
+    // exactly 0 when the winner takes all that is left
+    let keep = 1.0 - gain / rest;
+    for (i, slot) in slots.iter_mut().enumerate() {
+        if i == winner {
+            slot.weight += gain;
+        } else {
+            slot.weight *= keep;
+        }
     }
 }
 
@@ -856,6 +888,39 @@ mod tests {
         c.frame("main", "b", &flat(200, 1), 400 * MS).unwrap();
         c.frame("main", "b", &flat(200, 2), 520 * MS).unwrap();
         assert_eq!(shown(&mut c, 520 * MS), vec![200.0; 6]);
+    }
+
+    #[test]
+    fn a_change_of_winner_among_three_sources_takes_the_whole_fade() {
+        let mut c = compositor(&["a", "b", "c"], false);
+        c.frame("main", "c", &flat(30, 0), 0).unwrap();
+        shown(&mut c, 0);
+        c.frame("main", "b", &flat(90, 0), 0).unwrap();
+        shown(&mut c, 0); // b, the higher priority, starts to fade in
+        shown(&mut c, 150 * MS);
+        c.frame("main", "a", &flat(240, 0), 150 * MS).unwrap();
+        // from the half-and-half of b and c, 60, to a alone over 300 ms, linearly
+        for (ms, expected) in [(150, 60.0), (225, 105.0), (300, 150.0), (375, 195.0)] {
+            assert!((shown(&mut c, ms * MS)[0] - expected).abs() < 1e-3, "{ms}");
+        }
+        assert_eq!(shown(&mut c, 450 * MS), vec![240.0; 6]);
+    }
+
+    #[test]
+    fn a_blends_last_source_after_a_dropout_has_all_its_weight() {
+        let mut c = compositor(&["a", "b"], true);
+        c.frame("main", "a", &flat(100, 0), 0).unwrap();
+        c.activity("a", None, true, 0);
+        shown(&mut c, 0);
+        c.frame("main", "b", &flat(200, 0), 0).unwrap();
+        c.activity("b", None, true, 0);
+        shown(&mut c, 30 * MS); // b is a tenth in
+        c.forget_source("a");
+        assert_eq!(shown(&mut c, 30 * MS), vec![200.0; 6]);
+        // a comes back and fades in beside b, which stays at full
+        c.frame("main", "a", &flat(100, 1), 30 * MS).unwrap();
+        c.activity("a", None, true, 30 * MS);
+        assert_eq!(shown(&mut c, 60 * MS), vec![200.0; 6]);
     }
 
     #[test]

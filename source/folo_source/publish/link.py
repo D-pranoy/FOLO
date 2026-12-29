@@ -15,13 +15,15 @@ import contextlib
 import json
 import logging
 import platform
+import queue
 import random
 import struct
 import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
 from importlib import metadata
 from typing import Any, Literal, cast
 
@@ -57,6 +59,7 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
+NOT_CARRIED_OUT = -32000  # the source can't do what was asked now
 
 BACKOFF_FIRST = 1.0  # seconds before the first reconnect
 BACKOFF_MAX = 60.0
@@ -65,6 +68,8 @@ GIVE_UP = 30.0  # seconds without the node before the engine exits
 OPEN_TIMEOUT = 5.0  # seconds for the connection and for the node's handshake response
 CLOSE_TIMEOUT = 1.0
 SCREEN_WARN_EVERY = 10.0  # seconds between warnings about bad screen frames
+ANSWER_WITHIN = 5.0  # seconds the node waits for an answer (its REQUEST_TIMEOUT)
+MAX_WAITING = 8  # requests that wait for a slow method's worker
 MAX_MESSAGE = 16 * 1024 * 1024  # bytes the node may send at once (config.apply, packs)
 
 # What the node's requests are handed to: the method and its params, giving
@@ -120,6 +125,54 @@ def rpc_message(payload: Mapping[str, Any]) -> bytes:
     return bytes([TYPE_RPC]) + json.dumps(payload, separators=(',', ':')).encode('utf-8')
 
 
+@dataclass(frozen=True, slots=True)
+class _Request:
+    """A request from the node, and the connection it came on."""
+
+    rid: int | str
+    method: str
+    params: Mapping[str, Any]
+    connection: int
+    came: float  # time.monotonic()
+
+
+class _Worker:
+    """
+    Answers one slow method's requests in their order, on a thread of its own
+    that starts with the first. A request that waited until the node gave up
+    on it isn't carried out any more: a player that hung mustn't run
+    through old clicks once it is back.
+    """
+
+    def __init__(self, method: str, answer: Callable[[_Request], None]) -> None:
+        self._method = method
+        self._answer = answer
+        self._waiting: queue.Queue[_Request] = queue.Queue(MAX_WAITING)
+        self._thread: threading.Thread | None = None
+
+    def put(self, request: _Request) -> bool:
+        """Takes a request; False when too many wait already."""
+        try:
+            self._waiting.put_nowait(request)
+        except queue.Full:
+            return False
+        if self._thread is None:
+            # A daemon: a call that hangs can't keep the engine from exiting
+            self._thread = threading.Thread(
+                target=self._run, name=f'answer-{self._method}', daemon=True
+            )
+            self._thread.start()
+        return True
+
+    def _run(self) -> None:
+        while True:
+            request = self._waiting.get()
+            if time.monotonic() - request.came < ANSWER_WITHIN:
+                self._answer(request)
+            else:
+                log.warning('%s came too late to carry out', request.method)
+
+
 def _frame_key(frame: bytes) -> tuple[SlotKey, int]:
     """A frame's newest-wins slot (its surface or signal index) and its type byte."""
     magic = frame[:4]
@@ -133,7 +186,11 @@ def _frame_key(frame: bytes) -> tuple[SlotKey, int]:
 class LocalLink:
     """
     The engine's end of the local link to `url` with `token`. `handler`
-    answers the node's requests, on the link's thread, so it must be quick.
+    answers the node's requests, on the link's thread, so it must be quick:
+    while it runs, no frame and no heartbeat goes out, and the node goes dark
+    after 0.5 s and restarts the engine after 5 s. The methods in `slow`,
+    which wait for something else (a media player), are answered on a thread
+    each instead, and may be overtaken by other answers.
     `on_end(reason)` is called when the link gives up for good: the node
     refused it, or was gone for GIVE_UP seconds. Until the handshake is done
     whatever is sent is dropped, and frames still waiting when a newer one
@@ -148,12 +205,15 @@ class LocalLink:
         on_end: Callable[[str], None],
         node: Mapping[str, str] | None = None,
         on_screen: Callable[[ScreenFrame], None] | None = None,
+        slow: Collection[str] = (),
     ) -> None:
         self.url = url
         self._token = token
         self.handler = handler
         self.on_end = on_end
         self.on_screen = on_screen
+        self._workers = {method: _Worker(method, self._answer_slow) for method in slow}
+        self._connection = 0  # counts the connections past their handshake
         self.screen_rejected = 0  # screen frames that failed their checks
         self._screen_warned = -SCREEN_WARN_EVERY
         self.node = dict(node) if node is not None else engine_summary()
@@ -288,6 +348,7 @@ class LocalLink:
                 self._slots.clear()
                 self._replies.clear()
                 self._woken = False
+                self._connection += 1
             self._linked.set()
             self._had_link = True
             log.info('linked to the node')
@@ -347,6 +408,22 @@ class LocalLink:
                     self._replies.append(reply)
                 self._wake.set()
 
+    def _answer_slow(self, request: _Request) -> None:
+        """
+        Answers a slow method's request, on its worker's thread. The answer is
+        dropped when the connection it came on is gone: the node numbers its
+        requests afresh on each.
+        """
+        reply = self._carry_out(request)
+        with self._lock:
+            if request.connection != self._connection or not self._linked.is_set():
+                return
+            self._replies.append(reply)
+        loop, event = self._loop, self._wake
+        if loop is not None and event is not None:
+            with contextlib.suppress(RuntimeError):  # its loop has finished
+                loop.call_soon_threadsafe(event.set)
+
     async def _send(self, ws: ClientConnection) -> None:
         assert self._wake is not None
         while True:
@@ -383,7 +460,10 @@ class LocalLink:
         self.on_screen(frame)
 
     def _answer(self, message: bytes) -> bytes | None:
-        """The reply to a message from the node, if it needs one."""
+        """
+        The reply to a message from the node, if it needs one now: a slow
+        method's comes from its worker.
+        """
         if not message or message[0] != TYPE_RPC:
             log.debug('ignored a message of type %s', message[:1].hex())
             return None
@@ -406,8 +486,20 @@ class LocalLink:
             return self._error(rid, INVALID_REQUEST, 'not a JSON-RPC 2.0 request')
         if not isinstance(params, dict):
             return self._error(rid, INVALID_PARAMS, 'params must be an object')
+        params = cast(dict[str, Any], params)
+        asked = _Request(rid, method, params, self._connection, time.monotonic())
+        worker = self._workers.get(method)
+        if worker is None:
+            return self._carry_out(asked)
+        if not worker.put(asked):
+            return self._error(rid, NOT_CARRIED_OUT, f'too many {method} requests are waiting')
+        return None
+
+    def _carry_out(self, request: _Request) -> bytes:
+        """The reply to a request, from the handler."""
+        rid, method = request.rid, request.method
         try:
-            result = self.handler(method, cast(dict[str, Any], params))
+            result = self.handler(method, request.params)
         except RpcError as error:
             return self._error(rid, error.code, error.message)
         except Exception:

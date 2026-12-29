@@ -2,10 +2,12 @@
 //! administration lands in `secrets.json` and is used when the instance is made again, a new
 //! WLED instance runs at 60 Hz, and the built-in kinds are registered.
 
+mod support;
+
 use std::io::{Read as _, Write as _};
 use std::time::{Duration, Instant};
 
-use folo_node::cli::{LocationArgs, RunArgs};
+use folo_node::cli::LocationArgs;
 use folo_provider_hyperion::testing::FakeHyperion;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -44,30 +46,20 @@ async fn a_token_is_kept_in_secrets_and_a_wled_instance_runs_at_60_hz() {
     let hyperion = FakeHyperion::start().await;
     let home = std::env::temp_dir().join(format!("folo-secrets-{}", folo_store::new_id()));
     std::fs::create_dir_all(&home).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let args = RunArgs {
-        port: Some(port.to_string()),
-        local_source: Some("off".to_owned()),
-        ..RunArgs::default()
-    };
+    let (mut args, port) = support::on_a_port_of_its_own();
+    args.local_source = Some("off".to_owned());
     let location = LocationArgs {
         home: Some(home.clone()),
         service: false,
     };
     let (stop, stopped) = oneshot::channel::<()>();
-    let node = tokio::spawn(async move {
+    let mut node = tokio::spawn(async move {
         folo_node::node::run_with(&location, &args, None, async {
             let _ = stopped.await;
         })
         .await
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "the node never listened");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    support::answers(port, &mut node).await;
 
     let made = json!({"id": "hy", "kind": "hyperion", "name": "Hyperion", "settings": {
         "kind": "hyperion", "host": hyperion.host(), "port": hyperion.port()}});
@@ -84,6 +76,7 @@ async fn a_token_is_kept_in_secrets_and_a_wled_instance_runs_at_60_hz() {
         "the contract's default for the rest"
     );
 
+    let deadline = Instant::now() + Duration::from_secs(30);
     while hyperion.connections() == 0 {
         assert!(Instant::now() < deadline, "Hyperion was never reached");
         tokio::time::sleep(Duration::from_millis(50)).await;
