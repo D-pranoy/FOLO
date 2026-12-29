@@ -22,7 +22,7 @@ use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::access::{self, Caller};
+use crate::access::Caller;
 use crate::cli::HAS_LOCAL_SOURCE;
 use crate::defaults;
 use crate::flash_warning;
@@ -577,6 +577,19 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
 /// What a zone's `control` writers can't change: the devices it drives, and
 /// the limiter that protects people (docs/specs/client-api.md#scopes).
 const ADMIN_FIELDS: [&str; 3] = ["targets", "hue_sync", "flash_limiter"];
+/// And what the node sends to the Hue bridge by itself while the zone is synced to it: its
+/// area's name and type, and the lights' positions, which the bounds scale.
+const SYNCED_FIELDS: [&str; 3] = ["name", "type", "bounds"];
+
+/// The field that takes an `admin` to put `body` in the place of the zone `stored`, if one does
+/// (ADR-0059).
+fn admins_only(stored: &Value, body: &Value) -> Option<&'static str> {
+    let synced = SYNCED_FIELDS
+        .iter()
+        .filter(|_| hue_sync::writes_to_bridge(stored));
+    let mut fields = ADMIN_FIELDS.iter().chain(synced);
+    fields.find(|f| stored[**f] != body[**f]).copied()
+}
 
 /// Keeps `zone`, a clamped `sent` that replaces `stored`, from turning the flash limiter off by an
 /// oversight (ADR-0049 D21, D22): a body that doesn't say keeps the zone's own, and one that turns
@@ -601,7 +614,8 @@ fn keep_limiter(
 }
 
 /// `PUT`: replaces the item with that id, which keeps the id in the path.
-/// `add` adds it when there is none. Without `admin`, [`ADMIN_FIELDS`] must stay as they are.
+/// `add` adds it when there is none. Without `admin`, a change that [`admins_only`] names is
+/// refused.
 fn put_item(
     node: &Node,
     items: Items,
@@ -642,10 +656,15 @@ fn put_item(
         if let Some(at) = place.filter(|_| items.doc == Doc::Zones) {
             limiter = keep_limiter(headers, document, &all[at], &sent, &mut body);
         }
+        let refused = place.filter(|_| !admin);
+        if let Some(field) = refused.and_then(|at| admins_only(&all[at], &body)) {
+            return Err(Refused::Raw(Box::new(error(
+                StatusCode::FORBIDDEN,
+                "insufficient_scope",
+                &format!("changing the zone's {field} needs a key with the admin scope"),
+            ))));
+        }
         match place {
-            Some(at) if !admin && ADMIN_FIELDS.iter().any(|f| all[at][*f] != body[*f]) => {
-                return Err(Refused::Raw(Box::new(access::insufficient_scope())));
-            }
             Some(at) => {
                 // After the scope: a control key can't do it with any revision
                 limiter?;

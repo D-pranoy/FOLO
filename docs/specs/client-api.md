@@ -79,7 +79,7 @@ Loopback clients may do everything (in the controller-only build they need a key
 - every `GET`, except `/clients...`, `/ingest/tokens`, `/auth/requests`, `/sources/join-requests`, `/system/identity`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
-- `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are
+- `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are. While `hue_sync.mode` is `export` or `two_way`, it must leave the zone's `name`, `type` and `bounds` too: the node sends those to the Hue bridge by itself ([zone sync](../integrations/hue.md#zone-sync)). [ADR-0059](../decisions/ADR-0059-admin-for-what-a-zone-syncs-to-hue.md) (proposed) narrows [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D3 with this.
 - `POST /sources/{id}/media/control`
 - `PUT` and `DELETE` of items in local packs
 - `POST /auth/logout`
