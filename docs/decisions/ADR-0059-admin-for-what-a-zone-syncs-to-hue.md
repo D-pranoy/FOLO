@@ -3,8 +3,6 @@
 Status: Accepted
 Date: 2026-12-25
 
-> The lead maintainer has not accepted this decision. It is built provisionally with the recommended answer.
-
 ## Context
 
 [ADR-0044](ADR-0044-client-access-in-detail.md) D3 lets a `control` key send `PUT /zones/{id}` while it leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are. The first two choose devices, and the third protects people. The rest of a zone counted as everyday use, because it stayed in FOLO.

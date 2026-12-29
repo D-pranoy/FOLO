@@ -78,7 +78,7 @@ Status: Accepted · Implementation: Partial (RB-21: the units and the PKGBUILD, 
 4. **AppImage:** start at sign-in through XDG with the `$APPIMAGE` path (warn if it moves); links the system libpipewire.
 5. **Arch:** `packaging/arch/PKGBUILD` for `folo-bin`, repackaging the release tarball with the same units and Arch dependency names (`openssl-3`, `pipewire`, `libpulse`, `xdg-desktop-portal`, `webkit2gtk-4.1`, `libayatana-appindicator`). CI validates it with `makepkg` in an `archlinux` container (`packaging/arch/check.sh`). For a release, set `_version` and fill the checksums from its `SHA256SUMS`. Publishing to the AUR is a maintainer step in the release checklist.
 6. **Build hosts:** `ubuntu-22.04` (x64) and `ubuntu-22.04-arm` (arm64).
-   - **Provisional, to accept or reject before this step:** these hosts can't build `folo-capture` with its `portal` feature, which needs PipeWire 1.0's development files ([display capture](../integrations/display-capture.md#linux-wayland)). [ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md) (Proposed) builds the agent alone on `ubuntu-24.04` and `ubuntu-24.04-arm`, as CI's `package-capture-linux` job does.
+   - These hosts can't build `folo-capture` with its `portal` feature, which needs PipeWire 1.0's development files ([display capture](../integrations/display-capture.md#linux-wayland)). [ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md) builds the agent alone on `ubuntu-24.04` and `ubuntu-24.04-arm`, as CI's `package-capture-linux` job does.
 7. **Tests:**
    - install the deb in Ubuntu 22.04 and 24.04 containers and check the layout (`dpkg -c`)
    - `systemd-analyze verify`

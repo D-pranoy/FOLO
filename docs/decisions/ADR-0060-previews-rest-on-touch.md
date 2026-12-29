@@ -29,6 +29,6 @@ This replaces "or active" in ADR-0029 D6 and follows its D3. ADR-0029's other de
 
 ## Consequences
 
-- The visual design specification, the [user interface](../architecture/ui.md#responsive-and-touch-rules), the [parity checklist](../specs/ui-parity-checklist.md) and [RB-11](../runbooks/m4-interface.md) step 11 follow this decision, provisionally until it is accepted.
+- The visual design specification, the [user interface](../architecture/ui.md#responsive-and-touch-rules), the [parity checklist](../specs/ui-parity-checklist.md) and [RB-11](../runbooks/m4-interface.md) step 11 follow this decision.
 - `ui/e2e/idle-previews.spec.ts` checks that no animation runs in the gallery at rest while an effect is active.
 - If it is rejected, those documents, the gallery's style and that test go back, and ADR-0029 D3 needs the exception written into it.

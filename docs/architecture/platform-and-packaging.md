@@ -121,7 +121,7 @@ Release builds freeze the engine instead ([RB-23](../runbooks/m8-release.md#rb-2
   - The checksums in the repository are zeros, so it refuses to build until a release's are filled in.
   - A beta's version loses its hyphen, which pacman doesn't allow: `1.2.0-beta.1` becomes `1.2.0beta.1`.
 - **AppImage:** start at sign-in uses an XDG entry with the `$APPIMAGE` path, with a warning if the file moves. It links the system's libpipewire.
-- Builds are compiled on Ubuntu 22.04 runners for a low glibc baseline. Provisional ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md), Proposed): the capture agent alone is built on Ubuntu 24.04, so screen capture needs PipeWire 1.0 and is expected to need a glibc of up to 2.39, which is not measured yet. Older systems run FOLO without it.
+- Builds are compiled on Ubuntu 22.04 runners for a low glibc baseline. The capture agent alone is built on Ubuntu 24.04 ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md)), so screen capture needs PipeWire 1.0 and is expected to need a glibc of up to 2.39, which is not measured yet. Older systems run FOLO without it.
 
 ### Linked libraries
 
@@ -136,7 +136,7 @@ What the Linux programs need from the system to start, and the package that has 
 | PipeWire | `pipewire` | `libpipewire-0.3-0` | `pipewire-libs` | the capture agent |
 
 - **OpenSSL:** the node links the system's OpenSSL 3 on Linux and doesn't start without it. Arch and Fedora 45 have version 4 by default, and version 3 in a package of its own (`openssl-3`, `openssl3-libs`). The rpm therefore requires the library, not a package's name.
-  - A headless archive or an AppImage brings no packages along, so on those systems someone has to install OpenSSL 3 first. **Provisional** ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md) D6, Proposed): build OpenSSL into the node on Linux as on Windows, which removes this row.
+  - A headless archive or an AppImage brings no packages along, so on those systems someone has to install OpenSSL 3 first. **Not built yet** ([ADR-0054](../decisions/ADR-0054-the-linux-capture-agents-build-host.md) D6): OpenSSL in the node on Linux as on Windows, which removes this row.
 - **Checks:** `scripts/archives.py` reads the libraries that every program in a Linux archive asks for, and refuses one that is neither in the archive nor in the list. CI does that with the programs it has built. `packaging/arch/check.sh` looks up that the Arch packages have the libraries, and a unit test compares the list with the PKGBUILD and with this table.
 
 ## Docker (controller)

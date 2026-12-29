@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-24
 
-> The lead maintainer has not accepted this decision. It is built provisionally with the recommended answer, so that it can be reviewed as a whole. The points marked **provisional** are the ones to confirm first.
+> Built with the recommended answer, and accepted as a whole. The points marked **provisional** were the ones to confirm first.
 
 ## Context
 

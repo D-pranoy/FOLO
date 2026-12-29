@@ -1,4 +1,4 @@
-//! The photosensitivity warning (ADR-0049, proposed): the node keeps the
+//! The photosensitivity warning (ADR-0049): the node keeps the
 //! answer in `flash-warning.json`, and a controller holds its light output
 //! until there is one. With it goes the choice to limit flashes in every
 //! zone, which nothing here ever takes from a zone (ADR-0033 D6).
