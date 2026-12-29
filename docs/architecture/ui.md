@@ -1,6 +1,6 @@
 # User interface
 
-Status: Accepted · Implementation: Partial (the scaffold, visual design foundation, API layer, pure logic, rendering model and canvases, [RB-11](../runbooks/m4-interface.md#rb-11-user-interface) steps 1 to 6, and the spectrum, LED, segment list, inspector, range colour, reactive preset, zone control, ambient light, music, audio input and settings panels of step 7)
+Status: Accepted · Implementation: Partial ([RB-11](../runbooks/m4-interface.md#rb-11-user-interface) has the status by step: every section has its page, with zone setup, the first runs, the task wizards, signing in, the host menu, the keyboard paths and the phone and tablet layouts. Not built: the add-a-device wizard, start at sign-in, a switch for the flash limiter of one zone, re-applying a scene with changes kept, a WLED PIN, Hyperion's light positions, and Hue administration beyond pairing, sync and who uses the bridge)
 
 Decided in [ADR-0016](../decisions/ADR-0016-user-interface.md). Clients and hosts are covered in [ADR-0009](../decisions/ADR-0009-client-access.md).
 

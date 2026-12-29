@@ -1,6 +1,6 @@
 # Archive install
 
-Status: Proposed · Implementation: Partial (`crates/folo-update-apply` updates, launches and rolls back; no packaging makes the archives yet)
+Status: Proposed · Implementation: Partial (`crates/folo-update-apply` updates, launches and rolls back, and `scripts/archives.py` makes the archives; none is released yet)
 
 The layout of the installs that come as an archive (`windows-portable`, `windows-headless`, `linux-headless`), and of the archives themselves. Decided in [ADR-0053](../decisions/ADR-0053-applying-updates.md); how updates use it is in [updates](../architecture/updates.md).
 

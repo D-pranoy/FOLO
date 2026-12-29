@@ -1,6 +1,6 @@
 # Platform and packaging
 
-Status: Accepted · Implementation: Not started
+Status: Accepted · Implementation: Partial (the frozen effect engine, `packaging/folo-source.spec`; the headless and portable archives, `scripts/archives.py`; the systemd units and the PKGBUILD; the Docker image, not published. No desktop app, Windows service, installers, deb, rpm or AppImage)
 
 Decided in [ADR-0017](../decisions/ADR-0017-desktop-app-tray-autostart-and-service.md) and [ADR-0018](../decisions/ADR-0018-packaging-and-supported-platforms.md). Release automation is in [ADR-0019](../decisions/ADR-0019-ci-cd-versioning-and-releases.md).
 
@@ -69,7 +69,7 @@ System services start the node with `--service`, which picks the service folders
 | … `LICENSE`, `THIRD_PARTY_NOTICES` | all | Licences |
 
 - These installs update themselves: an update adds a folder to `versions/` and the launcher changes over ([archive install](../specs/archive-install.md)). Where the node may only read its folder, as `folo-controller.service` may only read `/usr/lib/folo`, an admin updates it.
-- The portable archive must not be released before the node looks for `portable.ini` beside the launcher, which is part of RB-17: it would lose its data folder.
+- The node looks for `portable.ini` beside the launcher, so a portable install keeps its data folder over an update.
 - **The check** refuses everything else. That includes files the freeze shouldn't have left in `_internal/` (the installer's files with the repository's path, `.env`, tests, sources), text files there that hold a folder of the building computer, programs and modules that aren't 64-bit ones for the archive's system and architecture, links that lead outside or through another link, names that Windows doesn't take, and libraries that are neither in the archive nor certain to be on the system ([Linux](#linked-libraries), [Windows](#windows-runtime-libraries)).
   - **What it doesn't see:** delay-loaded DLLs, libraries that a program loads while it runs (libpulse, a dependency of every package, and libEGL, which the capture agent can do without), and a system library that is there but too old, such as glibc.
   - A package that the engine starts to use is added to `PACKAGES` in the script.
@@ -143,7 +143,7 @@ What the Linux programs need from the system to start, and the package that has 
 
 Decided in [ADR-0055](../decisions/ADR-0055-controller-image.md); how to run it is in the [Docker guide](../guides/docker.md).
 
-- The controller-only node (`cargo build -p folo-node --no-default-features`) starts no effect engine and no capture agent, and has no demo mode. It can't be a source or import a `studio.json`. It is a static musl binary in a distroless image, run as a non-root user (not built yet: CI's `controller-image` job is the first to try). Docker Desktop and rootless Docker aren't supported.
+- The controller-only node (`cargo build -p folo-node --no-default-features`) starts no effect engine and no capture agent, and has no demo mode. It can't be a source or import a `studio.json`. It is a static musl binary in a distroless image, run as a non-root user (CI's `controller-image` job builds and runs it on both architectures; nothing is published yet). Docker Desktop and rootless Docker aren't supported.
   - volume: `/data`
   - port: `8777`
   - default `FOLO_ROLE=controller`, local source off, and `FOLO_HOME=/data` ([folders](control-plane.md#folders))

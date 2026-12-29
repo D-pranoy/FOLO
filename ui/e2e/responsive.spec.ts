@@ -469,6 +469,8 @@ test.describe("on a phone", () => {
     await expect(sheet.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
+    // The browser closes it a moment before the page knows, which then takes its content out
+    await expect(page.locator("dialog h2")).toHaveCount(0);
     // It went to the sheet alone: the segment is there, still selected, and has the focus
     await expect(row).toHaveAttribute("aria-pressed", "true");
     await expect(row).toBeFocused();

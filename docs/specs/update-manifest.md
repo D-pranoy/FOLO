@@ -1,6 +1,6 @@
 # Update manifest
 
-Status: Accepted · Implementation: Partial (`crates/folo-update` reads and verifies it; nothing writes or downloads it yet)
+Status: Accepted · Implementation: Partial (`crates/folo-update` reads and verifies it, and the node fetches it once a public key is built in; nothing writes it yet)
 
 `folo-update.json` tells nodes what a release contains. Decided in [ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md); how nodes use it is in [updates](../architecture/updates.md).
 

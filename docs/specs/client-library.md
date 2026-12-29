@@ -98,13 +98,13 @@ The entities planned in [Home Assistant](../integrations/home-assistant.md#chose
 | Identify button | `identify_target` | Yes |
 | Restart button | None: the client API has no restart | No, the API needs an endpoint or the plan drops the button |
 | Update | `get_updates` (with `release_url`), `approve_update`, `skip_update` | Yes; its updates come as `event` messages of kind `update` |
-| Discovery (zeroconf) | None: Home Assistant browses by itself | With [RB-15](../runbooks/m7-network.md#rb-15-client-access) step 6 |
-| Pairing and reauth | `request_client_key` | With RB-15 step 4 |
+| Discovery (zeroconf) | None: Home Assistant browses by itself | Yes, while the controller's remote access and `discovery.enabled` are on |
+| Pairing and reauth | `request_client_key` | Yes; an admin approves it in the UI, under System → Devices asking for access |
 
 ## Tests
 
 - **Unit tests** run against a fake controller in the test process: requests, encoding, errors, timeouts, the live channel and the frames in `specs/fixtures/`.
-- **Contract tests** run against a real node with a home of its own on loopback, without an effect engine, and check that its answers have the fields the types promise. They move to [demo mode](../process/testing-policy.md#demo-mode) once the node has it.
+- **Contract tests** run against a real node with a home of its own on loopback, without an effect engine, and check that its answers have the fields the types promise. They can move to [demo mode](../process/testing-policy.md#demo-mode), which the node has now.
 
 ## Publishing
 

@@ -4,10 +4,6 @@ Status: Accepted
 
 How to run a FOLO controller in a container, let your computers and phones reach it, and add the computers whose sound and screens your lights should follow. The image is for `linux/amd64` and `linux/arm64`. Why it is built the way it is: [ADR-0055](../decisions/ADR-0055-controller-image.md).
 
-**You can't get lights working with this version yet.** You can start the controller, read its key and join a computer. Two parts are still missing:
-- **Signing in on FOLO's page.** The page loads, but it can't ask for the key that every request needs here, so nothing on it works. The steps below that use the page can't be done yet; where there is another way, it is given as a command.
-- **Lights that follow a joined computer.** The controller doesn't tell the computer yet what to draw for a zone, so the zone stays at its background colour.
-
 **Where this stands:**
 - No image is published yet ([RB-23](../runbooks/m8-release.md#rb-23-release-pipeline)). The commands below build it from a checkout of this repository. The image hasn't been run on real devices.
 
@@ -15,7 +11,7 @@ How to run a FOLO controller in a container, let your computers and phones reach
 
 **The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), go to **Flashing lights**, and press **Turn on the flash limiter for all zones**.
 
-**In this version that button doesn't work with the image yet,** because the page can't ask for the key (above). Until it can, create every zone with the limiter on, [as below](#make-a-zone-with-the-flash-limiter-on).
+FOLO drives no light until someone has answered this warning. [How to answer it here](#answer-the-flash-warning).
 
 ## Before you start: keep it inside your LAN
 
@@ -41,7 +37,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-The status becomes `healthy` after a few seconds. FOLO listens on port `8777` of this machine. For another port, write `FOLO_PORT=8778` in a file named `.env` in this folder.
+The status becomes `healthy` after a few seconds. FOLO listens on port `8777` of this machine. The other guides use 8778. With Docker, write 8777 in their commands. For another port, write `FOLO_PORT=8778` in a file named `.env` in this folder.
 
 This uses `compose.yaml` and **host networking**: finding Hue bridges and WLED devices, and being found by sources, need multicast, and that doesn't pass a bridge network. If you can't use host networking, set up [a bridge network](#on-a-bridge-network) **before** the first start.
 
@@ -80,13 +76,13 @@ Without `--limiter` the command only shows the warning and whether it was answer
 
 ## Add a computer
 
-1. On the **Sources** page, create an invite. It works once, for 10 minutes. **The page can't do this yet.** On the Docker machine, with the [key file](#the-admin-key):
+1. On the **Sources** page, under **Add a source**, press **Create invite**. It works once, for 10 minutes. Without the page, on the Docker machine, with the [key file](#the-admin-key):
 
    ```
    curl -X POST -H @"$HOME/folo-key.txt" -H "Content-Type: application/json" http://<address>:8777/api/v1/sources/invites
    ```
 
-   The answer's `code` is the invite. Treat it like a password until it is used.
+   Then the answer's `code` is the invite. Treat it like a password until it is used.
 
 2. On the computer, run FOLO as a source. It keeps running:
 
@@ -104,9 +100,11 @@ Without `--limiter` the command only shows the warning and whether it was answer
 
    The computer needs no open port: it connects to the controller. The link is encrypted.
 
-3. Now create your zones. A new zone follows the computers that are paired **at that moment**, the first one first. A zone that is older than its computer, or that comes from the backup of a FOLO on a desktop (it names the source `local`, which the image doesn't have), stays at its background colour. Choose its sources on the Sources page. **The page can't do either yet:** use the command below, and pair the computer first.
+3. Now create your zones. A new zone follows the computers that are paired **at that moment**, the first one first. A zone that is older than its computer, or that comes from the backup of a FOLO on a desktop (it names the source `local`, which the image doesn't have), stays at its background colour until you choose its sources under **Sources → Priority**. How to make a zone is in [zones, scenes and presets](zones-and-scenes.md#make-a-zone).
 
 ### Make a zone with the flash limiter on
+
+This is the way without the page:
 
 ```
 curl -X POST -H @"$HOME/folo-key.txt" -H "Content-Type: application/json" -d '{"name": "Desk", "flash_limiter": {"enabled": true}}' http://<address>:8777/api/v1/zones
