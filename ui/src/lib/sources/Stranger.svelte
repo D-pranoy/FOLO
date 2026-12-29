@@ -17,7 +17,7 @@
 </script>
 
 <p class="stranger">
-  {#if said}It calls itself <q><bdi>{said}</bdi></q>{:else}It gives no name{/if}{#if system}, on {system}{/if}.
+  {#if said}It calls itself <q><bdi>{said}</bdi></q>{:else}It gives no usable name{/if}{#if system}, on {system}{/if}.
 </p>
 
 <style>

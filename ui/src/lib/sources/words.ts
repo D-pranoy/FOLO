@@ -8,7 +8,17 @@ const MOST_DIGITS = 4;
 /** Marks one letter may carry: enough for real scripts, too few to paint over other lines. */
 const MOST_MARKS = 3;
 
-/** One short line of it, without direction marks, line breaks, stacked marks or digits enough for a code. */
+// Four groups of four, as fingerprints are shown, whatever stands between them
+const GROUPS =
+  /(?<![a-z2-7])[a-z2-7]{4}([^\p{L}\p{N}]{0,3})[a-z2-7]{4}(?:[^\p{L}\p{N}]{0,3}[a-z2-7]{4}){2}(?![a-z2-7])/iu;
+
+/** Whether it holds what could be read as a fingerprint: with a digit, or in groups that aren't words. */
+function likeFingerprint(text: string): boolean {
+  const [groups, between = ""] = GROUPS.exec(text.normalize("NFKC")) ?? [];
+  return !!groups && (/\d/.test(groups) || !!between.trim());
+}
+
+/** One short line of it, without direction marks, line breaks, stacked marks or digits enough for a code; empty with a fingerprint in it. */
 export function words(text: string): string {
   const line = text
     .replace(/[\p{Z}\s]+/gu, " ")
@@ -16,6 +26,8 @@ export function words(text: string): string {
     .replace(/\p{C}/gu, "")
     .replace(new RegExp(`(\\p{M}{${MOST_MARKS}})\\p{M}+`, "gu"), "$1")
     .trim();
+  // Only the key makes a fingerprint, so a name with one is no name (ADR-0058 D3)
+  if (likeFingerprint(line)) return "";
   // Any script's digits, also circled or full width ones
   const digits = line.match(/\p{N}/gu)?.length ?? 0;
   const shown = [...(digits > MOST_DIGITS ? line.replace(/\p{N}/gu, "•") : line)];

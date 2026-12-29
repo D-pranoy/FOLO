@@ -322,3 +322,23 @@ test("an invite the node takes back in is open again", async ({ page }) => {
   server.giveBack("invite-1");
   await expect(page.getByText(/The invite you made works until/)).toBeVisible();
 });
+
+test("a source that was named is never swapped for another", async ({ page }) => {
+  const server = await controller(page);
+  await page.goto("/#/setup/add-source");
+  await button(page, "Continue").click();
+  await button(page, "Create an invite").click();
+  await expect(page.getByRole("textbox", { name: "Invite for a source, as a link" })).toBeVisible();
+  server.join(desk, "invite-1");
+  await expect(page.getByText("Desk PC joined.")).toBeVisible();
+  await button(page, "Continue").click();
+  await expect(page.getByLabel("Source name")).toHaveValue("Desk PC");
+  // Unpaired elsewhere, while one that joined some other way is there
+  server.state.sources.sources = [];
+  server.join({ id: "b2yz2mfaq7tc4pzr", name: "Other PC" });
+  await expect(page.getByText("That source isn't there any more.")).toBeVisible();
+  // Longer than it takes to look at the invites and the sources again
+  await page.waitForTimeout(6000);
+  await expect(page.getByText("That source isn't there any more.")).toBeVisible();
+  await expect(page.getByLabel("Source name")).toHaveCount(0);
+});

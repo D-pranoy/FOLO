@@ -220,4 +220,40 @@ describe("repeat", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(runs).toBe(3);
   });
+
+  it("rests without a timer until it is asked", async () => {
+    vi.useFakeTimers();
+    let runs = 0;
+    let wait: number | null = null;
+    const reader = repeat(
+      () => Promise.resolve(void runs++),
+      () => wait,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    wait = 100;
+    reader.now();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(runs).toBe(3);
+    reader.stop();
+  });
+
+  it("does what it left out while hidden, although it rests", async () => {
+    vi.useFakeTimers();
+    const page = { hidden: true };
+    vi.stubGlobal("document", page);
+    let runs = 0;
+    const reader = repeat(
+      () => Promise.resolve(void runs++),
+      () => null,
+    );
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(runs).toBe(0);
+    page.hidden = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(runs).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    reader.stop();
+    vi.unstubAllGlobals();
+  });
 });

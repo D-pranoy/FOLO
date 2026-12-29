@@ -302,11 +302,12 @@ test("a control key sees why the admin cards are empty", async ({ page }) => {
   // On the Sources page too, and nothing is asked that would be refused
   const refused: string[] = [];
   page.on("response", (answer) => {
-    if (/\/(join-requests|invites|tokens)$/.test(answer.url())) refused.push(answer.url());
+    if (/\/(join-requests|identity|invites|tokens)$/.test(answer.url())) refused.push(answer.url());
   });
   await page.goto("/#/sources");
   await expect(page.getByText("Letting a computer join needs admin access")).toBeVisible();
   await expect(page.getByText("Adding a source needs admin access")).toBeVisible();
+  await expect(page.getByText("Seeing this controller's key needs admin access")).toBeVisible();
   await expect(page.getByText("Letting a program send light needs admin access")).toBeVisible();
   expect(refused).toEqual([]);
 });

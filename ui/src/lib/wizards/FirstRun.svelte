@@ -11,7 +11,6 @@
   import Ask from "../sources/Ask.svelte";
   import Fingerprint from "../sources/Fingerprint.svelte";
   import type { AskedHere } from "../sources/requests";
-  import { words } from "../sources/words";
   import type { Session } from "../stores/session";
   import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
   import { FLOWS, type Flow, type StepId } from "./flows";
@@ -158,9 +157,8 @@
     wizard.store("ask", { on });
   }
   let asked = $state.raw<AskedHere | null>(null);
-  $effect(() => {
-    if (asked?.state === "connected") joined = `Paired with ${words(asked.controller.name) || "the controller"}.`;
-  });
+  // It only lets the setup go on: how it came to it, and how to undo it, stays Ask's to say
+  const paired = $derived(asked?.state === "connected");
 
   function join(code: string): void {
     void attempt(async () => {
@@ -183,14 +181,15 @@
         ? { label: "Turn on the flash limiter for all zones", onclick: turnOn, disabled: busy || !doc }
         : { label: "Continue", onclick: forward };
     }
-    if (step.id === "join" && !joined && !pages.join) return undefined;
+    if (step.id === "join" && !joined && !paired && !pages.join) return undefined;
     if (step.id === "connect" && !pages.connect) return undefined;
     const label = step.id === "welcome" ? "Start" : step.id === "done" ? "Finish" : "Continue";
     return { label, onclick: forward };
   });
 
-  // Turned on before and only read again: going on takes nothing back
-  const kept = $derived(warned && choice.on);
+  // Turned on before, in every zone there is, and only read again: going on
+  // takes nothing back, also in a setup that starts over
+  const kept = $derived(choice.on && !waiting.length && !problem);
   const secondary = $derived(
     step?.id === "warning" && which === "controller"
       ? kept
@@ -205,7 +204,9 @@
       ? { label: warning.title, onclick: () => move((s, p) => wizard.goTo(s, p, warning.id)) }
       : undefined,
   );
-  const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
+  const skippable = $derived(
+    !!step && !step.required && step.id !== "done" && !(step.id === "join" && (joined || paired)),
+  );
 </script>
 
 {#if step && !paused}
@@ -243,7 +244,9 @@
           <p role="status">{joined}</p>
         {:else if withoutInvite}
           <Ask {session} bind:asked />
-          <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
+          {#if !paired}
+            <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
+          {/if}
         {:else}
           <p>On the controller, open Sources and create an invite. Paste it here.</p>
           <CodePaste kind="join" action="Join" {busy} oncode={(code) => code.kind === "join" && join(code.code)} />

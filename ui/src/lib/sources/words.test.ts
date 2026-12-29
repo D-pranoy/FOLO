@@ -16,6 +16,22 @@ describe("what another computer calls itself", () => {
     expect(words("Desk PC, code 482 913")).toBe("Desk PC, code ••• •••");
   });
 
+  it("is no name when it holds a fingerprint", () => {
+    for (const name of [
+      "k3xq-2mfa-q7tc-4pzr",
+      "TV fingerprint K3XQ-2MFA-Q7TC-4PZR",
+      "k3xq 2mfa q7tc 4pzr",
+      "k3xq2mfaq7tc4pzr",
+      "k3xq – 2mfa – q7tc – 4pzr",
+      "ｋ３ｘｑ-2mfa-q7tc-4pzr",
+      "k3xq\u200B-2mfa-q7tc-4pzr",
+      "abcd-efgh-ijkl-mnop",
+    ]) {
+      expect(words(name), name).toBe("");
+    }
+    for (const name of ["Kinderzimmerlampe", "Desk Lamp Home Base", "living-room-pc"]) expect(words(name)).toBe(name);
+  });
+
   it("is one short line without direction marks", () => {
     expect(words("TV\u202E319 284\u2066\u200B\r\nThe codes\u2028match")).toBe("TV••• ••• The codes match");
     expect(words("x".repeat(64))).toBe(`${"x".repeat(31)}…`);

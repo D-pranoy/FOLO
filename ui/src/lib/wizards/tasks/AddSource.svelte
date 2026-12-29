@@ -6,6 +6,7 @@
   import Pill from "../../components/Pill.svelte";
   import Row from "../../components/Row.svelte";
   import Fingerprint from "../../sources/Fingerprint.svelte";
+  import Identity from "../../sources/Identity.svelte";
   import Reach from "../../sources/Reach.svelte";
   import Requests from "../../sources/Requests.svelte";
   import { repeat } from "../../sources/requests";
@@ -79,21 +80,24 @@
 
   // The one that answered this invite or this request, and no other
   $effect(() => {
-    if (!draft.looking || source) return;
+    // One that was taken is never swapped for another by itself: a person has compared
+    // its fingerprint. If the document doesn't have it yet, it only has to be waited for
+    if (!draft.looking || draft.source) return;
     const joined =
       draft.how === "invite"
         ? usedBy(!!gone?.early, draft, { ...now, ids: gone?.ids ?? [] })
         : newcomers(draft, now).find((id) => id === draft.approved);
-    // The document may not have it yet: once taken, it only has to be waited for
-    if (joined && joined !== draft.source) take(joined);
+    if (joined) take(joined);
   });
 
   function take(id: string): void {
     code = "";
     keep({ source: id });
-    // Reads the documents anew, also while the live channel, which tells of changes, is down
-    if (!source) void session.run(() => Promise.resolve()).catch(() => undefined);
+    if (!source) void refresh();
   }
+
+  /** Reads the documents anew, also while the live channel, which tells of changes, is down. */
+  const refresh = (): Promise<void> => session.run(() => Promise.resolve()).catch(() => undefined);
 
   /** It was another one: go on looking, for a new invite or request. */
   function another(): void {
@@ -118,6 +122,8 @@
       // One whose time was over anyway may not have been used at all
       const early = gone?.early ?? Date.now() / 1000 < draft.expires - 10;
       if (id === waiting) gone = { early, ids: listed.map((s) => s.id) };
+      // Taken, and the documents couldn't be read then
+      if (gone?.ids.includes(draft.source) && !source) await refresh();
     }
     // Without an answer it goes on waiting
     return repeat(
@@ -254,6 +260,8 @@
           onapproving={(id) => keep({ approved: id })}
           onpaired={(id) => (id === draft.approved ? take(id) : (others = [...new Set([...others, id])]))}
         />
+        <!-- Below the requests, which nothing may move -->
+        <Identity {session} />
       {/if}
       {#if !source && candidates.length}
         <p role="status">Which computer did you add? Compare the fingerprint with the one it shows.</p>

@@ -44,7 +44,7 @@ async function node(page: Page, role: string, serve: (method: string, path: stri
     if (answer) return route.fulfill(answer);
     if (path === "/state") return route.fulfill({ json: state });
     if (path === "/sources") return route.fulfill({ json: state.sources });
-    if (path === "/library/items" || path === "/sources/invites") return route.fulfill({ json: [] });
+    if (["/library/items", "/sources/invites", "/ingest/tokens"].includes(path)) return route.fulfill({ json: [] });
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not here" } } });
   });
   return { state, problems };
@@ -251,10 +251,61 @@ const source = (item: { id: string; name: string }) => ({
   ...item,
 });
 
+/** What a search finds; each entry with a key of its own. */
+const found = (id: string, name: string, addresses: string[], key = "A") => ({
+  id,
+  fingerprint: id.replace(/(.{4})(?=.)/g, "$1-"),
+  public_key: key + KEY.slice(1),
+  name,
+  addresses,
+  more: false,
+  last_seen: 0,
+});
+
+test("with nobody asking the page rests, and the live channel names who asks", async ({ page }) => {
+  await page.clock.install();
+  let requests: Asks[] = [];
+  let reads = 0;
+  const { problems } = await node(page, "controller", (_method, path) => {
+    if (path !== "/sources/join-requests") return null;
+    reads++;
+    return { json: { requests } };
+  });
+  let tell: (sources: object) => void = () => undefined;
+  await page.routeWebSocket("**/api/v1/live", (ws) => {
+    tell = (sources) => ws.send(JSON.stringify({ type: "status", data: { sources, zones: {}, providers: {} } }));
+    ws.onMessage(() => tell({}));
+  });
+  await page.goto("/#/sources");
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  /** Half a minute of the page's time, with real time for its requests to get here. */
+  const quiet = async (): Promise<void> => {
+    const before = reads;
+    for (let i = 0; i < 6; i++) {
+      await page.clock.runFor(5000);
+      await page.waitForTimeout(100);
+    }
+    expect(reads).toBe(before);
+  };
+  // It rests once the node's first status is here, which a slow machine brings later
+  await expect(quiet).toPass({ timeout: 15_000 });
+  await quiet();
+
+  requests = [asks("k3xq", "Desk PC", "012345")];
+  tell({ k3xq2mfaq7tc4pzr: { state: "pending" } });
+  await expect(page.getByRole("group", { name: "Request of computer k3xq-2mfa-q7tc-4pzr" })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
 /** A source whose controller answers with `012345`. */
 async function asking(page: Page) {
   let asked: Record<string, unknown> | null = null;
-  const sent: unknown[] = [];
+  let late = false;
+  let codes = true;
+  const sent: [string, string, unknown][] = [];
+  const own = (): void => {
+    asked = { ...asked, state: "connected", verification_code: undefined, expires: undefined };
+  };
   const { problems } = await node(page, "source", (method, path, body) => {
     if (!path.startsWith("/system/join-request")) return null;
     if (method !== "GET") sent.push([method, path.slice("/system/join-request".length), body]);
@@ -262,12 +313,14 @@ async function asking(page: Page) {
       asked = {
         controller: { id: "awbfmb6x7xznqlxu", name: "Living room" },
         state: "pending",
-        verification_code: "012345",
-        expires: soon(),
+        ...(codes ? { verification_code: "012345", expires: soon() } : {}),
       };
     } else if (method === "POST" && asked) {
       asked = { ...asked, state: "confirmed" };
       return { status: 204 };
+    } else if (method === "DELETE" && late) {
+      own();
+      return { status: 409, json: { error: { code: "already_paired", message: "too late to cancel" } } };
     } else if (method === "DELETE") {
       asked = null;
       return { status: 204 };
@@ -280,6 +333,12 @@ async function asking(page: Page) {
     sent,
     problems,
     set: (change: Record<string, unknown>) => (asked = { ...asked, ...change }),
+    /** No address has answered yet, so there is no code. */
+    silent: () => (codes = false),
+    /** The controller is this source's owner now. */
+    own,
+    /** It is by the time the next cancel arrives; until then the page can't have read it. */
+    ownFirst: () => (late = true),
     async ask() {
       await page.getByRole("textbox", { name: "Controller's address" }).fill("folo.local:8777");
       await page.getByRole("textbox", { name: "Controller's public key" }).fill(KEY);
@@ -329,4 +388,156 @@ test("different codes end the request, and a code on screen is never swapped", a
   // Only a press brings the other one up
   await button(page, "Ask again").click();
   await expect(page.getByRole("img", { name: "Code 9 9 9 9 9 9" })).toBeVisible();
+});
+
+test("a person at the source picks a found controller by its fingerprint", async ({ page }, info) => {
+  const server = await asking(page);
+  let searches = 0;
+  const real = "awbf-mb6x-7xzn-qlxu";
+  await page.route("**/api/v1/system/controllers/discover", (route) => {
+    searches += 1;
+    const controllers = [
+      // A copied name, and the real fingerprint as a name
+      found("aaaabbbbccccdddd", "<b>Living room</b>", ["10.0.0.66:8777"], "B"),
+      found("eeeeffffgggghhhh", real, ["10.0.0.67:8777"], "C"),
+      found("awbfmb6x7xznqlxu", "<b>Living room</b>", ["folo.local:8777", "10.0.0.5:8777"]),
+    ];
+    return route.fulfill({ json: { controllers, more: true } });
+  });
+  await expect(button(page, "Look for controllers")).toBeVisible();
+  // Never by itself
+  expect(searches).toBe(0);
+  await button(page, "Look for controllers").click();
+  // Markup is only text
+  await expect(page.getByText("<b>Living room</b>")).toHaveCount(2);
+  await expect(page.getByText(/Anyone on the network can\s+use any name/)).toBeVisible();
+  await expect(page.getByText(/one may be missing/)).toBeVisible();
+  // The fingerprint stands first in each entry, and only its own key can give it one
+  await expect(page.getByText(real)).toHaveCount(1);
+  await expect(page.getByRole("group", { name: "Computer eeee-ffff-gggg-hhhh" })).toContainText(
+    "It gives no usable name",
+  );
+  const entry = page.getByRole("group", { name: `Computer ${real}` });
+  await expect(entry).toHaveText(/^\s*Computer awbf-mb6x-7xzn-qlxu\s*It calls itself/);
+  await page.screenshot({ path: `screenshots/${info.project.name}-found-controllers.png`, fullPage: true });
+  await button(page, `Ask ${real} to join`).click();
+  // Picking pairs nothing: the code is still to be compared
+  await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
+  expect(searches).toBe(1);
+  expect(server.sent).toEqual([
+    [
+      "POST",
+      "",
+      { address: "folo.local:8777", addresses: ["10.0.0.5:8777"], public_key: KEY, name: "<b>Living room</b>" },
+    ],
+  ]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a search that fails, and an entry that can't be reached, say why", async ({ page }) => {
+  const server = await asking(page);
+  let answer: (() => void) | undefined;
+  let fails = true;
+  await page.route("**/api/v1/system/controllers/discover", async (route) => {
+    await new Promise<void>((resolve) => (answer = resolve));
+    if (fails) {
+      return route.fulfill({ status: 409, json: { error: { code: "discovery_off", message: "off" } } });
+    }
+    const crowded = { ...found("awbfmb6x7xznqlxu", "", ["10.0.0.5:8777"]), more: true };
+    return route.fulfill({
+      json: { controllers: [crowded, found("aaaabbbbccccdddd", "TV", ["10.0.0.6:1"], "B")], more: false },
+    });
+  });
+  const say = async (): Promise<void> => {
+    await expect(button(page, "Looking…")).toBeDisabled();
+    await expect.poll(() => !!answer).toBe(true);
+    answer?.();
+    answer = undefined;
+  };
+  await button(page, "Look for controllers").click();
+  await say();
+  await expect(page.getByRole("alert")).toContainText("turned off on this computer");
+  fails = false;
+  await button(page, "Look for controllers").click();
+  await say();
+  const rows = page.getByRole("group", { name: /^Computer/ });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("Too many addresses were claimed for it");
+  await expect(rows.last()).not.toContainText("Too many addresses");
+  // While it looks again no old row is left to press
+  await button(page, "Look again").click();
+  await expect(rows).toHaveCount(0);
+  await say();
+  server.silent();
+  await button(page, "Ask awbf-mb6x-7xzn-qlxu to join").click();
+  await expect.poll(() => server.sent.length).toBe(1);
+  server.set({ state: "failed", verification_code: undefined, expires: undefined, message: "it answers nowhere" });
+  await expect(page.getByText(/The request ended: it answers nowhere/)).toBeVisible();
+  await expect(page.getByText(/the right one may be missing/)).toBeVisible();
+  expect(server.problems).toEqual([]);
+});
+
+test("only an address that a person typed is sent without the found ones", async ({ page }) => {
+  const server = await asking(page);
+  await page.route("**/api/v1/system/controllers/discover", (route) =>
+    route.fulfill({ json: { controllers: [found("awbfmb6x7xznqlxu", "TV", ["10.0.0.5:8777"])], more: false } }),
+  );
+  await button(page, "Look for controllers").click();
+  await expect(page.getByText(/one may be missing/)).toHaveCount(0);
+  await button(page, "Ask awbf-mb6x-7xzn-qlxu to join").click();
+  await expect(page.getByRole("img", { name: "Code 0 1 2 3 4 5" })).toBeVisible();
+  // Its only address: the empty list still tells the node that nobody typed it, so it stays inside the LAN
+  expect(server.sent).toEqual([["POST", "", { address: "10.0.0.5:8777", addresses: [], public_key: KEY, name: "TV" }]]);
+  await button(page, "Cancel the request").click();
+  await server.ask();
+  expect(server.sent.at(-1)).toEqual(["POST", "", { address: "folo.local:8777", public_key: KEY }]);
+  expect(server.problems).toEqual([]);
+});
+
+test("a cancel that comes too late says so, and how to release the controller", async ({ page }) => {
+  const server = await asking(page);
+  await server.ask();
+  // Confirmed in another window and approved, just before the press here
+  server.ownFirst();
+  await button(page, "The codes differ").click();
+  const said = page.getByRole("alert");
+  await expect(said).toContainText("Too late to cancel: that controller owns this computer now.");
+  await expect(said).toContainText("someone may be between the two computers");
+  await expect(page.getByText("folo pair reset")).toBeVisible();
+  await expect(page.getByText(/^Paired\./)).toHaveCount(0);
+  await expect(page.getByText(/Couldn't cancel|nothing was paired/)).toHaveCount(0);
+});
+
+test("asking again shows what another window's request came to", async ({ page }) => {
+  const server = await asking(page);
+  await server.ask();
+  server.set({ state: "connecting", verification_code: undefined, expires: undefined });
+  await expect(page.getByText(/another one was made/)).toBeVisible();
+  server.own();
+  await button(page, "Ask again").click();
+  await expect(page.getByText(/^Paired\./)).toBeVisible();
+  await expect(page.getByText("folo pair reset")).toBeVisible();
+  expect(server.sent.filter(([method]) => method === "DELETE")).toEqual([]);
+});
+
+test("a controller shows what a source needs to ask it", async ({ page }, info) => {
+  const { problems } = await node(page, "controller", (_method, path) => {
+    if (path === "/sources/join-requests") return { json: { requests: [] } };
+    if (path !== "/system/identity") return null;
+    const identity = {
+      id: "awbfmb6x7xznqlxu",
+      fingerprint: "awbf-mb6x-7xzn-qlxu",
+      public_key: KEY,
+      name: "Living room",
+      addresses: ["folo.local:8777"],
+    };
+    return { json: identity };
+  });
+  await page.routeWebSocket("**/api/v1/live", () => undefined);
+  await page.goto("/#/sources");
+  await expect(page.getByText("awbf-mb6x-7xzn-qlxu")).toBeVisible();
+  await expect(page.getByText(KEY)).toBeVisible();
+  await expect(page.getByText("folo.local:8777")).toBeVisible();
+  await page.screenshot({ path: `screenshots/${info.project.name}-identity.png`, fullPage: true });
+  expect(problems).toEqual([]);
 });

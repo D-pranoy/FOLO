@@ -152,8 +152,14 @@ export function timeLeft(expires: number, nowMs: number): string {
   return `${minutes} minutes left`.replace(/^1 minutes/, "1 minute");
 }
 
-/** Runs `task` now, and again `wait()` ms after it is done, while the page is visible. */
-export function repeat(task: () => Promise<void>, wait: () => number): { now: () => void; stop: () => void } {
+/** How long until a hidden page looks whether it is shown again. */
+const HIDDEN_MS = 5000;
+
+/**
+ * Runs `task` now, and again `wait()` ms after it is done, while the page is
+ * visible. While `wait()` is null it rests without a timer until `now()`.
+ */
+export function repeat(task: () => Promise<void>, wait: () => number | null): { now: () => void; stop: () => void } {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
   let again = false;
@@ -165,13 +171,18 @@ export function repeat(task: () => Promise<void>, wait: () => number): { now: ()
       return;
     }
     running = true;
-    if (typeof document === "undefined" || !document.hidden) await task();
+    const hidden = typeof document !== "undefined" && document.hidden;
+    if (!hidden) await task();
     running = false;
     if (stopped) return;
     if (again) {
       again = false;
       void run();
-    } else timer = setTimeout(() => void run(), wait());
+      return;
+    }
+    // What a hidden page left out is still to do
+    const ms = wait() ?? (hidden ? HIDDEN_MS : null);
+    if (ms !== null) timer = setTimeout(() => void run(), ms);
   }
   void run();
   return {

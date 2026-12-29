@@ -10,6 +10,7 @@
   import type { Source } from "../stores/source";
   import Ask from "./Ask.svelte";
   import Fingerprint from "./Fingerprint.svelte";
+  import Identity from "./Identity.svelte";
   import Ingest from "./Ingest.svelte";
   import type { IngestToken, IssuedToken as Issued } from "./ingest";
   import Invite from "./Invite.svelte";
@@ -71,6 +72,9 @@
 {#if $app.info?.role === "controller"}
   <Card title="Add a source" key="source-invite">
     {#if admin}<Invite {session} />{:else}<AdminOnly what="Adding a source" />{/if}
+  </Card>
+  <Card title="This controller" key="source-identity">
+    {#if admin}<Identity {session} />{:else}<AdminOnly what="Seeing this controller's key" />{/if}
   </Card>
   <Card title="Priority" key="source-priority">
     <Priority {session} {sources} {programs} />
