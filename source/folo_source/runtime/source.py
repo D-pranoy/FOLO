@@ -18,7 +18,13 @@ from typing import Any, cast
 
 from folo_source.contracts import clamp
 from folo_source.core import now_us
-from folo_source.inputs.audio.input import MAX_DT, AudioInput, AudioPacket
+from folo_source.inputs.audio.input import (
+    IDLE_AFTER,
+    IDLE_FPS,
+    MAX_DT,
+    AudioInput,
+    AudioPacket,
+)
 from folo_source.inputs.demo import DemoCapture, DemoPlayer, demo_sources
 from folo_source.inputs.listing import list_inputs
 from folo_source.inputs.media.input import MediaInput
@@ -26,7 +32,6 @@ from folo_source.inputs.screen import ScreenInput
 from folo_source.publish import link as source_link
 from folo_source.publish.link import LocalLink, RpcError
 from folo_source.runtime import lifecycle
-from folo_source.runtime.engine import IDLE_AFTER, IDLE_FPS
 from folo_source.runtime.executor import Executor, Step
 
 log = logging.getLogger(__name__)
@@ -96,6 +101,8 @@ class SourceEngine:
         self._pending: list[AudioPacket] = []
         self._screen_new = False  # a screen frame came since the last step
         self._inputs_started = False
+        self._stopping = threading.Event()  # set for good once stop() begins
+        self._starting = threading.Lock()  # held while config.apply starts the inputs
         self._sent: dict[str, float] = {}  # when each notification last went out
         self._last: dict[str, Any] = {}  # what it said, for the ones sent on change
         self._renders = 0
@@ -112,17 +119,33 @@ class SourceEngine:
         self.link.start()
 
     def stop(self, timeout: float = lifecycle.JOIN_TIMEOUT) -> None:
-        """Stops every thread of the engine, waiting at most `timeout` seconds for them all."""
+        """
+        Stops every thread of the engine, waiting at most `timeout` seconds for them all.
+        No input starts once this has begun: it first waits, for at most half of
+        `timeout`, for one that `config.apply` is starting on the link's thread. One that
+        takes longer is stopped by _start_inputs() as soon as its start() returns.
+        The media thread ends before the audio is told to stop, unless it takes more
+        than half of the time that is left.
+        """
+        deadline = time.monotonic() + timeout
+        self._stopping.set()
+        if self._starting.acquire(timeout=timeout / 2.0):
+            self._starting.release()
         self.state = 'stopping'
         self._send_status()
         self.running = False
         with self._wake:
             self._wake.notify()
         self.link.stop()
-        self.audio.stop()
         self.media.stop()
+        media = self.media.thread
+        if media is not None and media.ident:
+            media.join(max(0.0, deadline - time.monotonic()) / 2.0)
+        self.audio.stop()
         lifecycle.join(
-            [self.thread, self.link.thread, self.audio.thread, self.media.thread], timeout
+            [media, self.audio.thread, self.thread, self.link.thread],
+            max(0.0, deadline - time.monotonic()),
+            limit=timeout,
         )
 
     def submit(self, packet: AudioPacket) -> None:
@@ -166,17 +189,35 @@ class SourceEngine:
             clamped = cast(dict[str, Any], clamp.clamp('ConfigApplyParams', dict(params)))
         except clamp.StructuralError as error:
             raise RpcError(source_link.INVALID_PARAMS, str(error)) from error
+        if self._stopping.is_set():
+            raise RpcError(NOT_AVAILABLE, 'the engine is stopping')
         with self._lock:
             self._inputs = clamped['inputs']
             self._apply_screen(clamped['inputs'])
             self.executor.apply(clamped)
-        if not self._inputs_started:
-            self._inputs_started = True
-            self.audio.start()
-            self.media.start()
-        self.state = 'running'
+        if not self._start_inputs():
+            raise RpcError(NOT_AVAILABLE, 'the engine is stopping')
         log.info('applied configuration %d', self.executor.revision)
         return {}
+
+    def _start_inputs(self) -> bool:
+        """
+        Starts the inputs with the first configuration. False when the engine is
+        stopping: then no input was started, or it was stopped again. stop() waits for
+        `_starting`, so nothing that waits for stop() may run while it is held.
+        """
+        with self._starting:
+            if self._stopping.is_set():
+                return False
+            if not self._inputs_started:
+                self._inputs_started = True
+                for source in (self.audio, self.media):
+                    source.start()
+                    if self._stopping.is_set():
+                        source.stop()  # stop() may have given up waiting for its start
+                        return False
+            self.state = 'running'
+            return True
 
     def _apply_screen(self, inputs: Mapping[str, Any]) -> None:
         """The first enabled screen input of the source, or none (one in v1)."""

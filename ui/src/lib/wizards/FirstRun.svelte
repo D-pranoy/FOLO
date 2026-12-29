@@ -1,18 +1,23 @@
 <!--
   The first run of a controller, a source or a client (RB-11 step 10). It shows
-  nothing once finished or skipped; `resume()` opens it again. Keep it mounted:
-  it also carries the flash limiter choice to zones made later.
+  nothing once finished or skipped; `resume()` opens it again. On a controller
+  the node keeps the answer to the photosensitivity warning (ADR-0049): while
+  there is none, this opens at the warning.
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  import CodeCard from "../codes/CodeCard.svelte";
+  import { ApiError } from "../api/client";
   import CodePaste from "../codes/CodePaste.svelte";
   import type { ConnectCode } from "../codes/link";
+  import Panel from "../components/Panel.svelte";
+  import Ask from "../sources/Ask.svelte";
+  import Fingerprint from "../sources/Fingerprint.svelte";
+  import type { AskedHere } from "../sources/requests";
   import type { Session } from "../stores/session";
+  import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
   import { FLOWS, type Flow, type StepId } from "./flows";
-  import { limitAll, limitZones, NO_CHOICE, noted, owed, present, type Choice } from "./limiter";
-  import { WARNING_TEXT, WARNING_TITLE } from "./warning";
+  import { WARNING_TEXT, WARNING_TITLE, withAnswer } from "./warning";
   import Wizard from "./Wizard.svelte";
   import * as wizard from "./wizard";
 
@@ -26,42 +31,75 @@
     onhost?: (code: ConnectCode) => void;
     /** Finished, or left for later. */
     onclose?: () => void;
-    /** Whether it is showing, for the page to make room. */
+    /** Whether it has the page to itself: while it is showing, and while a controller's warning isn't answered. */
     open?: boolean;
+    /** Whether the photosensitivity warning is answered: nothing may light a light before (ADR-0033 D4). */
+    warned?: boolean;
+    /** Shows nothing for now: a task wizard is open over it. */
+    paused?: boolean;
+    /** The unanswered warning was left to an admin; `review()` shows it again. */
+    left?: boolean;
   }
 
-  let { session, flow, pages = {}, onhost, onclose, open = $bindable(false) }: Props = $props();
+  let {
+    session,
+    flow,
+    pages = {},
+    onhost,
+    onclose,
+    open = $bindable(false),
+    warned = $bindable(false),
+    left = $bindable(false),
+    paused = false,
+  }: Props = $props();
 
   // svelte-ignore state_referenced_locally
-  const { app, zones } = session;
+  const { app } = session;
 
   const which = $derived(flow ?? $app.info?.role);
   const steps = $derived(which ? FLOWS[which] : []);
 
   // What has changed since the page loaded; the rest is read from storage
   let changed = $state.raw<Partial<Record<Flow, wizard.Progress>>>({});
-  const progress = $derived(which ? (changed[which] ?? wizard.load(which, wizard.START)) : undefined);
-  const step = $derived(progress && !progress.closed ? wizard.current(steps, progress) : undefined);
+  const answered = $derived(!!$app.flashWarning?.answered);
+  const progress = $derived.by(() => {
+    if (!which) return undefined;
+    const kept = changed[which] ?? wizard.load(which, wizard.START);
+    // Only a controller drives lights, so only its warning is the node's to keep
+    return wizard.due(steps, which === "controller" ? withAnswer(kept, answered) : kept);
+  });
+  // Leaving the warning answers nothing: it lasts until someone has answered, or
+  // the page is loaded again, and nothing else opens meanwhile
+  const owing = $derived(which === "controller" && !answered);
+  const waiting = $derived(left && owing);
+  const step = $derived(progress && !progress.closed && !waiting ? wizard.current(steps, progress) : undefined);
   const position = $derived(step ? steps.indexOf(step) : 0);
   const page = $derived(step ? pages[step.id] : undefined);
 
   $effect(() => {
-    open = !!step;
+    open = !!step || owing;
+    warned = !owing && !!progress && !wizard.owes(steps, progress);
   });
 
-  function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress): void {
-    if (!which || !progress) return;
-    const next = change(steps, progress);
-    if (next === progress) return;
+  function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress, from = progress): void {
+    if (!which || !from) return;
+    const next = change(steps, from);
+    if (next === from) return;
     changed = { ...changed, [which]: next };
     wizard.store(which, next);
     problem = "";
-    if (next.closed && !progress.closed) onclose?.();
+    if (next.closed && !from.closed) onclose?.();
   }
   const forward = (): void => move(wizard.complete);
 
   export function resume(): void {
+    left = false;
     move(wizard.resume);
+  }
+
+  /** Shows the unanswered warning again to someone who left it. */
+  export function review(): void {
+    left = false;
   }
 
   let problem = $state("");
@@ -79,62 +117,43 @@
     }
   }
 
-  // The flash limiter choice, kept by this browser
-  let choice = $state.raw(wizard.load("limiter", NO_CHOICE));
-  const doc = $derived($zones.doc);
-  const waiting = $derived(doc ? owed(doc.zones, choice) : []);
-  let limiting = false;
-
-  function keep(next: Choice): void {
-    choice = next;
-    wizard.store("limiter", next);
-  }
-
-  $effect(() => {
-    if (doc) {
-      const kept = present(choice, doc.zones);
-      if (kept !== choice) keep(kept);
-    }
-  });
-
-  async function limit(ids: string[]): Promise<void> {
-    limiting = true;
-    try {
-      if (await limitZones(zones, ids)) keep(noted(choice, ids));
-    } finally {
-      limiting = false;
-    }
-  }
-
-  $effect(() => {
-    // A failed save waits for the session's retry, or this would loop
-    if (waiting.length && !limiting && $zones.save !== "failed") void limit(waiting);
-  });
-
-  function turnOn(): void {
+  // The answer goes to the node, which holds its light output until then
+  let refused = $state(false);
+  function answer(limiter: boolean): void {
+    // As it is before the answer closes the way it was shown
+    const from = progress;
     void attempt(async () => {
-      keep({ on: true, zones: choice.zones });
-      const ids = await limitAll(zones);
-      if (!ids) throw new Error("The flash limiter couldn't be saved. Try again.");
-      keep(noted(choice, ids));
-      forward();
+      try {
+        await session.answerWarning(limiter);
+      } catch (cause) {
+        if (!(cause instanceof ApiError && cause.code === "insufficient_scope")) throw cause;
+        refused = true;
+        throw new Error("Only someone with an admin key can answer this.", { cause });
+      }
+      refused = false;
+      move(wizard.complete, from);
     });
   }
 
-  // Takes an earlier choice back, so zones made later keep their default
-  function without(): void {
-    keep(NO_CHOICE);
-    forward();
+  function leave(): void {
+    left = true;
   }
 
-  let invite = $state("");
-  function createInvite(): void {
-    void attempt(async () => {
-      invite = (await session.client.post("/sources/invites", { body: {} }))?.code ?? "";
-    });
-  }
+  const LIMIT = "Turn on the flash limiter for all zones";
+  const limited = $derived(!!$app.flashWarning?.limiter);
 
   let joined = $state("");
+  // Without an invite: the source asks, and a code is compared (ADR-0045)
+  let withoutInvite = $state(wizard.load("ask", { on: false }).on);
+  // Kept, so that a reload shows the request that is open
+  function ask(on: boolean): void {
+    withoutInvite = on;
+    wizard.store("ask", { on });
+  }
+  let asked = $state.raw<AskedHere | null>(null);
+  // It only lets the setup go on: how it came to it, and how to undo it, stays Ask's to say
+  const paired = $derived(asked?.state === "connected");
+
   function join(code: string): void {
     void attempt(async () => {
       const result = await session.client.post("/system/join", { body: { code } });
@@ -152,28 +171,47 @@
     if (!step) return undefined;
     if (step.id === "warning") {
       // Only a controller has zones of its own
-      return which === "controller"
-        ? { label: "Turn on the flash limiter for all zones", onclick: turnOn, disabled: busy || !doc }
+      return which === "controller" && !answered
+        ? { label: LIMIT, onclick: () => answer(true), disabled: busy }
         : { label: "Continue", onclick: forward };
     }
-    if (step.id === "join" && !joined && !pages.join) return undefined;
+    if (step.id === "join" && !joined && !paired && !pages.join) return undefined;
     if (step.id === "connect" && !pages.connect) return undefined;
-    if (step.id === "add" && !pages.add && !invite) {
-      return { label: "Create an invite", onclick: createInvite, disabled: busy };
-    }
     const label = step.id === "welcome" ? "Start" : step.id === "done" ? "Finish" : "Continue";
     return { label, onclick: forward };
   });
 
-  const secondary = $derived(
-    step?.id === "warning" && which === "controller"
-      ? { label: "Continue without it", onclick: without, disabled: busy }
+  const secondary = $derived.by(() => {
+    if (step?.id !== "warning" || which !== "controller") return undefined;
+    if (refused) return { label: "Leave it to an admin", onclick: leave };
+    if (!answered) return { label: "Continue without it", onclick: () => answer(false), disabled: busy };
+    // Gone back to: the choice can be changed, and no zone loses its limiter
+    return limited
+      ? { label: "Don't turn it on in new zones", onclick: () => answer(false), disabled: busy }
+      : { label: LIMIT, onclick: () => answer(true), disabled: busy };
+  });
+  // Answered or passed over, the warning and its limiter button stay one press away
+  const warning = $derived(steps.find((s) => s.id === "warning"));
+  const find = $derived(
+    warning && step && step !== warning && warned
+      ? { label: warning.title, onclick: () => move((s, p) => wizard.goTo(s, p, warning.id)) }
       : undefined,
   );
-  const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
+  const skippable = $derived(
+    !!step && !step.required && step.id !== "done" && !(step.id === "join" && (joined || paired)),
+  );
 </script>
 
-{#if step}
+{#if paused}
+  <!-- A task wizard is open over it -->
+{:else if waiting}
+  <Panel title="Waiting for an admin">
+    <p>
+      Someone with an admin key has to answer the warning, here or in their own browser. This page goes on by itself
+      once they have.
+    </p>
+  </Panel>
+{:else if step}
   <Wizard
     title={step.title}
     step={position + 1}
@@ -181,6 +219,7 @@
     {...primary ? { primary } : {}}
     {...secondary ? { secondary } : {}}
     {...position > 0 ? { onback: () => move(wizard.back) } : {}}
+    {...find ? { find } : {}}
     {...skippable ? { onskip: () => move(wizard.skip) } : {}}
     {...step.id !== "done" && !step.required ? { onskipall: () => move(wizard.skipAll) } : {}}
   >
@@ -188,19 +227,35 @@
       <p class="warning"><strong>{WARNING_TITLE}</strong> {WARNING_TEXT}</p>
       {#if which !== "controller"}
         <p>The flash limiter is in the controller's Settings.</p>
+      {:else if answered}
+        <p>
+          {limited
+            ? "The flash limiter was turned on for all zones, and new zones get it too."
+            : "This was answered without turning on the flash limiter."}
+        </p>
       {/if}
     {:else}
       {#if step.text}<p>{step.text}</p>{/if}
       {#if page}
         {@render page()}
-      {:else if step.id === "add" && invite}
-        <CodeCard label="Invite for a source" code={invite} />
-        <p>Paste it on the other computer within 10 minutes. It works once.</p>
+      {:else if hasPage(step.id)}
+        <FirstRunPage {session} page={step.id} />
       {:else if step.id === "join"}
+        {#if $app.info}
+          <p>This computer's fingerprint, as the controller shows it:</p>
+          <Fingerprint id={$app.info.id} />
+        {/if}
         {#if joined}
           <p role="status">{joined}</p>
+        {:else if withoutInvite}
+          <Ask {session} bind:asked />
+          {#if !paired}
+            <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
+          {/if}
         {:else}
+          <p>On the controller, open Sources and create an invite. Paste it here.</p>
           <CodePaste kind="join" action="Join" {busy} oncode={(code) => code.kind === "join" && join(code.code)} />
+          <button type="button" class="btn" onclick={() => ask(true)}>Ask without an invite</button>
         {/if}
       {:else if step.id === "connect"}
         <CodePaste

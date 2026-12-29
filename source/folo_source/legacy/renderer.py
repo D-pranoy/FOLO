@@ -12,63 +12,10 @@ from typing import Any
 import numpy as np
 
 from folo_source.effects.base import Levels
-from folo_source.effects.visualizers import EFFECT_ID, VERSION
 from folo_source.inputs.audio.analyzer import Analyzer, Spectrum
 from folo_source.legacy.ambient import Ambient
+from folo_source.migration.layers import layers_from_v1, surface_from_v1
 from folo_source.surfaces.renderer import SurfaceRenderer
-
-# A segment's fields that are the audio visualizer's parameters, unchanged
-# (show.json's AudioVisualizerParams)
-PARAMS = (
-    'freq_lo',
-    'freq_hi',
-    'trigger',
-    'beats',
-    'threshold',
-    'ceiling',
-    'gain',
-    'curve',
-    'attack',
-    'release',
-    'floor',
-    'mode',
-    'direction',
-    'speed',
-    'width',
-    'peak',
-    'palette',
-)
-
-
-def surface_from_v1(config: dict[str, Any]) -> dict[str, Any]:
-    """The strip surface of a v1 config: its LEDs, background and master."""
-    return {
-        'id': 'main',
-        'kind': 'strip',
-        'resolution': {'width': config['led_count'], 'height': 1},
-        'role': 'strip.main',
-        'background': config['background'],
-        'master': config['master'],
-    }
-
-
-def layers_from_v1(config: dict[str, Any]) -> list[dict[str, Any]]:
-    """A v1 config's segments as audio-visualizer layers, in the same order."""
-    return [
-        {
-            'id': seg['id'],
-            'name': seg['name'],
-            'effect': {'id': EFFECT_ID, 'version': VERSION},
-            'params': {key: seg[key] for key in PARAMS},
-            'region': {'kind': 'cells', 'start': seg['start'], 'end': seg['end']},
-            'blend': 'max',
-            'axis': 'linear_x',
-            'enabled': seg['enabled'],
-            'solo': seg['solo'],
-            'lane': seg['lane'],
-        }
-        for seg in config['segments']
-    ]
 
 
 class Renderer:

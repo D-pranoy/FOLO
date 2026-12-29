@@ -30,7 +30,11 @@
 </script>
 
 <div class="card">
-  <QrCode {label} text={code} />
+  <!-- The code may be shown only once, so the link stays whatever happens to its picture -->
+  <svelte:boundary>
+    <QrCode {label} text={code} />
+    {#snippet failed()}<p class="note">There is no QR code for this one. Copy the link.</p>{/snippet}
+  </svelte:boundary>
   <textarea bind:this={field} class="mono" aria-label="{label}, as a link" readonly rows="3" value={code}></textarea>
   <button type="button" class="btn" onclick={copy}>Copy link</button>
   <p class="note" aria-live="polite">{told}</p>

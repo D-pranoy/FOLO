@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use folo_settings::Launch;
 use folo_supervisor::EngineCommand;
 
-use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, LocationArgs, locate};
-use crate::{lock, logs};
+use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, HAS_LOCAL_SOURCE, LocationArgs, locate};
+use crate::{flash_warning, lock, logs};
 
 const LEGACY: &str = "studio.json";
 
@@ -28,6 +28,11 @@ pub fn find(home: &Path, cwd: &Path) -> Option<PathBuf> {
 ///
 /// When the migration can't run or fails.
 pub fn migrate(engine: &EngineCommand, studio: &Path, data: &Path) -> Result<(), String> {
+    if !HAS_LOCAL_SOURCE {
+        return Err(format!(
+            "a controller-only build has no effect engine to read {LEGACY} with; import it on a computer with a full FOLO, make a backup there and restore it here"
+        ));
+    }
     let mut command = Command::new(&engine.program);
     command
         .args(&engine.args)
@@ -62,8 +67,15 @@ pub fn first_run(engine: &EngineCommand, home: &Path, cwd: &Path, data: &Path) {
         return;
     };
     log::info!("first run: importing {}", studio.display());
-    match migrate(engine, &studio, data) {
-        Ok(()) => log::info!("imported {}", studio.display()),
+    // The warning may have been answered before there were zones (ADR-0049 D15)
+    let imported = flash_warning::around_import(data, || migrate(engine, &studio, data));
+    match imported {
+        Ok(held) => {
+            log::info!("imported {}", studio.display());
+            if let Some(why) = held {
+                log::warn!("{why}");
+            }
+        }
         Err(why) => log::error!("importing {} failed: {why}", studio.display()),
     }
 }
@@ -105,13 +117,18 @@ pub fn command(location: &LocationArgs, path: Option<PathBuf>) -> u8 {
     };
     logs::init(log::LevelFilter::Info);
     let engine = EngineCommand::find(&place.exe_dir);
-    match migrate(&engine, &studio, &folders.data) {
-        Ok(()) => {
+    let imported =
+        flash_warning::around_import(&folders.data, || migrate(&engine, &studio, &folders.data));
+    match imported {
+        Ok(held) => {
             println!(
                 "imported {} into {}",
                 studio.display(),
                 folders.data.display()
             );
+            if let Some(why) = held {
+                eprintln!("{why}");
+            }
             EXIT_OK
         }
         Err(why) => {

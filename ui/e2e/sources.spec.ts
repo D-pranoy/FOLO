@@ -85,7 +85,8 @@ async function node(page: Page, role = "controller") {
     if (path === "/sources/local") return route.fulfill({ json: local });
     if (path === "/sources") return route.fulfill({ json: state.sources });
     if (path.startsWith("/zones/") && put) {
-      state.zones.zones[0] = request.postDataJSON() as State["zones"]["zones"][number];
+      // What the page leaves out stays: the flash limiter (ADR-0049 D21)
+      Object.assign(state.zones.zones[0] ?? {}, request.postDataJSON());
       state.zones.revision++;
       return route.fulfill({ json: state.zones.zones[0] });
     }

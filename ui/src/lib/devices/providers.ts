@@ -8,7 +8,9 @@ export type Discovered = Awaited<ReturnType<typeof discover>>[number];
 
 export const KIND_NAMES: Record<Kind, string> = { hyperion: "Hyperion", wled: "WLED", hue: "Hue bridge" };
 
-export const discover = (client: Client) => client.post("/providers/discover", { body: {}, timeoutMs: 0 });
+/** Searches the network, for every kind of device unless `kinds` names some. */
+export const discover = (client: Client, kinds?: readonly Kind[]) =>
+  client.post("/providers/discover", { body: kinds ? { kinds: [...kinds] } : {}, timeoutMs: 0 });
 
 export interface Address {
   host: string;

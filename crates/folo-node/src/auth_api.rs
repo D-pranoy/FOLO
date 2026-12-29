@@ -2,6 +2,7 @@
 //! browser sessions, and client keys approved by an admin. The key of an
 //! approved request is made only while its client still waits for it.
 
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -9,7 +10,9 @@ use std::time::Duration;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
-use folo_protocol::generated::{ApproveRequest, ApproveRequestScope, AuthRequest, LoginRequest};
+use folo_protocol::generated::{
+    ApproveRequest, ApproveRequestScope, AuthRequest, LoginRequest, RejectRequest,
+};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -29,6 +32,11 @@ const MAX_PER_ADDRESS: usize = 2;
 /// And those over IPv6, where a machine can take many addresses: the rest is
 /// left to IPv4.
 const MAX_IPV6: usize = 8;
+/// How long a used id is remembered: an admin's page may still show the
+/// request that had it.
+const REMEMBER: Duration = Duration::from_mins(10);
+/// Used ids remembered at once. Past them any id may have been used before.
+const MAX_REMEMBERED: usize = 1024;
 
 fn bad_body(what: &str) -> Response {
     error(
@@ -96,6 +104,10 @@ struct Waiting {
     ip: IpAddr,
     /// Unix seconds.
     expires: u64,
+    /// What names this request and no other, also over a restart.
+    instance: String,
+    /// An earlier request had this id, or may have had it.
+    reused: bool,
     decide: mpsc::Sender<Decision>,
 }
 
@@ -103,6 +115,22 @@ struct Waiting {
 struct List {
     next: u64,
     waiting: Vec<Waiting>,
+    /// The ids asked with lately, oldest first.
+    used: VecDeque<(String, Instant)>,
+}
+
+impl List {
+    /// Notes the id of a new request, and whether another may have had it.
+    fn reuses(&mut self, id: &str, now: Instant) -> bool {
+        self.used
+            .retain(|(_, at)| now.duration_since(*at) < REMEMBER);
+        if self.used.len() >= MAX_REMEMBERED {
+            return true;
+        }
+        let reused = self.used.iter().any(|(used, _)| used == id);
+        self.used.push_back((id.to_owned(), now));
+        reused
+    }
 }
 
 /// The requests waiting for an admin.
@@ -171,12 +199,15 @@ impl Requests {
         let (decide, decisions) = mpsc::channel(1);
         list.next += 1;
         let number = list.next;
+        let reused = list.reuses(id, Instant::now());
         list.waiting.push(Waiting {
             number,
             id: id.to_owned(),
             name: name.to_owned(),
             ip,
             expires: unix_now() + ttl.as_secs(),
+            instance: format!("{number}-{}", folo_store::new_id()),
+            reused,
             decide,
         });
         Ok((Place(self, number), decisions))
@@ -239,20 +270,44 @@ pub async fn request(
 
 pub async fn requests(State(node): State<Arc<Node>>) -> Json<Value> {
     let list = node.requests.lock();
-    let shown = list.waiting.iter().map(
-        |w| json!({"id": w.id, "name": w.name, "address": w.ip.to_string(), "expires": w.expires}),
-    );
+    let shown = list.waiting.iter().map(|w| {
+        json!({
+            "id": w.id,
+            "name": w.name,
+            "address": w.ip.to_string(),
+            "expires": w.expires,
+            "instance": w.instance,
+        })
+    });
     Json(shown.collect())
 }
 
-async fn decide(node: &Node, id: &str, scope: Option<&'static str>) -> Response {
+/// Decides on the request the admin saw: the one named `instance`. Without
+/// that, it is the one that waits under the id, but no key goes to a request
+/// whose id an earlier one had: the admin may have seen that one.
+async fn decide(
+    node: &Node,
+    id: &str,
+    instance: Option<&str>,
+    scope: Option<&'static str>,
+) -> Response {
     let waiting = {
         let list = node.requests.lock();
-        let found = list.waiting.iter().find(|w| w.id == id);
-        found.map(|w| w.decide.clone())
-    };
-    let Some(waiting) = waiting else {
-        return Refused::NotFound.response();
+        let Some(found) = list.waiting.iter().find(|w| w.id == id) else {
+            return Refused::NotFound.response();
+        };
+        let another = match instance {
+            Some(seen) => found.instance != seen,
+            None => found.reused && scope.is_some(),
+        };
+        if another {
+            return error(
+                StatusCode::CONFLICT,
+                "request_replaced",
+                "another request may wait under this id than the one that was seen",
+            );
+        }
+        found.decide.clone()
     };
     let (result, decided) = oneshot::channel();
     // Whatever drops the decision, the client is gone or already answered
@@ -264,17 +319,22 @@ async fn decide(node: &Node, id: &str, scope: Option<&'static str>) -> Response 
     }
 }
 
+/// A body that may be left out.
+fn optional(body: api::Body) -> Result<Value, Refusal> {
+    if api::no_body(&body) {
+        return Ok(json!({}));
+    }
+    api::read_json(body)
+}
+
 pub async fn approve(
     State(node): State<Arc<Node>>,
     Path(id): Path<String>,
     body: api::Body,
 ) -> Response {
-    let body = match body {
-        Ok(bytes) if bytes.is_empty() => json!({}),
-        body => match api::read_json(body) {
-            Ok(body) => body,
-            Err(refused) => return *refused,
-        },
+    let body = match optional(body) {
+        Ok(body) => body,
+        Err(refused) => return *refused,
     };
     let Ok(request) = serde_json::from_value::<ApproveRequest>(body) else {
         return bad_body("an ApproveRequest");
@@ -283,9 +343,47 @@ pub async fn approve(
         ApproveRequestScope::Control => "control",
         ApproveRequestScope::Admin => "admin",
     };
-    decide(&node, &id, Some(scope)).await
+    let instance = request.instance.as_ref().map(|instance| instance.as_str());
+    decide(&node, &id, instance, Some(scope)).await
 }
 
-pub async fn reject(State(node): State<Arc<Node>>, Path(id): Path<String>) -> Response {
-    decide(&node, &id, None).await
+pub async fn reject(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    body: api::Body,
+) -> Response {
+    let body = match optional(body) {
+        Ok(body) => body,
+        Err(refused) => return *refused,
+    };
+    let Ok(request) = serde_json::from_value::<RejectRequest>(body) else {
+        return bad_body("a RejectRequest");
+    };
+    let instance = request.instance.as_ref().map(|instance| instance.as_str());
+    decide(&node, &id, instance, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_used_id_is_remembered_for_a_while() {
+        let (mut list, now) = (List::default(), Instant::now());
+        assert!(!list.reuses("ABCD", now));
+        assert!(list.reuses("ABCD", now));
+        assert!(!list.reuses("other", now));
+        assert!(!list.reuses("ABCD", now + REMEMBER));
+    }
+
+    #[test]
+    fn any_id_may_have_been_used_once_too_many_are_remembered() {
+        let (mut list, now) = (List::default(), Instant::now());
+        for i in 0..MAX_REMEMBERED {
+            assert!(!list.reuses(&i.to_string(), now));
+        }
+        assert!(list.reuses("never seen", now));
+        assert_eq!(list.used.len(), MAX_REMEMBERED);
+        assert!(!list.reuses("never seen", now + REMEMBER));
+    }
 }

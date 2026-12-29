@@ -26,4 +26,5 @@ mod core;
 mod pattern;
 
 pub use core::{Media, OutputCore, PatternError, StepOutput, ZoneLive};
+pub use folo_compositor::{FrameOutcome, FrameRefused, STALE_US};
 pub use pattern::Pattern;

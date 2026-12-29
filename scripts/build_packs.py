@@ -32,8 +32,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'source'))
 
 from folo_source.contracts import clamp  # noqa: E402
-from folo_source.legacy import v1  # noqa: E402
-from folo_source.legacy.renderer import PARAMS  # noqa: E402
+from folo_source.migration import v1  # noqa: E402
+from folo_source.migration.layers import PARAMS  # noqa: E402
 from scripts.rewritten_scenes import SCENES as REWRITTEN  # noqa: E402
 
 PACKS = ROOT / 'packs'

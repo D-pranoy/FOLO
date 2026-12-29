@@ -196,6 +196,7 @@ impl Home {
         instance["settings"]["port"] = json!(hyperion.port());
         instance["settings"]["origin"] = json!(origin);
         std::fs::write(&providers_file, providers.to_string()).unwrap();
+        support::answer_the_warning(&path);
         // The migration's target `strip` is left as it is: it drives Hyperion instance 0
         Self(path)
     }

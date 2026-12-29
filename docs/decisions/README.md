@@ -61,3 +61,4 @@ Architecture decision records (ADRs) are the highest authority in the [documenta
 | [0045](ADR-0045-join-request-verification.md) | Verification codes that can't be forced | Accepted |
 | [0046](ADR-0046-same-target-id.md) | The same target id on two provider instances is two targets | Proposed |
 | [0047](ADR-0047-update-manifest-and-verification.md) | The update manifest and its verification | Accepted |
+| [0057](ADR-0057-surfaces-a-source-renders.md) | Which surfaces a source renders | Proposed |

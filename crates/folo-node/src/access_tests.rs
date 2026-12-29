@@ -2,7 +2,7 @@
 //! real socket, with every connection taken for one from the LAN.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,8 +17,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tower::ServiceExt as _;
 
 use crate::access::ensure_master;
-use crate::node::{Node, for_tests};
+use crate::node::{Node, for_tests, for_update_tests};
 use crate::server::router;
+use crate::updates::Updates;
 
 pub(crate) const REMOTE: &str = "[remote_access]\nenabled = true\nallowed_hosts = [\"tv.local\"]\n";
 pub(crate) const LAN: &str = "192.168.1.20:50000";
@@ -58,6 +59,14 @@ impl Setup {
         let dir = std::env::temp_dir().join(format!("folo-access-{}", folo_store::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let node = for_tests(&dir, node_toml);
+        Self { node, dir }
+    }
+
+    /// With an update service made for the node's folder.
+    pub(crate) fn updating(node_toml: &str, service: impl FnOnce(&Path) -> Updates) -> Self {
+        let dir = std::env::temp_dir().join(format!("folo-access-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_update_tests(&dir, node_toml, service(&dir));
         Self { node, dir }
     }
 
@@ -211,6 +220,23 @@ async fn bad_requests_for_a_key_are_refused() {
     source.stop().await;
 }
 
+/// Nobody can undo these from afar, so an admin's key isn't enough (ADR-0056).
+#[tokio::test]
+async fn switching_takes_somebody_at_the_computer() {
+    let setup = Setup::new(REMOTE);
+    let (_, admin) = setup.issue("admin").await;
+    let code = json!({"code": "folo://join?v=1"});
+    for (path, body) in [
+        ("/sources/handover", &code),
+        ("/system/join", &code),
+        ("/system/leave", &json!({})),
+    ] {
+        let refused = setup.with_key(&admin, "POST", path, body).await;
+        refused.is(403, "loopback_only");
+    }
+    setup.stop().await;
+}
+
 #[tokio::test]
 async fn control_keys_reach_everyday_use_only() {
     let setup = Setup::new(REMOTE);
@@ -236,6 +262,16 @@ async fn control_keys_reach_everyday_use_only() {
         refused.is(403, "insufficient_scope");
     }
 
+    // Anyone may see that the light output is held, and an admin releases it (ADR-0049 D10)
+    let (warning, off) = ("/system/flash-warning", json!({"limiter": false}));
+    let shown = setup.with_key(&control, "GET", warning, &NONE).await;
+    assert_eq!(shown.body["held"], true, "{}", shown.body);
+    let refused = setup.with_key(&control, "POST", warning, &off).await;
+    refused.is(403, "insufficient_scope");
+    assert!(setup.node.flash_warning.held());
+    let answered = setup.with_key(&admin, "POST", warning, &off).await;
+    assert_eq!(answered.body["held"], false, "{}", answered.body);
+
     // A zone's everyday settings, but not its devices nor its flash limiter
     let path = format!("/zones/{}", made.body["id"].as_str().unwrap());
     let mut zone = made.body.clone();
@@ -253,7 +289,81 @@ async fn control_keys_reach_everyday_use_only() {
         answer.is(403, "insufficient_scope");
         let answer = setup.with_key(&admin, "PUT", &path, &changed).await;
         assert_eq!(answer.status, StatusCode::OK);
-        setup.with_key(&admin, "PUT", &path, &zone).await;
+        // Back, the limiter off again too, which takes the zones' revision (ADR-0049 D22)
+        let revision = setup.node.store.get(folo_store::Doc::Zones)["revision"].to_string();
+        let bearer = format!("Bearer {admin}");
+        let headers = [("authorization", &*bearer), ("if-match", &*revision)];
+        let answer = setup.ask(LAN, "PUT", &path, &headers, &zone).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    }
+    setup.stop().await;
+}
+
+/// The node sends these to the Hue bridge by itself: a control key would rename an area there,
+/// change its type or move its lights.
+#[tokio::test]
+async fn what_syncs_to_a_hue_bridge_is_an_admins_to_change() {
+    let setup = Setup::new(REMOTE);
+    let (_, control) = setup.issue("control").await;
+    let (_, admin) = setup.issue("admin").await;
+    let zone = json!({"name": "TV", "type": "screen"});
+    let made = setup.with_key(&admin, "POST", "/zones", &zone).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let path = format!("/zones/{}", made.body["id"].as_str().unwrap());
+    let edits = [
+        ("name", json!("Party")),
+        ("type", json!("music")),
+        ("bounds", json!({"x": 9.0, "y": 9.0, "z": 9.0})),
+    ];
+    for (mode, writes) in [
+        ("off", false),
+        ("import", false),
+        ("export", true),
+        ("two_way", true),
+    ] {
+        let mut zone = made.body.clone();
+        zone["hue_sync"]["mode"] = json!(mode);
+        let linked = setup.with_key(&admin, "PUT", &path, &zone).await;
+        assert_eq!(linked.status, StatusCode::OK, "{}", linked.body);
+        let zone = linked.body;
+        for (field, value) in &edits {
+            let mut changed = zone.clone();
+            changed[*field] = value.clone();
+            let answer = setup.with_key(&control, "PUT", &path, &changed).await;
+            let now = setup.with_key(&control, "GET", &path, &NONE).await.body;
+            if writes {
+                answer.is(403, "insufficient_scope");
+                let message = answer.body["error"]["message"].as_str().unwrap();
+                assert!(
+                    message.contains(&format!("the zone's {field} ")),
+                    "{message}"
+                );
+                assert_eq!(now[*field], zone[*field], "{mode} {field}");
+            } else {
+                assert_eq!(answer.status, StatusCode::OK, "{mode} {field}");
+                assert_ne!(now[*field], zone[*field], "{mode} {field}");
+            }
+            let answer = setup.with_key(&admin, "PUT", &path, &changed).await;
+            assert_eq!(answer.status, StatusCode::OK, "{mode} {field}");
+            // On this machine no key is needed
+            let answer = setup.ask(LOCAL, "PUT", &path, &[], &zone).await;
+            assert_eq!(answer.status, StatusCode::OK, "{mode} {field}");
+        }
+        // What stays in FOLO is everyday use in every mode
+        let mut everyday = zone.clone();
+        everyday["ambient"]["level"] = json!(0.5);
+        everyday["reactive"] = json!("auto");
+        // The same size, as a browser writes whole numbers
+        everyday["bounds"] = json!({"x": 4, "y": 4, "z": 2.5});
+        let answer = setup.with_key(&control, "PUT", &path, &everyday).await;
+        assert_eq!(answer.status, StatusCode::OK, "{mode}: {}", answer.body);
+        // A body that leaves a synced field out sets its default, which is a change too
+        if writes {
+            let mut without = zone.clone();
+            without.as_object_mut().unwrap().remove("type");
+            let answer = setup.with_key(&control, "PUT", &path, &without).await;
+            answer.is(403, "insufficient_scope");
+        }
     }
     setup.stop().await;
 }
