@@ -371,6 +371,46 @@ test.describe("on a phone", () => {
     expect(await page.evaluate(() => scrollY)).toBe(0);
   });
 
+  test("an edit on its way doesn't move the page under the finger", async ({ page }) => {
+    const server = await node(page);
+    // Fills the header's first line, and no more
+    server.now.info.name = "Den";
+    await settled(page, "zone-setup");
+    const map = page.getByLabel("Map of the zone's lights, seen from above");
+    const before = await box(map);
+    expect(await overflowing(page)).toEqual([]);
+    await page.route("**/api/v1/zones/*", () => undefined);
+    await map.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("PageDown");
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByText("Unsaved", { exact: true })).toBeVisible();
+    expect((await box(map)).y).toBe(before.y);
+  });
+
+  test("signing in and the other controllers fit, and fingers hit their controls", async ({ page }, info) => {
+    await node(page);
+    await settled(page, "system");
+    const menu = page.locator("header").getByRole("button").first();
+    await menu.tap();
+    const list = page.getByRole("group", { name: "Controllers" });
+    await expect(list).toBeFocused();
+    expect(await overflowing(page)).toEqual([]);
+    expect(await small(page.locator("body"))).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+
+    await page.route("**/api/v1/state", (route) =>
+      route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "a key is needed" } } }),
+    );
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Sections" })).toBeHidden();
+    await page.screenshot({ path: `screenshots/responsive/${info.project.name}-phone-sign-in.png`, fullPage: true });
+    expect(await overflowing(page)).toEqual([]);
+    expect(await small(page.locator("body"))).toEqual([]);
+  });
+
   test("a segment opens in a sheet, whose sliders have steppers", async ({ page }, info) => {
     const server = await node(page);
     await settled(page, "editor");

@@ -37,7 +37,10 @@ const calm = {
  */
 async function beside(page: Page): Promise<void> {
   const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
-  if (width < 600) await page.setViewportSize({ width: 640, height });
+  if (width >= 600) return;
+  // Three pixels to each of the page's, which CI's WebKit draws slowly
+  test.slow();
+  await page.setViewportSize({ width: 640, height });
 }
 
 test("the brightness is one value in two places, clamped, and never written over while typed", async ({ page }) => {

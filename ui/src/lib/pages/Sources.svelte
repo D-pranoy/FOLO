@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
 
   import { focusLost, pageStart } from "../a11y/focus";
+  import type { Scope } from "../access/access";
   import SourcesPage from "../sources/SourcesPage.svelte";
   import type { Session } from "../stores/session";
   import { wizardSource } from "../wizards/screen/screen";
@@ -12,9 +13,11 @@
     session: Session;
     /** Whether the Advanced switch is on. */
     advanced: boolean;
+    /** What the browser's key may do. */
+    scope: Scope;
   }
 
-  let { session }: Props = $props();
+  let { session, scope }: Props = $props();
   let syncing = $state(wizardSource(location.hash));
 
   // Its wizard takes the focus; when that goes, the page starts anew
@@ -33,5 +36,5 @@
     <ScreenSync {session} source={syncing} onclose={() => (location.hash = "#/sources")} />
   {/key}
 {:else}
-  <div class="cards"><SourcesPage {session} /></div>
+  <div class="cards"><SourcesPage {session} {scope} /></div>
 {/if}

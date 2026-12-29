@@ -1,6 +1,11 @@
 <!-- The page the node serves: the header, the sections and the one that is open. -->
 <script lang="ts">
   import { askingSaid } from "./lib/a11y/announce";
+  import type { Scope } from "./lib/access/access";
+  import Login from "./lib/access/Login.svelte";
+  import Refused from "./lib/access/Refused.svelte";
+  import { followScope } from "./lib/access/scope";
+  import ScopeNote from "./lib/access/ScopeNote.svelte";
   import { reduceTransparency, setReduceTransparency } from "./lib/appearance";
   import NavIcon from "./lib/components/NavIcon.svelte";
   import PageStart from "./lib/components/PageStart.svelte";
@@ -11,6 +16,7 @@
   import SkipLink from "./lib/components/SkipLink.svelte";
   import Switch from "./lib/components/Switch.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
+  import HostMenu from "./lib/hosts/HostMenu.svelte";
   import { toReaction, type Reaction } from "./lib/logic/reactions";
   import { routeHref, routeOf, ROUTES, subrouteOf } from "./lib/logic/routes";
   import Devices from "./lib/pages/Devices.svelte";
@@ -31,12 +37,30 @@
   import { fits, taskHref, taskOf, TASKS, type TaskId } from "./lib/wizards/tasks";
 
   const session = createSession({
+    ...(typeof BroadcastChannel === "undefined" ? {} : { tabs: new BroadcastChannel("folo.session") }),
     onNotice: ({ reason }) =>
       toast(reason === "restarted" ? "Reloaded: the controller restarted" : "Reloaded: changed elsewhere"),
   });
   const { app, live, saveState } = session;
 
-  const SECTIONS = { zones: Zones, sources: Sources, devices: Devices, system: System };
+  // What this browser's key may do; null until it is known
+  const scope = followScope(session);
+  const inside = $derived($app.loaded && !$app.signedOut);
+  // The setup follows the scope the session began with: a later change must not
+  // open it over what the page shows, such as a code that is shown only once.
+  // Only a scope that couldn't be read at first is put right
+  const scopeKnown = scope.known;
+  let setupScope = $state<Scope | null>(null);
+  let setupSettled = false;
+  $effect(() => {
+    if ($scope && setupSettled) return;
+    setupScope = $scope;
+    setupSettled = !!$scope && $scopeKnown;
+  });
+  const signOut = (): void =>
+    void session.signOut().catch((cause: unknown) => toast(`Couldn't sign out: ${(cause as Error).message}`));
+
+  const SECTIONS = { zones: Zones, sources: Sources, devices: Devices };
   let route = $state(routeOf(location.hash));
   let subroute = $state(subrouteOf(location.hash));
   let firstRun = $state<FirstRun>();
@@ -44,14 +68,32 @@
   // before the photosensitivity warning is answered, whatever the address says
   let settingUp = $state(true);
   let warned = $state(false);
+  let hostsOpen = $state(false);
+  // What the page shows waits for the key's scope, and so does the setup
+  const ready = $derived(inside && !!$scope && !!setupScope);
+  // Another key may owe the warning that the last one had answered
+  $effect.pre(() => {
+    if (!inside) {
+      settingUp = true;
+      warned = false;
+    }
+  });
   let task = $state(taskOf(location.hash));
-  const Task = $derived(warned && task && fits(task, $app.info?.role) ? BUILT[task] : undefined);
+  // Each task needs admin access
+  const canSetUp = $derived(ready && $scope === "admin");
+  const Task = $derived(canSetUp && warned && task && fits(task, $app.info?.role) ? BUILT[task] : undefined);
 
   /** The first run or a task wizard has the page to itself. */
-  const alone = $derived(($app.loaded && settingUp) || !!Task);
+  const alone = $derived((ready && settingUp) || !!Task);
 
   const here = $derived(
-    Task && task ? TASKS[task].name : alone ? "Setup" : (ROUTES.find(([id]) => id === route)?.[1] ?? ""),
+    $app.signedOut
+      ? "Sign in"
+      : Task && task
+        ? TASKS[task].name
+        : alone
+          ? "Setup"
+          : (ROUTES.find(([id]) => id === route)?.[1] ?? ""),
   );
 
   /** Back to the first run, which kept its place, or to the task's section. */
@@ -69,7 +111,10 @@
 
   $effect(() => {
     session.start();
-    return () => session.stop();
+    return () => {
+      scope.stop();
+      session.stop();
+    };
   });
 
   // A phone's layout has other places for the same fields: turning it rebuilds them
@@ -120,33 +165,45 @@
 />
 
 <SkipLink />
-<div class={["shell", { solo: alone }]}>
+<div class={["shell", { solo: alone || $app.signedOut }]}>
   <header>
     <h1>FOLO</h1>
+    <!-- Also while signed out: another controller may be the one that is wanted -->
+    <button
+      type="button"
+      class="btn host"
+      aria-expanded={hostsOpen}
+      aria-controls={hostsOpen ? "controllers" : undefined}
+      onclick={() => (hostsOpen = !hostsOpen)}
+    >
+      {$app.info?.name ?? "Controllers"} <span aria-hidden="true">▾</span>
+    </button>
     <span class="pills">
-      {#if $app.loaded && $live.state !== "online"}
+      {#if inside && $live.state !== "online"}
         <Pill label="Offline" status="err" />
       {/if}
-      {#if asking && !alone && route !== "sources"}
+      {#if asking && canSetUp && !alone && route !== "sources"}
         <a class="link" href={routeHref("sources")}>
           <Pill label={askingSaid(asking)} status="warn" />
         </a>
       {/if}
-      {#if $saveState === "failed"}
+      {#if $app.signedOut}
+        <Pill label="Signed out" status="warn" />
+      {:else if $saveState === "failed"}
         <Pill label="Save failed" status="err" />
         <button type="button" class="btn" onclick={() => void session.retry()}>Retry</button>
       {:else if $saveState === "unsaved"}
-        <Pill label="Unsaved" status="warn" />
+        <span class="unsaved"><Pill label="Unsaved" status="warn" /></span>
       {/if}
-      {#if !alone}
+      {#if !alone && !$app.signedOut}
         <Switch label="Advanced" checked={$advanced} onchange={setAdvanced} />
       {/if}
     </span>
-    <PageStatus connection={$live.state} save={$saveState} asking={alone ? 0 : asking} />
+    <PageStatus connection={$live.state} save={$saveState} asking={alone || !canSetUp ? 0 : asking} />
   </header>
 
   <!-- A wizard has the page to itself. A row, a column or the bottom bar, by width -->
-  <nav aria-label="Sections" hidden={alone}>
+  <nav aria-label="Sections" hidden={alone || $app.signedOut}>
     {#each ROUTES as [id, name] (id)}
       <a href={routeHref(id)} aria-current={route === id ? "page" : undefined}>
         <NavIcon route={id} />
@@ -155,13 +212,32 @@
     {/each}
   </nav>
 
+  {#snippet connected()}
+    <p>You are connected to {$app.info?.name}. What this device may change is up to the key it uses.</p>
+  {/snippet}
+
   <main>
-    {#if $app.loaded}
-      <FirstRun bind:this={firstRun} bind:open={settingUp} bind:warned {session} paused={!!Task} />
+    <HostMenu own={$app.info} bind:open={hostsOpen} />
+    <Refused {session} />
+    {#if inside && setupScope}
+      <!-- Without admin access there is nothing to set up here but the warning -->
+      <FirstRun
+        bind:this={firstRun}
+        bind:open={settingUp}
+        bind:warned
+        {session}
+        paused={!!Task}
+        {...setupScope === "control" ? { flow: "client" as const, pages: { connect: connected } } : {}}
+      />
     {/if}
 
     <PageStart name={here} away={alone} />
-    {#if !$app.loaded}
+    {#if inside && $scope === "control" && !alone && ["zones", "sources", "devices"].includes(route)}
+      <ScopeNote onsignout={signOut} />
+    {/if}
+    {#if $app.signedOut}
+      <Login {session} unsaved={$saveState === "failed"} />
+    {:else if !ready || !$scope}
       <Panel>
         <p role="status">{$app.error ? `Can't reach FOLO (${$app.error.message}). Trying again…` : "Connecting…"}</p>
       </Panel>
@@ -173,16 +249,19 @@
       <Home {session} {palettes} {reactions} bind:picked />
     {:else if route === "scenes"}
       <Scenes {session} {palettes} {reactions} editing={subroute === "edit"} bind:picked />
+    {:else if route === "system"}
+      {#if canSetUp}<TaskLinks section={route} role={$app.info?.role} />{/if}
+      <System {session} advanced={$advanced} scope={$scope} />
     {:else}
       {const Section = $derived(SECTIONS[route])}
-      <TaskLinks section={route} role={$app.info?.role} />
-      <Section {session} advanced={$advanced} />
+      {#if canSetUp}<TaskLinks section={route} role={$app.info?.role} />{/if}
+      <Section {session} advanced={$advanced} scope={$scope} />
     {/if}
 
     <footer>
       <Switch label="Reduce transparency" bind:checked={reduce} onchange={setReduceTransparency} />
       <a class="link" href="./gallery.html">Component gallery</a>
-      {#if $app.loaded && !alone}
+      {#if ready && !alone}
         <button type="button" class="btn" onclick={() => firstRun?.resume()}>Open setup</button>
       {/if}
     </footer>
@@ -220,6 +299,14 @@
 
   h1 {
     font-size: 18px;
+  }
+
+  .host {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .pills {
@@ -274,6 +361,21 @@
   }
 
   @media (max-width: 599.98px) {
+    /* It comes with the first move of a drag: a new line in the header would shift the page under the finger */
+    header {
+      position: relative;
+    }
+
+    .unsaved {
+      position: absolute;
+      top: 100%;
+      right: 0;
+      z-index: 5;
+      background: var(--glass-solid);
+      border-radius: 999px;
+      pointer-events: none;
+    }
+
     /* Darker than a panel, and its names in the text colour: anything may scroll past under it */
     nav {
       background: linear-gradient(var(--glass-over), var(--glass-over)), var(--glass);
