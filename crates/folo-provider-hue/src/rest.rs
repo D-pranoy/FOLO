@@ -108,9 +108,15 @@ impl fmt::Debug for BridgeClient {
 
 /// The most the event stream may hold of a message that isn't finished.
 const MAX_PENDING: usize = 1 << 20;
+/// The longest answer taken: whatever answers at the address decides its length.
+const MAX_ANSWER: usize = 8 << 20;
+/// The longest `/api/config`, which is asked before anything is believed.
+const MAX_CONFIG: usize = 64 << 10;
 
 /// How many times a `429` is waited out.
 const RATE_LIMIT_TRIES: u32 = 3;
+/// The longest a `429`'s `Retry-After` is obeyed: the device says it, so it isn't trusted.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 
 impl BridgeClient {
     /// A client that checks the bridge with `tls` (see [`crate::trust`]).
@@ -125,6 +131,8 @@ impl BridgeClient {
     ) -> Result<Self, ProviderError> {
         let http = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
+            // A bridge doesn't redirect, and a device posing as one mustn't send us elsewhere
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(limits.connect_timeout)
             .pool_max_idle_per_host(limits.concurrent)
             .build()
@@ -174,6 +182,17 @@ impl BridgeClient {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(StatusCode, reqwest::header::HeaderMap, Vec<u8>), RestError> {
+        self.send_at_most(method, path, body, MAX_ANSWER).await
+    }
+
+    /// [`send`](Self::send), refusing an answer longer than `limit` bytes.
+    async fn send_at_most(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        limit: usize,
+    ) -> Result<(StatusCode, reqwest::header::HeaderMap, Vec<u8>), RestError> {
         let _slot = self
             .slots
             .acquire()
@@ -193,14 +212,14 @@ impl BridgeClient {
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.parse::<u64>().ok())
-                    .map(Duration::from_secs);
+                    .map(|seconds| Duration::from_secs(seconds).min(MAX_RETRY_AFTER));
                 tokio::time::sleep(told.unwrap_or(wait)).await;
                 wait *= 2;
                 continue;
             }
             let headers = response.headers().clone();
-            let bytes = response.bytes().await.map_err(unreachable)?;
-            return Ok((status, headers, bytes.to_vec()));
+            let bytes = read_at_most(response, limit).await?;
+            return Ok((status, headers, bytes));
         }
         Err(RestError::RateLimited)
     }
@@ -221,7 +240,11 @@ impl BridgeClient {
     /// # Errors
     /// [`RestError`] when the bridge can't be reached or answers something else.
     pub async fn public_config(&self) -> Result<Value, RestError> {
-        self.json(Method::GET, "/api/config", None).await
+        let (status, _, bytes) = self
+            .send_at_most(Method::GET, "/api/config", None, MAX_CONFIG)
+            .await?;
+        check_status(status, &bytes)?;
+        serde_json::from_slice(&bytes).map_err(|e| RestError::Malformed(e.to_string()))
     }
 
     /// `POST /api`: one pairing attempt. The bridge answers with a list of one result.
@@ -424,6 +447,18 @@ fn unreachable(e: reqwest::Error) -> RestError {
         }
         None => RestError::Unreachable(chain),
     }
+}
+
+/// The body of an answer, when it is no longer than `limit` bytes.
+async fn read_at_most(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, RestError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
+        if body.len() + chunk.len() > limit {
+            return Err(RestError::Malformed("the answer is too long".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 fn error_chain(error: &dyn std::error::Error) -> String {

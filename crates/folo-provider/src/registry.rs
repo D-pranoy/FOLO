@@ -3,12 +3,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use tokio::sync::mpsc;
+
+use crate::traits::{PairFailure, PairRequest, PairWaiting};
+use crate::types::BoxFuture;
 
 use std::time::Duration;
 
 use folo_protocol::generated::{
-    DiscoveredDevice, HueSettings, HyperionSettings, ProviderInstance, ProviderInstanceKind,
-    ProviderSecrets, ProviderSettings, WledSettings,
+    DiscoveredDevice, HueBridge, HueSettings, HyperionSettings, ProviderInstance,
+    ProviderInstanceKind, ProviderSecrets, ProviderSettings, WledSettings,
 };
 use serde_json::Value;
 
@@ -95,10 +99,14 @@ impl std::error::Error for CreateError {}
 
 /// The kinds a node has. A node registers the kinds it implements; the others are absent, and
 /// their instances exist as configuration only.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Registry {
     kinds: BTreeMap<ProviderInstanceKind, Arc<dyn ProviderKind>>,
+    guard: Option<Guard>,
 }
+
+/// Decides whether an instance may be used at all; an error says why not.
+type Guard = Arc<dyn Fn(&ProviderInstance) -> Result<(), String> + Send + Sync>;
 
 impl Registry {
     #[must_use]
@@ -109,6 +117,15 @@ impl Registry {
     /// Adds a kind, replacing one registered for the same kind before.
     pub fn register(&mut self, kind: Arc<dyn ProviderKind>) {
         self.kinds.insert(kind.kind(), kind);
+    }
+
+    /// Refuses the instances `guard` refuses, whatever their kind says, before anything reaches
+    /// for their device: the demo allows its own fakes only.
+    pub fn restrict(
+        &mut self,
+        guard: impl Fn(&ProviderInstance) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        self.guard = Some(Arc::new(guard));
     }
 
     #[must_use]
@@ -148,6 +165,44 @@ impl Registry {
         found
     }
 
+    /// Pairs with an instance's device ([`ProviderKind::pair`]); `None` when its kind isn't
+    /// registered or has no pairing.
+    #[must_use]
+    pub fn pair<'a>(
+        &'a self,
+        instance: &'a ProviderInstance,
+        request: PairRequest,
+        waiting: mpsc::Sender<PairWaiting>,
+    ) -> Option<BoxFuture<'a, Result<ProviderSecrets, PairFailure>>> {
+        let provider = self.kinds.get(&instance.kind)?;
+        // As in `create`: nothing may reach for a device the guard refuses
+        if let Some(guard) = &self.guard
+            && let Err(why) = guard(instance)
+        {
+            return Some(Box::pin(std::future::ready(Err(PairFailure::Failed(why)))));
+        }
+        provider.pair(instance, request, waiting)
+    }
+
+    /// Asks which device is at a candidate's address ([`ProviderKind::probe`]); `None` when its
+    /// kind isn't registered or can't tell.
+    #[must_use]
+    pub fn probe<'a>(
+        &'a self,
+        candidate: &'a ProviderInstance,
+    ) -> Option<BoxFuture<'a, Result<HueBridge, ProviderError>>> {
+        let provider = self.kinds.get(&candidate.kind)?;
+        // As in `create`: nothing may reach for a device the guard refuses
+        if let Some(guard) = &self.guard
+            && let Err(why) = guard(candidate)
+        {
+            return Some(Box::pin(std::future::ready(Err(ProviderError::Refused(
+                why,
+            )))));
+        }
+        provider.probe(candidate)
+    }
+
     /// Makes the provider of an instance.
     ///
     /// # Errors
@@ -164,6 +219,9 @@ impl Registry {
                 runbook: runbook(kind),
             });
         };
+        if let Some(guard) = &self.guard {
+            guard(instance).map_err(|why| CreateError::Provider(ProviderError::Failed(why)))?;
+        }
         provider
             .create(instance, secrets)
             .map_err(CreateError::Provider)

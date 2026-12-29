@@ -1,6 +1,6 @@
 # ADR-0036: The controller's output: zones, projection and adapters
 
-Status: Accepted
+Status: Accepted · D4 superseded by [ADR-0046](ADR-0046-same-target-id.md)
 Date: 2026-10-26
 
 ## Context

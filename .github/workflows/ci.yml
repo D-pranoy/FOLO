@@ -1,7 +1,7 @@
 # CI v0 (RB-01 step 9 and 10, ADR-0019): Python and Rust checks on Windows
 # and Linux, cargo-deny, the contract checks (RB-02 step 6), the UI's checks
 # (RB-11), the packaging smoke tests and the Linux capture backend's tests
-# (RB-14, ADR-0037 D22).
+# (RB-14, ADR-0037 D22), and the controller image (RB-22).
 # Actions are pinned by commit (the comment gives the release); the token is
 # read-only.
 name: CI
@@ -108,6 +108,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: The controller-only node of the Docker image (RB-22, ADR-0055 D1)
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy -p folo-node --no-default-features --all-targets --locked -- -D warnings
+          cargo test -p folo-node --no-default-features --locked --test controller_only --test cli
       - name: The live messages the node sent in its tests against AsyncAPI (RB-07 step 7)
         run: uv run python scripts/conformance.py messages target/tmp/live-messages
 
@@ -145,6 +150,39 @@ jobs:
         run: cargo test -p folo-capture-core -p folo-capture-linux -p folo-capture --all-features --locked
       - name: GPU downscale tests, showing whether the DMA-BUF import ran or was skipped
         run: cargo test -p folo-capture-linux --all-features --locked --test gpu -- --nocapture
+
+  # The capture agent as a Linux release needs it: optimised, with the portal
+  # backend that `package-node`'s Ubuntu 22.04 builds leave off. ADR-0054
+  # (Proposed) makes this the host that builds the released one (RB-21 step 6).
+  package-capture-linux:
+    name: folo-capture with the portal (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: The headers to build against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config
+      - run: cargo build --release --locked -p folo-capture --features portal
+      - name: Smoke test (listing the portal's one entry asks for no consent)
+        run: |
+          ./target/release/folo-capture --version
+          ./target/release/folo-capture --backend portal screens --json | tee screens.json
+          grep -q '"portal"' screens.json
+      - name: The libraries it links are declared, and the glibc it needs (ADR-0054 D4)
+        run: |
+          python3 scripts/archives.py libraries target/release/folo-capture
+          objdump -T target/release/folo-capture | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
 
   cargo-deny:
     name: cargo-deny
@@ -232,7 +270,17 @@ jobs:
       - name: The client API against OpenAPI, on a node of its own (RB-07 step 7)
         run: |
           cargo build --locked -p folo-node
-          uv run python scripts/conformance.py api --node target/debug/folo
+          uv run python scripts/conformance.py api --node target/debug/folo $SEED
+        env:
+          # A pull request fails for what it changes, not for the draw; pushes to v1 keep
+          # looking for new cases. The log ends with the seed, to repeat a run with --seed
+          SEED: ${{ github.event_name == 'pull_request' && '--seed 1' || '' }}
+      - name: The Python client library against a node of its own, and its package (RB-18 step 2)
+        run: |
+          uv run pytest tests/test_client_library.py
+          uv build --package python-folo --out-dir "$RUNNER_TEMP/python-folo"
+        env:
+          FOLO_NODE: target/debug/folo
       - name: The node serves the UI it was built with (RB-11 step 1)
         run: |
           ./target/debug/folo --home "$RUNNER_TEMP/ui-node" --port 8790 &
@@ -242,6 +290,10 @@ jobs:
           script=$(grep -o 'assets/[^"]*\.js' index.html | head -1)
           curl -fsS "$base/$script" > /dev/null
           curl -fsS "$base/gallery.html" | grep -q 'component gallery'
+      - name: The third-party notices list what the programs, the engine and the UI are built with (RB-24 step 5)
+        run: |
+          (cd ui && npx vite build --sourcemap --outDir "$RUNNER_TEMP/ui-maps")
+          uv run python scripts/notices.py check --ui-maps "$RUNNER_TEMP/ui-maps"
 
   package-studio:
     name: Frozen studio (${{ matrix.os }})
@@ -265,8 +317,38 @@ jobs:
       - name: Smoke test
         run: ./dist/folo-studio/folo-studio --help
 
-  package-node:
-    name: folo binary (${{ matrix.os }})
+  # The engine installed as a package rather than run from the checkout: the
+  # node runs `folo-source` from beside itself or the PATH (ADR-0034 D9).
+  package-source:
+    name: Installed engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the version from the tags
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --no-dev --no-editable
+      - name: Smoke test (the migration runs the clamper, which needs the packaged schemas)
+        run: |
+          bin="$PWD/.venv/bin"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$PWD/.venv/Scripts"; fi
+          studio="$PWD/tests/golden/migration/default/studio.json"
+          cd "$RUNNER_TEMP"
+          "$bin/folo-source" migrate-v1 "$studio" migrated
+          test -s migrated/zones.json
+
+  # The engine as a release ships it (RB-23 step 1): frozen with its schema
+  # file, and run from the frozen folder.
+  package-frozen-source:
+    name: Frozen engine (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -275,6 +357,141 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # hatch-vcs reads the version from the tags
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --group packaging
+      - name: PyInstaller one-dir build
+        run: uv run pyinstaller --noconfirm packaging/folo-source.spec
+      - name: The notices cover what was frozen (RB-24 step 5)
+        run: uv run python scripts/notices.py engine build/folo-source
+      - name: A session D-Bus for the media input
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus
+      - name: Smoke test (the schema file, the link, demo frames and the media input's modules)
+        run: |
+          bus=()
+          if [ "$RUNNER_OS" = Linux ]; then bus=(dbus-run-session --); fi
+          "${bus[@]}" uv run python scripts/smoke_frozen_source.py dist/folo-source/folo-source --real-inputs
+
+  # The controller image on both architectures, each on its own kind of runner
+  # (RB-22 step 5): built, run and thrown away. Nothing is pushed; docker.yml
+  # (RB-23 step 4) will publish it. A green run on both shows that the image
+  # builds as a static binary (docker/Dockerfile stops otherwise), that both ways
+  # to start it in docs/guides/docker.md work, and everything that
+  # scripts/smoke_container.py lists, with nothing left out.
+  controller-image:
+    name: Controller image (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the effect engine's version from the tags
+          persist-credentials: false
+      - name: Build the image
+        run: |
+          docker build --file docker/Dockerfile --tag folo:ci .
+          case "$(uname -m)" in x86_64) want=amd64 ;; aarch64) want=arm64 ;; esac
+          test "$(docker image inspect --format '{{.Architecture}}' folo:ci)" = "$want"
+      - name: Start it as the guide does, on host networking and then on a bridge network with bridge.env
+        working-directory: docker
+        env:
+          FOLO_IMAGE: folo:ci
+        run: |
+          start() {
+            docker compose up --detach --no-build --pull never --wait --wait-timeout 120
+            docker compose exec --no-TTY folo folo status
+            curl -fsS "http://$1:8777/api/v1/health"
+            docker compose down --volumes
+          }
+          docker compose config | grep 'network_mode: host'
+          start 127.0.0.1
+          lan=$(hostname -I | cut -d ' ' -f 1)
+          sed "s/192\.168\.1\.10/$lan/" bridge.env > .env
+          docker compose config | grep "host_ip: $lan"
+          start "$lan"
+          rm .env
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: A source for the container to manage, the full node and its effect engine
+        run: |
+          uv sync --locked --no-dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          cargo build --locked -p folo-node
+      - name: Smoke test with each compose file (health, the LAN filter, the keys, a managed source)
+        run: |
+          for file in docker/compose.yaml docker/compose.bridge.yaml; do
+            echo "== $file"
+            python scripts/smoke_container.py --image folo:ci --compose "$file" \
+              --source target/debug/folo --require-engine | tee smoke.txt
+            # Nothing skipped: this line alone, with no NOT CHECKED before it
+            test "$(cat smoke.txt)" = 'smoke test passed'
+          done
+
+  # The systemd units with an old and a current systemd (RB-21 steps 1 and 7).
+  # Stand-ins take the place of the programs they start.
+  linux-units:
+    name: systemd units (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stand-ins, and the user of folo-controller.service
+        run: |
+          sudo install -Dm755 /usr/bin/true /usr/lib/folo/folo
+          sudo install -Dm755 /usr/bin/true /usr/lib/folo/folo-capture
+          sudo systemd-sysusers "$PWD/packaging/linux/sysusers.d/folo.conf"
+          getent passwd folo
+      - name: systemd-analyze verify
+        run: packaging/linux/check-units.sh
+
+  # The Arch package (RB-21 steps 5 and 7), packed from an archive of stand-ins.
+  # Arch has no versions to pin: the check always runs against current packages.
+  package-arch:
+    name: Arch package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: makepkg, namcap, installing it, and systemd-analyze verify
+        run: docker run --rm -v "$PWD:/repo:ro" archlinux:base-devel bash /repo/packaging/arch/check.sh
+
+  package-node:
+    name: folo binary (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Windows has no Visual C++ runtime of its own, so the released programs have
+      # it built in (RB-23 step 1); only Windows builds read this variable. The
+      # archive's check refuses a program that needs vcruntime140.dll
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the effect engine's version from the tags
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
@@ -283,6 +500,84 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI, so the node below embeds it (ADR-0035 D7)
+        run: |
+          npm ci
+          npm run build
+        working-directory: ui
       - run: cargo build --release --locked
       - name: Smoke test
         run: ./target/release/folo --version
+      - name: The node serves the UI it was built with, not the page of a build without one
+        run: |
+          ./target/release/folo --home "$RUNNER_TEMP/ui-node" --port 8790 &
+          trap 'kill $!' EXIT
+          base=http://127.0.0.1:8790
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused "$base/" > "$RUNNER_TEMP/index.html"
+          script=$(grep -o 'assets/[^"]*\.js' "$RUNNER_TEMP/index.html" | head -1)
+          test -n "$script"
+          curl -fsS "$base/$script" > /dev/null
+      # RB-23 step 6. The archives stay in the job: nothing is published. The
+      # agent in the Linux one has no portal backend, which a release takes from
+      # package-capture-linux's host (ADR-0054).
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Freeze the effect engine
+        run: |
+          uv sync --locked --group packaging
+          uv run pyinstaller --noconfirm packaging/folo-source.spec
+      - name: Assemble the archives and check their layout
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          version=$(./target/release/folo --version | awk '{print $2}')
+          arch=x64
+          if [ "$RUNNER_ARCH" = ARM64 ]; then arch=arm64; fi
+          types=(linux-headless)
+          end=
+          if [ "$RUNNER_OS" = Windows ]; then
+            types=(windows-headless windows-portable)
+            end=.exe
+          fi
+          for type in "${types[@]}"; do
+            uv run python scripts/archives.py build --type "$type" --arch "$arch" --version "$version" \
+              --node "target/release/folo$end" --agent "target/release/folo-capture$end" \
+              --launcher "target/release/folo-launcher$end" --engine dist/folo-source --out dist/archives
+          done
+          uv run python scripts/archives.py check dist/archives/*.*
+          uv run python scripts/archives.py sums dist/archives
+          cat dist/archives/SHA256SUMS
+      # The archive was refused above if one of these were undeclared
+      # (packaging/*/libraries.txt); this shows them in the log.
+      - name: The libraries the programs link
+        run: |
+          end=
+          if [ "$RUNNER_OS" = Windows ]; then end=.exe; fi
+          uv run python scripts/archives.py libraries \
+            "target/release/folo$end" "target/release/folo-capture$end" "target/release/folo-launcher$end" "dist/folo-source/folo-source$end"
+      - name: The launcher of an unpacked archive starts the node, which runs the engine beside it
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          archives=("$PWD"/dist/archives/folo_*)
+          cd "$RUNNER_TEMP/unpacked"
+          if [ "$RUNNER_OS" = Windows ]; then 7z x "${archives[0]}" > /dev/null; else tar xzf "${archives[0]}"; fi
+          cd folo_*
+          versions/*/folo-capture --version
+          home="$RUNNER_TEMP/archive-node"
+          ./folo --home "$home" --port 8791 &
+          # Windows ends the launcher alone, and not the node it started
+          trap 'kill $!; if [ "$RUNNER_OS" = Windows ]; then taskkill //F //IM folo.exe || true; fi' EXIT
+          for _ in $(seq 60); do
+            ./folo --home "$home" status --port 8791 --json > status.json || true
+            if grep -A 4 '"folo-source"' status.json | grep -q '"running"'; then exit 0; fi
+            sleep 1
+          done
+          cat status.json
+          exit 1

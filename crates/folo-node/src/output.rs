@@ -7,13 +7,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use folo_controller::{Media, OutputCore, Pattern, PatternError, ZoneLive};
+use folo_controller::{
+    FrameOutcome, FrameRefused, Media, OutputCore, Pattern, PatternError, STALE_US, ZoneLive,
+};
 use folo_library::backup::LED_COUNTS;
 use folo_protocol::frames::{
     FrameError, Pixels, SURFACE_HEADER_LEN, SurfaceFrame, decode_surface, encode_surface,
 };
 use folo_protocol::generated::{
-    ProviderInstance, ProviderInstanceKind, ProviderInstanceOutput, ProviderSecrets, Target, Zone,
+    ProviderInstance, ProviderInstanceKind, ProviderInstanceOutput, Target, Zone,
 };
 use folo_provider::{
     DescribedTarget, ElementFrame, Provider, ProviderState, ProviderStatus, Registry, SenderConfig,
@@ -22,15 +24,16 @@ use folo_provider::{
 use folo_provider_hyperion::DESCRIBE_EVERY;
 use folo_provider_hyperion::layout::{Seen, follow_led_counts};
 use folo_store::Doc;
-use folo_supervisor::Stamped;
-use folo_supervisor::config::LOCAL_SOURCE;
+use folo_supervisor::{SourceLink, Stamped};
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
+use crate::ingest::{Place, Sent};
 use crate::live::ConfigSummary;
 use crate::node::Node;
+use crate::providers::SecretsFile;
 use crate::zones;
 
 /// The output task steps at least this often (ADR-0036 D2).
@@ -66,7 +69,7 @@ struct Starting {
     config: SenderConfig,
 }
 
-/// What the engine's link sent that the output task has taken.
+/// What a source's link sent that the output task has taken.
 #[derive(Default)]
 struct Intake {
     /// The newest update taken.
@@ -75,6 +78,18 @@ struct Intake {
     links: u64,
     /// An LZ4 frame was logged on this link.
     told_lz4: bool,
+}
+
+/// What the output task has taken of a program that ingests frames (ADR-0050).
+struct ProgramIntake {
+    /// Its connection: a new one starts over.
+    connection: u64,
+    /// The newest update taken.
+    update: u64,
+    /// The surfaces it is active on, and when its last frame for each was taken (µs).
+    active: HashMap<Place, u64>,
+    /// A refused frame was logged: it goes on sending 60 a second.
+    told: bool,
 }
 
 /// The documents the output was configured from, by identity: the store replaces a document on
@@ -106,7 +121,10 @@ pub struct Output {
     /// Senders being stopped, by instance: an instance that changed, went away or was disabled
     /// releases its targets, and a sender of the same instance starts only once they're done.
     retiring: Mutex<HashMap<String, Vec<JoinHandle<()>>>>,
-    intake: Mutex<Intake>,
+    /// By source.
+    intakes: Mutex<HashMap<String, Intake>>,
+    /// By ingest token, whose id is the program's source id.
+    programs: Mutex<HashMap<String, ProgramIntake>>,
     published: Mutex<Published>,
 }
 
@@ -121,6 +139,8 @@ pub enum TestRefused {
     UnknownTarget(String),
     /// Another active zone drives these targets (`409 target_busy`).
     Busy(Vec<String>),
+    /// The photosensitivity warning isn't answered (`409 output_held`).
+    Held,
 }
 
 impl Output {
@@ -134,7 +154,8 @@ impl Output {
             configured: Mutex::new(Configured::default()),
             instances: Mutex::new(BTreeMap::new()),
             retiring: Mutex::new(HashMap::new()),
-            intake: Mutex::new(Intake::default()),
+            intakes: Mutex::default(),
+            programs: Mutex::default(),
             published: Mutex::new(Published::default()),
         }
     }
@@ -172,12 +193,17 @@ impl Output {
     }
 
     /// One step: the configuration if it changed, what the engine sent, the core's step, the
-    /// frames to the senders and the live data.
+    /// frames to the senders and the live data. While the light output is held (ADR-0049 D2)
+    /// every sender gets the empty frame, which starts nothing; the live data goes on.
     pub fn step(&self, node: &Node) {
+        // Before the zones are read: an answer limits them first and releases the output last,
+        // so a step that finds it released has the limiters too
+        let held = node.flash_warning.held();
         let mut core = locked(&self.core);
         self.configure(node, &mut core);
         let now = self.now_us();
-        self.take_engine_data(node, &mut core, now);
+        self.take_sources(node, &mut core, now);
+        self.take_programs(node, &mut core, now);
         let mut out = core.step(now);
         drop(core);
         self.start_ready();
@@ -194,6 +220,7 @@ impl Output {
                 let frame = out
                     .frames
                     .remove(id)
+                    .filter(|_| !held)
                     .unwrap_or_else(|| ElementFrame::new(now, Vec::new()));
                 running.sender.submit(frame);
             }
@@ -239,10 +266,10 @@ impl Output {
                 }
             }
             // A pattern ends when another active zone now drives its target, on overlapping
-            // addresses too (the core ends those that share the id)
+            // addresses too (the core ends those on the same target)
             for (zone, target) in core.patterns() {
                 if zones::busy(&zones_doc, &zone, &target) {
-                    core.stop_pattern(&target);
+                    core.stop_pattern(&zone, &target);
                 }
             }
         }
@@ -254,7 +281,10 @@ impl Output {
     fn reconcile(&self, node: &Node, providers: &Value, zones: &[Zone]) {
         let mut targets: Vec<Target> = Vec::new();
         for target in zones.iter().flat_map(|z| &z.targets) {
-            if !targets.iter().any(|t| t.id == target.id) {
+            let known = targets
+                .iter()
+                .any(|t| t.id == target.id && t.provider.instance == target.provider.instance);
+            if !known {
                 targets.push(target.clone());
             }
         }
@@ -264,7 +294,6 @@ impl Output {
             .flatten()
             .map(|p| (p.clone(), folo_provider::instance_of(p).ok()))
             .collect();
-        let mut secrets: Option<Value> = None;
         let mut held = locked(&self.instances);
         let mut before = std::mem::take(&mut *held);
         for (raw, instance) in instances {
@@ -276,10 +305,7 @@ impl Output {
                 InstanceState::NotImplemented(folo_provider::not_implemented_message(instance.kind))
             } else {
                 let previous = before.remove(&id);
-                let secrets = secrets.get_or_insert_with(|| {
-                    folo_store::read_secrets(node.store.dir()).unwrap_or_default()
-                });
-                self.instance_state(&instance, raw, &targets, secrets, previous)
+                self.instance_state(&instance, raw, &targets, &node.secrets, previous)
             };
             held.insert(id, state);
         }
@@ -310,7 +336,7 @@ impl Output {
         instance: &ProviderInstance,
         raw: Value,
         targets: &[Target],
-        secrets: &Value,
+        secrets: &SecretsFile,
         previous: Option<InstanceState>,
     ) -> InstanceState {
         let id = instance.id.as_str();
@@ -333,8 +359,8 @@ impl Output {
         let provider = if let Some(provider) = old_provider.filter(|_| same_instance) {
             provider
         } else {
-            let own: Option<ProviderSecrets> =
-                serde_json::from_value(secrets["providers"][id].clone()).ok();
+            // From memory: this runs on an async thread, under the output's locks
+            let own = secrets.credentials(id);
             match self.registry.create(instance, own.as_ref()) {
                 Ok(provider) => provider,
                 Err(error) => {
@@ -402,24 +428,44 @@ impl Output {
         }
     }
 
-    /// Takes the frames, the activity and the now playing the engine sent since the last step.
-    fn take_engine_data(&self, node: &Node, core: &mut OutputCore, now: u64) {
-        let mut intake = locked(&self.intake);
-        let links = *node.supervisor.links().borrow();
+    /// Takes what every source sent since the last step.
+    fn take_sources(&self, node: &Node, core: &mut OutputCore, now: u64) {
+        let links = node.source_links();
+        let mut intakes = locked(&self.intakes);
+        intakes.retain(|source, _| {
+            let paired = links.iter().any(|(id, _)| id == source);
+            if !paired {
+                core.forget_source(source);
+            }
+            paired
+        });
+        for (source, link) in &links {
+            let intake = intakes.entry(source.clone()).or_default();
+            Self::take_source(source, link, intake, core, now);
+        }
+    }
+
+    /// Takes the frames, the activity and the now playing a source sent since the last step.
+    fn take_source(
+        source: &str,
+        link: &SourceLink,
+        intake: &mut Intake,
+        core: &mut OutputCore,
+        now: u64,
+    ) {
+        let links = *link.links().borrow();
         if links != intake.links {
-            // A link made or ended: what the engine sent before is gone
+            // A link made or ended: what the source sent before is gone
             intake.links = links;
             intake.told_lz4 = false;
-            core.forget_source(LOCAL_SOURCE);
+            core.forget_source(source);
         }
-        if !node.supervisor.linked() {
+        if !link.linked() {
             return;
         }
-        let summary = node
-            .supervisor
-            .with_config(|config| config.map(ConfigSummary::of).unwrap_or_default());
+        let summary = link.with_config(|config| config.map(ConfigSummary::of).unwrap_or_default());
         let since = intake.update;
-        let (frames, activity, media, newest) = node.supervisor.received(|received| {
+        let (frames, activity, media, newest) = link.received(|received| {
             let frames: Vec<(u16, Arc<Vec<u8>>)> = received
                 .frames
                 .iter()
@@ -437,10 +483,8 @@ impl Output {
         });
         // A configuration published while the frames were read may have renumbered them:
         // nothing is taken, and the next step reads them again under the new numbering
-        let moved = node
-            .supervisor
-            .with_config(|config| config.map(ConfigSummary::of).unwrap_or_default())
-            != summary;
+        let moved =
+            link.with_config(|config| config.map(ConfigSummary::of).unwrap_or_default()) != summary;
         if moved {
             return;
         }
@@ -451,13 +495,13 @@ impl Output {
             };
             match decode_surface(&bytes) {
                 Ok(frame) => {
-                    if let Err(refused) = core.frame(surface, LOCAL_SOURCE, &frame, now) {
+                    if let Err(refused) = core.frame(surface, source, &frame, now) {
                         log::debug!("dropped a frame of surface {surface}: {refused:?}");
                     }
                 }
                 Err(FrameError::Lz4Unsupported) if !intake.told_lz4 => {
                     intake.told_lz4 = true;
-                    log::warn!("dropped LZ4 frames from the effect engine: LZ4 arrives with RB-16");
+                    log::warn!("dropped LZ4 frames of source {source}: it was asked for none");
                 }
                 Err(error) => log::debug!("dropped a frame of surface {surface}: {error:?}"),
             }
@@ -467,11 +511,73 @@ impl Output {
                 .as_u64()
                 .and_then(|i| summary.surfaces.get(usize::try_from(i).ok()?));
             let active = activity["active"].as_bool().unwrap_or(false);
-            core.activity(LOCAL_SOURCE, surface.map(String::as_str), active, now);
+            core.activity(source, surface.map(String::as_str), active, now);
         }
         if let Some(media) = media {
             let state = media["state"].as_str().unwrap_or_default();
-            core.media(LOCAL_SOURCE, Media::from_state(state));
+            core.media(source, Media::from_state(state));
+        }
+    }
+
+    /// Takes the frames of the programs that ingest them. A token's frames are
+    /// kept by the surfaces it is bound to, and the core takes them only in that
+    /// surface's own zone and where it lists the token as a source (ADR-0050 D4).
+    fn take_programs(&self, node: &Node, core: &mut OutputCore, now: u64) {
+        if node.role != "controller" {
+            return;
+        }
+        let sent = node.ingest.sent();
+        let mut programs = locked(&self.programs);
+        programs.retain(|token, intake| {
+            let same = |s: &Sent| s.token == *token && s.number == intake.connection;
+            let there = sent.iter().any(same);
+            if !there {
+                // Its connection ended, or a new one took its place
+                core.forget_source(token);
+            }
+            there
+        });
+        for program in sent {
+            let token = program.token;
+            let intake = programs.entry(token.clone()).or_insert(ProgramIntake {
+                connection: program.number,
+                update: 0,
+                active: HashMap::new(),
+                told: false,
+            });
+            let since = intake.update;
+            for (place, held) in program.frames {
+                if held.update <= since {
+                    continue;
+                }
+                intake.update = intake.update.max(held.update);
+                // It was checked when it arrived
+                let Ok(frame) = decode_surface(&held.bytes) else {
+                    continue;
+                };
+                match core.frame_in(&place.zone, &place.surface, &token, frame, now) {
+                    Ok(FrameOutcome::Accepted) => {
+                        intake.active.insert(place, now);
+                    }
+                    // Late, or its zone isn't active: it shows nowhere
+                    Ok(FrameOutcome::Superseded) | Err(FrameRefused::UnknownSurface) => {}
+                    Err(_) if intake.told => {}
+                    Err(refused) => {
+                        intake.told = true;
+                        log::debug!(
+                            "dropping frames of {token} for surface {}: {refused:?}",
+                            place.surface
+                        );
+                    }
+                }
+            }
+            intake.active.retain(|place, last| {
+                let fresh = now.saturating_sub(*last) <= STALE_US;
+                if !fresh {
+                    core.quiet_in(&place.zone, &place.surface, &token, now);
+                }
+                fresh
+            });
         }
     }
 
@@ -515,7 +621,8 @@ impl Output {
     /// Runs a test pattern on `target` of `zone` (all of its targets when empty) for `seconds`.
     ///
     /// # Errors
-    /// [`TestRefused`]: an unknown zone or target, or targets another active zone drives.
+    /// [`TestRefused`]: an unknown zone or target, targets another active zone drives, or light
+    /// output that is held.
     pub fn test(
         &self,
         node: &Node,
@@ -524,6 +631,9 @@ impl Output {
         pattern: Pattern,
         seconds: f64,
     ) -> Result<(), TestRefused> {
+        if node.flash_warning.held() {
+            return Err(TestRefused::Held);
+        }
         let mut core = locked(&self.core);
         // The core knows the zones as they are now, a zone written a moment ago too
         self.configure(node, &mut core);
@@ -551,6 +661,17 @@ impl Output {
         core.start_pattern(zone, &chosen, pattern, seconds, now)
             .map(|_| ())
             .map_err(|_| TestRefused::UnknownZone)
+    }
+
+    /// Makes an instance's provider again, after its credentials changed: nothing in the
+    /// documents did, so [`configure`](Self::configure) alone would keep the one it has.
+    pub(crate) fn renew(&self, node: &Node, id: &str) {
+        let mut core = locked(&self.core);
+        if let Some(InstanceState::Running(running)) = locked(&self.instances).remove(id) {
+            self.retire(id, running.sender);
+        }
+        locked(&self.configured).providers = None;
+        self.configure(node, &mut core);
     }
 
     /// The provider of a running instance, for administration; or why there is none. The
