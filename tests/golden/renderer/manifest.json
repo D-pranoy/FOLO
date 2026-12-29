@@ -1766,7 +1766,7 @@
    "frames": 1250,
    "frames_sha256": "03479d52044e89516435850878e2a9fecf2d84c26d6ef7f6c137b2e4e3ad72ed",
    "idle": 0.0,
-   "levels_sha256": "50025677056c364e2324334f91a6f1b29a22e8386ada3bbb7a6e15aa174d76a2",
+   "levels_sha256": "4cd11bba9640fb85de332ae94f2b26b8b18463ea64ebd24701e835403be15a40",
    "paused": false,
    "png": "builtin-fx-ledfx-power-144.png",
    "signal": "song"
@@ -1780,7 +1780,7 @@
    "frames": 1250,
    "frames_sha256": "3ff80c5ec11a661d22d665f93209c6eff9bc26a4674bcd39c8ac38fb31857bb8",
    "idle": 0.0,
-   "levels_sha256": "50025677056c364e2324334f91a6f1b29a22e8386ada3bbb7a6e15aa174d76a2",
+   "levels_sha256": "4cd11bba9640fb85de332ae94f2b26b8b18463ea64ebd24701e835403be15a40",
    "paused": false,
    "png": "builtin-fx-ledfx-power-30.png",
    "signal": "song"
@@ -1794,7 +1794,7 @@
    "frames": 1250,
    "frames_sha256": "e6bbccdab4ceae666f837c46bc24a7ab96804295b55b87831d6c630c7f0dc6e8",
    "idle": 0.0,
-   "levels_sha256": "50025677056c364e2324334f91a6f1b29a22e8386ada3bbb7a6e15aa174d76a2",
+   "levels_sha256": "4cd11bba9640fb85de332ae94f2b26b8b18463ea64ebd24701e835403be15a40",
    "paused": false,
    "png": "builtin-fx-ledfx-power-61.png",
    "signal": "song"
