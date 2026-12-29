@@ -16,7 +16,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from folo_source.legacy.migrate import MigrationError, migrate_file
+from folo_source.migration.migrate import MigrationError, migrate_file
 from folo_source.publish.link import ENV_TOKEN, LinkError, link_settings
 from folo_source.runtime import lifecycle, logs
 from folo_source.runtime.source import SourceEngine
@@ -42,6 +42,12 @@ def parser() -> argparse.ArgumentParser:
         '--demo',
         action='store_true',
         help="play synthetic music instead of capturing this computer's sound and players",
+    )
+    out.add_argument(
+        '--dump-crashes',
+        action='store_true',
+        help="for finding a crash in native code: write every thread's traceback to stderr "
+        '(on Windows also for native errors that are handled)',
     )
     commands = out.add_subparsers(dest='command')
     migrate = commands.add_parser(
@@ -98,4 +104,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     logs.setup()
     if args.command == 'migrate-v1':
         return migrate_v1(args.studio, args.out_dir)
+    if args.dump_crashes:
+        logs.dump_crashes()
     return run(args.seed, args.demo)

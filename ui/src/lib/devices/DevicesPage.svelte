@@ -1,6 +1,7 @@
 <!-- Providers: what drives the lights, discovery and basic administration (RB-11 step 8). -->
 <script lang="ts">
   import type { ProviderInstance } from "../api/types";
+  import { holdFocus, opened } from "../a11y/focus";
   import Panel from "../components/Panel.svelte";
   import Pill from "../components/Pill.svelte";
   import Switch from "../components/Switch.svelte";
@@ -9,6 +10,7 @@
   import BridgeUse from "../wizards/hue/BridgeUse.svelte";
   import HueWizard from "../wizards/hue/HueWizard.svelte";
   import type { Bridge } from "../wizards/hue/pairing";
+  import Connection from "./Connection.svelte";
   import ConfirmChange from "./ConfirmChange.svelte";
   import HyperionAdmin from "./HyperionAdmin.svelte";
   import {
@@ -24,6 +26,7 @@
   import WledAdmin from "./WledAdmin.svelte";
 
   let { session }: { session: Session } = $props();
+  const uid = $props.id();
 
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
@@ -34,11 +37,25 @@
   let found = $state.raw<readonly Discovered[] | null>(null);
   let searching = $state(false);
   let open = $state("");
+  let connecting = $state("");
   let removing = $state<ProviderInstance | null>(null);
   let manual = $state<{ kind: Kind; name: string; address: string }>({ kind: "wled", name: "", address: "" });
 
   /** The Hue bridge being paired: an instance, one just found, or neither yet. */
   let hue = $state.raw<{ instance?: string; bridge?: Bridge } | null>(null);
+  /** What opened that wizard, which gets the focus back. */
+  let opener: HTMLElement | null = null;
+
+  function pair(what: { instance?: string; bridge?: Bridge }): void {
+    opener = document.activeElement as HTMLElement | null;
+    hue = what;
+  }
+
+  function closePairing(): void {
+    const refocus = holdFocus();
+    hue = null;
+    void refocus(() => opener);
+  }
 
   const failed = (what: string, cause: unknown): void => toast(`${what}: ${(cause as Error).message}`);
 
@@ -63,6 +80,7 @@
   }
 
   async function remove(provider: ProviderInstance): Promise<void> {
+    const refocus = holdFocus();
     removing = null;
     const copy = structuredClone($state.snapshot(provider)) as ProviderInstance;
     try {
@@ -71,7 +89,25 @@
       failed("Couldn't remove it", cause);
       return;
     }
+    void refocus();
     undoToast(`Removed ${copy.name}`, () => void add(copy));
+  }
+
+  function put(next: ProviderInstance): void {
+    documents.edit(next.id, (doc) => {
+      doc.providers = doc.providers.map((p) => (p.id === next.id ? next : p));
+    });
+  }
+
+  function saveConnection(before: ProviderInstance, next: ProviderInstance): void {
+    connecting = "";
+    const old = $state.snapshot(before) as ProviderInstance;
+    put(next);
+    undoToast(`Saved the connection of ${next.name}`, () => {
+      // Whether it is in use may have changed since
+      const now = providers.find((p) => p.id === old.id);
+      if (now) put({ ...old, enabled: now.enabled });
+    });
   }
 
   const setEnabled = (id: string, enabled: boolean): void =>
@@ -81,13 +117,13 @@
     });
 </script>
 
-<div class="page">
-  {#if hue}
-    {#key hue}
-      <HueWizard {session} {...hue} onclose={() => (hue = null)} />
-    {/key}
-  {/if}
+{#if hue}
+  {#key hue}
+    <HueWizard {session} {...hue} onclose={closePairing} />
+  {/key}
+{/if}
 
+<div class="cards">
   {#if !providers.length}
     <Panel title="Nothing added yet"><p>Search the network, or add a device by its address.</p></Panel>
   {/if}
@@ -106,15 +142,25 @@
       {/if}
       <div class="row">
         {#if provider.kind === "hue"}
-          <button type="button" class="btn" onclick={() => (hue = { instance: provider.id })}>
+          <button type="button" class="btn" onclick={() => pair({ instance: provider.id })}>
             {state.pill === "ok" ? "Pair again" : "Pair"}
           </button>
         {/if}
+        <button
+          type="button"
+          class="btn"
+          aria-expanded={connecting === provider.id}
+          aria-controls={connecting === provider.id ? `${uid}-connection` : undefined}
+          onclick={() => (connecting = connecting === provider.id ? "" : provider.id)}
+        >
+          Connection
+        </button>
         {#if provider.enabled}
           <button
             type="button"
             class="btn"
             aria-expanded={open === provider.id}
+            aria-controls={open === provider.id ? `${uid}-device` : undefined}
             onclick={() => (open = open === provider.id ? "" : provider.id)}
           >
             {provider.kind === "hue" ? "Who uses it" : "Settings on the device"}
@@ -122,6 +168,11 @@
         {/if}
         <button type="button" class="btn danger" onclick={() => (removing = provider)}>Remove</button>
       </div>
+      {#if connecting === provider.id}
+        <div id={`${uid}-connection`} {@attach opened("input", () => (connecting = ""))}>
+          <Connection {provider} onsave={(next) => saveConnection(provider, next)} oncancel={() => (connecting = "")} />
+        </div>
+      {/if}
       {#if removing?.id === provider.id}
         <ConfirmChange
           summary={provider.kind === "hue"
@@ -133,13 +184,15 @@
         />
       {/if}
       {#if open === provider.id && provider.enabled}
-        {#if provider.kind === "wled"}
-          <WledAdmin client={session.client} id={provider.id} />
-        {:else if provider.kind === "hyperion"}
-          <HyperionAdmin client={session.client} id={provider.id} />
-        {:else}
-          <BridgeUse client={session.client} id={provider.id} />
-        {/if}
+        <div id={`${uid}-device`}>
+          {#if provider.kind === "wled"}
+            <WledAdmin client={session.client} id={provider.id} />
+          {:else if provider.kind === "hyperion"}
+            <HyperionAdmin client={session.client} id={provider.id} />
+          {:else}
+            <BridgeUse client={session.client} id={provider.id} />
+          {/if}
+        </div>
       {/if}
     </Panel>
   {/each}
@@ -149,7 +202,7 @@
       <button type="button" class="btn" disabled={searching} onclick={() => void search()}>
         {searching ? "Searching…" : "Search the network"}
       </button>
-      <button type="button" class="btn" onclick={() => (hue = {})}>Pair a Hue bridge</button>
+      <button type="button" class="btn" onclick={() => pair({})}>Pair a Hue bridge</button>
     </div>
     {#if found && !found.length}<p class="note">Nothing answered.</p>{/if}
     {#each found ?? [] as device (`${device.kind}/${device.id}/${device.address}`)}
@@ -162,7 +215,7 @@
             type="button"
             class="btn"
             onclick={() => {
-              if (device.kind === "hue") hue = { bridge: device };
+              if (device.kind === "hue") pair({ bridge: device });
               else void add(newProvider(device.kind, device.name, device.address, device.id));
             }}
           >
@@ -179,7 +232,7 @@
       onsubmit={(event) => {
         event.preventDefault();
         if (manual.kind === "hue") {
-          hue = { bridge: { id: "", name: manual.name, address: manual.address } };
+          pair({ bridge: { id: "", name: manual.name, address: manual.address } });
           return;
         }
         void add(newProvider(manual.kind, manual.name, manual.address)).then((added) => {
@@ -200,12 +253,6 @@
 </div>
 
 <style>
-  .page {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
   .row {
     display: flex;
     flex-wrap: wrap;

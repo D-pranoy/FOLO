@@ -63,6 +63,8 @@ pub trait CaptureSink: Send + Sync {
     /// The new restore token the agent returned (ADR-0037 D14), to keep in
     /// `secrets.json`. It is never part of the status clients see.
     fn restore_token(&self, token: &str);
+    /// A token that still waits to be kept isn't kept any more.
+    fn forget_token(&self) {}
 }
 
 /// How to start the agent, and how to ask it for its screens when none is
@@ -188,6 +190,9 @@ struct Control {
     /// is wanted; `None` while it isn't.
     params: Option<Value>,
     shutdown: bool,
+    /// How often the user's consent was forgotten. A running agent has a
+    /// session made with an older one: it is stopped, never told to go on.
+    consent: u64,
 }
 
 struct State {
@@ -204,6 +209,9 @@ struct State {
     problem: Option<String>,
     /// The portal's restore token (ADR-0037 D14); never shown to clients.
     restore_token: Option<String>,
+    /// The consent was forgotten, and no capture started since: a token that
+    /// still comes is an old one.
+    forgotten: bool,
 }
 
 struct Shared {
@@ -241,10 +249,12 @@ impl Shared {
                 report: None,
                 problem: None,
                 restore_token,
+                forgotten: false,
             }),
             control: watch::channel(Control {
                 params: None,
                 shutdown: false,
+                consent: 0,
             })
             .0,
             generation: watch::channel(0).0,
@@ -365,6 +375,21 @@ impl CaptureSupervisor {
                 true
             }
         });
+    }
+
+    /// Forgets the consent the user gave for captures so far (the portal's
+    /// restore token), and ends the capture made with it: the next one asks
+    /// again, whoever it is for.
+    pub fn forget_consent(&self) {
+        {
+            let mut state = self.shared.lock();
+            state.restore_token = None;
+            state.forgotten = true;
+        }
+        self.shared.sink.forget_token();
+        self.shared
+            .control
+            .send_modify(|control| control.consent += 1);
     }
 
     /// The worker's state.
@@ -700,6 +725,7 @@ async fn session<S: LinkSocket>(
     let mut pending = Pending::new();
     // The params the agent was last told to capture with; `None` while it is off
     let mut sent: Option<Value> = None;
+    let consent = control.borrow().consent;
     control.mark_changed();
     loop {
         let message: Option<Vec<u8>> = tokio::select! {
@@ -718,7 +744,9 @@ async fn session<S: LinkSocket>(
                 if changed.is_err() {
                     return Event::Unlinked;
                 }
-                let wanted = control.borrow_and_update().params.clone();
+                let now = control.borrow_and_update().clone();
+                // Its supervisor ends it; the next agent starts from off
+                let wanted = now.params.filter(|_| now.consent == consent);
                 if wanted == sent {
                     continue;
                 }
@@ -792,6 +820,7 @@ fn start_message(
     {
         let mut state = shared.lock();
         state.problem = None;
+        state.forgotten = false;
         if from_off && let Some(token) = &state.restore_token {
             start["restore_token"] = json!(token);
         }
@@ -898,13 +927,13 @@ fn keep_token(shared: &Shared, token: &str) {
         log::warn!("ignored a restore token the contract doesn't take");
         return;
     }
-    {
-        let mut state = shared.lock();
-        if state.restore_token.as_deref() == Some(token) {
-            return;
-        }
-        state.restore_token = Some(token.to_owned());
+    let mut state = shared.lock();
+    if state.forgotten || state.restore_token.as_deref() == Some(token) {
+        return;
     }
+    state.restore_token = Some(token.to_owned());
+    // Still under the lock: forgetting the consent comes before this or after
+    // it, and never lets an old token through
     shared.sink.restore_token(token);
 }
 
@@ -952,19 +981,19 @@ async fn supervise(
     let mut attempt = 0u32;
     loop {
         // Wait until an agent is wanted.
-        loop {
+        let consent = loop {
             let now = control.borrow_and_update().clone();
             if now.shutdown {
                 return;
             }
             if now.params.is_some() {
-                break;
+                break now.consent;
             }
             shared.set_status(WorkerState::Stopped, 0);
             if control.changed().await.is_err() {
                 return;
             }
-        }
+        };
         while events.try_recv().is_ok() {}
         let token = launch_token();
         shared.lock().token = Some(token.clone());
@@ -988,7 +1017,7 @@ async fn supervise(
         shared.set_status(WorkerState::Starting, pid);
         log::info!("started the capture agent (process {pid})");
         let (ending, healthy) =
-            watch_run(&shared, &mut child, pid, &mut control, &mut events).await;
+            watch_run(&shared, &mut child, pid, &mut control, consent, &mut events).await;
         match ending {
             Ending::Stop { shutdown } => {
                 stop(&shared, &mut child).await;
@@ -1025,6 +1054,7 @@ async fn watch_run(
     child: &mut Child,
     pid: u32,
     control: &mut watch::Receiver<Control>,
+    consent: u64,
     events: &mut mpsc::UnboundedReceiver<(u64, Event)>,
 ) -> (Ending, bool) {
     let mut linked_at: Option<Instant> = None;
@@ -1059,7 +1089,7 @@ async fn watch_run(
             },
             changed = control.changed() => {
                 let now = control.borrow_and_update().clone();
-                if changed.is_err() || now.shutdown || now.params.is_none() {
+                if changed.is_err() || now.shutdown || now.params.is_none() || now.consent != consent {
                     break Ending::Stop { shutdown: changed.is_err() || now.shutdown };
                 }
             }

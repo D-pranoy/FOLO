@@ -1,5 +1,6 @@
 <!-- Pairing a Hue bridge, one decision per screen (docs/integrations/hue.md#screens). -->
 <script lang="ts">
+  import { holdFocus } from "../../a11y/focus";
   import { addressOf, discover } from "../../devices/providers";
   import type { Session } from "../../stores/session";
   import Wizard from "../Wizard.svelte";
@@ -25,10 +26,15 @@
     instance?: string;
     /** A bridge found or typed elsewhere; without its id, the address is asked for it. */
     bridge?: Bridge;
-    onclose: () => void;
+    /** What leaving it unfinished is called. */
+    leave?: string;
+    /** Its instance is known now, or not any more (empty). */
+    onchosen?: (instance: string) => void;
+    /** `finished` is false when it was left for later. */
+    onclose: (finished: boolean) => void;
   }
 
-  let { session, instance = "", bridge, onclose }: Props = $props();
+  let { session, instance = "", bridge, leave = "Not now", onchosen, onclose }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const documents = session.providers;
@@ -66,6 +72,7 @@
 
   async function attempt(what: "search" | "ask" | "add", action: () => Promise<void>): Promise<void> {
     if (busy) return;
+    const rescue = holdFocus();
     busy = what;
     error = "";
     try {
@@ -74,6 +81,7 @@
       error = cause instanceof Error ? cause.message : String(cause);
     }
     busy = "";
+    void rescue();
   }
 
   const search = () => attempt("search", async () => void (found = bridgesFound(await discover(session.client))));
@@ -83,6 +91,7 @@
       const used = await session.run((client) => useBridge(client, providers, chosen));
       moved = used.address;
       id = used.id;
+      onchosen?.(id);
     });
 
   // What a typed address says of itself is for the person to confirm
@@ -102,6 +111,7 @@
     accepted = "";
     moved = "";
     id = "";
+    onchosen?.("");
   }
 
   const title = $derived.by(() => {
@@ -120,7 +130,7 @@
       }
       return { label: busy === "search" ? "Searching…" : "Search the network", onclick: search, disabled: !!busy };
     }
-    if (step === 3) return { label: taken ? "Leave it and finish" : "Finish", onclick: onclose };
+    if (step === 3) return { label: taken ? "Leave it and finish" : "Finish", onclick: () => onclose(true) };
     switch (pairing.phase) {
       case "idle":
         return { label: "Start", onclick: start };
@@ -142,7 +152,7 @@
   steps={3}
   {...primary ? { primary } : {}}
   {...step === 2 || (step === 1 && claim) ? { onback: chooseAnother } : {}}
-  {...step < 3 ? { onskip: onclose, skip: "Not now" } : {}}
+  {...step < 3 ? { onskip: () => onclose(false), skip: leave } : {}}
 >
   {#if step === 1 && claim}
     <p>This is what the device at {claim.address} says of itself. Go on only if it is your bridge.</p>

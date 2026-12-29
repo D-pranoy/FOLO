@@ -13,4 +13,4 @@
 </script>
 
 <h2 class="section-label">Sources</h2>
-<SourcesPage {session} />
+<div class="cards"><SourcesPage {session} /></div>

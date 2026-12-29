@@ -1,6 +1,7 @@
 //! The provider kinds a node registers (RB-10, RB-12, RB-13), and what it keeps of their
 //! credentials in `secrets.json` ([security](../../docs/architecture/security.md)).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,13 +20,23 @@ use serde_json::{Map, Value};
 pub struct SecretsFile {
     dir: PathBuf,
     server_id: String,
-    one_at_a_time: Mutex<()>,
+    /// Shared by all that write this folder's file: a node that starts over in
+    /// its process has a new `SecretsFile`, and a late write of the old one
+    /// must not undo one of the new.
+    one_at_a_time: Arc<Mutex<()>>,
     /// The providers' credentials as last read or written. The output makes
     /// providers from these: it steps 60 times a second and waits for no disk.
     /// `None` until the file has been read once.
     credentials: Mutex<Option<Value>>,
     #[cfg(test)]
     update_started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+/// The lock of the secrets in `dir`, the same for everybody in this process.
+fn lock_of(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(locks.entry(dir.to_path_buf()).or_default())
 }
 
 impl SecretsFile {
@@ -41,7 +52,7 @@ impl SecretsFile {
         Arc::new(Self {
             dir: dir.to_path_buf(),
             server_id: server_id.to_owned(),
-            one_at_a_time: Mutex::new(()),
+            one_at_a_time: lock_of(dir),
             credentials: Mutex::new(None),
             #[cfg(test)]
             update_started: Mutex::new(None),

@@ -22,6 +22,7 @@ use folo_supervisor::{RequestError, RpcError, SourceLink};
 use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
+use crate::cli::HAS_LOCAL_SOURCE;
 use crate::defaults;
 use crate::hue_sync::{self, SyncError};
 use crate::node::Node;
@@ -32,7 +33,7 @@ use crate::status;
 use crate::zones;
 
 /// The client API's version: `info.version` in specs/openapi.yaml.
-pub const CLIENT_API_VERSION: &str = "1.9.0";
+pub const CLIENT_API_VERSION: &str = "1.13.0";
 /// JSON-RPC: what the request asked for isn't there (docs/specs/source-link.md).
 const NOT_AVAILABLE: i64 = -32000;
 /// JSON-RPC: params the source can't take.
@@ -377,6 +378,13 @@ pub(crate) fn check_revision(headers: &HeaderMap, current: &Value) -> Result<(),
     }
 }
 
+/// The sources a surface may name (its schema's `maxItems`).
+const MAX_SURFACE_SOURCES: usize = 32;
+
+/// Fills in a new item's defaults, given the body as sent, the item and the
+/// sources a new surface names.
+type Fill = fn(&Value, &mut Value, &[String], defaults::NewId);
+
 /// The items of a list document.
 #[derive(Clone, Copy)]
 pub(crate) struct Items {
@@ -385,8 +393,9 @@ pub(crate) struct Items {
     pub(crate) key: &'static str,
     /// The schema definition of one item.
     pub(crate) definition: &'static str,
-    /// Fills in what a new item gets by default, given the body as sent.
-    defaults: Option<fn(&Value, &mut Value, defaults::NewId)>,
+    /// Fills in what a new item gets by default, given the body as sent and
+    /// the sources a new surface names.
+    defaults: Option<Fill>,
 }
 
 pub(crate) const ZONES: Items = Items {
@@ -399,6 +408,12 @@ pub(crate) const CLIENTS: Items = Items {
     doc: Doc::Clients,
     key: "clients",
     definition: "Client",
+    defaults: None,
+};
+pub(crate) const INGEST_TOKENS: Items = Items {
+    doc: Doc::Clients,
+    key: "ingest_tokens",
+    definition: "IngestToken",
     defaults: None,
 };
 pub(crate) const PROVIDERS: Items = Items {
@@ -440,8 +455,10 @@ pub(crate) fn with_list(document: &Value, items: Items, list: Vec<Value>) -> Val
 /// After a write: the engine gets its new configuration when the document
 /// is one it's built from.
 pub(crate) fn written(node: &Node, doc: Doc) {
-    if doc == Doc::Zones {
-        node.check_zones();
+    match doc {
+        Doc::Zones => node.check_zones(),
+        Doc::Sources => node.check_surfaces(),
+        _ => {}
     }
     if matches!(doc, Doc::Zones | Doc::Show | Doc::Sources) {
         node.refresh_engine();
@@ -460,6 +477,20 @@ fn get_item(node: &Node, items: Items, id: &str) -> Response {
     }
 }
 
+/// The sources a new zone's surfaces name: this machine's own, or in a build
+/// that has none the paired ones, in their order (ADR-0055 D12).
+fn new_zone_sources(node: &Node) -> Vec<String> {
+    if HAS_LOCAL_SOURCE {
+        return vec![LOCAL_SOURCE.to_owned()];
+    }
+    let paired = |s: &&Value| s["public_key"].as_str().is_some_and(|key| !key.is_empty());
+    let document = node.store.get(Doc::Sources);
+    let ids = list(&document, SOURCES).iter().filter(paired);
+    ids.filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .take(MAX_SURFACE_SOURCES)
+        .collect()
+}
+
 /// `POST`: adds an item; an id that is missing, empty or taken gets a new one.
 fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) -> Response {
     let mut body = match read_json(body) {
@@ -468,6 +499,8 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
     };
     defaults(&mut body);
     let mut id = String::new();
+    // Before the update, which holds the documents' lock
+    let sources = new_zone_sources(node);
     let stored = node.store.update(items.doc, |document| {
         let mut item = clamp(items.definition, &body, &mut folo_store::new_id).map_err(|e| {
             StoreError::Structural {
@@ -481,7 +514,7 @@ fn create_item(node: &Node, items: Items, body: Body, defaults: fn(&mut Value)) 
             return Err(Refused::Raw(Box::new(area_taken(&name))));
         }
         if let Some(fill) = items.defaults {
-            fill(&body, &mut item, &mut folo_store::new_id);
+            fill(&body, &mut item, &sources, &mut folo_store::new_id);
         }
         let taken = |id: &Value| list(document, items).iter().any(|i| &i["id"] == id);
         while taken(&item["id"]) {
@@ -587,6 +620,38 @@ pub(crate) fn delete_item(node: &Node, items: Items, id: &str) -> Response {
         }
         Err(refused) => refused.response(),
     }
+}
+
+/// Takes a key or token out of `clients.json`, on disk too before the answer: a
+/// crash right after must not bring it back (ADR-0050 D17). `ended` runs once
+/// it is gone from the running node.
+pub(crate) async fn revoke(
+    node: Arc<Node>,
+    items: Items,
+    id: String,
+    ended: impl FnOnce(&Node, &str) + Send + 'static,
+) -> Response {
+    let done = tokio::task::spawn_blocking(move || {
+        let answer = delete_item(&node, items, &id);
+        if answer.status() == StatusCode::NO_CONTENT {
+            ended(&node, &id);
+        }
+        // Also when it is gone already: the disk may still have it, after a
+        // revocation that couldn't be saved
+        if let Err(why) = node.store.save(items.doc) {
+            log::error!("{} can't be written yet: {why}", items.doc.file());
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "it is revoked, but this isn't saved yet: try again",
+            );
+        }
+        answer
+    });
+    done.await.unwrap_or_else(|_| {
+        let why = "it can't be revoked";
+        error(StatusCode::INTERNAL_SERVER_ERROR, "internal", why)
+    })
 }
 
 pub async fn zones(State(node): Shared) -> Json<Value> {

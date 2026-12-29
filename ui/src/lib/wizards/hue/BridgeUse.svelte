@@ -2,6 +2,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
+  import { holdFocus } from "../../a11y/focus";
   import type { Client } from "../../api/client";
   import ConfirmChange from "../../devices/ConfirmChange.svelte";
   import { askTakeOver, readAreas, readAreasSoon, takeOver, type Area } from "./usage";
@@ -21,11 +22,14 @@
   let summary = $state("");
   let error = $state("");
   let busy = $state(false);
+  /** The one button that is always there. */
+  let again = $state<HTMLElement>();
 
   const taken = $derived((areas ?? []).filter((a) => a.taken));
 
   async function attempt(action: () => Promise<void>): Promise<void> {
     if (busy) return;
+    const rescue = holdFocus();
     busy = true;
     error = "";
     try {
@@ -34,6 +38,7 @@
       error = cause instanceof Error ? cause.message : String(cause);
     }
     busy = false;
+    void rescue(() => again);
   }
 
   async function read(): Promise<void> {
@@ -88,7 +93,9 @@
       {/each}
     </ul>
   {/if}
-  <button type="button" class="btn" disabled={busy} onclick={() => void attempt(read)}>Check again</button>
+  <button type="button" class="btn" bind:this={again} disabled={busy} onclick={() => void attempt(read)}>
+    Check again
+  </button>
 </div>
 
 <style>

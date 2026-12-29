@@ -3,6 +3,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
+  import { focusLost } from "../../a11y/focus";
   import type { Zone } from "../../api/types";
   import Choice from "../../components/Choice.svelte";
   import Panel from "../../components/Panel.svelte";
@@ -61,6 +62,15 @@
   // Its conflicts are only in the node's log until someone looks
   onMount(() => void steps.check());
 
+  // Its wizard takes the panel's place, and the focus back to the mode when it goes
+  let place: HTMLElement;
+  let wasOpen = false;
+  $effect(() => {
+    const open = sync.stage !== "idle";
+    if (wasOpen && !open && focusLost()) place.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
+    wasOpen = open;
+  });
+
   let hint = $state("");
 
   function pick(next: Mode): void {
@@ -94,135 +104,145 @@
   );
 </script>
 
-{#if sync.stage !== "idle"}
-  <Wizard
-    {title}
-    step={sync.stage === "area" ? 1 : 2}
-    steps={2}
-    {primary}
-    {...!sync.applying && sync.stage !== "area" && !(sync.stage === "conflicts" && mode !== "off")
-      ? { onback: steps.back }
-      : {}}
-    {...sync.applying ? {} : { onskip: steps.cancel }}
-    skip="Cancel"
-  >
-    <p class="note" role="status">{sync.applying ? "Syncing…" : sync.busy ? "Asking the bridge…" : ""}</p>
-    {#if sync.stage === "area"}
-      <p>{MODES.find(([id]) => id === sync.mode)?.[2]}</p>
-      {#if bridges.length > 1}
-        <Choice
-          label="Bridge"
-          options={bridges.map((b) => [b.id, `${b.name} · ${addressOf(b)}`] as const)}
-          value={sync.instance}
-          onchange={(id) => void steps.bridge(id)}
-        />
-      {/if}
-      {#if !bridges.length}
-        <p>Pair a Hue bridge on the Devices page first.</p>
-      {:else if !sync.busy && !sync.areas.length && !sync.error && sync.mode !== "export"}
-        <p>This bridge has no entertainment area. Make one in the Hue app, or export this zone to make one.</p>
-      {/if}
-      <fieldset>
-        <legend>Hue area</legend>
-        {#if sync.mode === "export"}
-          <label>
-            <input type="radio" name="hue-area" checked={!sync.area} onchange={() => steps.area("")} />
-            Make a new area
-          </label>
+<div class="place" bind:this={place}>
+  {#if sync.stage !== "idle"}
+    <Wizard
+      {title}
+      step={sync.stage === "area" ? 1 : 2}
+      steps={2}
+      {primary}
+      {...!sync.applying && sync.stage !== "area" && !(sync.stage === "conflicts" && mode !== "off")
+        ? { onback: steps.back }
+        : {}}
+      {...sync.applying ? {} : { onskip: steps.cancel }}
+      skip="Cancel"
+    >
+      <p class="note" role="status">{sync.applying ? "Syncing…" : sync.busy ? "Asking the bridge…" : ""}</p>
+      {#if sync.stage === "area"}
+        <p>{MODES.find(([id]) => id === sync.mode)?.[2]}</p>
+        {#if bridges.length > 1}
+          <Choice
+            label="Bridge"
+            options={bridges.map((b) => [b.id, `${b.name} · ${addressOf(b)}`] as const)}
+            value={sync.instance}
+            onchange={(id) => void steps.bridge(id)}
+          />
         {/if}
-        {#each sync.areas as each (each.id)}
-          {const other = $derived(usedBy(all, zone, each.id))}
-          <label>
-            <input
-              type="radio"
-              name="hue-area"
-              disabled={!!other}
-              checked={sync.area === each.id}
-              onchange={() => steps.area(each.id)}
-            />
-            {each.name}
-            <span class="note">
-              {other
-                ? `synced with the zone ${other.name}`
-                : `${each.lights.length} light${each.lights.length === 1 ? "" : "s"}`}
-            </span>
-          </label>
-        {/each}
-      </fieldset>
-    {:else if sync.stage === "conflicts"}
-      <p>FOLO and the Hue area differ here. Nothing is written until you choose which one to keep for each.</p>
-      {#each sync.answer?.conflicts ?? [] as conflict (conflict.key)}
-        {const what = $derived(conflictTitle(conflict, zone, sync.names))}
+        {#if !bridges.length}
+          <p>Pair a Hue bridge on the Devices page first.</p>
+        {:else if !sync.busy && !sync.areas.length && !sync.error && sync.mode !== "export"}
+          <p>This bridge has no entertainment area. Make one in the Hue app, or export this zone to make one.</p>
+        {/if}
         <fieldset>
-          <legend>{what}</legend>
-          {#each ["folo", "hue"] as const as side (side)}
+          <legend>Hue area</legend>
+          {#if sync.mode === "export"}
+            <label>
+              <input type="radio" name="hue-area" checked={!sync.area} onchange={() => steps.area("")} />
+              Make a new area
+            </label>
+          {/if}
+          {#each sync.areas as each (each.id)}
+            {const other = $derived(usedBy(all, zone, each.id))}
             <label>
               <input
                 type="radio"
-                name={`conflict-${conflict.key}`}
-                checked={sync.sides[conflict.key] === side}
-                onchange={() => steps.side(conflict.key, side)}
+                name="hue-area"
+                disabled={!!other}
+                checked={sync.area === each.id}
+                onchange={() => steps.area(each.id)}
               />
-              <span class="side">{side === "folo" ? "FOLO" : "Hue"}</span>
-              {sideText(conflict, side, zone)}
+              {each.name}
+              <span class="note">
+                {other
+                  ? `synced with the zone ${other.name}`
+                  : `${each.lights.length} light${each.lights.length === 1 ? "" : "s"}`}
+              </span>
             </label>
           {/each}
         </fieldset>
-      {/each}
-    {:else if changes}
-      {#if nothing}
-        <p>Nothing changes now: both sides are the same already.</p>
+      {:else if sync.stage === "conflicts"}
+        <p>FOLO and the Hue area differ here. Nothing is written until you choose which one to keep for each.</p>
+        {#each sync.answer?.conflicts ?? [] as conflict (conflict.key)}
+          {const what = $derived(conflictTitle(conflict, zone, sync.names))}
+          <fieldset>
+            <legend>{what}</legend>
+            {#each ["folo", "hue"] as const as side (side)}
+              <label>
+                <input
+                  type="radio"
+                  name={`conflict-${conflict.key}`}
+                  checked={sync.sides[conflict.key] === side}
+                  onchange={() => steps.side(conflict.key, side)}
+                />
+                <span class="side">{side === "folo" ? "FOLO" : "Hue"}</span>
+                {sideText(conflict, side, zone)}
+              </label>
+            {/each}
+          </fieldset>
+        {/each}
+      {:else if changes}
+        {#if nothing}
+          <p>Nothing changes now: both sides are the same already.</p>
+        {/if}
+        {#if changes.zone.length}
+          <h3>In this zone</h3>
+          <ul>
+            {#each changes.zone as change, i (i)}<li>{change}</li>{/each}
+          </ul>
+        {/if}
+        {#if changes.bridge.length}
+          <h3>{changes.area ? `In the Hue area “${changes.area}”` : "On the bridge"}</h3>
+          <ul>
+            {#each changes.bridge as change, i (i)}<li>{change}</li>{/each}
+          </ul>
+        {/if}
+        <p class="note">
+          Only this zone's Hue lights are synced. {MODES.find(([id]) => id === sync.mode)?.[2]}
+        </p>
       {/if}
-      {#if changes.zone.length}
-        <h3>In this zone</h3>
-        <ul>
-          {#each changes.zone as change, i (i)}<li>{change}</li>{/each}
-        </ul>
+      {#if sync.error}<p class="error" role="alert">{sync.error}</p>{/if}
+    </Wizard>
+  {:else if bridges.length || mode !== "off"}
+    <Panel title="Hue sync">
+      <Choice
+        label="Hue sync"
+        options={MODES.map(([id, text, about]) => [id, text, about] as const)}
+        value={mode}
+        onchange={pick}
+      />
+      <p class="note">{MODES.find(([id]) => id === mode)?.[2]}</p>
+      {#if hint}<p class="warn" role="alert">{hint}</p>{/if}
+      {#if holder}
+        <p class="warn" role="alert">
+          This zone and {holder.name} are linked to the same Hue area, so FOLO syncs neither of them. Switch one of them to
+          Off.
+        </p>
       {/if}
-      {#if changes.bridge.length}
-        <h3>{changes.area ? `In the Hue area “${changes.area}”` : "On the bridge"}</h3>
-        <ul>
-          {#each changes.bridge as change, i (i)}<li>{change}</li>{/each}
-        </ul>
+      {#if sync.error}<p class="error" role="alert">{sync.error}</p>{/if}
+      <p class="note" role="status">{sync.busy ? "Asking the bridge…" : sync.note}</p>
+      {#if sync.unsettled}
+        <p class="warn">The zone and its Hue area changed in different ways. Nothing is synced until you choose.</p>
+        <button type="button" class="btn check" onclick={steps.settle}>Choose what to keep</button>
       {/if}
-      <p class="note">
-        Only this zone's Hue lights are synced. {MODES.find(([id]) => id === sync.mode)?.[2]}
-      </p>
-    {/if}
-    {#if sync.error}<p class="error" role="alert">{sync.error}</p>{/if}
-  </Wizard>
-{:else if bridges.length || mode !== "off"}
-  <Panel title="Hue sync">
-    <Choice
-      label="Hue sync"
-      options={MODES.map(([id, text, about]) => [id, text, about] as const)}
-      value={mode}
-      onchange={pick}
-    />
-    <p class="note">{MODES.find(([id]) => id === mode)?.[2]}</p>
-    {#if hint}<p class="warn" role="alert">{hint}</p>{/if}
-    {#if holder}
-      <p class="warn" role="alert">
-        This zone and {holder.name} are linked to the same Hue area, so FOLO syncs neither of them. Switch one of them to
-        Off.
-      </p>
-    {/if}
-    {#if sync.error}<p class="error" role="alert">{sync.error}</p>{/if}
-    <p class="note" role="status">{sync.busy ? "Asking the bridge…" : sync.note}</p>
-    {#if sync.unsettled}
-      <p class="warn">The zone and its Hue area changed in different ways. Nothing is synced until you choose.</p>
-      <button type="button" class="btn check" onclick={steps.settle}>Choose what to keep</button>
-    {/if}
-    {#if sync.failed}
-      <button type="button" class="btn check" disabled={sync.busy} onclick={() => void steps.again()}>Try again</button>
-    {/if}
-    {#if mode !== "off" && !holder}
-      <button type="button" class="btn check" disabled={sync.busy} onclick={() => void steps.check()}>Check now</button>
-    {/if}
-  </Panel>
-{/if}
+      {#if sync.failed}
+        <button type="button" class="btn check" disabled={sync.busy} onclick={() => void steps.again()}>
+          Try again
+        </button>
+      {/if}
+      {#if mode !== "off" && !holder}
+        <button type="button" class="btn check" disabled={sync.busy} onclick={() => void steps.check()}>
+          Check now
+        </button>
+      {/if}
+    </Panel>
+  {/if}
+</div>
 
 <style>
+  .place {
+    display: contents;
+  }
+
   fieldset {
     display: flex;
     flex-direction: column;

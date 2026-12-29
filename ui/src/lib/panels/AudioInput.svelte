@@ -86,6 +86,9 @@
       {/each}
     </select>
   </label>
+  {#if !audio.app && audio.device === "default"}
+    <p class="note">The default output is whichever the system plays on, and changes with it.</p>
+  {/if}
   <button type="button" class="btn start" onclick={() => void scan()}>Rescan</button>
   <p class="note" role="status">{line}</p>
   {#each ["L", "R"] as name, i (name)}
@@ -95,7 +98,12 @@
       <span class="note mono" bind:this={values[i]}></span>
     </div>
   {/each}
-  <span class={["clip", { on: input?.clip }]} title="Lights up when the audio reaches full scale and distorts">
+  <span
+    class={["clip", { on: input?.clip }]}
+    role="img"
+    aria-label={input?.clip ? "Clipping" : "Not clipping"}
+    title="Lights up when the audio reaches full scale and distorts"
+  >
     CLIP
   </span>
   <RangeField
@@ -179,11 +187,12 @@
 
   .clip {
     align-self: flex-start;
-    color: var(--faint);
+    color: var(--muted);
     font: 11px var(--mono);
   }
 
   .clip.on {
-    color: var(--err);
+    color: var(--err-text);
+    font-weight: 700;
   }
 </style>
