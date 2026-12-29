@@ -1,6 +1,6 @@
 # ADR-0050: External surface ingest
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-0056: Switching a node's role
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 
 ## Context

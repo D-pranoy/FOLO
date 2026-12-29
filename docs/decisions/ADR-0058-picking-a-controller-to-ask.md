@@ -1,6 +1,6 @@
 # ADR-0058: Picking a controller to ask
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-25
 
 ## Context

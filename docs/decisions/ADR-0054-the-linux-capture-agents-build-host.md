@@ -1,6 +1,6 @@
 # ADR-0054: The Linux capture agent's build host, and OpenSSL in the node
 
-Status: Proposed. Provisional: the lead maintainer has not decided yet. CI and the packaging scripts work under it meanwhile, and no release is built from it.
+Status: Accepted
 Date: 2026-12-24
 Amends: [ADR-0018](ADR-0018-packaging-and-supported-platforms.md) D4, for `folo-capture` only; [ADR-0013](ADR-0013-hue-provider-and-zone-sync.md) D2, for OpenSSL on Linux
 

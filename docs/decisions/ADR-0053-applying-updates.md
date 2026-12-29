@@ -1,6 +1,6 @@
 # ADR-0053: Applying updates, health and rollback
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 
 ## Context

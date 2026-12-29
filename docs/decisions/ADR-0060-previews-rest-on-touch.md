@@ -1,6 +1,6 @@
 # ADR-0060: Effect previews rest on touch
 
-Status: Proposed. The lead maintainer has not accepted it yet.
+Status: Accepted
 Date: 2026-12-25
 Amends: [ADR-0029](ADR-0029-visual-design-language.md) D6 (previews on touch devices)
 
