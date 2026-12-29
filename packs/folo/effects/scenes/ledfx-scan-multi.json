@@ -1,18 +1,15 @@
 {
   "id": "ledfx-scan-multi",
   "schema_version": 2,
-  "description": "LedFx-inspired. Three eyes for the lows, mids and highs, each moving at the pace of its own range.",
+  "description": "LedFx-inspired. Three eyes bounce along the strip, one each for lows, mids and highs.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-scan-multi",
     "name": "Scan multi",
     "tags": [
-      "LedFx",
-      "Techno",
-      "EDM"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [

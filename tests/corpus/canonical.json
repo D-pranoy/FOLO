@@ -429,15 +429,15 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-scan-multi.json",
-      "sha256": "ca6021f01942e46e9107bd0d4e093a0019dfb663a7279b18a8fb3d81390f67ad"
+      "sha256": "278f0cfbf08d70796646de32655ca9f69ce5b4c94dca3d3c20e9531ad4309490"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-scan.json",
-      "sha256": "1c2c041b822c5e61a42b530175ba7682b481212ba43efd940d53d68183d98afd"
+      "sha256": "dde81adb5139bd3f76543a00e038a244e1a138b2f117db50cd7a0114ea4ffa50"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-scroll.json",
-      "sha256": "90f107fb8cf72aaf2fe309411b99fd623d7de295f31f069846e2ce5156a43641"
+      "sha256": "9bf566faca03b87fdf73e37577c3758c4d97b43476aa4c85e3a20fc2d3181208"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-spotlight.json",

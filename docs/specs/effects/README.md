@@ -28,13 +28,13 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 | `mode-flow` | The `flow` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-flow.md` | specified |
 | `mode-fire` | The `fire` mode of the audio visualizer | `source/folo_source/effects/visualizers.py` | `docs/specs/effects/mode-fire.md` | specified |
 | `ledfx-energy` | The Energy scene | `folo/effects:ledfx-energy` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-energy.md` | rewritten |
-| `ledfx-scroll` | The Scroll scene | `folo/effects:ledfx-scroll` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scroll.md` | specified |
+| `ledfx-scroll` | The Scroll scene | `folo/effects:ledfx-scroll` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scroll.md` | rewritten |
 | `ledfx-wavelength` | The Wavelength scene | `folo/effects:ledfx-wavelength` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-wavelength.md` | rewritten |
 | `ledfx-power` | The Power scene | `folo/effects:ledfx-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-power.md` | rewritten |
 | `ledfx-rain` | The Rain scene | `folo/effects:ledfx-rain` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-rain.md` | rewritten |
 | `ledfx-spotlight` | The Spotlight scene | `folo/effects:ledfx-spotlight` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-spotlight.md` | specified |
-| `ledfx-scan` | The Scan scene | `folo/effects:ledfx-scan` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan.md` | specified |
-| `ledfx-scan-multi` | The Scan multi scene | `folo/effects:ledfx-scan-multi` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan-multi.md` | specified |
+| `ledfx-scan` | The Scan scene | `folo/effects:ledfx-scan` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan.md` | rewritten |
+| `ledfx-scan-multi` | The Scan multi scene | `folo/effects:ledfx-scan-multi` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan-multi.md` | rewritten |
 | `ledfx-strobe` | The Strobe scene | `folo/effects:ledfx-strobe` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-strobe.md` | rewritten |
 | `ledfx-blade-power` | The Blade Power+ scene | `folo/effects:ledfx-blade-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-blade-power.md` | rewritten |
 | `ledfx-bar` | The Bar scene | `folo/effects:ledfx-bar` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-bar.md` | rewritten |
