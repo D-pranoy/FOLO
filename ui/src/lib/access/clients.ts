@@ -75,6 +75,9 @@ export function decisionFailure(cause: unknown, approving: boolean): string {
   if (cause instanceof ApiError && cause.code === "not_found") {
     return "That request has ended: the device stopped waiting, or the time ran out. Ask again from the device.";
   }
+  if (cause instanceof ApiError && cause.code === "request_replaced") {
+    return "Another request has taken this one's place, so nothing was decided. Compare the id and the address again.";
+  }
   if (cause instanceof ApiError && cause.code === "list_full") {
     return "FOLO holds as many devices as it can. Remove one that isn't used any more, then approve again.";
   }

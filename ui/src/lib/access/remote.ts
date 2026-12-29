@@ -1,9 +1,9 @@
 // Changing remote access (docs/architecture/ui.md#client-devices-and-remote-access).
-// The node takes the whole setting, has no revision for it and tells no page
-// that it changed. So a change is kept apart from what it was made on, and is
-// put on top of the newest setting, which is read again just before it is sent.
+// The node takes the whole setting, so a change is kept apart from what it was
+// made on. It is sent with that one's revision; when somebody was faster the
+// node refuses, and the change is put on top of the newest setting.
 
-import type { Client } from "../api/client";
+import { ApiError, type Client } from "../api/client";
 import { isAddress } from "../codes/link";
 import { hostKey } from "../hosts/address";
 import { isOwnName } from "./access";
@@ -95,13 +95,17 @@ export function cutsOff(before: RemoteAccess, after: RemoteAccess, page: Page): 
   );
 }
 
-/** `saved`: the settings now. `moved`: somebody else changed them first, and nothing was sent. */
+/** `saved`: the settings now. `moved`: somebody else changed them first, and nothing was saved. */
 export type Applied = { saved: SystemInfo } | { moved: SystemInfo };
 
-export async function applyDraft(client: Client, base: RemoteAccess, draft: Draft): Promise<Applied> {
-  const latest = await client.get("/system");
-  if (!same(base, latest.remote_access)) return { moved: latest };
-  const { start_at_sign_in, service } = latest;
-  const body = { remote_access: withDraft(latest.remote_access, draft), start_at_sign_in, service };
-  return { saved: await client.put("/system", { body }) };
+/** Saves the draft, unless the setting isn't `base`'s any more. */
+export async function applyDraft(client: Client, base: SystemInfo, draft: Draft): Promise<Applied> {
+  const { start_at_sign_in, service, revision } = base;
+  const body = { remote_access: withDraft(base.remote_access, draft), start_at_sign_in, service };
+  try {
+    return { saved: await client.put("/system", { body, ...(revision === undefined ? {} : { ifMatch: revision }) }) };
+  } catch (cause) {
+    if (!(cause instanceof ApiError && cause.code === "revision_mismatch")) throw cause;
+    return { moved: await client.get("/system") };
+  }
 }

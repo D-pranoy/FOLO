@@ -5,17 +5,18 @@ import type { Scope } from "./access";
 import type { KeyRequest } from "./clients";
 import { decide, keepPicks, pick, requestKey } from "./requests";
 
-const FIRST: KeyRequest = { id: "X123", name: "Home Assistant", address: "192.168.1.9", expires: 1000 };
+const FIRST: KeyRequest = {
+  id: "X123",
+  name: "Home Assistant",
+  address: "192.168.1.9",
+  expires: 1000,
+  instance: "1-a",
+};
 /** Another request that came with the first one's id. */
-const LATER: KeyRequest = { ...FIRST, address: "192.168.1.66", expires: 1100 };
+const LATER: KeyRequest = { ...FIRST, address: "192.168.1.66", expires: 1100, instance: "2-b" };
 
-function node(waiting: KeyRequest[]) {
-  return mockNode({
-    "GET /auth/requests": () => waiting,
-    "POST /auth/requests/X123/approve": () => new Response(null, { status: 204 }),
-    "POST /auth/requests/X123/reject": () => new Response(null, { status: 204 }),
-  });
-}
+const done = (): Response => new Response(null, { status: 204 });
+const node = () => mockNode({ "POST /auth/requests/X123/approve": done, "POST /auth/requests/X123/reject": done });
 
 describe("a pick", () => {
   it("belongs to one request, and goes with it", () => {
@@ -26,28 +27,27 @@ describe("a pick", () => {
   });
 
   it("isn't shared by requests that differ in any of what is shown", () => {
-    const others = [LATER, { ...FIRST, name: "Stranger" }, { ...FIRST, expires: 1001 }, { ...FIRST, id: "X124" }];
-    expect(new Set([FIRST, ...others].map(requestKey)).size).toBe(5);
+    const others = [
+      LATER,
+      { ...FIRST, name: "Stranger" },
+      { ...FIRST, expires: 1001 },
+      { ...FIRST, id: "X124" },
+      { ...FIRST, instance: "2-b" },
+    ];
+    expect(new Set([FIRST, ...others].map(requestKey)).size).toBe(6);
   });
 });
 
 describe("a decision", () => {
-  it("sends the scope that was shown", async () => {
-    for (const scope of ["admin", "control"] as const) {
-      const { client, sent } = node([FIRST]);
-      await decide(client, FIRST, scope);
-      expect(sent.at(-1)).toEqual({ method: "POST", path: "/auth/requests/X123/approve", body: { scope } });
-    }
-    const { client, sent } = node([FIRST]);
+  it("names the request that was shown, with the scope that was shown", async () => {
+    const { client, sent } = node();
+    await decide(client, FIRST, "admin");
+    await decide(client, FIRST, "control");
     await decide(client, FIRST, null);
-    expect(sent.at(-1)?.path).toBe("/auth/requests/X123/reject");
-  });
-
-  it("doesn't reach another request with the same id", async () => {
-    for (const waiting of [[LATER], []]) {
-      const { client, sent } = node(waiting);
-      await expect(decide(client, FIRST, "admin")).rejects.toMatchObject({ code: "not_found" });
-      expect(sent.map(({ method }) => method)).toEqual(["GET"]);
-    }
+    expect(sent).toEqual([
+      { method: "POST", path: "/auth/requests/X123/approve", body: { scope: "admin", instance: "1-a" } },
+      { method: "POST", path: "/auth/requests/X123/approve", body: { scope: "control", instance: "1-a" } },
+      { method: "POST", path: "/auth/requests/X123/reject", body: { instance: "1-a" } },
+    ]);
   });
 });

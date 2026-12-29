@@ -23,6 +23,7 @@ use folo_supervisor::{EngineCommand, LogSink, SourceLink, Supervisor};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::api::{self, Refused};
 use crate::cli::{
     EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, EXIT_USAGE, Failure, HAS_LOCAL_SOURCE, LocationArgs,
     Place, RunArgs, env_var, fit_build, locate,
@@ -63,6 +64,19 @@ impl Settings {
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why remote access wasn't changed.
+pub(crate) enum NotSet {
+    /// The caller's check refused the settings as they are now.
+    Refused(Refused),
+    Failed(String),
+}
+
+impl From<String> for NotSet {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
 }
 
 /// The running node, as the server's routes see it.
@@ -299,24 +313,28 @@ impl Node {
     /// Writes remote access to `node.toml` and applies it as
     /// [`Node::reload`] does (ADR-0044 D8). Of the hosts, those `added` by a
     /// variable or a flag go into the file only if it has them already.
+    /// `check` sees the settings as `GET /system` gives them, while no other
+    /// change or reload can come in between.
     ///
     /// # Errors
     ///
     /// When `node.toml` can't be read or written, or the reload fails; the
     /// file is then as it was.
-    pub fn set_remote_access(
+    pub(crate) fn set_remote_access(
         &self,
         enabled: Option<bool>,
         mut allowed_hosts: Vec<String>,
         added: &[String],
-    ) -> Result<(), String> {
+        check: impl FnOnce(&Value) -> Result<(), Refused>,
+    ) -> Result<(), NotSet> {
         let _turn = locked(&self.settings.file);
+        check(&api::system_of(self)).map_err(NotSet::Refused)?;
         let path = self.place.folders.settings_file();
         let failed = |why: String| format!("{}: {why}", path.display());
         let file = match std::fs::read_to_string(&path) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(failed(error.to_string())),
+            Err(error) => return Err(failed(error.to_string()).into()),
         };
         let before = file.as_deref().unwrap_or_default();
         let own = folo_settings::layer(Some(before), &|_| None, &[], Launch::Managed)
@@ -328,11 +346,11 @@ impl Node {
         let text = folo_settings::with_remote_access(before, enabled, &allowed_hosts)
             .map_err(|e| failed(e.to_string()))?;
         if text == before {
-            return self.reload().map(drop);
+            return Ok(self.reload_in_turn().map(drop)?);
         }
         folo_store::files::write_atomic(&path, text.as_bytes(), false)
             .map_err(|e| failed(e.to_string()))?;
-        let Err(why) = self.reload() else {
+        let Err(why) = self.reload_in_turn() else {
             return Ok(());
         };
         // The reload reads the secrets and the documents too. When one can't be
@@ -342,13 +360,10 @@ impl Node {
             Some(text) => folo_store::files::write_atomic(&path, text.as_bytes(), false),
             None => std::fs::remove_file(&path),
         };
-        match back {
-            Ok(()) => Err(why),
-            Err(error) => Err(format!(
-                "{why}; and {} keeps the change: {error}",
-                path.display()
-            )),
-        }
+        Err(NotSet::Failed(match back {
+            Ok(()) => why,
+            Err(error) => format!("{why}; and {} keeps the change: {error}", path.display()),
+        }))
     }
 
     /// Writes the role to `node.toml`, for the node's next start (ADR-0056).
@@ -380,6 +395,13 @@ impl Node {
     ///
     /// When `node.toml` or a document can't be read; nothing changes then.
     pub fn reload(&self) -> Result<Value, String> {
+        // Not while a change of remote access is checked and written
+        let _turn = locked(&self.settings.file);
+        self.reload_in_turn()
+    }
+
+    /// [`Node::reload`] for a caller that holds the turn.
+    fn reload_in_turn(&self) -> Result<Value, String> {
         let file_path = self.place.folders.settings_file();
         let file = match std::fs::read_to_string(&file_path) {
             Ok(text) => Some(text),
