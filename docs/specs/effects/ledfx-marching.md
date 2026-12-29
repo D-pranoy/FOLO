@@ -1,6 +1,6 @@
 # The Marching scene (`ledfx-marching`)
 
-Status: Proposed · Implementation: Not started (clean-room rewrite)
+Status: Accepted · Implementation: Done (`scripts/rewritten_scenes.py`)
 
 LedFx-inspired. Read with the [shared definitions](ledfx-scenes.md), which give the columns, defaults, colors and edge cases.
 

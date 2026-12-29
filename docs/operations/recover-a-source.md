@@ -8,9 +8,10 @@ For a second computer that can't get back to its controller. First look at [trou
 
 | Case | What to do |
 |---|---|
-| The controller is the same, but it unpaired this source, or its address changed | [Join again](../guides/second-computer.md#3-join-with-an-invite) with a new invite. A reset isn't needed |
+| The controller is the same, but it unpaired this source, or its address changed and the source doesn't find it by itself | [Join again](../guides/second-computer.md#3-join-with-an-invite) with a new invite. A reset isn't needed |
 | The controller is gone, or it was set up new | `folo pair reset`, then join the new one |
-| The computer should join another controller | Unpair it on the old one, `folo pair reset`, then join the new one |
+| The computer should join another controller | Unpair it on the old one while it is connected: it forgets that controller by itself. If it wasn't connected, `folo pair reset`. Then join the new one |
+| The computer should be a controller of its own | On its own page, **System → Leave controller** ([how](../guides/second-computer.md#turn-a-controller-into-a-source-and-back)) |
 
 A source has one owner. It refuses an invite from another controller: "this source is paired with another controller, …; `folo pair reset` makes it forget that one".
 

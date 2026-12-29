@@ -41,12 +41,34 @@ class ApplyResult(TypedDict):
 class ApproveRequest(TypedDict):
     # The new key's scope.
     scope: NotRequired[Literal['control', 'admin']]
+    # The instance of the request that was seen.
+    instance: NotRequired[str]
+
+
+class ApproveUpdateRequest(TypedDict):
+    # The version the client showed; another one is refused.
+    version: NotRequired[str]
+
+
+class ApproveUpdatesRequest(TypedDict):
+    # The nodes, each with the version the client showed. Left out: every node with an update that
+    # can be approved and was neither skipped nor has failed.
+    updates: NotRequired[list[ShownUpdate]]
+
+
+class ApprovedUpdates(TypedDict):
+    approved: list[str]
+    refused: list[RefusedUpdate]
 
 
 # A controller to ask, as it advertises itself.
 class AskController(TypedDict):
     # host:port, or [IPv6]:port.
     address: str
+    # Others where a search found it, perhaps none. With this field every address is held to the
+    # LAN, and only the one that proves the key is kept; without it, address is dialled as it is,
+    # unless it is a .local name.
+    addresses: NotRequired[list[str]]
     # Its static X25519 key: 32 bytes, base64url.
     public_key: str
     name: NotRequired[str]
@@ -210,6 +232,8 @@ class ClientKeyRequest(TypedDict):
     address: str
     # Unix seconds.
     expires: int
+    # Names this one request, for a decision on it: an id can come back with another request.
+    instance: NotRequired[str]
 
 
 class ClientRequest(TypedDict):
@@ -235,6 +259,21 @@ class ContractVersions(TypedDict):
     client_api: str
     source_link: str
     config: int
+
+
+# What a source needs to ask this controller to let it in.
+class ControllerIdentity(TypedDict):
+    id: str
+    fingerprint: str
+    public_key: str
+    name: str
+    # host:port, as in an invite.
+    addresses: list[str]
+
+
+class DiscoverControllers(TypedDict):
+    # Search only for the controller with this node id.
+    id: NotRequired[str]
 
 
 class DiscoverRequest(TypedDict):
@@ -295,6 +334,50 @@ class FlashLimiter(TypedDict):
     enabled: bool
 
 
+# The answer to the photosensitivity warning, which a controller waits for before it drives a light
+# (ADR-0049).
+class FlashWarning(TypedDict):
+    answered: bool
+    # Whether the light output waits for the answer.
+    held: bool
+    # Whether the flash limiter was chosen for all zones, those added later included.
+    limiter: bool
+    # When it was answered last, in Unix seconds; 0 before that.
+    answered_at: int
+
+
+# That the photosensitivity warning was read, and the choice about the flash limiter. There is no
+# default: the choice is the person's.
+class FlashWarningAnswer(TypedDict):
+    # true turns the flash limiter on in every zone, and in those added later. false leaves every
+    # zone as it is.
+    limiter: bool
+
+
+# What an mDNS answer claims: it proves nothing, and anyone can use any name.
+class FoundController(TypedDict):
+    # Its node id, made from the key.
+    id: str
+    # The id in groups, to compare with the controller's own screen.
+    fingerprint: str
+    public_key: str
+    # What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its
+    # answers disagree, or it looks like a fingerprint.
+    name: str
+    # host:port, in the order to try them.
+    addresses: list[str]
+    # Some of the addresses that were claimed for it are left out.
+    more: bool
+    # Unix seconds.
+    last_seen: int
+
+
+class FoundControllers(TypedDict):
+    controllers: list[FoundController]
+    # The search was full: a controller may be missing.
+    more: bool
+
+
 # Primaries as CIE xy; the defaults are sRGB's.
 class Gamut(TypedDict):
     red: XY
@@ -314,21 +397,70 @@ class GridGeometry(TypedDict):
     wiring: Wiring
 
 
+# Hands this controller's linked sources to the invite's controller
+# (docs/decisions/ADR-0056-role-switching.md D8).
+class HandOverSources(TypedDict):
+    # folo://join?..., with a use for each source.
+    code: str
+
+
+class HandedOverSource(TypedDict):
+    id: str
+    name: str
+    # offline: it isn't linked. refused: the source didn't move, and message says why. failed: it
+    # didn't answer in time, so it may have moved.
+    state: Literal['handed_over', 'offline', 'refused', 'failed']
+    message: NotRequired[str]
+
+
+class HandedOverSources(TypedDict):
+    # Every paired source, in the order of sources.json.
+    sources: list[HandedOverSource]
+
+
 # Liveness only: no configuration.
 class Health(TypedDict):
     status: Literal['ok']
 
 
+# Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks
+# it.
+class HueBridge(TypedDict):
+    bridge_id: str
+    name: str
+    model: str
+    address: str
+    # Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of
+    # its fingerprint.
+    signed: bool
+
+
 class HuePairRequest(TypedDict):
     # The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer
-    # named it (SHA-256, hexadecimal).
+    # named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two.
     certificate_sha256: NotRequired[str]
+    # Where the bridge is now, in place of the instance's address, which it replaces once pairing
+    # has succeeded: host, host:port or an IPv6 address, in brackets when it has a port.
+    address: NotRequired[str]
 
 
 # Progress of the link-button pairing.
 class HuePairing(TypedDict):
     state: Literal['waiting', 'paired', 'failed', 'timeout']
     message: str
+    # While the link button is waited for: how much longer.
+    seconds_left: NotRequired[int]
+    # When it failed only because Signify didn't sign the bridge's certificate: its fingerprint
+    # (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send.
+    certificate_sha256: NotRequired[str]
+    # With certificate_sha256: whether FOLO trusted this bridge before, with another certificate.
+    # Something changed on it, or another device answers in its place.
+    certificate_changed: NotRequired[bool]
+
+
+class HueProbeRequest(TypedDict):
+    # Where to look: host, host:port or an IPv6 address, in brackets when it has a port.
+    address: str
 
 
 class HueSettings(TypedDict):
@@ -366,6 +498,37 @@ class Info(TypedDict):
     contracts: ContractVersions
     # Optional features, for example hue or screen.
     capabilities: list[str]
+
+
+# A surface by its zone's id and its own: surface ids are unique within a zone only.
+class IngestPlace(TypedDict):
+    zone: str
+    surface: str
+
+
+class IngestPlaceInfo(TypedDict):
+    zone: str
+    surface: str
+    # False once the zone has no such surface: the token reaches nothing there.
+    exists: bool
+
+
+class IngestTokenInfo(TypedDict):
+    # Also the source id in its surfaces' `sources`.
+    id: str
+    name: str
+    kind: Literal['surfaces', 'local']
+    surfaces: list[IngestPlaceInfo]
+    created: int
+    last_used: int
+    # A program is connected with it now.
+    connected: bool
+
+
+class IngestTokenRequest(TypedDict):
+    name: str
+    # On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.
+    surfaces: NotRequired[list[IngestPlace]]
 
 
 # The inputs available on a source.
@@ -428,6 +591,13 @@ class IssuedClient(TypedDict):
     connect_code: str
 
 
+# Shown once: the token isn't stored.
+class IssuedIngestToken(TypedDict):
+    info: IngestTokenInfo
+    # folo_i_ + 32 random bytes, base64url.
+    token: str
+
+
 # A pack item type, as its folder is named.
 type ItemType = Literal['palettes', 'reactions', 'looks', 'scenes', 'zone-templates']
 
@@ -435,6 +605,9 @@ type ItemType = Literal['palettes', 'reactions', 'looks', 'scenes', 'zone-templa
 class JoinController(TypedDict):
     # folo://join?... (docs/specs/pairing-and-connect.md#source-invite).
     code: str
+    # Lets a controller become a source of the invite's controller; without it a controller refuses
+    # (docs/decisions/ADR-0056-role-switching.md D2).
+    become_source: NotRequired[bool]
 
 
 class JoinRequest(TypedDict):
@@ -599,6 +772,15 @@ class MacroTarget(TypedDict):
     max: float
 
 
+# The time of day in which updates may start installing. It may cross midnight.
+class MaintenanceWindow(TypedDict):
+    enabled: bool
+    start: str
+    end: str
+    # An IANA name such as Europe/Paris. Empty for the controller's own.
+    time_zone: str
+
+
 # Cells of the surface onto elements of the target, optionally reversed.
 class ManualRange(TypedDict):
     cells: Span
@@ -725,6 +907,7 @@ class NodeStatus(TypedDict):
     # Worker name (folo-source, folo-capture): its state.
     workers: dict[str, WorkerStatus]
     providers: list[ProviderStatus]
+    flash_warning: FlashWarning
 
 
 class NodeSummary(TypedDict):
@@ -741,7 +924,37 @@ class NodeUpdate(TypedDict):
     # Empty when up to date.
     available: str
     state: Literal['idle', 'available', 'downloading', 'ready', 'installing', 'failed']
+    # By a person or by the policy.
     approved: bool
+    skipped: bool
+    # What an approved update waits for: the controller's own update, the maintenance window or the
+    # node's link. Empty for nothing.
+    waiting: Literal['', 'controller', 'window', 'offline']
+    # Of the download.
+    progress: float
+    # The release's page. Empty when up to date.
+    release_url: str
+    # The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.
+    install_type: Literal[
+        '',
+        'windows-installer',
+        'windows-portable',
+        'windows-headless',
+        'linux-headless',
+        'appimage',
+        'deb',
+        'rpm',
+        'aur',
+        'docker',
+    ]
+    # Whether the node installs its update itself once approved. Otherwise a person does, and
+    # message says how.
+    installs: bool
+    # For a person: why the last check or update failed, why the node takes no updates, or how to
+    # update it by hand. Empty when there is nothing to say.
+    message: str
+    # When the node last checked, in Unix seconds; 0 for never.
+    checked: int
 
 
 # How on/off targets switch: a threshold with hysteresis and a minimum interval between changes.
@@ -923,8 +1136,18 @@ class ReferenceSize(TypedDict):
     height: float
 
 
+class RefusedUpdate(TypedDict):
+    node: str
+    code: Literal['not_found', 'up_to_date', 'other_version', 'not_installable', 'cuts_off_sources']
+
+
 # Where a layer sits on its surface.
 type Region = CellsRegion | RelativeRegion | RectRegion
+
+
+class RejectRequest(TypedDict):
+    # The instance of the request that was seen.
+    instance: NotRequired[str]
 
 
 # start-end along a strip, 0-1 of its length. snap: cover takes every cell the range touches;
@@ -1076,6 +1299,12 @@ class ShowResetRequest(TypedDict):
     zones: NotRequired[list[str]]
 
 
+class ShownUpdate(TypedDict):
+    node: str
+    # Another one is refused.
+    version: str
+
+
 class Source(TypedDict):
     id: Id
     name: Name
@@ -1125,6 +1354,7 @@ class State(TypedDict):
     sources: SourcesDocument
     effects: list[EffectInfo]
     system: SystemSettings
+    flash_warning: FlashWarning
 
 
 class Subscribe(TypedDict):
@@ -1169,6 +1399,9 @@ class SystemSettings(TypedDict):
     service: ServiceStatus
     # Changed settings that wait for a restart, by their path in node.toml. Ignored in a request.
     restart_required: NotRequired[list[str]]
+    # Stands for remote_access as it is set, for If-Match: the same setting has the same revision.
+    # Ignored in a request's body.
+    revision: NotRequired[int]
 
 
 type Tags = list[str]
@@ -1185,7 +1418,9 @@ class Target(TypedDict):
 
 
 class TestRequest(TypedDict):
-    pattern: NotRequired[Literal['identify', 'sweep', 'position']]
+    pattern: NotRequired[
+        Literal['identify', 'sweep', 'left_right', 'front_back', 'floor_ceiling', 'position']
+    ]
     # A target id; empty for all of the zone's targets.
     target: NotRequired[str]
     seconds: NotRequired[float]
@@ -1206,8 +1441,10 @@ class Unsubscribe(TypedDict):
 
 class UpdatePolicy(TypedDict):
     channel: Literal['stable', 'beta']
-    # What happens when an update is found.
+    # What happens when an update is found: it is only shown, it waits for an admin, or patch
+    # releases install by themselves and the rest waits.
     mode: Literal['notify', 'approve', 'automatic']
+    window: MaintenanceWindow
 
 
 class UpdateStatus(TypedDict):

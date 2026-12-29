@@ -1,13 +1,13 @@
 # M7 Network
 
-Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1 to 5 and 9, but for the parts noted there; RB-18 step 2)
+Status: Accepted · Implementation: Partial (RB-15 but for scanning a code; RB-16 but for the parts noted there; RB-17 steps 1 to 5 as noted there; RB-18 step 2)
 
 ## RB-15: Client access
 
 **Goal:** LAN-only remote access with per-client keys, connect codes and several controllers per client.
 **Depends on:** RB-07, RB-11.
 **Decided in:** [ADR-0009](../decisions/ADR-0009-client-access.md), with [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md).
-**Status:** steps 1 (`system_api`) and 2 are done in `folo-node` (`access`, `clients_api`), with the connect code of step 3 (`folo-pairing`), the API of step 4 and step 5 (`auth_api`), and their tests from step 8. Still missing: the UI of steps 3 and 4 and its login form, step 7, and the browsing that step 6 is for (RB-16 steps 2 and 4): a controller advertises itself (`folo-node`'s `discovery`).
+**Status:** steps 1 (`system_api`) and 2 are done in `folo-node` (`access`, `clients_api`), with the connect code of step 3 (`folo-pairing`), the API of step 4 and step 5 (`auth_api`), step 6 (`discovery`), step 7 (`cors`), and their tests from step 8. The UI of steps 1, 3 and 4 and the login form of step 5 are done in `ui/src/lib/access`. Still missing: scanning a connect code, which needs a camera and so the desktop app (RB-19).
 
 1. **Remote access setting:** off by default. When on, bind the configured interface, allow private client ranges only (loopback, RFC 1918, link-local, fc00::/7) and extend the Host allowlist with LAN names.
 2. **Client keys** per [pairing and connect](../specs/pairing-and-connect.md#client-connect-code):
@@ -27,7 +27,14 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
 **Goal:** remote sources joining by invite or join request, over Noise-encrypted links, managed centrally.
 **Depends on:** RB-06, RB-07, RB-08.
 **Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), [ADR-0041](../decisions/ADR-0041-source-link-hardening.md) and [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
-**Status:** step 4 is done but for what needs mDNS: browsing, its setting, and picking a controller from a list or a command ([ADR-0045](../decisions/ADR-0045-join-request-verification.md); `folo-pairing`'s `request`, `folo-node`'s `join_requests` and `asking`). The UI for both sides remains (RB-11). Step 5 is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`). Of step 6, each source gets its own configuration; keeping it over a restart, packs and consumer controllers remain. Step 9 is done (`folo pair reset`, with the node stopped). Steps 1 to 3 are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled, and a source unpaired (`DELETE /sources/{id}`, the controller's half of step 7's release). Two parts of step 2 remain: scanning or pasting an invite in the UI (needs RB-11's wizards), and refreshing addresses from mDNS (needs RB-15 step 6, which advertises them).
+**Status:**
+- **Steps 1 to 3** are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled. The UI makes and pastes them; it doesn't scan them. A source finds its controller's new address over mDNS.
+- **Step 4** is done ([ADR-0045](../decisions/ADR-0045-join-request-verification.md); `folo-pairing`'s `request`, `folo-node`'s `join_requests` and `asking`), with picking a controller from a list or a command ([ADR-0058](../decisions/ADR-0058-picking-a-controller-to-ask.md), proposed; `found`, `ask_cli`) and the UI for both sides.
+- **Step 5** is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`).
+- **Step 6:** each source gets its own configuration and keeps the last one over a restart ([ADR-0051](../decisions/ADR-0051-managing-a-source.md), proposed; `kept_config`). No packs are sent in v1. Consumer controllers remain: ADR-0051 lists the open questions.
+- **Step 7** is done ([ADR-0056](../decisions/ADR-0056-role-switching.md), proposed; `switching`), but for picking the other controller from a list and offering the scenes as a pack.
+- **Step 8** is done ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md), proposed; `ingest`, `local_ingest`).
+- **Step 9** is done (`folo pair reset`, with the node stopped).
 
 1. **Invites:** `POST /sources/invites` issues one-time codes ([format](../specs/pairing-and-connect.md#source-invite)); multi-use handover invites; expiry.
 2. **Source side:**
@@ -62,6 +69,7 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
 
 **Goal:** signed, approved updates for every install type.
 **Depends on:** RB-06, RB-16, RB-23 (manifests).
+**Status:** steps 1 to 5 are built: the versions, the manifest and its checks in `crates/folo-update`, applying, health and rollback in `crates/folo-update-apply` ([ADR-0053](../decisions/ADR-0053-applying-updates.md), proposed), and in `folo-node` (`updates`) the checks, approvals, the policy and the order ([ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md), proposed), with their page in the UI. No public key is built in, so nodes refuse every update, and no release exists to update to. Steps 6 and 7's update matrix remain.
 
 1. **Update service:**
    - install-type detection from the packaging marker
@@ -69,7 +77,7 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
    - stable and beta channels
 2. **Verification:** minisign signatures through `minisign-verify` against the public key built into FOLO, plus the SHA-256 from the manifest. There is no option to skip either. The manifest is signed too ([ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md)).
 
-   Steps 1 and 2 are decided by `crates/folo-update`, without network I/O. **Still to do:** the node fetches and schedules the checks, and the public key is built in once it exists.
+   Steps 1 and 2 are decided by `crates/folo-update`, without network I/O; the node fetches and schedules the checks. **Still to do:** the public key is built in once it exists.
 3. **Approvals:**
    - the controller's update table for every node
    - policy: manual by default, automatic patches, maintenance windows
@@ -93,12 +101,10 @@ Status: Accepted · Implementation: Partial (RB-15 as noted there; RB-16 steps 1
 ## RB-18: Home Assistant readiness
 
 **Goal:** everything a future Home Assistant integration needs, without the integration itself.
-**Depends on:** RB-15, RB-16. Step 2 needs neither: the library follows the contract, and its unbuilt endpoints answer `501`.
+**Depends on:** RB-15, RB-16. Step 2 needs neither: the library follows the contract.
 **Decided in:** [ADR-0022](../decisions/ADR-0022-home-assistant-integration-strategy.md) and [ADR-0042](../decisions/ADR-0042-python-client-library.md).
 
-1. **API checks:** stable controller and zone ids; mDNS TXT `id` and `api`; full-state WebSocket push; the effect catalog with parameter schemas; approval-based pairing; scoped keys; OTA summary and release URL. Known gaps:
-   - `NodeUpdate` has no release URL (add it with RB-17)
-   - the planned restart button has no endpoint ([what the entities use](../specs/client-library.md#what-the-home-assistant-entities-use))
+1. **API checks:** stable controller and zone ids; mDNS TXT `id` and `api`; full-state WebSocket push; the effect catalog with parameter schemas; approval-based pairing; scoped keys; OTA summary and release URL. Known gap: the planned restart button has no endpoint ([what the entities use](../specs/client-library.md#what-the-home-assistant-entities-use))
 2. **Client library:** `python-folo`, async (aiohttp), typed, accepting an injected session, per its [specification](../specs/client-library.md):
    1. the package, the generated types and methods, the transport and the errors
    2. the live channel and the frames

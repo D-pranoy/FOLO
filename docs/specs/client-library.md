@@ -41,7 +41,9 @@ One method per operation of `specs/openapi.yaml`, named after its `operationId` 
 |---|---|---|
 | `requestClientKey` | 200 s | Returns when an admin decides, or after 3 minutes |
 | `discoverProviders`, `getProviderAdmin`, `postProviderAdmin`, `pairHueBridge` | 60 s | Wait for devices |
-| `joinController` | 20 s | Waits up to 10 s for the outcome |
+| `joinController` | 20 s | Waits up to 10 s for the outcome, or 12 s to become a source |
+| `discoverControllers` | 20 s | Searches for 3 s, after a search that is under way |
+| `handOverSources` | 25 s | Waits up to 20 s for the sources to move |
 | `installPack`, `exportPack`, `getBackup`, `restoreBackup` | 300 s | Large bodies |
 
 ### Types
@@ -95,9 +97,9 @@ The entities planned in [Home Assistant](../integrations/home-assistant.md#chose
 | Sensors | topics `status`, `input:<source>` | Yes |
 | Identify button | `identify_target` | Yes |
 | Restart button | None: the client API has no restart | No, the API needs an endpoint or the plan drops the button |
-| Update | `get_updates`, `approve_update`, `skip_update` | With [RB-17](../runbooks/m7-network.md#rb-17-ota-updates); the API has no release URL yet |
-| Discovery (zeroconf) | None: Home Assistant browses by itself | Yes, while the controller's remote access is on |
-| Pairing and reauth | `request_client_key` | Yes; approving has no page in the UI yet |
+| Update | `get_updates` (with `release_url`), `approve_update`, `skip_update` | Yes; its updates come as `event` messages of kind `update` |
+| Discovery (zeroconf) | None: Home Assistant browses by itself | Yes, while the controller's remote access and `discovery.enabled` are on |
+| Pairing and reauth | `request_client_key` | Yes; an admin approves it in the UI, under System → Devices asking for access |
 
 ## Tests
 

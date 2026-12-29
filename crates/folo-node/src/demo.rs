@@ -23,7 +23,7 @@ use folo_supervisor::capture::CaptureCommand;
 use serde_json::{Value, json};
 
 use crate::cli::{EXIT_FAILED, EXIT_USAGE, LocationArgs, RunArgs};
-use crate::node;
+use crate::{flash_warning, node};
 
 /// The demo's port: not the default one, where a real node may run.
 pub const DEFAULT_PORT: u16 = 8778;
@@ -182,6 +182,8 @@ impl Demo {
             std::fs::write(&path, value.to_string())
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
+        // Simulated devices only, so the light output isn't held (ADR-0049 D19)
+        flash_warning::seed_demo(&self.home).map_err(|e| e.to_string())?;
         let secrets = json!({"providers": {
             "hue": {"app_key": USERNAME, "client_key": CLIENT_KEY},
         }});
@@ -223,6 +225,7 @@ impl Demo {
             role: Some("controller".into()),
             remote_access: Some("off".into()),
             local_source: Some("on".into()),
+            demo: true,
             ..RunArgs::default()
         };
         let exe_dir = std::env::current_exe()
@@ -501,7 +504,7 @@ mod tests {
         let registry = demo.registry();
         let request = folo_provider::PairRequest {
             device_name: "demo".into(),
-            certificate_sha256: None,
+            ..folo_provider::PairRequest::default()
         };
         let (waiting, _told) = tokio::sync::mpsc::channel(1);
         let refused = registry.pair(&other, request, waiting).unwrap().await;
@@ -509,6 +512,10 @@ mod tests {
             panic!("pairing elsewhere wasn't refused");
         };
         assert!(why.contains("simulated"), "{why}");
+        // Nor does it ask who is there
+        let asked = registry.probe(&other).unwrap().await;
+        let why = asked.expect_err("a probe elsewhere is refused");
+        assert!(why.to_string().contains("simulated"), "{why}");
         assert_eq!(elsewhere.requests(), Vec::<String>::new());
     }
 

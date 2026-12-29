@@ -59,6 +59,7 @@ In Windows PowerShell, set a variable first (`$env:FOLO_E2E = "1"`) and then run
 | Contracts and drift of generated code | `uv run python scripts/contracts.py check`, then `npm run check:types` in `ui/` |
 | The API against its contract | `uv run python scripts/conformance.py api --node target/debug/folo` (starts a node in demo mode) |
 | The client library against a node | `FOLO_NODE=<folo binary> uv run pytest tests/test_client_library.py` |
+| The built-in packs, the third-party notices | `uv run python scripts/packs.py check`, `uv run python scripts/notices.py check` |
 | The clean-room gate | `FOLO_RELEASE_GATE=1 uv run pytest tests/test_clean_room_gate.py` |
 
 **Regenerate.** Generated files are committed and never edited by hand. CI fails when they are out of date.
@@ -69,14 +70,14 @@ In Windows PowerShell, set a variable first (`$env:FOLO_E2E = "1"`) and then run
 | How something renders, on purpose | `uv run python scripts/make_golden.py [--only …]`, and say why in the pull request |
 | Projection images | `cargo test -p folo-geometry` with `FOLO_BLESS=1` |
 | `ui/src/styles/tokens.css` | `npm run tokens` in `ui/` |
-| A rewritten built-in scene (`scripts/rewritten_scenes.py`) | `uv run python scripts/build_packs.py generate`. **Open:** today this reads the other scenes from `web/studio.js`, so step 15 must first make `packs/` the source |
+| A rewritten built-in scene (`scripts/rewritten_scenes.py`) | `uv run python scripts/build_packs.py generate`. Until step 15 this reads the other scenes from `web/studio.js`. After it, edit `packs/` by hand and run `uv run python scripts/packs.py stamp`; `scripts/packs.py check` finds what is out of date |
 
 Tests that need something from the system are skipped without it. A variable turns the skip into a failure, as CI does: `FOLO_PULSE_TESTS`, `FOLO_DBUS_TESTS`, `FOLO_PIPEWIRE_TESTS`, `FOLO_EGL_TESTS`, `FOLO_OPENSSL_TESTS`.
 
 ## Safety rules
 
 - **Never test on someone's lights, bridge or live configuration without their consent.** Use demo mode, or a home folder and a port of your own. The full rules are in the [testing policy](testing-policy.md#live-device-safety-rules).
-- **A first run imports `studio.json`** from the home or the folder it is started in, and then drives the strip that file names. Don't start a node with a new home in a folder that holds a real one.
+- **A first run imports `studio.json`** from the home or the folder it is started in, and drives the strip that file names as soon as someone has answered the photosensitivity warning. Don't start a node with a new home in a folder that holds a real one.
 - **Flashing light can cause seizures.** The flash limiter is off by default. Turn it on for every test on real lights. Never weaken it, and never let a change switch it off by itself ([ADR-0033](../decisions/ADR-0033-flash-limiter-off-by-default.md) D6).
 - **The photosensitivity warning** is ADR-0033 D5's text, word for word, wherever it appears in full: in the UI, the README and the guides.
 - **Before a step that deletes or overwrites** someone's settings: a backup, and a check that it can be read. Never delete a `studio.json`.
@@ -107,10 +108,10 @@ the UI and other clients ◄──API, live channel──► folo
 | `folo-controller`, `folo-compositor`, `folo-geometry`, `folo-adapters` | The output, step by step. No clock and no tasks: every call takes the time | [pipeline](../architecture/pipeline.md#controller-stages), [spatial model](../architecture/spatial-model.md), [capabilities](../architecture/capabilities.md) |
 | `folo-provider`, `folo-provider-hyperion`, `-wled`, `-hue` | The provider interface with its sender; the devices | [providers](../architecture/providers.md), [integrations](../integrations/hue.md) |
 | `folo-capture-core`, `-windows`, `-linux`, `folo-capture` | Screen capture | [display capture](../integrations/display-capture.md) |
-| `folo-update` | Checks updates. Nothing uses it yet | [updates](../architecture/updates.md) |
+| `folo-update`, `folo-update-apply` | Versions, the manifest and its checks; downloading, applying and rolling back, with the launcher of the archives | [updates](../architecture/updates.md) |
 | `folo-protocol`, `xtask` | Generated types, the clamper, frames; the generator | [specifications](../specs/README.md) |
 
-In `folo-node`, `server.rs` has the routes and the request checks, `api.rs` the documents, `output.rs` the output task, `live.rs` the live channel, `source_links.rs` the controller's side of pairing and `join.rs` the source's.
+In `folo-node`, `server.rs` has the routes and the request checks, `api.rs` the documents, `output.rs` the output task, `live.rs` the live channel, `source_links.rs` the controller's side of pairing and `join.rs` the source's, `switching.rs` the role switch, `flash_warning.rs` the held output, `ingest.rs` the frames of other programs and `updates/` the update service.
 
 ### The effect engine (`source/folo_source/`)
 
@@ -123,11 +124,11 @@ In `folo-node`, `server.rs` has the routes and the request checks, `api.rs` the 
 | `runtime/` | The executor, the engine as the node runs it, logs, stopping |
 | `publish/` | Frames, and the link to the node |
 | `contracts/` | Generated models and the clamper |
-| `legacy/` | The `studio.json` reader and its migration. **Open:** what else of it goes with step 15 |
+| `migration/` | The `studio.json` reader and its migration |
 
 ### The UI (`ui/src/lib/`)
 
-`api/` is the client and the live channel, `stores/` the documents and the edit flow, `logic/` pure functions with tests, `canvas/` and `render/` the drawing. `pages/`, `panels/`, `zones/`, `devices/`, `sources/`, `system/` and `wizards/` are the screens. Read [user interface](../architecture/ui.md) and [visual design](../specs/visual-design.md) first.
+`api/` is the client and the live channel, `stores/` the documents and the edit flow, `logic/` pure functions with tests, `canvas/` and `render/` the drawing. `pages/`, `panels/`, `zones/`, `devices/`, `sources/`, `system/` and `wizards/` are the screens. `access/` is signing in, scopes, client devices and remote access, and `hosts/` the list of other controllers. `wizards/screen/` is the screen-sync wizard (`#/sources/screen/<source>`) and the zone banner; they read `SourceLive.screen` only and never subscribe to `surface:` or `target:` topics ([ADR-0037](../decisions/ADR-0037-display-capture-agent.md) D9). Read [user interface](../architecture/ui.md) and [visual design](../specs/visual-design.md) first.
 
 ### Contracts (`specs/`)
 
@@ -158,7 +159,7 @@ JSON Schemas, OpenAPI and AsyncAPI. Python, Rust and TypeScript types and the Py
 - `folo status` shows the engine, the capture agent, the folders and the log file. The log is JSON lines, with the workers' lines in it.
 - **"the effect engine (folo-source) can't start":** start the node with `uv run`.
 - **`/` says the build has no UI:** build `ui/` first, then the node.
-- **A dark strip:** go through [troubleshooting](../guides/troubleshooting.md#a-dark-strip-and-everything-else-works). A new zone stays dark until a source's `surfaces` name its surfaces.
+- **A dark strip:** go through [troubleshooting](../guides/troubleshooting.md#a-dark-strip-and-everything-else-works). A new home stays dark until someone has answered the photosensitivity warning (`folo flash-warning`).
 - **Hyperion shows another source:** see the priorities in Devices, or in `serverinfo`.
 
 ## Not tested on real hardware

@@ -21,12 +21,13 @@ Once a machine-readable form exists, it and this prose must agree. A change to e
 | Specification | Implementation |
 |---|---|
 | [Configuration model](config-model.md) | Partial (JSON Schemas, generated types, clampers and the v1 migration; the node reads and writes the documents) |
-| [Client API](client-api.md) | Partial (everything but updates and ingest, which answer `501`) |
+| [Client API](client-api.md) | Partial (everything but start at sign-in and the service switch, which answer `501`) |
 | [Python client library](client-library.md) | Partial (everything but publishing) |
-| [Source link](source-link.md) | Partial (the local and capture links, the Noise handshake with its three purposes, and the messages between nodes; no pack, pairing, update or log methods and no ingest) |
-| [Pairing and connect](pairing-and-connect.md) | Partial (everything in the node but finding controllers; the UI for source invites only) |
+| [Source link](source-link.md) | Partial (the local and capture links, the Noise handshake with its three purposes, and the messages between nodes, with pairing and updates, and local ingest; no pack or log methods) |
+| [Pairing and connect](pairing-and-connect.md) | Partial (everything but scanning a QR code) |
 | [Pack format](pack-format.md) | Complete |
-| [Update manifest](update-manifest.md) | Partial (the reader and its checks; nothing writes or downloads it) |
+| [Update manifest](update-manifest.md) | Partial (the reader and its checks, and the node that fetches it; nothing writes it) |
+| [Archive install](archive-install.md) | Partial (updating, the launcher, rolling back and `scripts/archives.py`, which makes the archives; none is released) |
 | [Effect specifications](effects/README.md) | Partial (the gate test; the six moving modes and the 18 LedFx-inspired scenes are specified, 10 of the scenes are rewritten; the gate is tracked there) |
 | [UI parity checklist](ui-parity-checklist.md) | Partial |
 | [Visual design](visual-design.md) | Partial (the current studio implements the visual language; the new UI follows this specification) |

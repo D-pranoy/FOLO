@@ -26,7 +26,7 @@ When documents conflict, the higher entry wins. Fix the lower one.
 | Run books | [index](runbooks/README.md) |
 | Operations | [index](operations/README.md) · [back up and restore](operations/backup-and-restore.md) · [replace keys](operations/rotate-keys.md) · [recover a source](operations/recover-a-source.md) · [move from the studio](operations/migrate-from-studio.md) · [release FOLO](operations/release.md) · [rotate the update key](operations/rotate-update-key.md) |
 | Process | [workflow](process/workflow.md) · [testing policy](process/testing-policy.md) · [governance](process/governance.md) · [merge-train nits](process/merge-train-nits.md) · [draft of the next AGENTS.md](process/agents-draft.md) |
-| Guides | [Run FOLO from source](guides/run-from-source.md) · [zones, scenes and presets](guides/zones-and-scenes.md) · [WLED and Hyperion](guides/wled-and-hyperion.md) · [Philips Hue](guides/hue.md) · [a second computer](guides/second-computer.md) · [phones and remote access](guides/remote-access.md) · [screen sync](guides/screen-sync.md) · [troubleshooting](guides/troubleshooting.md) · [send a request to the API](guides/api-requests.md) |
+| Guides | [Run FOLO from source](guides/run-from-source.md) · [the controller in Docker](guides/docker.md) · [zones, scenes and presets](guides/zones-and-scenes.md) · [WLED and Hyperion](guides/wled-and-hyperion.md) · [Philips Hue](guides/hue.md) · [a second computer](guides/second-computer.md) · [phones and remote access](guides/remote-access.md) · [screen sync](guides/screen-sync.md) · [troubleshooting](guides/troubleshooting.md) · [send a request to the API](guides/api-requests.md) |
 
 ## Document conventions
 

@@ -50,6 +50,10 @@ pub enum Certificate {
 pub struct State_ {
     pub api_version: String,
     pub model: String,
+    /// After this many more reads of the areas, the first one has this name.
+    pub rename_after_reads: Option<(u32, String)>,
+    /// When set, what `/api/config` answers instead of the bridge's own.
+    pub claims: Option<Value>,
     /// Pairing answers "link button not pressed" until this many attempts were made.
     pub presses_after: u32,
     pub pair_attempts: u32,
@@ -213,6 +217,8 @@ impl FakeBridge {
         let state: Shared = Arc::new(Mutex::new(State_ {
             api_version: "1.65.0".into(),
             model: "BSB002".into(),
+            rename_after_reads: None,
+            claims: None,
             presses_after: 0,
             pair_attempts: 0,
             configurations,
@@ -406,6 +412,9 @@ async fn public_config(State(state): State<Shared>) -> Response {
         return limited;
     }
     let s = state.lock().unwrap();
+    if let Some(claims) = &s.claims {
+        return axum::Json(claims.clone()).into_response();
+    }
     axum::Json(json!({
         "name": "Hue Bridge", "bridgeid": BRIDGE_ID.to_uppercase(), "modelid": s.model,
         "swversion": "1976154040", "apiversion": s.api_version, "mac": "00:17:88:23:bf:c2",
@@ -518,10 +527,20 @@ async fn list(
     if !authorized(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match resources(&state.lock().unwrap(), &rtype) {
-        Some(list) => data(&list),
-        None => error(StatusCode::NOT_FOUND, "no such resource"),
+    let mut s = state.lock().unwrap();
+    let Some(list) = resources(&s, &rtype) else {
+        return error(StatusCode::NOT_FOUND, "no such resource");
+    };
+    if rtype == "entertainment_configuration"
+        && let Some((reads, name)) = s.rename_after_reads.take()
+    {
+        if reads > 1 {
+            s.rename_after_reads = Some((reads - 1, name));
+        } else {
+            s.configurations[0]["metadata"]["name"] = json!(name);
+        }
     }
+    data(&list)
 }
 
 /// The channels the bridge derives for these locations: one per segment of each light.

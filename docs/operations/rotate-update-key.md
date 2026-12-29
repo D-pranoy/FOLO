@@ -1,6 +1,6 @@
 # Rotate the update key
 
-Status: Accepted · Implementation: Partial (nodes can trust several keys; no key exists, and nothing downloads updates yet)
+Status: Accepted · Implementation: Partial (nodes can trust several keys, and can download and apply updates; no key exists, so they refuse every update)
 
 For the lead maintainer and the repository owner. The update signing key signs every release file and the update manifest. Nodes trust only the public keys built into them ([ADR-0047](../decisions/ADR-0047-update-manifest-and-verification.md)). Nothing else can add one.
 

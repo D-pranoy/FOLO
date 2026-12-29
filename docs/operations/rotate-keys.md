@@ -6,32 +6,24 @@ Who holds which key is in [governance](../process/governance.md#key-custody). Ho
 
 **When:** a device was lost or sold, a key was seen by someone else, or someone with access left. Keys don't run out by themselves.
 
-The commands and addresses here use port **8778**, as in [Run FOLO from source](../guides/run-from-source.md). A node started without `--port` uses 8777: change the number everywhere then. On Linux, write `curl` in place of `curl.exe`.
+The commands and addresses here use port **8778**, as in [Run FOLO from source](../guides/run-from-source.md). A node started without `--port` uses 8777: change the number everywhere then.
 
 ## A client key
 
-A key can't be changed. Make a new one, then take the old one back. There is no page for this yet, so do it on the controller [through the API](../guides/api-requests.md).
+A key can't be changed. Make a new one, then take the old one back. Do it on the controller, or on a device with the scope `admin`.
 
-1. List the keys. Each has its `name`, `scope`, and when it was last used (`last_used`, in Unix seconds, noted at most every 10 minutes):
-
-   ```
-   curl.exe "http://127.0.0.1:8778/api/v1/clients"
-   ```
-
+1. **System → Devices with access** lists the keys, each with its name, what it may do, and when it was last used.
 2. [Make a new key](../guides/remote-access.md#give-a-device-a-key) for the device, and enter it there.
-3. Take the old one back:
-
-   ```
-   curl.exe -X DELETE -H "Content-Type: application/json" "http://127.0.0.1:8778/api/v1/clients/<id>"
-   ```
+3. Take the old one back: press **Remove** beside it, and confirm.
 
 Its sessions end at once, and its open connections within a second. **If a key was stolen, do step 3 first.**
 
 **If a stolen key had the scope `admin`,** deleting it isn't enough. Whoever had it could make other ways in. Look for entries you don't know, and remove them:
-- keys: `GET /clients`, then `DELETE /clients/<id>`
-- open invites: `GET /sources/invites`, then `DELETE /sources/invites/<id>`
-- paired sources: `GET /sources`, or the **Sources** page, then **Unpair**
-- programs that wait for a key: `GET /auth/requests`, then `POST /auth/requests/<id>/reject`
+- keys: **System → Devices with access**, then **Remove**
+- programs that wait for a key: **System → Devices asking for access**, then **Reject**
+- open invites: **Sources → Add a source**, then **Cancel invite**
+- paired sources: their card in **Sources**, then **Unpair**
+- tokens of other programs: **Sources → External ingest tokens**, then **Revoke**
 
 The `audit:` lines in the log show [what the key was used for](#look-for-misuse). Replace the master admin key only if someone could read the controller's files: no key can read it over the network.
 
@@ -44,6 +36,7 @@ A controller makes this key on its first start, for emergencies. It can do every
 | Show it | `folo token show` |
 | Replace it | `folo token rotate` |
 
+- **With the [Docker image](../guides/docker.md):** in the checkout's `docker` folder, write `docker compose exec folo folo token show`, and `rotate` in the same way. The data folder is the volume at `/data`.
 - Both work whether or not the node runs. Give them the `--home` or `--service` of the node.
 - The new key counts at once, and the old one stops working at once.
 - `rotate` prints the new key. Update every place where you used the old one.

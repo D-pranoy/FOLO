@@ -1,6 +1,6 @@
 # Architecture overview
 
-Status: Accepted · Implementation: Partial (the node in both roles, the effect engine, the capture agent and part of the UI; no desktop app, installers or updates)
+Status: Accepted · Implementation: Partial (the node in both roles, the effect engine, the capture agent, the UI but for the parts [RB-11](../runbooks/m4-interface.md#rb-11-user-interface) names, and the update service; no desktop app, installers or published release)
 
 ## Components
 

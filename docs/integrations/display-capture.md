@@ -1,6 +1,6 @@
 # Display capture (screen sync)
 
-Status: Accepted · Implementation: Partial ([RB-14](../runbooks/m6-screen.md) steps 1 to 7 and 9: the agent with its Windows and Linux backends and the bar detector, the capture link, the node's side and the Screen effect; no wizard or tray indicator, and the live verification is pending)
+Status: Accepted · Implementation: Partial ([RB-14](../runbooks/m6-screen.md) steps 1 to 7 and 9: the agent with its Windows and Linux backends and the bar detector, the capture link, the node's side and the Screen effect, with the screen-sync wizard; no tray indicator, and the live verification is pending)
 
 Decided in [ADR-0015](../decisions/ADR-0015-display-capture.md) and [ADR-0037](../decisions/ADR-0037-display-capture-agent.md).
 

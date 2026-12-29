@@ -4,7 +4,7 @@ Status: Accepted
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 
-**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**. FOLO drives no light until someone has answered this warning.
 
 ## Look here first
 
@@ -17,8 +17,8 @@ Status: Accepted
 
 Go down this list:
 
-1. **Is there sound?** Most scenes are black in silence. Check the level meters in **Sources**.
-2. **Is it a new zone?** It stays dark until it is [given to a source](zones-and-scenes.md#give-the-zone-to-a-source). This is the most common reason.
+1. **Did someone answer the photosensitivity warning?** Until then every page says "Light output is off until the photosensitivity warning is answered." Test patterns don't run either.
+2. **Is there sound?** Most scenes are black in silence. Check the level meters in **Sources**.
 3. **Does the zone play a scene?** Pick one in **Scenes → Gallery**.
 4. **Is the zone on?** On **Home**, look for "Output on". If **Output** does nothing, another zone has the light: use **Zones → Edit → Turn the zone on**, and then **Take over**.
 5. **Does the zone have several strips?** A built-in scene lights only one of them.
@@ -36,7 +36,7 @@ Go down this list:
 | "in use by another app" | Stop Hue Sync or the other app. FOLO starts by itself soon after. To take over, see [Hue](hue.md#if-another-app-has-the-bridge) |
 | "not paired with the bridge: press its link button" | [Pair it](hue.md#2-pair-it) |
 | "the bridge doesn't accept the application key: pair again" | The key was removed on the bridge. Pair again |
-| "the instance has no bridge id" | It was added by address. Remove it, and add it from **Search the network** |
+| "the instance has no bridge id" | It was added by address, before FOLO asked the bridge for its id. Remove it, and pair it from **Search the network** |
 
 If only some lamps stay dark, the zones that are on may need more than the 20 channels one stream holds. The log says so.
 
@@ -53,10 +53,10 @@ Look at the text under **Sources → Audio**, and the meters.
 ## Screen sync
 
 - **Linux asks for the screen again:** your set of screens changed. Pick the screen again. If it asks **every** time, look in the log for a warning about `systemd-run`: without it, some desktops can't remember the answer.
-- **The colours froze:** the film or app may be [protected](screen-sync.md#protected-content). The lock screen and Windows' permission prompts also hide the picture until they close.
-- **Nothing on Windows:** open Windows' settings, look for "Screenshots and screen recording" under privacy, and allow it for desktop apps.
+- **The colours froze:** the film or app may be [protected](screen-sync.md#protected-content). The zone then shows a banner. The lock screen and Windows' permission prompts also hide the picture until they close.
+- **Nothing on Windows:** open Windows' settings, look for "Screenshots and screen recording" under privacy, and allow it for desktop apps. The zone's banner says when this is the reason, and has a link to the setting in a browser on that computer.
 - **A yellow border around the screen** comes from Windows on some laptops. It is harmless.
-- **It stopped on Linux:** if you ended the share, switch the screen off and on in **Sources**.
+- **It stopped on Linux:** if you ended the share, press **Try again** in the [wizard](screen-sync.md#set-it-up), or switch the screen off and on in **Sources**.
 
 ## A second computer doesn't come back
 
@@ -69,9 +69,17 @@ A source tries again by itself, at least once a minute. If the controller still 
 | "it didn't answer in time", or another network error | The controller is off, its remote access is off, the firewall blocks it, or its address changed |
 | "it isn't the controller this source trusts, or it refused the handshake" | Another computer has that address now, or the controller got a new data folder. In that case reset the source's pairing before a new invite: [recover the source](../operations/recover-a-source.md) |
 
-**Changed address:** a source keeps the addresses from its invite. Finding a moved controller by itself isn't built yet. Give the controller a fixed address in your router, or join again with a new invite.
+**Changed address:** a source keeps the addresses from its invite. When they stop working, it looks for its controller on the network, and links to it at the new address by itself. This doesn't work when `discovery.enabled` is off, or between networks that don't pass on such searches (mDNS), such as a Docker bridge network. Then give the controller a fixed address in your router, or join again with a new invite.
 
-If the source is connected but its lights are dark, it may not have [a zone to draw](second-computer.md#let-it-drive-a-zone).
+If the source is connected but its lights are dark, check that it is in the zone's list under **Sources → Priority**.
+
+## A phone or browser is signed out
+
+| What you see | What to do |
+|---|---|
+| The **Sign in** page after a restart of the controller | Sign in again with the key or the connect code. A restart ends every sign-in, but no key |
+| The **Sign in** page at any other time | Sign in again. If FOLO doesn't know the key, it was removed: [add the device again](remote-access.md#give-a-device-a-key) |
+| Anything else | [If a device can't get in](remote-access.md#if-a-device-cant-get-in) |
 
 ## FOLO doesn't start
 

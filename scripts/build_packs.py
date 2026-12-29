@@ -32,8 +32,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'source'))
 
 from folo_source.contracts import clamp  # noqa: E402
-from folo_source.legacy import v1  # noqa: E402
-from folo_source.legacy.renderer import PARAMS  # noqa: E402
+from folo_source.migration import v1  # noqa: E402
+from folo_source.migration.layers import PARAMS  # noqa: E402
 from scripts.rewritten_scenes import SCENES as REWRITTEN  # noqa: E402
 
 PACKS = ROOT / 'packs'
@@ -43,7 +43,7 @@ MANIFEST = 'folo-pack.json'
 ROLE = 'strip.main'
 EFFECT = {'id': 'audio-visualizer', 'version': '1.0.0'}
 # A change to a pack's items raises its version (D17)
-PACK_VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.5'}
+PACK_VERSIONS = {'folo/core': '1.0.0', 'folo/genres': '1.0.0', 'folo/effects': '1.0.8'}
 PACK_LICENSES = {
     'folo/core': 'MIT',
     'folo/genres': 'MIT',

@@ -10,7 +10,7 @@ How to run the rebuild's node (`folo`) with the new UI from a checkout of `v1`, 
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 
-**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**. FOLO drives no light until someone has answered this warning.
 
 ## What you need
 
@@ -40,7 +40,7 @@ On Linux, `folo-capture` needs its `portal` feature to capture the screen ([disp
 
 ## Run
 
-> **Before the first run, read [Move from `studio.json`](#move-from-studiojson).** A first run imports the first `studio.json` it finds, in the node's home and then in the folder you start it from. Started from the root of a studio checkout, as below, that is your live file, and with Hyperion on in it the node drives your strip at once.
+> **Before the first run, read [Move from `studio.json`](#move-from-studiojson).** A first run imports the first `studio.json` it finds, in the node's home and then in the folder you start it from. Started from the root of a studio checkout, as below, that is your live file, and with Hyperion on in it the node drives your strip as soon as the photosensitivity warning is answered.
 
 `uv run` puts the effect engine (`folo-source`) on the `PATH`, where the node looks for it. Give the node a home folder of its own, outside the checkout:
 
@@ -48,7 +48,9 @@ On Linux, `folo-capture` needs its `portal` feature to capture the screen ([disp
 uv run cargo run -p folo-node -- --home <folder> --port 8778
 ```
 
-Open http://127.0.0.1:8778/. The node listens on loopback only. Stop it with Ctrl+C: it releases the lights it was driving.
+Open http://127.0.0.1:8778/. A node drives no light until you answer the photosensitivity warning there, or with `folo flash-warning --limiter on` (or `off`). The node listens on loopback only. Stop it with Ctrl+C: it releases the lights it was driving.
+
+**After an update, your lights may stay off once.** The first version that holds its output asks on every setup, also on one that has driven your lights for a while, because nothing tells it that somebody has read the warning ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D7). Zones still show as active and devices as connected. The page opens at the warning, and the log and `folo status` say the same. Answer it once and the lights come back, with every zone as it was.
 
 `--port 8778` keeps it clear of the studio, which uses 8777. Without `--home` the node uses your user folders ([control plane](../architecture/control-plane.md)).
 
@@ -62,10 +64,10 @@ The node reads a studio configuration once and writes its own documents. It neve
 
 **Before you start:**
 - **Close the studio.** The studio and the node would both drive the same strip.
-- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as it runs.
-- **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from.
+- **The import turns Hyperion on when the studio had it on,** so the node drives the strip as soon as the photosensitivity warning is answered, or as soon as it runs when it was answered before. To look first, import a copy of `studio.json` in which `hyperion.enabled` is `false`.
+- **A first run imports by itself:** a node with no documents takes the first `studio.json` it finds in its home, then in the folder you start it from. Started from the root of a studio checkout, that is your live file.
 
-The imported zone has the flash limiter **off**. If anyone needs it, use [the safe order](../operations/migrate-from-studio.md#the-safe-order-with-the-lights-off-first) instead.
+The imported zone has the flash limiter **off**, unless you chose it for all zones when you answered the photosensitivity warning, or the zone it replaces had it on. If anyone needs it, use [the safe order](../operations/migrate-from-studio.md#the-safe-order-with-the-lights-off-first) instead.
 
 To import on purpose, with the node stopped, and after a [checked backup](../operations/backup-and-restore.md#check-a-backup) if the node has settings already:
 

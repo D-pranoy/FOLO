@@ -1,24 +1,21 @@
 {
   "id": "ledfx-scan",
   "schema_version": 2,
-  "description": "LedFx-inspired. One eye bounces from end to end, racing with the bass and taking the color of where it is.",
+  "description": "LedFx-inspired. An eye bounces from end to end over a dim glow, faster with the lows.",
   "hints": {
-    "tempo": "Fast",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-scan",
     "name": "Scan",
     "tags": [
-      "LedFx",
-      "Techno",
-      "Rock"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Scanner",
+          "name": "Eye",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"

@@ -4,13 +4,13 @@ Status: Accepted
 
 > **Photosensitivity warning.** Lights driven by FOLO can flash quickly and in patterns. For a small number of people, flashing lights can trigger seizures, including in people with no history of epilepsy. Stop using FOLO and see a doctor if you or anyone watching feel dizzy, have altered vision, eye or face twitching, jerking or shaking, disorientation or loss of awareness. If you or anyone in your household has had a seizure or epilepsy, talk to a doctor before use, and turn on the flash limiter, which keeps large brightness changes to 3 a second or fewer.
 
-**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**.
+**The flash limiter is off by default.** To turn it on: open FOLO's page, press **Open setup** at the bottom (on the first visit the setup opens by itself), press **Start** or **Back** until you see **Flashing lights**, and press **Turn on the flash limiter for all zones**. FOLO drives no light until someone has answered this warning.
 
 FOLO's WLED and Hyperion support was tested with simulated devices. Read the [safety rules](../process/testing-policy.md#live-device-safety-rules) before the first try.
 
 ## WLED
 
-1. In **Devices**, press **Search the network**, then **Add** beside your WLED. If it isn't found, use **Add by address** with its IP address or name.
+1. In **Devices**, press **Search the network**, then **Add** beside your WLED. If it isn't found, use **Add by address** with its IP address or name. **Add WLED, step by step** leads through the same.
 2. Open **Settings on the device**. FOLO reads the device and lists what may cause trouble.
 3. Save WLED's configuration in WLED's own page, and check that the saved file opens. FOLO can't undo a change on the device.
 4. Look at **Realtime settings**. If there is a **Fix** button, it says what it would change:
