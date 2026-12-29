@@ -2,10 +2,11 @@
 <script lang="ts">
   import { SvelteMap } from "svelte/reactivity";
 
-  import { accentOf, fmtHz, rgba } from "../canvas/paint";
+  import { accentOf, fmtHz, rgba, swatchOf } from "../canvas/paint";
   import { recentAverage } from "../canvas/analyzer";
   import type { Feed } from "../canvas/feed";
   import Switch from "../components/Switch.svelte";
+  import { longPress } from "../gestures/longpress";
   import type { Segment } from "../logic/segment";
   import { setBar } from "../render/bars";
 
@@ -13,11 +14,15 @@
     segments: readonly Segment[];
     selected: string | null;
     feed: Feed;
+    /** Selecting one opens it in a sheet. */
+    opens?: boolean;
     onselect: (id: string) => void;
+    /** A long press or a right click on a row. */
+    onmenu: (segment: Segment) => void;
     onchange: (segment: Segment) => void;
   }
 
-  let { segments, selected, feed, onselect, onchange }: Props = $props();
+  let { segments, selected, feed, opens = false, onselect, onmenu, onchange }: Props = $props();
 
   const MODES: Record<Segment["mode"], string> = {
     fill: "Fill",
@@ -39,9 +44,6 @@
     return `LED ${s.start}–${s.end} · ${fmtHz(s.freq_lo)}–${fmtHz(s.freq_hi)} · ${MODES[s.mode]}${trigger}`;
   }
 
-  const gradient = (palette: readonly string[]): string =>
-    palette.length > 1 ? `linear-gradient(135deg, ${palette.join(",")})` : (palette[0] ?? "transparent");
-
   /** How far the band's level is between the threshold and the ceiling. */
   function share(s: Segment): number {
     const level = feed.levels()[s.id];
@@ -50,6 +52,12 @@
     return ((level[0] ?? -120) - base - s.threshold) / (s.ceiling - s.threshold);
   }
 
+  let list: HTMLElement;
+  /** Focuses a segment's row, after a change took what had focus away. */
+  export const row = (id: string | null): HTMLElement | null =>
+    list.querySelector<HTMLElement>(`[data-segment="${CSS.escape(id ?? "")}"]`);
+
+  const uid = $props.id();
   const meters = new SvelteMap<string, HTMLElement>();
   function update(): void {
     for (const s of segments) {
@@ -72,25 +80,34 @@
 </script>
 
 {#if !segments.length}
-  <p class="empty">No segments yet. Use Add segment or Auto split, or drag on the LED track or the spectrum.</p>
+  <p class="empty">No segments yet. Use Add segment or Auto split, or draw one on the LED track or the spectrum.</p>
 {/if}
-<ul>
+<ul bind:this={list}>
   {#each segments as segment (segment.id)}
     <li
       class={{ selected: segment.id === selected, muted: !segment.enabled }}
       style:--seg={rgba(accentOf(segment.palette), 1)}
+      data-long-press
+      {@attach longPress(() => onmenu(segment))}
     >
       <button
         type="button"
         class="pick"
         aria-pressed={segment.id === selected}
+        aria-haspopup={opens ? "dialog" : undefined}
         aria-label={`Select ${segment.name}`}
-        onclick={() => onselect(segment.id)}
+        aria-describedby={`${uid}-${segment.id}`}
+        data-segment={segment.id}
+        onclick={(event) => {
+          // Safari's clicks focus no button, and Delete goes by the focus
+          event.currentTarget.focus();
+          onselect(segment.id);
+        }}
       >
-        <span class="swatch" style:background={gradient(segment.palette)}></span>
+        <span class="swatch" style:background={swatchOf(segment.palette)}></span>
         <span class="meta">
           <strong>{segment.name}</strong>
-          <small>{meta(segment)}</small>
+          <small id={`${uid}-${segment.id}`}>{meta(segment)}</small>
         </span>
         <span class="meter" aria-hidden="true"><i {@attach meter(segment.id)}></i></span>
       </button>
@@ -117,7 +134,9 @@
 </ul>
 
 <style>
+  /* A row is as narrow in a tablet's pane as on a phone */
   ul {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -169,8 +188,8 @@
     border-radius: var(--radius-control);
   }
 
-  .muted .swatch,
-  .muted small {
+  /* The swatch alone: dimmed text would be too faint to read */
+  .muted .swatch {
     opacity: 0.45;
   }
 
@@ -208,7 +227,7 @@
     transform-origin: left;
   }
 
-  @media (max-width: 600px) {
+  @container (max-width: 480px) {
     .pick {
       grid-template-columns: 26px minmax(0, 1fr) 28px;
       gap: 8px;

@@ -4,6 +4,7 @@
   was left is remembered, and opening it again goes on from there.
 -->
 <script lang="ts">
+  import { holdFocus } from "../../a11y/focus";
   import { ApiError } from "../../api/client";
   import Choice from "../../components/Choice.svelte";
   import Pill from "../../components/Pill.svelte";
@@ -49,11 +50,13 @@
     session: Session;
     /** The source it was opened from; empty for the one it was left at. */
     source?: string;
+    /** What leaving it unfinished is called. */
+    leave?: string;
     /** Finished, or left for later. */
     onclose: () => void;
   }
 
-  let { session, source: given = "", onclose }: Props = $props();
+  let { session, source: given = "", leave, onclose }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const { live, show, zones, sources: saved } = session;
@@ -166,6 +169,7 @@
     const [from, sourceId, zoneId] = [step.id, id, step.id === "zone" ? zone?.id : ""];
     const here = (): boolean =>
       !left && step.id === from && id === sourceId && (from !== "zone" || zone?.id === zoneId);
+    const rescue = holdFocus();
     busy = true;
     problem = "";
     try {
@@ -177,6 +181,7 @@
       busy = false;
       // Nobody is there to press on, so what it did is offered back
       if (left) offerUndo();
+      else void rescue();
     }
   }
 
@@ -409,7 +414,7 @@
   <p role="alert">Couldn't read the sources.</p>
   <button type="button" class="btn again" onclick={readLocal}>Try again</button>
 {:else if asked && choices.source && !source}
-  <p>That source isn't here any more. <a href="#/sources">Back to the sources</a></p>
+  <p>That source isn't here any more. <a class="link" href="#/sources">Back to the sources</a></p>
 {:else if asked && source}
   <!-- While it saves, nothing else can be pressed: not the choices, nor the ways out -->
   <fieldset disabled={busy} aria-busy={busy}>
@@ -419,6 +424,7 @@
       steps={steps.length}
       {...primary ? { primary } : {}}
       {...position > 0 ? { onback: () => move(wizard.back) } : {}}
+      {...leave ? { leave } : {}}
       {...step.id !== "done" ? { onskip: skip, onskipall: () => move(wizard.skipAll) } : {}}
     >
       {#if step.id === "source"}

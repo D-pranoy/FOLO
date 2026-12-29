@@ -290,6 +290,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/providers/hue/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Which Hue bridge answers at an address */
+        post: operations["probeHueBridge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/providers/{id}/admin/{action}": {
         parameters: {
             query?: never;
@@ -475,6 +492,26 @@ export interface paths {
         post?: never;
         /** Cancel an invite (admin) */
         delete: operations["cancelInvite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sources/handover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hand this controller's sources over to another controller, with its invite; loopback only
+         * @description Answers loopback requests only, which need no key. The answer comes once every linked source has moved or refused, after at most 20 s (ADR-0056 D8).
+         */
+        post: operations["handOverSources"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -684,6 +721,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ingest/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The ingest tokens (admin; ADR-0050) */
+        get: operations["getIngestTokens"];
+        put?: never;
+        /**
+         * Make a token for a program that sends surface frames (admin)
+         * @description On a controller it is bound to the surfaces named, and becomes the last of their sources. On a source it is for local ingest, and names none.
+         */
+        post: operations["issueIngestToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a token; its connection ends at once (admin) */
+        delete: operations["revokeIngestToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates": {
         parameters: {
             query?: never;
@@ -695,6 +772,40 @@ export interface paths {
         get: operations["getUpdates"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check now, on every node */
+        post: operations["checkUpdates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/updates/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve the updates of several nodes, or of all */
+        post: operations["approveUpdates"];
         delete?: never;
         options?: never;
         head?: never;
@@ -824,9 +935,29 @@ export interface paths {
         put?: never;
         /**
          * Give this source a controller's invite, as `folo join` does; loopback only
-         * @description Answers loopback requests only, which need no key (ADR-0040 D6).
+         * @description Answers loopback requests only, which need no key (ADR-0040 D6). With `become_source`, a controller joins and becomes a source (ADR-0056 D1): it starts over after answering `connected`.
          */
         post: operations["joinController"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make this source forget its controller and become one itself; loopback only
+         * @description Answers loopback requests only, which need no key. The node starts over after it (ADR-0056 D6).
+         */
+        post: operations["leaveController"];
         delete?: never;
         options?: never;
         head?: never;
@@ -866,6 +997,43 @@ export interface paths {
         put?: never;
         /** Confirm that both screens show this code; loopback only */
         post: operations["confirmAskedController"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/controllers/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look for controllers to ask over mDNS, for 3 s; loopback only
+         * @description What it finds proves nothing (ADR-0058).
+         */
+        post: operations["discoverControllers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** This controller's name, fingerprint, public key and addresses, for a source without an invite (admin) */
+        get: operations["getControllerIdentity"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1034,8 +1202,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Third-party surface frames with a scoped ingest token (specs/asyncapi.yaml, channel ingest) */
+        /** Surface frames from programs outside FOLO (specs/asyncapi.yaml, channel ingest); needs an ingest token, from loopback too */
         get: operations["ingestSurfaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest/local": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The same on a source, loopback only (specs/asyncapi.yaml, channel localIngest); needs a local ingest token */
+        get: operations["ingestLocal"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3025,7 +3210,7 @@ export interface components {
              * @default identify
              * @enum {unknown}
              */
-            pattern: "identify" | "sweep" | "position";
+            pattern: "identify" | "sweep" | "left_right" | "front_back" | "floor_ceiling" | "position";
             /**
              * @description A target id; empty for all of the zone's targets.
              * @default
@@ -3087,15 +3272,36 @@ export interface components {
             name: string;
             address: string;
         };
+        HueProbeRequest: {
+            /** @description Where to look: host, host:port or an IPv6 address, in brackets when it has a port. */
+            address: string;
+        };
+        /** @description Which Hue bridge answered at an address. Its own claim: a person confirms it, and pairing checks it. */
+        HueBridge: {
+            bridge_id: string;
+            name: string;
+            model: string;
+            address: string;
+            /** @description Whether its certificate chains to a Signify root. When not, pairing asks for a confirmation of its fingerprint. */
+            signed: boolean;
+        };
         HuePairRequest: {
-            /** @description The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it (SHA-256, hexadecimal). */
+            /** @description The certificate a person confirmed for a bridge that Signify didn't sign, as an earlier answer named it: SHA-256, 64 hexadecimal digits, with or without a colon after every two. */
             certificate_sha256?: string;
+            /** @description Where the bridge is now, in place of the instance's address, which it replaces once pairing has succeeded: host, host:port or an IPv6 address, in brackets when it has a port. */
+            address?: string;
         };
         /** @description Progress of the link-button pairing. */
         HuePairing: {
             /** @enum {unknown} */
             state: "waiting" | "paired" | "failed" | "timeout";
             message: string;
+            /** @description While the link button is waited for: how much longer. */
+            seconds_left?: number;
+            /** @description When it failed only because Signify didn't sign the bridge's certificate: its fingerprint (SHA-256, hexadecimal), for a person to confirm and HuePairRequest to send. */
+            certificate_sha256?: string;
+            /** @description With certificate_sha256: whether FOLO trusted this bridge before, with another certificate. Something changed on it, or another device answers in its place. */
+            certificate_changed?: boolean;
         };
         AudioDevice: {
             name: string;
@@ -3165,6 +3371,25 @@ export interface components {
             code: string;
             /** @description Unix seconds. */
             expires: number;
+        };
+        /** @description Hands this controller's linked sources to the invite's controller (docs/decisions/ADR-0056-role-switching.md D8). */
+        HandOverSources: {
+            /** @description folo://join?..., with a use for each source. */
+            code: string;
+        };
+        HandedOverSource: {
+            id: string;
+            name: string;
+            /**
+             * @description offline: it isn't linked. refused: the source didn't move, and message says why. failed: it didn't answer in time, so it may have moved.
+             * @enum {unknown}
+             */
+            state: "handed_over" | "offline" | "refused" | "failed";
+            message?: string;
+        };
+        HandedOverSources: {
+            /** @description Every paired source, in the order of sources.json. */
+            sources: components["schemas"]["HandedOverSource"][];
         };
         NodeSummary: {
             id: string;
@@ -3460,6 +3685,43 @@ export interface components {
             /** @description folo://connect?... (docs/specs/pairing-and-connect.md#client-connect-code). */
             connect_code: string;
         };
+        IngestPlaceInfo: {
+            zone: string;
+            surface: string;
+            /** @description False once the zone has no such surface: the token reaches nothing there. */
+            exists: boolean;
+        };
+        IngestTokenInfo: {
+            /** @description Also the source id in its surfaces' `sources`. */
+            id: string;
+            name: string;
+            /** @enum {unknown} */
+            kind: "surfaces" | "local";
+            surfaces: components["schemas"]["IngestPlaceInfo"][];
+            created: number;
+            last_used: number;
+            /** @description A program is connected with it now. */
+            connected: boolean;
+        };
+        /** @description A surface by its zone's id and its own: surface ids are unique within a zone only. */
+        IngestPlace: {
+            zone: string;
+            surface: string;
+        };
+        IngestTokenRequest: {
+            name: string;
+            /**
+             * @description On a controller, the surfaces the token may draw on: 1 to 16. Left out on a source.
+             * @default []
+             */
+            surfaces: components["schemas"]["IngestPlace"][];
+        };
+        /** @description Shown once: the token isn't stored. */
+        IssuedIngestToken: {
+            info: components["schemas"]["IngestTokenInfo"];
+            /** @description folo_i_ + 32 random bytes, base64url. */
+            token: string;
+        };
         NodeUpdate: {
             node: string;
             /** @enum {unknown} */
@@ -3469,10 +3731,68 @@ export interface components {
             available: string;
             /** @enum {unknown} */
             state: "idle" | "available" | "downloading" | "ready" | "installing" | "failed";
+            /** @description By a person or by the policy. */
             approved: boolean;
+            skipped: boolean;
+            /**
+             * @description What an approved update waits for: the controller's own update, the maintenance window or the node's link. Empty for nothing.
+             * @enum {unknown}
+             */
+            waiting: "" | "controller" | "window" | "offline";
+            /** @description Of the download. */
+            progress: number;
+            /** @description The release's page. Empty when up to date. */
+            release_url: string;
+            /**
+             * @description The packaging's marker (docs/specs/update-manifest.md). Empty without one, or while unknown.
+             * @enum {unknown}
+             */
+            install_type: "" | "windows-installer" | "windows-portable" | "windows-headless" | "linux-headless" | "appimage" | "deb" | "rpm" | "aur" | "docker";
+            /** @description Whether the node installs its update itself once approved. Otherwise a person does, and message says how. */
+            installs: boolean;
+            /** @description For a person: why the last check or update failed, why the node takes no updates, or how to update it by hand. Empty when there is nothing to say. */
+            message: string;
+            /** @description When the node last checked, in Unix seconds; 0 for never. */
+            checked: number;
         };
         UpdateStatus: {
             nodes: components["schemas"]["NodeUpdate"][];
+        };
+        ShownUpdate: {
+            node: string;
+            /** @description Another one is refused. */
+            version: string;
+        };
+        ApproveUpdatesRequest: {
+            /** @description The nodes, each with the version the client showed. Left out: every node with an update that can be approved and was neither skipped nor has failed. */
+            updates?: components["schemas"]["ShownUpdate"][];
+        };
+        RefusedUpdate: {
+            node: string;
+            /** @enum {unknown} */
+            code: "not_found" | "up_to_date" | "other_version" | "not_installable" | "cuts_off_sources";
+        };
+        ApprovedUpdates: {
+            approved: string[];
+            refused: components["schemas"]["RefusedUpdate"][];
+        };
+        ApproveUpdateRequest: {
+            /** @description The version the client showed; another one is refused. */
+            version?: string;
+        };
+        /** @description The time of day in which updates may start installing. It may cross midnight. */
+        MaintenanceWindow: {
+            /** @default false */
+            enabled: boolean;
+            /** @default 03:00 */
+            start: string;
+            /** @default 05:00 */
+            end: string;
+            /**
+             * @description An IANA name such as Europe/Paris. Empty for the controller's own.
+             * @default
+             */
+            time_zone: string;
         };
         UpdatePolicy: {
             /**
@@ -3481,11 +3801,13 @@ export interface components {
              */
             channel: "stable" | "beta";
             /**
-             * @description What happens when an update is found.
+             * @description What happens when an update is found: it is only shown, it waits for an admin, or patch releases install by themselves and the rest waits.
              * @default approve
              * @enum {unknown}
              */
             mode: "notify" | "approve" | "automatic";
+            /** @default {} */
+            window: components["schemas"]["MaintenanceWindow"];
         };
         Listen: {
             /** @default 0.0.0.0 */
@@ -3572,6 +3894,11 @@ export interface components {
         JoinController: {
             /** @description folo://join?... (docs/specs/pairing-and-connect.md#source-invite). */
             code: string;
+            /**
+             * @description Lets a controller become a source of the invite's controller; without it a controller refuses (docs/decisions/ADR-0056-role-switching.md D2).
+             * @default false
+             */
+            become_source: boolean;
         };
         JoinResult: {
             controller: {
@@ -3606,9 +3933,45 @@ export interface components {
         AskController: {
             /** @description host:port, or [IPv6]:port. */
             address: string;
+            /** @description Others where a search found it, perhaps none. With this field every address is held to the LAN, and only the one that proves the key is kept; without it, address is dialled as it is, unless it is a .local name. */
+            addresses?: string[];
             /** @description Its static X25519 key: 32 bytes, base64url. */
             public_key: string;
             name?: string;
+        };
+        DiscoverControllers: {
+            /** @description Search only for the controller with this node id. */
+            id?: string;
+        };
+        /** @description What an mDNS answer claims: it proves nothing, and anyone can use any name. */
+        FoundController: {
+            /** @description Its node id, made from the key. */
+            id: string;
+            /** @description The id in groups, to compare with the controller's own screen. */
+            fingerprint: string;
+            public_key: string;
+            /** @description What it calls itself, to be shown as that beside the fingerprint. Empty when it has none, its answers disagree, or it looks like a fingerprint. */
+            name: string;
+            /** @description host:port, in the order to try them. */
+            addresses: string[];
+            /** @description Some of the addresses that were claimed for it are left out. */
+            more: boolean;
+            /** @description Unix seconds. */
+            last_seen: number;
+        };
+        FoundControllers: {
+            controllers: components["schemas"]["FoundController"][];
+            /** @description The search was full: a controller may be missing. */
+            more: boolean;
+        };
+        /** @description What a source needs to ask this controller to let it in. */
+        ControllerIdentity: {
+            id: string;
+            fingerprint: string;
+            public_key: string;
+            name: string;
+            /** @description host:port, as in an invite. */
+            addresses: string[];
         };
         LogLine: {
             /** @description Unix milliseconds. */
@@ -4390,6 +4753,31 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    probeHueBridge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HueProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description The bridge, as it names itself. Nothing is stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HueBridge"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getProviderAdmin: {
         parameters: {
             query?: never;
@@ -4692,6 +5080,31 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    handOverSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandOverSources"];
+            };
+        };
+        responses: {
+            /** @description What became of each source. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandedOverSources"];
+                };
             };
             default: components["responses"]["Error"];
         };
@@ -5084,6 +5497,73 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getIngestTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What is known of each token (never the tokens themselves). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestTokenInfo"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    issueIngestToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description The token, shown once. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuedIngestToken"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    revokeIngestToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getUpdates: {
         parameters: {
             query?: never;
@@ -5105,6 +5585,50 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    checkUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Checking. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    approveUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveUpdatesRequest"];
+            };
+        };
+        responses: {
+            /** @description What was approved, and what wasn't. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovedUpdates"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     approveUpdate: {
         parameters: {
             query?: never;
@@ -5115,7 +5639,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveUpdateRequest"];
+            };
+        };
         responses: {
             /** @description Approved. */
             202: {
@@ -5280,6 +5808,29 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    leaveController: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description The node starts over as a controller. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getAskedController: {
         parameters: {
             query?: never;
@@ -5348,6 +5899,52 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    discoverControllers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DiscoverControllers"];
+            };
+        };
+        responses: {
+            /** @description The controllers that answered, one entry per key. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundControllers"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getControllerIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What a person at a source types or compares. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControllerIdentity"];
+                };
             };
             default: components["responses"]["Error"];
         };
@@ -5573,6 +6170,25 @@ export interface operations {
         };
     };
     ingestSurfaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switching to the WebSocket protocol. */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    ingestLocal: {
         parameters: {
             query?: never;
             header?: never;

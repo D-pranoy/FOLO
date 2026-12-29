@@ -49,7 +49,7 @@ Status: Accepted · Implementation: Partial (RB-11 steps 1 to 7; of step 8, the 
     - **Protected content:** a banner on the zone when the status says `protected`; the Windows privacy-setting hint when the status gives a `settings_uri`.
 11. **Responsive and touch:**
     - breakpoints at 600 and 1024 px; bottom navigation and glass bottom sheets on phones
-    - 48 dp targets; no hover-only controls; previews while pressed or active; long-press menus; pinch and pan; steppers
+    - 48 dp targets; no hover-only controls; previews while pressed; long-press menus; pinch and pan; steppers
 12. **Accessibility:** keyboard paths for canvas edits, focus management, `aria-controls`, contrast fixes.
 13. **Hosts:** the in-UI host switcher for browser clients, which navigates to other controllers' UIs. Hosts are added by scanning or pasting a connect code.
 14. **End-to-end tests:**

@@ -1,6 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { back, complete, current, load, resume, skip, skipAll, START, store, type Step } from "./wizard";
+import {
+  halfway,
+  back,
+  complete,
+  current,
+  due,
+  goTo,
+  load,
+  owes,
+  resume,
+  skip,
+  skipAll,
+  START,
+  store,
+  type Step,
+} from "./wizard";
 
 const STEPS: Step[] = [{ id: "welcome" }, { id: "warning", required: true }, { id: "role" }, { id: "done" }];
 const at = (p: typeof START): string => current(STEPS, p).id;
@@ -60,6 +75,47 @@ describe("a wizard", () => {
   });
 });
 
+describe("a required step that was never done", () => {
+  const shown = (p: Partial<typeof START>): string => at(due(STEPS, { ...START, ...p }));
+
+  it("comes before any later step and before the end, whatever was stored", () => {
+    expect(shown({ at: "done", done: ["welcome", "role"] })).toBe("warning");
+    expect(shown({ at: "role", skipped: ["warning"] })).toBe("warning");
+    const left = due(STEPS, { ...START, closed: true });
+    expect([at(left), left.closed, owes(STEPS, left)]).toEqual(["warning", false, true]);
+    // Answered, it is as closed as it was
+    expect(complete(STEPS, left)).toMatchObject({ closed: true });
+    expect(owes(STEPS, complete(STEPS, left))).toBe(false);
+  });
+
+  it("changes nothing before it, nor once it is done", () => {
+    const later = { ...START, at: "role", done: ["warning"] };
+    const closed = { ...START, done: ["warning"], closed: true };
+    for (const p of [START, later, closed]) expect(due(STEPS, p)).toBe(p);
+  });
+});
+
+describe("a required step, looked for again", () => {
+  it("is where an unanswered setup opens, however it was left", () => {
+    for (const p of [START, { ...START, closed: true }, { ...START, at: "role", done: ["welcome", "role"] }]) {
+      expect(at(resume(STEPS, p))).toBe("warning");
+    }
+  });
+
+  it("can be gone to once it is done, and gives the place back", () => {
+    // Skipped on the first visit, which still answered the warning, and opened again
+    const left = complete(STEPS, skipAll(STEPS, START));
+    const opened = resume(STEPS, left);
+    expect(at(opened)).toBe("welcome");
+    const role = complete(STEPS, opened);
+    expect(at(role)).toBe("role");
+    const warning = goTo(STEPS, role, "warning");
+    expect(at(due(STEPS, warning))).toBe("warning");
+    expect(at(complete(STEPS, warning))).toBe("role");
+    expect(goTo(STEPS, role, "nothing")).toBe(role);
+  });
+});
+
 describe("what is remembered", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -70,6 +126,14 @@ describe("what is remembered", () => {
       setItem: (key: string, value: string) => void values.set(key, value),
     });
   };
+
+  it("tells what was left half way from what was finished", () => {
+    let progress = complete(STEPS, START);
+    expect([START, progress].map(halfway)).toEqual([false, true]);
+    while (!progress.closed) progress = complete(STEPS, progress);
+    expect(halfway(progress)).toBe(false);
+    expect(halfway({ ...START, at: "role", closed: true })).toBe(true);
+  });
 
   it("is read back", () => {
     storage();
