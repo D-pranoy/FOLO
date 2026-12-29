@@ -22,7 +22,7 @@ A **zone** is a spatial setup: a room, a TV corner, a desk. A controller has any
 - A target may be a member of several zones.
 - **At any moment, at most one active zone drives a given target.** Activating a zone that shares targets with an active zone asks before taking them over.
 - Zones that share no targets run at the same time.
-- **Shared targets:** two targets are shared when they have the same id, **or** drive overlapping `(provider instance, address range)` within one provider instance: overlapping LED ranges, or at least one Hue channel in common. Two instances that happen to reach the same physical device aren't detected.
+- **Shared targets:** two targets **on one provider instance** are shared when they have the same id **or** overlapping addresses: overlapping LED ranges, or at least one Hue channel in common. The same id on two instances is two targets, since every WLED device calls its strip `strip` ([ADR-0046](../decisions/ADR-0046-same-target-id.md)). Two instances that happen to reach the same physical device aren't detected.
 - **Taking over:** activating a zone whose targets are shared with active zones answers with those zones as `conflicts` and changes nothing. With `take_over`, the conflicting zones are **deactivated entirely**, not only their shared targets, and the zone is activated ([client API](../specs/client-api.md#zone-activation)).
 - **Activation is stored, the effective state is derived.** The zone's `active` flag (default true) is stored and survives restarts. The **effective** state is the stored flag minus the losers of this check: when active zones share a target, the one that comes first in `zones.json` keeps it, and each later one is effectively inactive, with a warning in the log. The check runs on every load and every write of a zone, so:
   - of the zones that share a target, the one first in `zones.json` keeps it, whether the write added a zone or changed one; a new zone goes last, so a new zone that shares a target with an active one comes up effectively inactive, and nothing is refused
@@ -30,7 +30,7 @@ A **zone** is a spatial setup: a room, a TV corner, a desk. A controller has any
   - the file's flag isn't rewritten by the check; `GET /zones` gives the stored one, and `ZoneActivation.active` and the live channel give the effective one
 - **Details of the check:**
   - it goes through the zones in file order and a zone that lost holds nothing for the zones after it, so a chain of overlaps silences only the zones that must be
-  - a target with no provider instance yet shares a target only by id; one bound to an instance without an address has the default address (LED 0, one LED)
+  - a target with no provider instance yet shares a target only by id, and only with others that have none; one bound to an instance without an address has the default address (LED 0, one LED)
   - Hue channels are compared with channels only, and LED ranges with LED ranges, so a channel target and a range target on one instance never share
   - `take_over` also deactivates the other zones that are active in the file and share a target, the suppressed ones included, so the zone can't lose a target to a zone that comes before it in the file; its answer has no `conflicts`, since none is left
 - Only effectively active zones are rendered by the effect engine and driven by the controller ([control plane](control-plane.md#supervision)).
