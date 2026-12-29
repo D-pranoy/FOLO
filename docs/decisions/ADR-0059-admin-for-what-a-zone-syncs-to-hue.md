@@ -1,6 +1,6 @@
 # ADR-0059: Changing what a zone syncs to a Hue bridge needs admin
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-25
 
 > The lead maintainer has not accepted this decision. It is built provisionally with the recommended answer.

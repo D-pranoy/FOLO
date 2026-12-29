@@ -1,6 +1,6 @@
 # ADR-0049: Light output is held until the photosensitivity warning is answered
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 
 > The lead maintainer has not accepted this decision. It is built provisionally with the recommended answer, so that it can be reviewed as a whole. The points marked **provisional** are the ones to confirm first.

@@ -1,6 +1,6 @@
 # ADR-0046: The same target id on two provider instances is two targets
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-23
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-0057: Which surfaces a source renders
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 
 ## Context

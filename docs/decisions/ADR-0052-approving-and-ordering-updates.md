@@ -1,6 +1,6 @@
 # ADR-0052: Checking for, approving and ordering updates
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 
 ## Context

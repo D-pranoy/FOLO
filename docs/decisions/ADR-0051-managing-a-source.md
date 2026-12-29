@@ -1,6 +1,6 @@
 # ADR-0051: Managing a source: its kept configuration, packs and consumer controllers
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 Supersedes: [ADR-0043](ADR-0043-messages-over-the-source-link.md) D8
 

@@ -59,17 +59,17 @@ Architecture decision records (ADRs) are the highest authority in the [documenta
 | [0043](ADR-0043-messages-over-the-source-link.md) | Messages over the source link | Accepted |
 | [0044](ADR-0044-client-access-in-detail.md) | Client access, in detail | Accepted |
 | [0045](ADR-0045-join-request-verification.md) | Verification codes that can't be forced | Accepted |
-| [0046](ADR-0046-same-target-id.md) | The same target id on two provider instances is two targets | Proposed |
+| [0046](ADR-0046-same-target-id.md) | The same target id on two provider instances is two targets | Accepted |
 | [0047](ADR-0047-update-manifest-and-verification.md) | The update manifest and its verification | Accepted |
-| [0049](ADR-0049-holding-light-output-until-the-warning-is-answered.md) | Light output is held until the photosensitivity warning is answered | Proposed |
-| [0050](ADR-0050-external-surface-ingest.md) | External surface ingest | Proposed |
-| [0051](ADR-0051-managing-a-source.md) | Managing a source: its kept configuration, packs and consumer controllers | Proposed |
-| [0052](ADR-0052-approving-and-ordering-updates.md) | Checking for, approving and ordering updates | Proposed |
-| [0053](ADR-0053-applying-updates.md) | Applying updates, health and rollback | Proposed |
-| [0054](ADR-0054-the-linux-capture-agents-build-host.md) | The Linux capture agent's build host, and OpenSSL in the node | Proposed |
-| [0055](ADR-0055-controller-image.md) | The controller image | Proposed |
-| [0056](ADR-0056-role-switching.md) | Switching a node's role | Proposed |
-| [0057](ADR-0057-surfaces-a-source-renders.md) | Which surfaces a source renders | Proposed |
-| [0058](ADR-0058-picking-a-controller-to-ask.md) | Picking a controller to ask | Proposed |
-| [0059](ADR-0059-admin-for-what-a-zone-syncs-to-hue.md) | Changing what a zone syncs to a Hue bridge needs admin | Proposed |
-| [0060](ADR-0060-previews-rest-on-touch.md) | Effect previews rest on touch | Proposed |
+| [0049](ADR-0049-holding-light-output-until-the-warning-is-answered.md) | Light output is held until the photosensitivity warning is answered | Accepted |
+| [0050](ADR-0050-external-surface-ingest.md) | External surface ingest | Accepted |
+| [0051](ADR-0051-managing-a-source.md) | Managing a source: its kept configuration, packs and consumer controllers | Accepted |
+| [0052](ADR-0052-approving-and-ordering-updates.md) | Checking for, approving and ordering updates | Accepted |
+| [0053](ADR-0053-applying-updates.md) | Applying updates, health and rollback | Accepted |
+| [0054](ADR-0054-the-linux-capture-agents-build-host.md) | The Linux capture agent's build host, and OpenSSL in the node | Accepted |
+| [0055](ADR-0055-controller-image.md) | The controller image | Accepted |
+| [0056](ADR-0056-role-switching.md) | Switching a node's role | Accepted |
+| [0057](ADR-0057-surfaces-a-source-renders.md) | Which surfaces a source renders | Accepted |
+| [0058](ADR-0058-picking-a-controller-to-ask.md) | Picking a controller to ask | Accepted |
+| [0059](ADR-0059-admin-for-what-a-zone-syncs-to-hue.md) | Changing what a zone syncs to a Hue bridge needs admin | Accepted |
+| [0060](ADR-0060-previews-rest-on-touch.md) | Effect previews rest on touch | Accepted |

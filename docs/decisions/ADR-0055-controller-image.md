@@ -1,6 +1,6 @@
 # ADR-0055: The controller image
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 
 ## Context
