@@ -10,6 +10,8 @@ import numpy as np
 
 from .common import Array, Look, Mode, line_length, line_steps
 from .drops import Drops
+from .fire import Fire
+from .flow import Flow
 from .scan import Scan
 from .scroll import Scroll
 from .wipe import Wipe
@@ -21,6 +23,8 @@ MODES: dict[str, type[Mode]] = {
     'drops': Drops,
     'scan': Scan,
     'wipe': Wipe,
+    'flow': Flow,
+    'fire': Fire,
 }
 
 
