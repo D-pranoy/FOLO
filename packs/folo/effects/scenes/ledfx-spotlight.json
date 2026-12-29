@@ -1,25 +1,21 @@
 {
   "id": "ledfx-spotlight",
   "schema_version": 2,
-  "description": "LedFx-inspired. Soft spots of light pop up at random and fade out, more of them when the music gets busy.",
+  "description": "LedFx-inspired. Still spots appear at random places on onsets and fade out.",
   "hints": {
-    "tempo": "Medium",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-spotlight",
     "name": "Spotlight",
     "tags": [
-      "LedFx",
-      "House",
-      "Pop",
-      "Chill"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Beat spots",
+          "name": "Low spots",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"
@@ -66,7 +62,7 @@
         },
         {
           "id": "2",
-          "name": "Accent spots",
+          "name": "High spots",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"

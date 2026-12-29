@@ -32,7 +32,7 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 | `ledfx-wavelength` | The Wavelength scene | `folo/effects:ledfx-wavelength` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-wavelength.md` | rewritten |
 | `ledfx-power` | The Power scene | `folo/effects:ledfx-power` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-power.md` | rewritten |
 | `ledfx-rain` | The Rain scene | `folo/effects:ledfx-rain` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-rain.md` | rewritten |
-| `ledfx-spotlight` | The Spotlight scene | `folo/effects:ledfx-spotlight` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-spotlight.md` | specified |
+| `ledfx-spotlight` | The Spotlight scene | `folo/effects:ledfx-spotlight` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-spotlight.md` | rewritten |
 | `ledfx-scan` | The Scan scene | `folo/effects:ledfx-scan` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan.md` | rewritten |
 | `ledfx-scan-multi` | The Scan multi scene | `folo/effects:ledfx-scan-multi` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-scan-multi.md` | rewritten |
 | `ledfx-strobe` | The Strobe scene | `folo/effects:ledfx-strobe` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-strobe.md` | rewritten |
@@ -43,5 +43,5 @@ The descriptions of the rewritten content keep "LedFx-inspired".
 | `ledfx-equalizer` | The Equalizer scene | `folo/effects:ledfx-equalizer` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-equalizer.md` | rewritten |
 | `ledfx-blocks` | The Blocks scene | `folo/effects:ledfx-blocks` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-blocks.md` | rewritten |
 | `ledfx-fire` | The Fire scene | `folo/effects:ledfx-fire` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-fire.md` | rewritten |
-| `ledfx-lava-lamp` | The Lava lamp scene | `folo/effects:ledfx-lava-lamp` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-lava-lamp.md` | specified |
-| `ledfx-marching` | The Marching scene | `folo/effects:ledfx-marching` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-marching.md` | specified |
+| `ledfx-lava-lamp` | The Lava lamp scene | `folo/effects:ledfx-lava-lamp` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-lava-lamp.md` | rewritten |
+| `ledfx-marching` | The Marching scene | `folo/effects:ledfx-marching` (today `LEDFX_EFFECTS` in `web/studio.js`) | `docs/specs/effects/ledfx-marching.md` | rewritten |

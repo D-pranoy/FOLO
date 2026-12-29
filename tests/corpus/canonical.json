@@ -409,11 +409,11 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-lava-lamp.json",
-      "sha256": "0ee4fd8a1a0aeb47261c22587c3e4e64d66c8e2f7459d8224e49b735a8619d9e"
+      "sha256": "ef4750406dbb55962642dcea2d2b235e8ed9ed06e9eb744ae78a97aa758638b5"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-marching.json",
-      "sha256": "00731554a6faba74e321ae3ebbd2f842e23e8195efc57554683919b859d3b79f"
+      "sha256": "642abe82997048bdc16de2c1ad618a96e3850273544743d111f0d8e5c189ca5f"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-multicolor-bar.json",
@@ -441,7 +441,7 @@
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-spotlight.json",
-      "sha256": "392bd7e676decc54d99aaf20cb03334fc51a07f0893942b0044be56e5e044c16"
+      "sha256": "0d607d2a99f0b6b7d30a6a10c7a9a4005aebc8ca22220bd5c2d99737a8f5e7d1"
     },
     {
       "path": "packs/folo/effects/scenes/ledfx-strobe.json",
