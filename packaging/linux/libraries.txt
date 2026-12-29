@@ -7,7 +7,7 @@
 # between releases it is the library itself, as rpm writes it: Fedora 45 has
 # OpenSSL 3 in openssl3-libs, earlier ones in openssl-libs.
 #
-# OpenSSL: provisional, ADR-0054 D6 proposes to build it into the node instead.
+# OpenSSL: until it is built into the node instead (ADR-0054 D6, not done yet).
 #
 # library               Arch          Debian, Ubuntu        Fedora
 libc.so.6               glibc         libc6                 glibc

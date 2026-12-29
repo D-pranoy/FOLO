@@ -26,7 +26,7 @@ The node has a library problem of its own:
 - **D3.** There is **one agent per architecture**, the same in every Linux artifact: deb, rpm, AppImage, the Arch package and the headless archives. None ships an agent without the `portal` feature.
 - **D4.** **Screen capture on Linux needs PipeWire 1.0 and a recent glibc**: at most 2.39, to be measured on the released agent. On older systems the packages install, and the node, its lights and audio work without screen capture. A package's dependencies must not stop it from installing there.
 - **D5.** The user documentation says so where it lists the platforms.
-- **D6.** **OpenSSL is compiled into the Linux node**, with the `openssl` crate's `vendored` feature, as on Windows. Until this is accepted and built, the node links the system's OpenSSL 3 and every package declares it ([linked libraries](../architecture/platform-and-packaging.md#linked-libraries)).
+- **D6.** **OpenSSL is compiled into the Linux node**, with the `openssl` crate's `vendored` feature, as on Windows. Until this is built, the node links the system's OpenSSL 3 and every package declares it ([linked libraries](../architecture/platform-and-packaging.md#linked-libraries)).
 
 ## Alternatives considered
 
@@ -43,7 +43,7 @@ The node has a library problem of its own:
 ## Consequences
 
 - **Security updates of OpenSSL (D6)** then need a FOLO release on Linux, as they already do on Windows. The exposure is small: the node uses it only with Hue bridges on the local network; other TLS goes through rustls. Dependabot and cargo-deny watch `openssl-src`. A build needs Perl and `make`, which the Ubuntu runners have.
-- **Documents:** [platform and packaging](../architecture/platform-and-packaging.md) and [RB-21](../runbooks/m8-release.md#rb-21-linux-packaging) step 6 refer to this decision, as provisional.
+- **Documents:** [platform and packaging](../architecture/platform-and-packaging.md) and [RB-21](../runbooks/m8-release.md#rb-21-linux-packaging) step 6 refer to this decision.
 - **CI:** the archive that the `package-node` job assembles holds an agent built on its own host, without `portal`. It checks the layout and isn't what a release ships.
 - **Verify before accepting:** the newest glibc version the released agent asks for (`objdump -T`), which may be older than 2.39 and would widen D4; and that on Ubuntu 22.04 the node reports an agent that can't start instead of failing.
 - **If D1 to D5 are rejected,** only the host of the agent's build and D4's limit change: the archive layout, the units and the PKGBUILD stay.

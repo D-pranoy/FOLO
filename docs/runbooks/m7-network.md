@@ -29,11 +29,11 @@ Status: Accepted · Implementation: Partial (RB-15 but for scanning a code; RB-1
 **Decided in:** [ADR-0040](../decisions/ADR-0040-pairing-by-invite.md), [ADR-0041](../decisions/ADR-0041-source-link-hardening.md) and [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md), with [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
 **Status:**
 - **Steps 1 to 3** are done in `crates/folo-pairing` and `folo-node` (`source_links`, `join`), with their tests from step 10. Invites can be listed and cancelled. The UI makes and pastes them; it doesn't scan them. A source finds its controller's new address over mDNS.
-- **Step 4** is done ([ADR-0045](../decisions/ADR-0045-join-request-verification.md); `folo-pairing`'s `request`, `folo-node`'s `join_requests` and `asking`), with picking a controller from a list or a command ([ADR-0058](../decisions/ADR-0058-picking-a-controller-to-ask.md), proposed; `found`, `ask_cli`) and the UI for both sides.
+- **Step 4** is done ([ADR-0045](../decisions/ADR-0045-join-request-verification.md); `folo-pairing`'s `request`, `folo-node`'s `join_requests` and `asking`), with picking a controller from a list or a command ([ADR-0058](../decisions/ADR-0058-picking-a-controller-to-ask.md); `found`, `ask_cli`) and the UI for both sides.
 - **Step 5** is done (`folo-supervisor`'s `SourceLink`, `folo-node`'s `source_links` and `source_session`), with the three-node test of step 10 (`crates/folo-node/tests/multi_node.rs`).
-- **Step 6:** each source gets its own configuration and keeps the last one over a restart ([ADR-0051](../decisions/ADR-0051-managing-a-source.md), proposed; `kept_config`). No packs are sent in v1. Consumer controllers remain: ADR-0051 lists the open questions.
-- **Step 7** is done ([ADR-0056](../decisions/ADR-0056-role-switching.md), proposed; `switching`), but for picking the other controller from a list and offering the scenes as a pack.
-- **Step 8** is done ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md), proposed; `ingest`, `local_ingest`).
+- **Step 6:** each source gets its own configuration and keeps the last one over a restart ([ADR-0051](../decisions/ADR-0051-managing-a-source.md); `kept_config`). No packs are sent in v1. Consumer controllers remain: ADR-0051 lists the open questions.
+- **Step 7** is done ([ADR-0056](../decisions/ADR-0056-role-switching.md); `switching`), but for picking the other controller from a list and offering the scenes as a pack.
+- **Step 8** is done ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md); `ingest`, `local_ingest`).
 - **Step 9** is done (`folo pair reset`, with the node stopped).
 
 1. **Invites:** `POST /sources/invites` issues one-time codes ([format](../specs/pairing-and-connect.md#source-invite)); multi-use handover invites; expiry.
@@ -69,7 +69,7 @@ Status: Accepted · Implementation: Partial (RB-15 but for scanning a code; RB-1
 
 **Goal:** signed, approved updates for every install type.
 **Depends on:** RB-06, RB-16, RB-23 (manifests).
-**Status:** steps 1 to 5 are built: the versions, the manifest and its checks in `crates/folo-update`, applying, health and rollback in `crates/folo-update-apply` ([ADR-0053](../decisions/ADR-0053-applying-updates.md), proposed), and in `folo-node` (`updates`) the checks, approvals, the policy and the order ([ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md), proposed), with their page in the UI. No public key is built in, so nodes refuse every update, and no release exists to update to. Steps 6 and 7's update matrix remain.
+**Status:** steps 1 to 5 are built: the versions, the manifest and its checks in `crates/folo-update`, applying, health and rollback in `crates/folo-update-apply` ([ADR-0053](../decisions/ADR-0053-applying-updates.md)), and in `folo-node` (`updates`) the checks, approvals, the policy and the order ([ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md)), with their page in the UI. No public key is built in, so nodes refuse every update, and no release exists to update to. Steps 6 and 7's update matrix remain.
 
 1. **Update service:**
    - install-type detection from the packaging marker

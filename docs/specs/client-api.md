@@ -59,7 +59,7 @@ The zones, show, providers and sources documents are read and written through th
 - `POST` and `PUT` of a zone that newly links it (`hue_sync`) to a Hue area which another linked zone has: 409 `area_taken` ([Hue](../integrations/hue.md#implementation-notes)).
 - `DELETE /zones/{id}` and `DELETE /providers/{id}` remove it (204), or answer 404 `not_found`.
 - **`If-Match`** names the revision of the document the item is in, as `12` or `"12"`, at most 32 characters (a longer one matches no revision). When the document has moved on, the write is refused with 412 `revision_mismatch` and the current revision in `details.revision`.
-- **The flash limiter of a zone** is never turned off by an oversight ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D21 and D22, proposed). `PUT /zones/{id}` without a `true` or `false` in `flash_limiter.enabled` keeps the zone's own. One that turns a limiter off needs `If-Match` with the current revision, else it gets 412 `revision_mismatch` as well.
+- **The flash limiter of a zone** is never turned off by an oversight ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D21 and D22). `PUT /zones/{id}` without a `true` or `false` in `flash_limiter.enabled` keeps the zone's own. One that turns a limiter off needs `If-Match` with the current revision, else it gets 412 `revision_mismatch` as well.
 - A body that isn't JSON (only spaces, say) gets 400 `bad_body`; one with a [structural error](config-model.md#clamping-rules) gets 422 `structural_error`.
 - Each write gives the document its next revision and sends `config_changed` on the [live channel](#live-websocket). When zones, the show or the sources change, the node sends its engine the new configuration ([control plane](../architecture/control-plane.md#supervision)).
 
@@ -75,11 +75,11 @@ Decided in [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md). Built i
 
 ### Scopes
 
-Loopback clients may do everything (in the controller-only build they need a key like any other, and an `admin` one for the [loopback only](#request-checks) routes; provisional, [ADR-0055](../decisions/ADR-0055-controller-image.md) D8). A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
+Loopback clients may do everything (in the controller-only build they need a key like any other, and an `admin` one for the [loopback only](#request-checks) routes; [ADR-0055](../decisions/ADR-0055-controller-image.md) D8). A key or a session with the `control` scope may make these requests; everything else needs `admin` and gets 403 `insufficient_scope` without it:
 - every `GET`, except `/clients...`, `/ingest/tokens`, `/auth/requests`, `/sources/join-requests`, `/system/identity`, `/system/logs`, `/system/backup` and `/providers/{id}/admin/...`, and the [loopback only](#request-checks) ones
 - `PUT /show`, `POST /show/reset` and `POST /scenes/{ref}/apply`
 - `POST /zones/{id}/activate`, `/deactivate`, `/identify` and `/test`
-- `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are. While `hue_sync.mode` is `export` or `two_way`, it must leave the zone's `name`, `type` and `bounds` too: the node sends those to the Hue bridge by itself ([zone sync](../integrations/hue.md#zone-sync)). [ADR-0059](../decisions/ADR-0059-admin-for-what-a-zone-syncs-to-hue.md) (proposed) narrows [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D3 with this.
+- `PUT /zones/{id}` that leaves the zone's `targets`, `hue_sync` and `flash_limiter` as they are. While `hue_sync.mode` is `export` or `two_way`, it must leave the zone's `name`, `type` and `bounds` too: the node sends those to the Hue bridge by itself ([zone sync](../integrations/hue.md#zone-sync)). [ADR-0059](../decisions/ADR-0059-admin-for-what-a-zone-syncs-to-hue.md) narrows [ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D3 with this.
 - `POST /sources/{id}/media/control`
 - `PUT` and `DELETE` of items in local packs
 - `POST /auth/logout`
@@ -90,7 +90,7 @@ Loopback clients may do everything (in the controller-only build they need a key
 - **`DELETE /clients/{id}`** revokes the key at once: its sessions end, and its live connections close within a second. It answers after `clients.json` is on disk. Should that fail, it answers 500 `internal`, with the key revoked in the running node; asking again tries to save it, and answers 404 `not_found` once it has.
 - **`POST /auth/login`** with `{key}` sets the session cookie `folo_session` and answers 204, or 401 `unauthorized`. **`POST /auth/logout`** ends the request's session and answers 204. Sessions end with their key, after 30 days without use, and when the node restarts. An answer to a session in use sets its cookie again, once a day.
 - **A request that relies on a session** and has an `Origin` must come from the node's own origin, port included: 403 `origin_not_allowed`.
-- **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s. In the controller-only build, a key that has worked from that address before goes on working (proposed, [ADR-0055](../decisions/ADR-0055-controller-image.md) D11).
+- **Wrong keys:** after 5 different ones from an address, its requests with a key get 429 `too_many_attempts` with `Retry-After`, 1 s at first and up to 60 s. In the controller-only build, a key that has worked from that address before goes on working ([ADR-0055](../decisions/ADR-0055-controller-image.md) D11).
 - **The live channel** takes a key in its first message, `{"auth": {"key": ...}}`, when the request had neither a key nor a session. Without it within 5 s, or with a wrong key, the connection closes with status 1008. While 16 connections haven't sent theirs yet, another gets 503 `busy`.
 
 ### Approval requests
@@ -173,7 +173,7 @@ Loopback clients may do everything (in the controller-only build they need a key
 
 ### The photosensitivity warning
 
-Decided in [ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) (proposed). A controller holds its light output until someone has answered the photosensitivity warning.
+Decided in [ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md). A controller holds its light output until someone has answered the photosensitivity warning.
 
 - **`GET /system/flash-warning`** answers a `FlashWarning`, which `/state` and the node's status hold too, as `flash_warning`:
   - `answered`: whether someone answered it

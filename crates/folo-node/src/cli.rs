@@ -27,7 +27,7 @@ pub const HAS_LOCAL_SOURCE: bool = cfg!(feature = "local-source");
 
 /// Whether a client on loopback needs a key like any other: in the
 /// controller-only build, where a proxy or a container network can make a
-/// stranger look like this machine (ADR-0055 D8, provisional).
+/// stranger look like this machine (ADR-0055 D8).
 pub const LOOPBACK_NEEDS_KEY: bool = !HAS_LOCAL_SOURCE;
 
 /// Whether many clients may share one address, as behind the gateway of a
