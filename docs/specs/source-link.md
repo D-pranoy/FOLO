@@ -1,6 +1,6 @@
 # Source link
 
-Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, the Noise handshake with the `invite`, `connect` and `join_request` purposes, and the messages between nodes but for the methods [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D5 leaves out) · Contract version: 1.6
+Status: Draft · Implementation: Partial (the AsyncAPI contract, message fixtures, the conformance harness, both sides of the local link, both sides of the capture link, the engine's screen frame decoder, the Noise handshake with the `invite`, `connect` and `join_request` purposes, and the messages between nodes but for the methods [ADR-0043](../decisions/ADR-0043-messages-over-the-source-link.md) D5 leaves out) · Contract version: 1.7
 
 The connection between a source node and a controller. Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md).
 
@@ -22,7 +22,7 @@ A node's own effect engine uses the same endpoint on loopback, `ws://127.0.0.1:<
 - **Refused:** a response other than `ok` ends the engine with a non-zero exit status. The node starts a new one with a new token.
 - **Exit status** of `folo-source`: 0 after a stop request or a restart the node asked for; 1 when the link was refused or the node lost; 2 when the environment lacks the link's URL or token.
 - **What the engine answers.** `inputs.list`, `media.control` and `media.art` wait for the sound system or a media player, so they are answered apart from the others: frames, `status` and other answers go on meanwhile and may overtake them. A request that has waited for 5 s, when the node has given up on it, isn't carried out any more.
-  - `config.apply`: clamped like any document the node sends, then `{}`.
+  - `config.apply`: clamped like any document the node sends, then `{}`. An engine that is stopping answers `-32000`.
   - `inputs.list`: the input listing. Its `screens` are empty: the node adds the capture agent's ([display capture](../integrations/display-capture.md#the-agent-and-its-link)).
   - `media.control`: `{}`, or the error `-32000` when no player took the action (in 3 s on Windows, 1.5 s on Linux) or too many are waiting.
   - `media.art`: the art shown now, or the error `-32000` when `art_id` isn't it any more.
@@ -77,7 +77,7 @@ Methods the agent doesn't know get `-32601`, params it can't take `-32602`, and 
 - **`ok`** to an invite means that the pairing is on the controller's disk. When it can't be written, the controller closes the link without an answer (ADR-0041 D3).
 - **After pairing,** a `connect` from a source whose static key isn't paired is rejected.
 - **Pinning:** the source accepts only the controller whose key it has from the invite. Another machine at the same address can't finish the handshake, and the source keeps trying.
-- **Refusals** carry no reason. The controller closes the link after `rejected`.
+- **Refusals** carry no reason. The controller closes the link after `rejected`. A source whose `connect` is `rejected` forgets the configuration it had from this controller; it keeps the pairing and tries again ([ADR-0051](../decisions/ADR-0051-managing-a-source.md) D6).
 - **Limits and liveness** (ADR-0040 D7, D8): 5 s for each handshake message. Each end sends a heartbeat, a Noise message with an empty plaintext, every 5 s, and closes a link on which no message decrypted for 15 s. WebSocket pings don't count ([ADR-0041](../decisions/ADR-0041-source-link-hardening.md) D1). A paired source's new link replaces its old one.
 
 ### Join requests
@@ -97,7 +97,7 @@ Decided in [ADR-0045](../decisions/ADR-0045-join-request-verification.md). `‖`
 - **Limits on the controller:** 10 nonces in any 60 minutes, 8 requests at once, one per source key and 2 per address. More are `rejected`.
 - `rejected` may come instead of 2 or 6. Both ends send heartbeats from step 2 on. Anything else out of this order closes the link, and nothing is paired.
 - A request ends with its link, or 10 minutes after step 2. The source doesn't ask again by itself.
-- Only version 1.6 has join requests. After `ok` the source links again with `connect`.
+- Versions before 1.6 don't have join requests. Both ends must speak the newest version of this document. After `ok` the source links again with `connect`.
 
 ## Messages (inside the Noise channel)
 
@@ -117,13 +117,14 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 
 | Method | Purpose |
 |---|---|
-| `config.apply {revision, inputs, surfaces, scenes, publish}` | The full source configuration. Each assigned surface carries its zone's `beat_offset_ms` and `album_colors`, which its layers use. `publish` holds the requested resolution, rate and compression per surface, the signals to send with their signal index, and the surfaces whose layers' levels to send (`levels`). |
+| `config.apply {revision, inputs, surfaces, scenes, publish}` | The full source configuration. Each assigned surface carries its zone's `beat_offset_ms` and `album_colors`, which its layers use. `publish` holds the requested resolution, rate and compression per surface, the signals to send with their signal index, and the surfaces whose layers' levels to send (`levels`). The source keeps it, without `signals` and `levels`, for the next link, and uses it only while linked ([ADR-0051](../decisions/ADR-0051-managing-a-source.md)). |
 | `packs.install {id, version, url \| inline, sha256}`, `packs.remove {id}` | [Content distribution](#content-distribution); not sent in v1 |
 | `inputs.list` | The inputs available on the source (outputs, inputs, apps playing audio, screens, media session), with capabilities |
 | `media.control {action}` | `play_pause`, `next` or `previous` on the shown media session |
 | `media.art {art_id}` | Returns the album art image (base64) for clients |
-| `pair.with {invite}`, `pair.remove {controller_id}` | Owner only |
-| `update.check`, `update.approve {version}`, `update.cancel` | Owner only |
+| `pair.with {invite}` | Owner only: [hands the source over](#handing-a-source-over) to the invite's controller |
+| `pair.remove {controller_id}` | Owner only, with its own id: [releases the source](#releasing-a-source) |
+| `update.check {channel?}`, `update.approve {version}`, `update.cancel` | Owner only. [Updates](#updates) |
 | `logs.tail {lines, follow}` | Diagnostics |
 | `restart {component}` | Restart a worker or the node |
 
@@ -132,6 +133,17 @@ A source answers a method it doesn't implement with the JSON-RPC error `-32601` 
 Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D22. In v1 the controller sends no packs: an applied scene is a complete copy and reaches the source in `config.apply`. A source that doesn't implement the methods answers `-32601`. When content a source must hold arrives ([content](../architecture/content.md#later)), they work like this:
 - **`packs.install`:** `inline` carries the pack's canonical `.folopack` in base64, and `sha256` its pack hash ([pack format](pack-format.md#validation)). `url` is reserved and not sent. The source checks the hash before anything else and answers `-32000` with the message `hash_mismatch` when it differs. It then validates the pack as the controller's library does, keeps it in its own `library/<author>/<name>/`, replacing any version it had, and answers `{}`.
 - **`packs.remove`:** removes the pack and answers `{}`, also when the source doesn't have it.
+
+### Handing a source over
+
+Decided in [ADR-0056](../decisions/ADR-0056-role-switching.md) D8 to D10. `pair.with` holds an invite of another controller.
+1. The source dials that controller with the invite, for up to 12 s, while this link stays up.
+2. Once that controller has answered `ok`, it is the source's owner. The source takes no `config.apply` from the old one any more, forgets its configuration, answers `{}`, and links to the new owner.
+3. Otherwise it answers `-32000` with the reason, and nothing has changed. An invite it can't read gets `-32602`, and so does one of the sender itself.
+
+### Releasing a source
+
+An owner that unpairs a linked source sends `pair.remove` with its own controller id first (ADR-0056 D7). The source answers `{}` and forgets this controller and its configuration. Any other id gets `-32602`. A source that was a controller before becomes one again.
 
 ### Source → controller (notifications)
 
@@ -143,7 +155,17 @@ Decided in [ADR-0038](../decisions/ADR-0038-content-library.md) D22. In v1 the c
 | `input {format, packets_per_s, delay_ms, glitches, peaks, clip, gain_db, auto_gain_db, state}` | Audio input status | At most 10 times a second |
 | `levels {surface, layers: {id: [level_db, value, average_db]}}` | The levels of a surface's layers: the band level in dB, the shaped value 0–1 and the band's recent average in dB, which clients draw on their analyzers ([ADR-0035](../decisions/ADR-0035-serving-the-client-api.md) D6) | For each surface in `publish.levels`, with rendered steps, at most 60 times a second |
 | `metrics {render_ms, publish_fps, dropped}` | Performance since the last one: the mean render time of a step, surface frames sent per second per published surface, and frames dropped (steps merged to keep up, and frames replaced before they were sent) | Once a second |
-| `update.available / progress / result` | Updates | As they happen |
+| `update.available / progress / result` | [Updates](#updates) | As they happen; `update.available` also on every new link |
+
+### Updates
+
+Decided in [ADR-0052](../decisions/ADR-0052-approving-and-ordering-updates.md) D13 to D17. A source checks for updates by itself, and installs one only when its owner approves.
+- **`update.check {channel?}`** answers `{}` and starts a check, at most one a minute. The source keeps `channel` (`stable` or `beta`) for its later checks. Without `params` the channel stays as it is.
+- **`update.available {version, installs?, install_type?, message?}`** is what the last check found. `version` is empty when there is nothing to install, with the reason in `message` when the check failed or was refused. `installs` is true when the source can install updates itself; when it can't, `message` says how a person does.
+- **`update.approve {version}`** answers `{}` and starts installing. The error `-32000` means that the source hasn't found that version itself, or can't install updates. Repeated for the version it is installing, it changes nothing. A source takes these requests in the order they come, so a later `update.cancel` always counts. The approval ends with the link: a source that has lost it stops downloading, and installs nothing until its owner approves again on the next one. Only an install that has begun goes on.
+- **`update.progress {version, progress}`** is sent while it downloads, at most 4 times a second. `progress` is 1 when the download has been checked.
+- **`update.cancel`** answers `{}` and stops a download, or `-32000` when installing has begun.
+- **`update.result {version, result, message?, failed_at?}`** ends it: `installed` by the new version once it is healthy, `rolled_back` by the old one, or `failed`. A failure is sent again on every new link, until the owner approves that version again: the last link may have ended before it arrived. The owner takes a result only for a version it approved. `failed_at` tells a failure that is sent again from a new one: the owner doesn't count one that it knew when it approved the version again.
 
 ## Surface frames
 
@@ -233,4 +255,10 @@ The capture agent's frames, on the [capture link](#the-capture-link) and forward
 
 ## Local ingest
 
-Programs on a source machine may push signals or frames to the local node over loopback (`ws://127.0.0.1:<port>/api/v1/ingest/local`, with a local token), using the same frame formats. Local ingest never listens on the LAN.
+Programs on a source machine may push surface frames to the local node over loopback (`ws://127.0.0.1:<port>/api/v1/ingest/local`). It works like [external ingest](client-api.md#external-surface-ingest) on a controller, with the same messages, checks and limits, and these differences ([ADR-0050](../decisions/ADR-0050-external-surface-ingest.md) D18 to D21):
+- **Loopback only.** A client on another machine, or one that uses another name than a loopback one, gets 403 `loopback_only`, whatever token it has. On a controller loopback clients get 403 `not_a_source`.
+- **The token** is a `local` one, made on the source with `POST /api/v1/ingest/tokens` and `{name}`. It tells programs apart and doesn't keep them out: that request needs no key on the source's own computer, like the rest of its API.
+- **The surfaces** are those the controller has assigned to this source. Without any, the list in `surfaces` is empty. An index keeps its surface for the length of a connection, and a surface assigned later gets the next one.
+- **What becomes of a frame:** while a surface has a local frame less than 500 ms old, the node sends that on in place of the engine's, renumbered so that the sequence goes on. It then reports the source as active. With several programs on a surface, the token made first wins.
+
+Signals aren't taken yet.

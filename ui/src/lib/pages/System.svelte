@@ -16,4 +16,4 @@
 </script>
 
 <h2 class="section-label">System</h2>
-<SystemPage {session} {scope} />
+<div class="cards"><SystemPage {session} {scope} /></div>

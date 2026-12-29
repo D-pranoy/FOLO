@@ -1,9 +1,17 @@
 // Test patterns light real lights, so none is sent before the user confirms. A pattern ends
 // by itself and the API has no stop, so the live one is short and renewed.
 
+import type { components } from "../api/schema";
 import { ApiError, type Client } from "../api/client";
 
-export type Pattern = "identify" | "sweep" | "position";
+export type Pattern = components["schemas"]["TestRequest"]["pattern"];
+
+/** Sweeps by where the lights are in the room, not by how they are wired. */
+export const ROOM_SWEEPS: readonly (readonly [Pattern, string])[] = [
+  ["left_right", "Left to right"],
+  ["front_back", "Front to back"],
+  ["floor_ceiling", "Floor to ceiling"],
+];
 
 export const LIVE_SECONDS = 10;
 export const LIVE_RENEW_MS = 8000;

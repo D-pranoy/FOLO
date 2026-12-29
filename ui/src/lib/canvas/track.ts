@@ -3,11 +3,20 @@
 
 import { computeLanes, pinLanes, type Lanes } from "../logic/lanes";
 import { clamp, type Segment } from "../logic/segment";
-import { roundRect } from "./paint";
+import type { Arrow } from "./keys";
+import { MUTED, roundRect } from "./paint";
 
 export const PAD = 10;
 export const LANE_H = 28;
 export const LANE_GAP = 6;
+
+/** The part of the strip shown: from this LED on, `zoom` times wider than the whole. */
+export interface Span {
+  zoom: number;
+  from: number;
+}
+
+export const WHOLE: Span = { zoom: 1, from: 0 };
 
 export interface LedGeometry {
   n: number;
@@ -17,17 +26,21 @@ export interface LedGeometry {
   index(x: number): number;
   /** The nearest LED boundary, 0 to n. */
   edge(x: number): number;
+  /** The place at `x` in LEDs, between two of them too. */
+  at(x: number): number;
 }
 
-export function ledGeometry(width: number, count: number): LedGeometry {
+export function ledGeometry(width: number, count: number, { zoom, from }: Span = WHOLE): LedGeometry {
   const n = Math.max(1, count);
-  const cw = (width - PAD * 2) / n;
+  const cw = ((width - PAD * 2) / n) * zoom;
+  const at = (x: number): number => (x - PAD) / cw + from;
   return {
     n,
     cw,
-    x: (i) => PAD + i * cw,
-    index: (x) => clamp(Math.floor((x - PAD) / cw), 0, n - 1),
-    edge: (x) => clamp(Math.round((x - PAD) / cw), 0, n),
+    x: (i) => PAD + (i - from) * cw,
+    index: (x) => clamp(Math.floor(at(x)), 0, n - 1),
+    edge: (x) => clamp(Math.round(at(x)), 0, n),
+    at,
   };
 }
 
@@ -92,19 +105,60 @@ export interface Dragged {
   lanes: Lanes;
 }
 
+/** The segment with one end at `led`, or all of it starting there with its length kept. */
+function placeTrack(n: number, o: Segment, part: Part, led: number): Segment {
+  if (part === "start") return { ...o, start: clamp(led, 0, o.end) };
+  if (part === "end") return { ...o, end: clamp(led, o.start, n - 1) };
+  const length = o.end - o.start;
+  const start = clamp(led, 0, Math.max(0, n - 1 - length));
+  return { ...o, start, end: start + length };
+}
+
+/** The parts in the order the keys go through them. */
+export const PARTS: readonly Part[] = ["move", "start", "end"];
+
+/** One press of an arrow key, along the strip; an end rises with right and up alike. */
+export function nudgeTrack(n: number, o: Segment, part: Part, arrow: Arrow): Segment {
+  const by = (part === "move" ? arrow.x : arrow.x || arrow.y) * (arrow.coarse ? 10 : 1);
+  return placeTrack(n, o, part, (part === "end" ? o.end : o.start) + by);
+}
+
+/**
+ * The segments with one of them on the next row up (-1) or down (1) where it
+ * fits, or `null` when there is none. A drop with the pointer onto that row
+ * gives the same.
+ */
+export function shiftRow(segments: readonly Segment[], id: string, by: -1 | 1): Segment[] | null {
+  const moved = segments.find((s) => s.id === id);
+  if (!moved) return null;
+  const base = computeLanes(segments);
+  const from = rowOf(base, id);
+  for (let row = from + by; row >= 0 && row <= base.count; row += by) {
+    const next = settle(segments, base, moved, row);
+    // Where it doesn't fit, everything settles back as it was
+    if (next.some((s) => s.lane !== rowOf(base, s.id))) return next;
+  }
+  return null;
+}
+
+/** What a part is at, for the readout and screen readers. */
+export function describeTrack(seg: Segment, part: Part, row: number): string {
+  if (part === "start") return `${seg.name} first LED: ${seg.start}`;
+  if (part === "end") return `${seg.name} last LED: ${seg.end}`;
+  return `${seg.name}: LED ${seg.start} to ${seg.end}, row ${row + 1}`;
+}
+
 export function dragTrack(g: LedGeometry, drag: TrackDrag, x: number, y: number): Dragged {
   const o = drag.original;
-  const segment = { ...o };
+  let segment: Segment;
   let row = rowOf(drag.base, o.id);
   let lanes = drag.base;
   if (drag.part === "start") {
-    segment.start = clamp(g.edge(x), 0, o.end);
+    segment = placeTrack(g.n, o, "start", g.edge(x));
   } else if (drag.part === "end") {
-    segment.end = clamp(g.edge(x) - 1, o.start, g.n - 1);
+    segment = placeTrack(g.n, o, "end", g.edge(x) - 1);
   } else {
-    const length = o.end - o.start;
-    segment.start = clamp(o.start + Math.round((x - drag.x) / g.cw), 0, Math.max(0, g.n - 1 - length));
-    segment.end = segment.start + length;
+    segment = placeTrack(g.n, o, "move", o.start + Math.round((x - drag.x) / g.cw));
     row = laneAt(y, drag.base.count);
     lanes = { lanes: { ...drag.base.lanes, [o.id]: row }, count: Math.max(drag.base.count, row + 1) };
   }
@@ -126,6 +180,10 @@ export interface TrackModel {
   lanes: Lanes;
   dragging: boolean;
   creating: { a: number; b: number; row: number } | null;
+  /** Bigger handles, for fingers. */
+  touch?: boolean;
+  /** The part of the selected segment that the keys move, while they can. */
+  grip?: Part | null;
 }
 
 const dimmed = (seg: Segment, solo: boolean): boolean => !seg.enabled || (solo && !seg.solo);
@@ -135,10 +193,14 @@ const anySolo = (segments: readonly Segment[]): boolean => segments.some((s) => 
 export const trackKey = (g: LedGeometry, model: TrackModel): string =>
   JSON.stringify([
     g.n,
+    g.cw,
+    g.x(0),
+    model.touch,
     model.lanes,
     model.selected,
     model.dragging,
     model.creating,
+    model.grip,
     model.segments.map((s) => [s.id, s.start, s.end, s.name, s.palette, s.enabled, s.solo]),
   ]);
 
@@ -168,10 +230,13 @@ export function drawTrackLayer(
   ctx.stroke();
   ctx.setLineDash([]);
   if (!model.dragging) {
-    ctx.fillStyle = "#5f5d78";
+    ctx.fillStyle = MUTED;
     ctx.textBaseline = "middle";
     ctx.font = "12px system-ui, sans-serif";
-    ctx.fillText("Drag here to add a segment, or drop one here for a new row", width / 2, emptyY + LANE_H / 2);
+    const hint = model.touch
+      ? "Hold, then drag, to add a segment"
+      : "Drag here to add a segment, or drop one here for a new row";
+    ctx.fillText(hint, width / 2, emptyY + LANE_H / 2);
   }
 
   for (const seg of model.segments) {
@@ -194,10 +259,12 @@ export function drawTrackLayer(
     roundRect(ctx, x0 + 1, y, w - 2, LANE_H, 7);
     ctx.stroke();
 
-    if (w > 36) {
+    // A name stays in sight when its segment starts outside a zoomed track
+    const left = Math.max(x0, 0);
+    if (x1 - left > 36) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(x0 + 6, y, w - 12, LANE_H);
+      ctx.rect(left + 6, y, x1 - left - 12, LANE_H);
       ctx.clip();
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
@@ -205,18 +272,21 @@ export function drawTrackLayer(
       ctx.shadowBlur = 3;
       ctx.fillStyle = "#fff";
       ctx.font = "600 12px system-ui, sans-serif";
-      ctx.fillText(seg.name, x0 + 8, y + LANE_H / 2 - 1);
+      ctx.fillText(seg.name, left + 8, y + LANE_H / 2 - 1);
       const named = ctx.measureText(seg.name).width;
       ctx.font = "11px ui-monospace, Consolas, monospace";
       ctx.fillStyle = "rgba(255,255,255,0.75)";
-      ctx.fillText(`${seg.start}–${seg.end}`, x0 + 16 + named, y + LANE_H / 2 - 1);
+      ctx.fillText(`${seg.start}–${seg.end}`, left + 16 + named, y + LANE_H / 2 - 1);
       ctx.restore();
     }
 
     if (selected) {
       ctx.fillStyle = "#fff";
-      for (const x of [x0 + 4, x1 - 4]) {
-        roundRect(ctx, x - 1.5, y + 8, 3, LANE_H - 16, 1.5);
+      for (const part of ["start", "end"] as const) {
+        const held = model.grip === part;
+        const [thick, inset] = model.touch ? (held ? [9, 4] : [6, 6]) : held ? [6, 4] : [3, 8];
+        const x = part === "start" ? x0 + 2.5 + thick / 2 : x1 - 2.5 - thick / 2;
+        roundRect(ctx, x - thick / 2, y + inset, thick, LANE_H - inset * 2, thick / 2);
         ctx.fill();
       }
     }

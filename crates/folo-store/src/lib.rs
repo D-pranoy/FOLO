@@ -4,6 +4,7 @@
 //! `secrets.json` is written at once, readable by its owner only.
 
 pub mod files;
+pub mod source_config;
 
 use std::collections::BTreeSet;
 use std::io;

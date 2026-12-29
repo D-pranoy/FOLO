@@ -1,6 +1,6 @@
 <!--
   The System section: status, client devices and remote access (src/lib/access/),
-  logs, backup and restore.
+  updates, logs, backup and restore, and the role.
 -->
 <script lang="ts">
   import { needsNoKey, type Scope } from "../access/access";
@@ -15,7 +15,9 @@
   import type { Session } from "../stores/session";
   import Backup from "./Backup.svelte";
   import Logs from "./Logs.svelte";
+  import Role from "./Role.svelte";
   import Status from "./Status.svelte";
+  import Updates from "./Updates.svelte";
 
   interface Props {
     session: Session;
@@ -77,9 +79,17 @@
     {/if}
   </Card>
 {/if}
+<Card title="Updates" key="system-updates">
+  {#if admin}<Updates {session} />{:else}<AdminOnly what="Updating FOLO" />{/if}
+</Card>
 <Card title="Logs" key="system-logs" folded>
   {#if admin}<Logs {session} />{:else}<AdminOnly what="Reading the log" />{/if}
 </Card>
 <Card title="Backup and restore" key="system-backup">
   {#if admin}<Backup {session} />{:else}<AdminOnly what="Backing up and restoring" />{/if}
 </Card>
+{#if $app.info}
+  <Card title={$app.info.role === "source" ? "Leave controller" : "Join another controller"} key="system-role" folded>
+    {#if admin}<Role {session} />{:else}<AdminOnly what="Changing what this node is" />{/if}
+  </Card>
+{/if}

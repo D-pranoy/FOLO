@@ -117,6 +117,11 @@ async function admin(page: Page) {
       own.system = { ...own.system, ...body, restart_required: ["remote_access.enabled"] };
       return route.fulfill({ json: own.system });
     }
+    if (path === "/updates") return route.fulfill({ json: { nodes: [] } });
+    if (path === "/updates/policy") {
+      const window = { enabled: false, start: "03:00", end: "05:00", time_zone: "" };
+      return route.fulfill({ json: { channel: "stable", mode: "approve", window } });
+    }
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "not found" } } });
   });
   await page.routeWebSocket("**/api/v1/live", () => undefined);
@@ -172,7 +177,10 @@ test("a session that ends brings the form back, and a control key is told its li
   const server = await node(page);
   // Nothing to set up for this browser
   await page.addInitScript(() => {
-    localStorage.setItem("folo.wizards", JSON.stringify({ controller: { closed: true }, client: { closed: true } }));
+    localStorage.setItem(
+      "folo.wizards",
+      JSON.stringify({ controller: { done: ["warning"], closed: true }, client: { done: ["warning"], closed: true } }),
+    );
   });
   await page.goto("/#/devices");
   await field(page).fill(CONTROL);
@@ -266,7 +274,10 @@ test("remote access waits for a restart, and says what fixes it", async ({ page 
 test("a control key sees why the admin cards are empty", async ({ page }) => {
   await node(page);
   await page.addInitScript(() => {
-    localStorage.setItem("folo.wizards", JSON.stringify({ controller: { closed: true }, client: { closed: true } }));
+    localStorage.setItem(
+      "folo.wizards",
+      JSON.stringify({ controller: { done: ["warning"], closed: true }, client: { done: ["warning"], closed: true } }),
+    );
   });
   await page.goto("/#/system");
   await field(page).fill(CONTROL);
@@ -276,6 +287,18 @@ test("a control key sees why the admin cards are empty", async ({ page }) => {
   // The page has a loopback name, but the node says that the browser is elsewhere
   await expect(button(page, "Sign out")).toBeVisible();
   await expect(button(page, "Download backup")).toHaveCount(0);
+  await expect(page.getByText("Updating FOLO needs admin access")).toBeVisible();
+
+  // On the Sources page too, and nothing is asked that would be refused
+  const refused: string[] = [];
+  page.on("response", (answer) => {
+    if (/\/(join-requests|invites|tokens)$/.test(answer.url())) refused.push(answer.url());
+  });
+  await page.goto("/#/sources");
+  await expect(page.getByText("Letting a computer join needs admin access")).toBeVisible();
+  await expect(page.getByText("Adding a source needs admin access")).toBeVisible();
+  await expect(page.getByText("Letting a program send light needs admin access")).toBeVisible();
+  expect(refused).toEqual([]);
 });
 
 test("other controllers are kept without their key, and tried address by address", async ({ page }, info) => {
@@ -359,7 +382,9 @@ test("a code can't move a known controller without a yes", async ({ page }) => {
 
 test("signing out in one tab empties the other", async ({ context }) => {
   const [one, two] = [await context.newPage(), await context.newPage()];
-  await one.addInitScript(() => localStorage.setItem("folo.wizards", JSON.stringify({ client: { closed: true } })));
+  await one.addInitScript(() =>
+    localStorage.setItem("folo.wizards", JSON.stringify({ client: { done: ["warning"], closed: true } })),
+  );
   for (const page of [one, two]) {
     await node(page);
     await page.goto("/#/devices");
@@ -471,7 +496,7 @@ test("a refused edit is named, and asked for only once", async ({ page }) => {
   });
   // An admin once chose the limiter for every zone here; the key has lost its scope since
   await page.addInitScript(() => {
-    const closed = { closed: true };
+    const closed = { done: ["warning"], closed: true };
     const limiter = { on: true, zones: [] };
     localStorage.setItem("folo.wizards", JSON.stringify({ controller: closed, client: closed, limiter }));
   });
