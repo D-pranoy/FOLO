@@ -7,12 +7,15 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  import CodeCard from "../codes/CodeCard.svelte";
+  import { ApiError } from "../api/client";
   import CodePaste from "../codes/CodePaste.svelte";
   import type { ConnectCode } from "../codes/link";
   import Panel from "../components/Panel.svelte";
-  import { ApiError } from "../api/client";
+  import Ask from "../sources/Ask.svelte";
+  import Fingerprint from "../sources/Fingerprint.svelte";
+  import type { AskedHere } from "../sources/requests";
   import type { Session } from "../stores/session";
+  import FirstRunPage, { hasPage } from "./FirstRunPage.svelte";
   import { FLOWS, type Flow, type StepId } from "./flows";
   import { WARNING_TEXT, WARNING_TITLE, withAnswer } from "./warning";
   import Wizard from "./Wizard.svelte";
@@ -30,6 +33,10 @@
     onclose?: () => void;
     /** Whether it has the page to itself: while it is showing, and while a controller's warning isn't answered. */
     open?: boolean;
+    /** Whether the photosensitivity warning is answered: nothing may light a light before (ADR-0033 D4). */
+    warned?: boolean;
+    /** Shows nothing for now: a task wizard is open over it. */
+    paused?: boolean;
     /** The unanswered warning was left to an admin; `review()` shows it again. */
     left?: boolean;
   }
@@ -41,7 +48,9 @@
     onhost,
     onclose,
     open = $bindable(false),
+    warned = $bindable(false),
     left = $bindable(false),
+    paused = false,
   }: Props = $props();
 
   // svelte-ignore state_referenced_locally
@@ -57,7 +66,7 @@
     if (!which) return undefined;
     const kept = changed[which] ?? wizard.load(which, wizard.START);
     // Only a controller drives lights, so only its warning is the node's to keep
-    return which === "controller" ? withAnswer(kept, answered) : kept;
+    return wizard.due(steps, which === "controller" ? withAnswer(kept, answered) : kept);
   });
   // Leaving the warning answers nothing: it lasts until someone has answered, or
   // the page is loaded again, and nothing else opens meanwhile
@@ -69,6 +78,7 @@
 
   $effect(() => {
     open = !!step || owing;
+    warned = !owing && !!progress && !wizard.owes(steps, progress);
   });
 
   function move(change: (s: typeof steps, p: wizard.Progress) => wizard.Progress, from = progress): void {
@@ -132,14 +142,18 @@
   const LIMIT = "Turn on the flash limiter for all zones";
   const limited = $derived(!!$app.flashWarning?.limiter);
 
-  let invite = $state("");
-  function createInvite(): void {
-    void attempt(async () => {
-      invite = (await session.client.post("/sources/invites", { body: {} }))?.code ?? "";
-    });
-  }
-
   let joined = $state("");
+  // Without an invite: the source asks, and a code is compared (ADR-0045)
+  let withoutInvite = $state(wizard.load("ask", { on: false }).on);
+  // Kept, so that a reload shows the request that is open
+  function ask(on: boolean): void {
+    withoutInvite = on;
+    wizard.store("ask", { on });
+  }
+  let asked = $state.raw<AskedHere | null>(null);
+  // It only lets the setup go on: how it came to it, and how to undo it, stays Ask's to say
+  const paired = $derived(asked?.state === "connected");
+
   function join(code: string): void {
     void attempt(async () => {
       const result = await session.client.post("/system/join", { body: { code } });
@@ -161,11 +175,8 @@
         ? { label: LIMIT, onclick: () => answer(true), disabled: busy }
         : { label: "Continue", onclick: forward };
     }
-    if (step.id === "join" && !joined && !pages.join) return undefined;
+    if (step.id === "join" && !joined && !paired && !pages.join) return undefined;
     if (step.id === "connect" && !pages.connect) return undefined;
-    if (step.id === "add" && !pages.add && !invite) {
-      return { label: "Create an invite", onclick: createInvite, disabled: busy };
-    }
     const label = step.id === "welcome" ? "Start" : step.id === "done" ? "Finish" : "Continue";
     return { label, onclick: forward };
   });
@@ -179,10 +190,21 @@
       ? { label: "Don't turn it on in new zones", onclick: () => answer(false), disabled: busy }
       : { label: LIMIT, onclick: () => answer(true), disabled: busy };
   });
-  const skippable = $derived(!!step && !step.required && step.id !== "done" && !(step.id === "join" && joined));
+  // Answered or passed over, the warning and its limiter button stay one press away
+  const warning = $derived(steps.find((s) => s.id === "warning"));
+  const find = $derived(
+    warning && step && step !== warning && warned
+      ? { label: warning.title, onclick: () => move((s, p) => wizard.goTo(s, p, warning.id)) }
+      : undefined,
+  );
+  const skippable = $derived(
+    !!step && !step.required && step.id !== "done" && !(step.id === "join" && (joined || paired)),
+  );
 </script>
 
-{#if waiting}
+{#if paused}
+  <!-- A task wizard is open over it -->
+{:else if waiting}
   <Panel title="Waiting for an admin">
     <p>
       Someone with an admin key has to answer the warning, here or in their own browser. This page goes on by itself
@@ -197,6 +219,7 @@
     {...primary ? { primary } : {}}
     {...secondary ? { secondary } : {}}
     {...position > 0 ? { onback: () => move(wizard.back) } : {}}
+    {...find ? { find } : {}}
     {...skippable ? { onskip: () => move(wizard.skip) } : {}}
     {...step.id !== "done" && !step.required ? { onskipall: () => move(wizard.skipAll) } : {}}
   >
@@ -215,14 +238,24 @@
       {#if step.text}<p>{step.text}</p>{/if}
       {#if page}
         {@render page()}
-      {:else if step.id === "add" && invite}
-        <CodeCard label="Invite for a source" code={invite} />
-        <p>Paste it on the other computer within 10 minutes. It works once.</p>
+      {:else if hasPage(step.id)}
+        <FirstRunPage {session} page={step.id} />
       {:else if step.id === "join"}
+        {#if $app.info}
+          <p>This computer's fingerprint, as the controller shows it:</p>
+          <Fingerprint id={$app.info.id} />
+        {/if}
         {#if joined}
           <p role="status">{joined}</p>
+        {:else if withoutInvite}
+          <Ask {session} bind:asked />
+          {#if !paired}
+            <button type="button" class="btn" onclick={() => ask(false)}>I have an invite</button>
+          {/if}
         {:else}
+          <p>On the controller, open Sources and create an invite. Paste it here.</p>
           <CodePaste kind="join" action="Join" {busy} oncode={(code) => code.kind === "join" && join(code.code)} />
+          <button type="button" class="btn" onclick={() => ask(true)}>Ask without an invite</button>
         {/if}
       {:else if step.id === "connect"}
         <CodePaste

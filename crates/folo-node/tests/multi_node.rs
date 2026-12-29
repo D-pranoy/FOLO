@@ -176,6 +176,10 @@ impl Node {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
+        Self::start_at(port, home, engine, registry).await
+    }
+
+    async fn start_at(port: u16, home: &Home, engine: Option<&str>, registry: Registry) -> Self {
         let role = if engine.is_some() {
             "source"
         } else {
@@ -185,6 +189,8 @@ impl Node {
             port: Some(port.to_string()),
             role: Some(role.to_owned()),
             local_source: Some("off".to_owned()),
+            // Nothing here searches the LAN
+            discovery: Some("off".to_owned()),
             ..RunArgs::default()
         };
         let location = LocationArgs {
@@ -292,24 +298,8 @@ fn large_show(zone: &Value) -> Value {
     })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn two_sources_drive_a_controllers_zone() {
-    let homes = [Home::new(), Home::new(), Home::new()];
-    let kind = Arc::new(RecordingKind::new(
-        ProviderInstanceKind::Hyperion,
-        Vec::new(),
-    ));
-    let mut registry = Registry::new();
-    registry.register(kind.clone());
-    let controller = Node::start(&homes[0], None, registry).await;
-    let ten = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
-    let two_hundred = Node::start(&homes[2], Some("engine_two_hundred"), Registry::new()).await;
-    let ids = [
-        ten.join(&controller).await,
-        two_hundred.join(&controller).await,
-    ];
-
-    // A zone whose strip both sources render, the first one before the second
+/// A zone with one lamp, whose strip the sources `ids` render with a large scene.
+async fn one_zone(controller: &Node, ids: &[String]) {
     let provider = json!({"id": "rec", "name": "Recorder", "kind": "hyperion", "settings": {"kind": "hyperion"}});
     assert_eq!(
         controller
@@ -331,11 +321,111 @@ async fn two_sources_drive_a_controllers_zone() {
     assert_eq!(status, 201, "{zone}");
     let show = large_show(&zone["id"]);
     assert_eq!(controller.call("PUT", "/show", Some(show)).await.0, 200);
-    for id in &ids {
+    for id in ids {
         let path = format!("/sources/{id}");
         let assigned = json!({"surfaces": ["main"]});
         assert_eq!(controller.call("PUT", &path, Some(assigned)).await.0, 200);
     }
+}
+
+fn recorder() -> Registry {
+    let mut registry = Registry::new();
+    registry.register(Arc::new(RecordingKind::new(
+        ProviderInstanceKind::Hyperion,
+        Vec::new(),
+    )));
+    registry
+}
+
+/// Waits until the length of the configuration that the source's engine has
+/// is as `fits` says.
+async fn engine_config(source: &Node, what: &str, fits: impl Fn(usize) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let (status, inputs) = source.call("GET", "/sources/local/inputs", None).await;
+        let length = inputs["default_output"].as_str().unwrap_or_default();
+        if length.parse().is_ok_and(&fits) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {status} {length:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// ADR-0051: the source keeps its controller's configuration over a restart,
+/// uses it only while that one is linked, and forgets it once it is told that
+/// it isn't paired any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_keeps_its_configuration_until_it_is_unpaired() {
+    let homes = [Home::new(), Home::new()];
+    let controller = Node::start(&homes[0], None, recorder()).await;
+    let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
+    let id = source.join(&controller).await;
+    one_zone(&controller, std::slice::from_ref(&id)).await;
+    let large = |length| length > 65_535;
+    engine_config(&source, "the configuration arrives", large).await;
+
+    // Without its controller it does nothing: no configuration means no input
+    // is open, and no capture runs
+    let port = controller.port;
+    controller.stop().await;
+    engine_config(&source, "it rests when the link ends", |length| {
+        !large(length)
+    })
+    .await;
+    source.stop().await;
+    let kept = homes[1].0.join("source-config.json");
+    assert!(kept.exists());
+    let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
+    engine_config(&source, "it rests after a restart", |length| !large(length)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    engine_config(&source, "and goes on resting", |length| !large(length)).await;
+    let controller = Node::start_at(port, &homes[0], None, recorder()).await;
+    engine_config(&source, "it works again for its controller", large).await;
+
+    // Away, so that it only hears of it by being refused
+    source.stop().await;
+    let path = format!("/sources/{id}");
+    assert_eq!(
+        controller.call("DELETE", &path, Some(json!({}))).await.0,
+        204
+    );
+    assert!(kept.exists());
+    let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
+    engine_config(&source, "the unpaired source has nothing to do", |length| {
+        !large(length)
+    })
+    .await;
+    let deadline = Instant::now() + WAIT;
+    while kept.exists() {
+        assert!(Instant::now() < deadline, "it doesn't forget");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    engine_config(&source, "nor afterwards", |length| !large(length)).await;
+    source.stop().await;
+    controller.stop().await;
+    assert!(!kept.exists(), "not even after it stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_sources_drive_a_controllers_zone() {
+    let homes = [Home::new(), Home::new(), Home::new()];
+    let kind = Arc::new(RecordingKind::new(
+        ProviderInstanceKind::Hyperion,
+        Vec::new(),
+    ));
+    let mut registry = Registry::new();
+    registry.register(kind.clone());
+    let controller = Node::start(&homes[0], None, registry).await;
+    let ten = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
+    let two_hundred = Node::start(&homes[2], Some("engine_two_hundred"), Registry::new()).await;
+    let ids = [
+        ten.join(&controller).await,
+        two_hundred.join(&controller).await,
+    ];
+
+    // The first one before the second
+    one_zone(&controller, &ids).await;
 
     let deadline = Instant::now() + WAIT;
     while kind.created().is_empty() {
@@ -392,5 +482,47 @@ async fn two_sources_drive_a_controllers_zone() {
 
     ten.stop().await;
     two_hundred.stop().await;
+    controller.stop().await;
+}
+
+/// ADR-0057: a paired source renders the surfaces that name it, though its own list in
+/// `sources.json` is empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_source_renders_a_surface_that_only_names_it() {
+    let homes = [Home::new(), Home::new()];
+    let kind = Arc::new(RecordingKind::new(
+        ProviderInstanceKind::Hyperion,
+        Vec::new(),
+    ));
+    let mut registry = Registry::new();
+    registry.register(kind.clone());
+    let controller = Node::start(&homes[0], None, registry).await;
+    let source = Node::start(&homes[1], Some("engine_ten"), Registry::new()).await;
+    let id = source.join(&controller).await;
+    let provider = json!({"id": "rec", "name": "Recorder", "kind": "hyperion", "settings": {"kind": "hyperion"}});
+    let (status, _) = controller.call("POST", "/providers", Some(provider)).await;
+    assert_eq!(status, 201);
+    let zone = json!({
+        "name": "Desk", "reactive": "on",
+        "surfaces": [{"id": "main", "kind": "strip", "resolution": {"width": 10, "height": 1},
+            "role": "strip.main", "sources": [id]}],
+        "targets": [{"id": "lamp", "kind": "line", "geometry": {"kind": "line", "count": 10},
+            "provider": {"instance": "rec", "address": {"start": 0, "count": 10}}}],
+        "mappings": [{"id": "m", "surface": "main", "target": "lamp", "method": "manual",
+            "ranges": [{"cells": {"start": 0, "count": 10}, "elements": {"start": 0, "count": 10}}]}],
+    });
+    assert_eq!(controller.call("POST", "/zones", Some(zone)).await.0, 201);
+    let path = format!("/sources/{id}");
+    let (_, stored) = controller.call("GET", &path, None).await;
+    assert_eq!(stored["surfaces"], json!([]));
+
+    let deadline = Instant::now() + WAIT;
+    while kind.created().is_empty() {
+        assert!(Instant::now() < deadline, "no provider");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let lamp = Arc::clone(kind.created().last().unwrap());
+    lamp_shows(&lamp, 10).await;
+    source.stop().await;
     controller.stop().await;
 }

@@ -13,7 +13,13 @@ import numpy as np
 from folo_source.effects.base import shown_levels
 from folo_source.inputs.audio import capture
 from folo_source.inputs.audio.analyzer import SAMPLERATE, Spectrum
-from folo_source.inputs.audio.input import MAX_DT, AudioInput, AudioPacket
+from folo_source.inputs.audio.input import (
+    IDLE_AFTER,
+    IDLE_FPS,
+    MAX_DT,
+    AudioInput,
+    AudioPacket,
+)
 from folo_source.inputs.media import windows as now_playing
 from folo_source.legacy.hyperion import HyperionSender
 from folo_source.legacy.renderer import Renderer
@@ -23,10 +29,6 @@ from folo_source.signals import beat as beat_tracker
 # The beat tracker runs while a segment uses it, and this many seconds after
 # a page last streamed (they show the tempo)
 BEAT_WATCH = 3.0
-# Without audio packets (nothing playing on some devices, or no device) the
-# engine still renders, so the ambient light fades in and keeps going
-IDLE_AFTER = 0.1  # seconds without a packet before idle rendering starts
-IDLE_FPS = 30
 
 
 def audio_sources():

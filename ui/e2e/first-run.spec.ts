@@ -72,6 +72,8 @@ test("setup resumes after a reload, and reopens at what was skipped", async ({ p
   await page.goto("/");
   await button(page, "Start").click();
   await button(page, "Continue without it").click();
+  // The node's answer has come, and the step is kept
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
   await page.screenshot({ path: `screenshots/${info.project.name}-first-run.png` });
@@ -79,7 +81,7 @@ test("setup resumes after a reload, and reopens at what was skipped", async ({ p
   await button(page, "Skip this step").click();
   await button(page, "Finish").click();
   await button(page, "Open setup").click();
-  await expect(page.getByRole("heading", { name: "Add a source" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add other devices" })).toBeVisible();
 });
 
 /** A browser that finished its first run, at a node that has no answer. */
@@ -145,4 +147,43 @@ test("someone who can't answer is told, and the lights stay off", async ({ page 
   live.send(JSON.stringify({ type: "config_changed", data: { document: "system", revision: 1 } }));
   await expect(page.getByRole("navigation", { name: "Sections" })).toBeVisible();
   await expect(page.getByText(HELD_TEXT)).toHaveCount(0);
+});
+
+test("reading the warning again keeps the limiter choice", async ({ page }) => {
+  const state = await node(page);
+  await page.goto("/");
+  await button(page, "Start").click();
+  await button(page, "Turn on the flash limiter for all zones").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  await button(page, "Flashing lights").click();
+  await expect(button(page, "Continue without it")).toHaveCount(0);
+  await button(page, "Continue").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  expect(state.flash_warning.limiter).toBe(true);
+  // Taking it back is a choice of its own
+  await button(page, "Flashing lights").click();
+  await button(page, "Don't turn it on in new zones").click();
+  await expect.poll(() => state.flash_warning.limiter).toBe(false);
+});
+
+test("a finished setup opened again keeps the limiter choice", async ({ page }) => {
+  const state = await node(page);
+  await page.goto("/");
+  await button(page, "Skip setup").click();
+  await button(page, "Turn on the flash limiter for all zones").click();
+  await button(page, "Open setup").click();
+  await button(page, "Start").click();
+  for (let step = 0; step < 6; step++) await button(page, "Continue").click();
+  await button(page, "Finish").click();
+  // It starts over, but doesn't ask what the node knows; the warning is one press away
+  await button(page, "Open setup").click();
+  await button(page, "Start").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  await button(page, "Flashing lights").click();
+  await expect(page.getByRole("heading", { name: "Flashing lights" })).toBeVisible();
+  await expect(button(page, "Continue without it")).toHaveCount(0);
+  await button(page, "Continue").click();
+  await expect(page.getByRole("heading", { name: "This computer's job" })).toBeVisible();
+  expect(state.flash_warning.limiter).toBe(true);
+  expect(state.zones.zones.map((z) => z.flash_limiter.enabled)).toEqual(state.zones.zones.map(() => true));
 });

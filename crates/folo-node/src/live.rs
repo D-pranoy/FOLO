@@ -25,6 +25,7 @@ use tokio::time::MissedTickBehavior;
 use zeroize::Zeroizing;
 
 use crate::access::Caller;
+use crate::api;
 use crate::node::Node;
 use crate::server::{error, not_a_websocket};
 use crate::zones;
@@ -64,6 +65,9 @@ const DOCUMENTS: [(Doc, &str); 5] = [
     (Doc::Sources, "sources"),
     (Doc::Clients, "clients"),
 ];
+
+/// What `config_changed` calls the remote access setting.
+const SYSTEM: &str = "system";
 
 /// What a connection wants of each source.
 type Wants = BTreeMap<String, Wanted>;
@@ -284,6 +288,8 @@ struct Client {
     warning_seen: u64,
     /// The newest library event told (ADR-0038 D28).
     library_seen: u64,
+    /// The number of the newest change of the update table told (ADR-0052 D18).
+    updates_seen: u64,
 }
 
 impl Client {
@@ -291,11 +297,13 @@ impl Client {
         let mut client = Self {
             warning_seen: node.flash_warning.changes(),
             library_seen: node.library.last_event(),
+            updates_seen: node.updates.last_change(),
             ..Self::default()
         };
         for (doc, name) in DOCUMENTS {
             client.revisions.insert(name, revision(node, doc));
         }
+        client.revisions.insert(SYSTEM, api::system_revision(node));
         client
     }
 
@@ -346,22 +354,27 @@ impl Client {
     /// Everything that changed since the last update, newest data only.
     fn update(&mut self, node: &Node) -> Vec<Message> {
         let mut out = Vec::new();
-        for (doc, name) in DOCUMENTS {
-            let revision = revision(node, doc);
-            if self.revisions.insert(name, revision) != Some(revision) {
+        let documents = DOCUMENTS.map(|(doc, name)| (name, revision(node, doc)));
+        let system = (SYSTEM, api::system_revision(node));
+        // An answer to the photosensitivity warning leaves the setting's revision as it is
+        let answers = node.flash_warning.changes();
+        let answered = answers != self.warning_seen;
+        self.warning_seen = answers;
+        for (name, revision) in documents.into_iter().chain([system]) {
+            let changed = self.revisions.insert(name, revision) != Some(revision);
+            if changed || (answered && name == SYSTEM) {
                 let data = json!({"document": name, "revision": revision});
                 out.push(text(&json!({"type": "config_changed", "data": data})));
             }
         }
-        let answers = node.flash_warning.changes();
-        if answers != self.warning_seen {
-            self.warning_seen = answers;
-            let data = json!({"document": "system", "revision": answers});
-            out.push(text(&json!({"type": "config_changed", "data": data})));
-        }
         for event in node.library.events_since(self.library_seen) {
             self.library_seen = event.seq;
             let data = json!({"kind": "library", "id": event.id, "state": event.state});
+            out.push(text(&json!({"type": "event", "data": data})));
+        }
+        let (seen, events) = node.updates.events_since(self.updates_seen);
+        self.updates_seen = seen;
+        for data in events {
             out.push(text(&json!({"type": "event", "data": data})));
         }
         if let Some(status) = self.status_of(node)
@@ -770,14 +783,14 @@ async fn session(node: Arc<Node>, mut socket: WebSocket, caller: Caller) {
 
 /// Sends a message, or gives up on a client that hasn't taken it within
 /// [`SEND_TIMEOUT`]: a vanished client mustn't keep its topics wanted.
-async fn deliver(socket: &mut WebSocket, message: Message) -> bool {
+pub(crate) async fn deliver(socket: &mut WebSocket, message: Message) -> bool {
     matches!(
         tokio::time::timeout(SEND_TIMEOUT, socket.send(message)).await,
         Ok(Ok(()))
     )
 }
 
-async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
+pub(crate) async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let frame = CloseFrame {
         code,
         reason: reason.into(),
@@ -807,6 +820,32 @@ mod tests {
         }
         assert!(Topic::parse(&format!("zone:{}", "z".repeat(64))).is_some());
         assert!(Topic::parse(&format!("zone:{}", "z".repeat(65))).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_changed_remote_access_setting_is_told_of() {
+        use crate::access_tests::{LOCAL, REMOTE, Setup};
+
+        let setup = Setup::new(REMOTE);
+        let mut client = Client::new(&setup.node);
+        let mut told = || -> Vec<Value> {
+            let messages = client.update(&setup.node).into_iter();
+            messages
+                .filter_map(|message| match message {
+                    Message::Text(text) => serde_json::from_str(text.as_str()).ok(),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(told(), Vec::<Value>::new());
+        let mut wanted = setup.ask(LOCAL, "GET", "/system", &[], &Value::Null).await;
+        wanted.body["remote_access"]["enabled"] = json!(false);
+        let now = setup.ask(LOCAL, "PUT", "/system", &[], &wanted.body).await;
+        assert_eq!(now.status, StatusCode::OK, "{}", now.body);
+        let data = json!({"document": "system", "revision": now.body["revision"]});
+        assert_eq!(told(), [json!({"type": "config_changed", "data": data})]);
+        assert_eq!(told(), Vec::<Value>::new());
+        setup.stop().await;
     }
 
     #[test]

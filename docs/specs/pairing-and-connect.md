@@ -1,6 +1,6 @@
 # Pairing and connect codes
 
-Status: Draft · Implementation: Partial (the node's identity; source invites, join requests, client connect codes and approval requests, without the UI and discovery)
+Status: Draft · Implementation: Partial (the node's identity; source invites, join requests, client connect codes and approval requests, and the UI of invites and join requests, with picking a found controller)
 
 Decided in [ADR-0008](../decisions/ADR-0008-networking-pairing-and-encryption.md) and [ADR-0009](../decisions/ADR-0009-client-access.md). Every code here works as a link, as a QR code, or as pasted text.
 
@@ -29,7 +29,8 @@ folo://join?v=1&c=<controller id>&pk=<controller public key, base64url>&a=<addr>
 
 For a source without an invite ([ADR-0045](../decisions/ADR-0045-join-request-verification.md)):
 
-1. The source finds a controller through mDNS, whose TXT record includes `pk`, and sends a join request when a person asks for it.
+1. A person at the source picks a controller from the list of those found over mDNS, whose TXT records include `pk`, or types the address and public key that the controller shows ([ADR-0058](../decisions/ADR-0058-picking-a-controller-to-ask.md)). The source then sends one join request.
+   - The list proves nothing: anyone can use any name. The controller's fingerprint, on its own screen, says which entry it is.
 2. **Both screens show the same 6-digit code.** Neither side, nor anyone in between, can choose it ([source link](source-link.md#join-requests)). Different codes mean that someone is in between: don't confirm.
 3. An admin approves the request on the controller (Sources → Requests), **and** a person at the source confirms the code there. Only then does either side keep the other's key.
 
@@ -43,7 +44,7 @@ Issued by a controller for one client (`POST /api/v1/clients`, admin scope), wit
 folo://connect?v=1&n=<controller name>&a=<addr>[,<addr>…]&k=<client key>&f=<controller id>
 ```
 
-- The client stores the host entry: name, addresses, key and controller id.
+- The client stores the host entry: name, addresses, key and controller id. **A browser stores no key:** its entry has the name, the addresses and the controller id, and the key is typed or pasted once on that controller's own page, which keeps a session cookie ([user interface](../architecture/ui.md#hosts-in-a-browser)).
 - The client key is sent as a bearer token over LAN HTTP. The controller id is kept so the connection can be upgraded to encrypted transport later.
 - **Addresses:** `a` holds `host:port` entries, as in a [source invite](#source-invite): the allowed hosts, then the computer's names on the LAN ([ADR-0044](../decisions/ADR-0044-client-access-in-detail.md) D10). A code is at most 2,048 characters.
 - **Client keys:** 32 random bytes, base64url encoded, prefixed with `folo_c_`. The controller stores the SHA-256 of the whole key, in hexadecimal. Revocable per client. Scopes: `control` and `admin` ([which requests need which](client-api.md#scopes)).

@@ -4,16 +4,18 @@
   import type { ProviderInstance } from "../api/types";
   import { changeAdmin, list, number, readAdmin, record, text } from "../devices/admin";
   import { KIND_NAMES } from "../devices/providers";
-  import { clash, hueLights, hyperionLight, wledLights, type Candidate } from "./lights";
+  import { clash, hueLights, hyperionLight, wledLights, type Candidate, type Target } from "./lights";
 
   interface Props {
     client: Client;
     providers: readonly ProviderInstance[];
     chosen: readonly Candidate[];
+    /** The lights the zone already has. */
+    taken?: readonly Target[];
     onchange: (chosen: Candidate[]) => void;
   }
 
-  let { client, providers, chosen, onchange }: Props = $props();
+  let { client, providers, chosen, taken = [], onchange }: Props = $props();
 
   let found = $state.raw<Record<string, readonly Candidate[]>>({});
   let areas = $state.raw<Record<string, readonly { id: string; name: string }[]>>({});
@@ -68,16 +70,16 @@
       (c) => c.target.id === light.target.id && c.target.provider.instance === light.target.provider.instance,
     );
 
+  const isTaken = (light: Candidate): boolean =>
+    taken.some((t) => t.id === light.target.id && t.provider.instance === light.target.provider.instance);
+
   function toggle(light: Candidate): void {
     refused = "";
     if (isChosen(light)) {
       onchange(chosen.filter((c) => c.target.id !== light.target.id));
       return;
     }
-    const why = clash(
-      chosen.map((c) => c.target),
-      light.target,
-    );
+    const why = clash([...taken, ...chosen.map((c) => c.target)], light.target);
     if (why) refused = why;
     else onchange([...chosen, light]);
   }
@@ -86,11 +88,17 @@
 {#snippet lights(offered: readonly Candidate[])}
   {#each offered as light (light.target.id)}
     <label class="row">
-      <input type="checkbox" checked={isChosen(light)} onclick={(e) => (e.preventDefault(), toggle(light))} />
+      <input
+        type="checkbox"
+        checked={isChosen(light) || isTaken(light)}
+        disabled={isTaken(light)}
+        onclick={(e) => (e.preventDefault(), toggle(light))}
+      />
       <span>{light.target.name}</span>
       {#each light.badges as badge (badge)}
         <span class="badge">{badge}</span>
       {/each}
+      {#if isTaken(light)}<span class="note">In this zone</span>{/if}
     </label>
   {/each}
 {/snippet}

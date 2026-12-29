@@ -1,6 +1,8 @@
 // The panels' segments as a scene stores them: the audio-visualizer layers of
 // one surface's role (docs/architecture/spatial-model.md, ADR-0038).
 import type { components } from "../api/schema";
+import { defaultsOf } from "./fields";
+import type { ParamsSchema } from "./params";
 import type { Segment } from "./segment";
 import { newSegment } from "./segments";
 
@@ -63,6 +65,23 @@ export function toLayer(segment: Segment, count: number, layer?: Layer): Layer {
   };
 }
 
+/** A new layer of an effect over the whole strip, with its schema's defaults. */
+export const effectLayer = (
+  effect: { id: string; version: string; name: string; params_schema: unknown },
+  id: string,
+): Layer => ({
+  id,
+  name: effect.name.slice(0, 40),
+  effect: { id: effect.id, version: effect.version },
+  params: defaultsOf(effect.params_schema as ParamsSchema) as unknown as Layer["params"],
+  region: { kind: "relative", start: 0, end: 1 },
+  blend: "max",
+  axis: "linear_x",
+  enabled: true,
+  solo: false,
+  lane: -1,
+});
+
 export const segmentsOf = (layers: readonly Layer[], count: number): Segment[] =>
   layers.filter(isVisualizer).map((layer) => toSegment(layer, count));
 
@@ -72,14 +91,14 @@ export const segmentsOf = (layers: readonly Layer[], count: number): Segment[] =
  */
 export function withSegments(layers: readonly Layer[], segments: readonly Segment[], count: number): Layer[] {
   const old = new Map(layers.filter(isVisualizer).map((layer) => [layer.id, layer]));
+  const last = layers.reduce((at, layer, i) => (isVisualizer(layer) ? i : at), -1);
   const queue = segments.map((segment) => toLayer(segment, count, old.get(segment.id)));
   const result: Layer[] = [];
-  for (const layer of layers) {
+  // New ones go above the last segment, so a layer that changes them all still does
+  if (last < 0) result.push(...queue.splice(0));
+  layers.forEach((layer, i) => {
     if (!isVisualizer(layer)) result.push(layer);
-    else {
-      const next = queue.shift();
-      if (next) result.push(next);
-    }
-  }
-  return [...result, ...queue];
+    else result.push(...queue.splice(0, i === last ? queue.length : 1));
+  });
+  return result;
 }

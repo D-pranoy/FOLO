@@ -118,6 +118,7 @@ fn read(data: &Path) -> Result<Option<Answer>, String> {
 
 /// Makes a home whose light output isn't held, though nobody has answered:
 /// the demo's, which has simulated devices only (D19).
+#[cfg(any(feature = "demo", test))]
 pub(crate) fn seed_demo(data: &Path) -> io::Result<()> {
     Answer::none(Stage::Demo).write(data)
 }
@@ -486,7 +487,7 @@ pub fn command(location: &LocationArgs, port: Option<String>, limiter: Option<&s
     let port = port_of(&place);
     let answer = limiter.map(|choice| json!({"limiter": choice == "on"}).to_string());
     let method = if answer.is_some() { "POST" } else { "GET" };
-    match client::request(port, method, PATH, answer.as_deref()) {
+    match client::command(&place, method, PATH, answer.as_deref()) {
         Ok((200, body)) => {
             let warning: Value = serde_json::from_str(&body).unwrap_or_default();
             println!("{}", in_words(&warning));

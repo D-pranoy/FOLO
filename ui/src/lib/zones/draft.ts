@@ -19,11 +19,24 @@ export const TYPES: readonly (readonly [ZoneType, string, string])[] = [
 export const BOUNDS = { x: 4, y: 4, z: 2.5 };
 
 /** The thing the room map is drawn around. */
-export function referenceFor(type: ZoneType): Reference {
-  const kind = type === "screen" ? "tv" : type === "desk" ? "desk" : type === "music" ? "listening" : "none";
+export const referenceFor = (type: ZoneType): Reference =>
+  referenceOf(type === "screen" ? "tv" : type === "desk" ? "desk" : type === "music" ? "listening" : "none");
+
+/** That thing where it usually is: a TV or a desk at the front, the listener in the middle. */
+export function referenceOf(kind: Reference["kind"]): Reference {
   const position =
     kind === "tv" || kind === "desk" ? { x: 0, y: 1.5, z: kind === "tv" ? 1 : 0.75 } : { x: 0, y: 0, z: 0 };
   return { kind, position, orientation: { yaw: 0, pitch: 0, roll: 0 }, size: { width: 1.2, height: 0.68 } };
+}
+
+/**
+ * `now` as another kind of thing: where it was, as big and turned as it was. Only
+ * what isn't at a height of its own (a TV's, a desk's) takes the usual one.
+ */
+export function referenceAs(now: Reference, kind: Reference["kind"]): Reference {
+  if (now.kind === "none") return { ...referenceOf(kind), size: now.size, orientation: now.orientation };
+  const { x, y } = now.position;
+  return { ...now, kind, position: { x, y, z: referenceOf(kind).position.z } };
 }
 
 /**

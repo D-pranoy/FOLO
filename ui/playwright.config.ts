@@ -15,7 +15,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535) {
 // The tests are about the page behind the first run; first-run.spec.ts starts without this
 const setUp = {
   name: "folo.wizards",
-  value: JSON.stringify({ controller: { closed: true }, source: { closed: true } }),
+  value: JSON.stringify({
+    controller: { done: ["warning"], closed: true },
+    source: { done: ["warning"], closed: true },
+  }),
 };
 
 export default defineConfig({
@@ -23,6 +26,8 @@ export default defineConfig({
   outputDir: "test-results",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
+  // For a whole test; each expectation keeps its own 5 s. CI's WebKit is several times slower
+  timeout: process.env.CI ? 60_000 : 30_000,
   reporter: process.env.CI ? "github" : "list",
   use: {
     baseURL: `http://127.0.0.1:${port}`,

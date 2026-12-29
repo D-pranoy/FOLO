@@ -201,6 +201,9 @@ async fn remote_access_is_written_to_node_toml_and_waits_for_a_restart() {
     // Hosts count at once
     let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    // Another setting has another revision, and the body's is ignored
+    assert_ne!(answer.body["revision"], wanted["revision"]);
+    wanted["revision"] = answer.body["revision"].clone();
     assert_eq!(answer.body, wanted);
     let host = [("host", "den:8777")];
     let answer = setup.ask(LAN, "GET", "/health", &host, &NONE).await;
@@ -216,7 +219,8 @@ async fn remote_access_is_written_to_node_toml_and_waits_for_a_restart() {
     assert!(text.starts_with("# mine\n"), "{text}");
     assert!(text.contains("enabled = false"), "{text}");
     wanted["remote_access"]["enabled"] = json!(true);
-    let answer = setup.with_key(&admin, "PUT", "/system", &wanted).await;
+    let seen = answer.body["revision"].to_string();
+    let answer = put_seen(&setup, &seen, &wanted).await;
     assert_eq!(answer.body, wanted);
 
     // What the desktop app and the service will change
@@ -235,6 +239,146 @@ async fn remote_access_is_written_to_node_toml_and_waits_for_a_restart() {
     let empty = setup.ask(LOCAL, "PUT", "/system", &[], &json!({})).await;
     empty.is(400, "bad_body");
     setup.stop().await;
+}
+
+/// A write that names the revision its sender last saw.
+async fn put_seen(setup: &Setup, revision: &str, body: &Value) -> Answer {
+    let headers = [("if-match", revision)];
+    setup.ask(LOCAL, "PUT", "/system", &headers, body).await
+}
+
+/// `remote_access` on a system's settings.
+fn with_remote(system: &Value, enabled: bool, hosts: &[&str]) -> Value {
+    let mut wanted = system.clone();
+    wanted["remote_access"] = json!({"enabled": enabled, "allowed_hosts": hosts});
+    wanted
+}
+
+#[tokio::test]
+async fn an_outdated_page_cant_undo_another_admins_change() {
+    let setup = Setup::new(REMOTE);
+    let file = setup.node.place.folders.settings_file();
+    std::fs::write(&file, REMOTE).unwrap();
+    let system = async || setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    let seen = system().await;
+    let first = seen["revision"].to_string();
+
+    // One admin switches it off; another, whose page is older, adds a host
+    let off = with_remote(&seen, false, &["tv.local"]);
+    let answer = put_seen(&setup, &first, &off).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let now = answer.body;
+    let stale = with_remote(&seen, true, &["tv.local", "den"]);
+    let refused = put_seen(&setup, &first, &stale).await;
+    refused.is(412, "revision_mismatch");
+    let details = &refused.body["error"]["details"];
+    assert_eq!(details["revision"], now["revision"]);
+    put_seen(&setup, "nonsense", &stale)
+        .await
+        .is(412, "revision_mismatch");
+    assert_eq!(system().await, now);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("enabled = false"), "{text}");
+    assert!(!text.contains("den"), "{text}");
+
+    // On the setting as it is, the same host is welcome
+    let merged = with_remote(&now, false, &["tv.local", "den"]);
+    let answer = put_seen(&setup, &now["revision"].to_string(), &merged).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+
+    // Changed back, it is the setting that was first seen
+    let back = with_remote(&seen, true, &["tv.local"]);
+    let answer = put_seen(&setup, &answer.body["revision"].to_string(), &back).await;
+    assert_eq!(answer.body["revision"], seen["revision"]);
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn without_a_revision_a_switch_off_isnt_called_off() {
+    let setup = Setup::new(REMOTE);
+    std::fs::write(setup.node.place.folders.settings_file(), REMOTE).unwrap();
+    let seen = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+    let put = async |enabled, hosts: &[&str]| {
+        let body = with_remote(&seen, enabled, hosts);
+        setup.ask(LOCAL, "PUT", "/system", &[], &body).await
+    };
+    // As before: the last writer wins
+    assert_eq!(put(true, &["den"]).await.status, StatusCode::OK);
+    let off = put(false, &["den"]).await;
+    assert_eq!(off.status, StatusCode::OK);
+    put(true, &["den"]).await.is(412, "revision_mismatch");
+    let hosts = put(false, &["tv.local"]).await;
+    assert_eq!(hosts.body["remote_access"]["enabled"], false);
+    // Somebody who has seen it can
+    let on = with_remote(&seen, true, &["tv.local"]);
+    let answer = put_seen(&setup, &hosts.body["revision"].to_string(), &on).await;
+    assert_eq!(answer.body["remote_access"]["enabled"], true);
+    assert_eq!(answer.body["restart_required"], json!([]));
+    setup.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_changes_at_once_one_is_refused() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    std::fs::write(setup.node.place.folders.settings_file(), REMOTE).unwrap();
+    for round in 0..10 {
+        let seen = setup.ask(LOCAL, "GET", "/system", &[], &NONE).await.body;
+        let revision = seen["revision"].to_string();
+        let tasks = ["a", "b", "c", "d"].map(|name| {
+            let (setup, revision) = (Arc::clone(&setup), revision.clone());
+            let host = format!("{name}{round}");
+            let body = with_remote(&seen, true, &["tv.local", &host]);
+            tokio::spawn(async move { put_seen(&setup, &revision, &body).await.status.as_u16() })
+        });
+        let mut statuses = Vec::new();
+        for task in tasks {
+            statuses.push(task.await.unwrap());
+        }
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 412, 412, 412]);
+    }
+    Arc::into_inner(setup).unwrap().stop().await;
+}
+
+#[tokio::test]
+async fn a_decision_reaches_only_the_request_that_was_seen() {
+    let setup = Arc::new(Setup::new(REMOTE));
+    let gone = ask_for_key(&setup, "SAME-1");
+    let seen = waiting(&setup, 1).await[0]["instance"].clone();
+    gone.abort();
+    let _ = gone.await;
+    waiting(&setup, 0).await;
+    let later = ask_for_key(&setup, "SAME-1");
+    let now = waiting(&setup, 1).await[0]["instance"].clone();
+    assert_ne!(seen, now);
+
+    let old = json!({"scope": "admin", "instance": seen});
+    let refused = decide(&setup, "SAME-1/approve", &old).await;
+    refused.is(409, "request_replaced");
+    let refused = decide(&setup, "SAME-1/reject", &json!({"instance": seen})).await;
+    refused.is(409, "request_replaced");
+    // A client that names none may have seen the first one
+    let refused = decide(&setup, "SAME-1/approve", &NONE).await;
+    refused.is(409, "request_replaced");
+    let bad = decide(&setup, "SAME-1/reject", &json!({"scope": "admin"})).await;
+    bad.is(400, "bad_body");
+    // Nothing was decided, and no key was made
+    waiting(&setup, 1).await;
+    let clients = setup.ask(LOCAL, "GET", "/clients", &[], &NONE).await;
+    assert_eq!(clients.body, json!([]));
+
+    let named = json!({"scope": "admin", "instance": now});
+    let approved = decide(&setup, "SAME-1/approve", &named).await;
+    assert_eq!(approved.status, StatusCode::NO_CONTENT, "{}", approved.body);
+    assert_eq!(later.await.unwrap().body["state"], "approved");
+
+    // A rejection gives nobody a key, so it needs no name
+    let last = ask_for_key(&setup, "SAME-1");
+    waiting(&setup, 1).await;
+    let rejected = decide(&setup, "SAME-1/reject", &NONE).await;
+    assert_eq!(rejected.status, StatusCode::NO_CONTENT);
+    assert_eq!(last.await.unwrap().body["state"], "rejected");
+    Arc::into_inner(setup).unwrap().stop().await;
 }
 
 #[tokio::test]
@@ -467,7 +611,7 @@ async fn a_change_that_cant_be_applied_leaves_node_toml_as_it_was() {
         // Once they can be read, the same change goes through
         let answer = setup.ask(LOCAL, "PUT", "/system", &[], &wanted).await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
-        assert_eq!(answer.body, wanted);
+        assert_eq!(answer.body["remote_access"], wanted["remote_access"]);
         assert!(std::fs::read_to_string(&file).unwrap().contains("den"));
         setup.stop().await;
     }

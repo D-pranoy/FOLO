@@ -2,7 +2,7 @@
 //! real socket, with every connection taken for one from the LAN.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,8 +17,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tower::ServiceExt as _;
 
 use crate::access::ensure_master;
-use crate::node::{Node, for_tests};
+use crate::node::{Node, for_tests, for_update_tests};
 use crate::server::router;
+use crate::updates::Updates;
 
 pub(crate) const REMOTE: &str = "[remote_access]\nenabled = true\nallowed_hosts = [\"tv.local\"]\n";
 pub(crate) const LAN: &str = "192.168.1.20:50000";
@@ -58,6 +59,14 @@ impl Setup {
         let dir = std::env::temp_dir().join(format!("folo-access-{}", folo_store::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let node = for_tests(&dir, node_toml);
+        Self { node, dir }
+    }
+
+    /// With an update service made for the node's folder.
+    pub(crate) fn updating(node_toml: &str, service: impl FnOnce(&Path) -> Updates) -> Self {
+        let dir = std::env::temp_dir().join(format!("folo-access-{}", folo_store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = for_update_tests(&dir, node_toml, service(&dir));
         Self { node, dir }
     }
 
@@ -209,6 +218,23 @@ async fn bad_requests_for_a_key_are_refused() {
         .await;
     answer.is(409, "not_a_controller");
     source.stop().await;
+}
+
+/// Nobody can undo these from afar, so an admin's key isn't enough (ADR-0056).
+#[tokio::test]
+async fn switching_takes_somebody_at_the_computer() {
+    let setup = Setup::new(REMOTE);
+    let (_, admin) = setup.issue("admin").await;
+    let code = json!({"code": "folo://join?v=1"});
+    for (path, body) in [
+        ("/sources/handover", &code),
+        ("/system/join", &code),
+        ("/system/leave", &json!({})),
+    ] {
+        let refused = setup.with_key(&admin, "POST", path, body).await;
+        refused.is(403, "loopback_only");
+    }
+    setup.stop().await;
 }
 
 #[tokio::test]
