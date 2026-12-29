@@ -4,19 +4,50 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClient } from "../api/client";
 import type { LiveClient, LiveHandlers } from "../api/live";
 import type { State } from "../api/types";
-import { createSession, RETRY_MS, type Notice, type SessionOptions, type TabMessage, type Tabs } from "./session";
+import {
+  createSession,
+  limiterOf,
+  RETRY_MS,
+  type Notice,
+  type SessionOptions,
+  type TabMessage,
+  type Tabs,
+} from "./session";
 import { SAVE_DEBOUNCE_MS } from "./document";
 
 /** A node's documents over a fake fetch: clamps `master`, counts revisions. */
 function fakeNode() {
   const state = {
     info: { id: "n" },
-    zones: { schema_version: 2, revision: 1, server_id: "a", zones: [{ id: "z", name: "Desk" }] },
-    show: { schema_version: 2, revision: 1, server_id: "a", active: {}, default_scene: "", scenes: [] },
-    providers: { schema_version: 2, revision: 1, server_id: "a", providers: [] },
+    zones: {
+      schema_version: 2,
+      revision: 1,
+      server_id: "a",
+      zones: [{ id: "z", name: "Desk", flash_limiter: { enabled: true } }],
+    },
+    show: {
+      schema_version: 2,
+      revision: 1,
+      server_id: "a",
+      active: {},
+      default_scene: "",
+      scenes: [],
+    },
+    providers: {
+      schema_version: 2,
+      revision: 1,
+      server_id: "a",
+      providers: [],
+    },
     sources: { schema_version: 2, revision: 1, server_id: "a", sources: [] },
     effects: [],
     system: {},
+    flash_warning: {
+      answered: false,
+      held: true,
+      limiter: false,
+      answered_at: 0,
+    },
   } as unknown as State;
   const log: string[] = [];
   /** Refuses reading the whole state, and nothing else. */
@@ -38,6 +69,8 @@ function fakeNode() {
     refuseZones: false as boolean | string,
     /** The session ends right after such a refusal. */
     endsWithRefusal: false,
+    /** The key has the control scope: it can't change a limiter. */
+    control: false,
     release: async () => {
       waiting.shift()?.();
       await settle();
@@ -50,7 +83,13 @@ function fakeNode() {
       if (node.fail || (broken.state && path === "/state"))
         return json({ error: { code: "internal", message: "no" } }, 500);
       if (path === "/auth/logout" && node.logout) return node.logout();
-      if (node.locked) return json({ error: { code: "unauthorized", message: "a client key is needed" } }, 401);
+      if (node.locked)
+        return json(
+          {
+            error: { code: "unauthorized", message: "a client key is needed" },
+          },
+          401,
+        );
       if (path === "/auth/logout") {
         node.locked = true;
         return new Response(null, { status: 204 });
@@ -64,18 +103,56 @@ function fakeNode() {
       if (path === "/state") answer = state;
       else if (path === "/show") {
         if (method === "PUT") {
-          state.show = { ...body, revision: state.show.revision + 1, server_id: state.show.server_id };
+          state.show = {
+            ...body,
+            revision: state.show.revision + 1,
+            server_id: state.show.server_id,
+          };
           // The node clamps what it stores
           if (state.show.default_scene === "junk") state.show.default_scene = "";
         }
         answer = state.show;
       } else if (path === "/zones") answer = state.zones;
       else if (path.startsWith("/zones/") && method === "PUT") {
-        const zones = state.zones.zones.map((zone) => (path === `/zones/${zone.id}` ? body : zone));
-        state.zones = { ...state.zones, revision: state.zones.revision + 1, zones };
-        answer = body;
+        // As the node does it (ADR-0049 D21, D22)
+        const old = state.zones.zones.find((zone) => path === `/zones/${zone.id}`)?.flash_limiter;
+        const ifMatch = new Headers(init?.headers).get("If-Match");
+        if (node.control && body.flash_limiter && body.flash_limiter.enabled !== old?.enabled)
+          return json({ error: { code: "insufficient_scope", message: "no" } }, 403);
+        const off = old?.enabled && body.flash_limiter?.enabled === false;
+        if (ifMatch === null ? off : Number(ifMatch) !== state.zones.revision)
+          return json(
+            {
+              error: { code: "revision_mismatch", message: "no", details: {} },
+            },
+            412,
+          );
+        const limiter = body.flash_limiter ?? old;
+        const stored = {
+          ...body,
+          ...(limiter ? { flash_limiter: limiter } : {}),
+        };
+        const zones = state.zones.zones.map((zone) => (path === `/zones/${zone.id}` ? stored : zone));
+        state.zones = {
+          ...state.zones,
+          revision: state.zones.revision + 1,
+          zones,
+        };
+        answer = stored;
+      } else if (path === "/system/flash-warning") {
+        state.flash_warning = {
+          answered: true,
+          held: false,
+          limiter: body.limiter,
+          answered_at: 1,
+        };
+        answer = state.flash_warning;
       } else if (path === "/show/reset") {
-        state.show = { ...state.show, default_scene: "reset", revision: state.show.revision + 1 };
+        state.show = {
+          ...state.show,
+          default_scene: "reset",
+          revision: state.show.revision + 1,
+        };
         answer = {};
       }
       return json(structuredClone(answer));
@@ -85,7 +162,10 @@ function fakeNode() {
 }
 
 const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
 
 const settle = async (): Promise<void> => {
   await vi.advanceTimersByTimeAsync(0);
@@ -98,8 +178,14 @@ async function setup(options: SessionOptions = {}) {
   const node = fakeNode();
   const notices: Notice[] = [];
   let handlers: LiveHandlers = {};
-  const live: LiveClient = { start: vi.fn(), stop: vi.fn(), subscribe: vi.fn(() => () => undefined) };
+  const live: LiveClient = {
+    start: vi.fn(),
+    stop: vi.fn(),
+    subscribe: vi.fn(() => () => undefined),
+  };
+  const limiterKept = vi.fn();
   const session = createSession({
+    onLimiterKept: limiterKept,
     client: createClient({ fetch: node.fetch }),
     live: (given) => {
       handlers = given;
@@ -116,12 +202,16 @@ async function setup(options: SessionOptions = {}) {
       show.default_scene = text;
     });
   const scene = (): string | undefined => session.show.value?.default_scene;
-  return { node, session, notices, live, handlers, name, scene };
+  return { node, session, notices, live, handlers, name, scene, limiterKept };
 }
 
 /** Another client writes the show. */
 function elsewhere(node: ReturnType<typeof fakeNode>, text: string): number {
-  node.state.show = { ...node.state.show, default_scene: text, revision: node.state.show.revision + 1 };
+  node.state.show = {
+    ...node.state.show,
+    default_scene: text,
+    revision: node.state.show.revision + 1,
+  };
   return node.state.show.revision;
 }
 
@@ -132,11 +222,21 @@ describe("loading", () => {
   it("retries every 2 s until the node answers, then opens the live channel", async () => {
     const node = fakeNode();
     node.fail = true;
-    const live: LiveClient = { start: vi.fn(), stop: vi.fn(), subscribe: vi.fn() };
-    const session = createSession({ client: createClient({ fetch: node.fetch }), live: () => live });
+    const live: LiveClient = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      subscribe: vi.fn(),
+    };
+    const session = createSession({
+      client: createClient({ fetch: node.fetch }),
+      live: () => live,
+    });
     session.start();
     await settle();
-    expect(get(session.app)).toMatchObject({ loaded: false, error: { code: "internal" } });
+    expect(get(session.app)).toMatchObject({
+      loaded: false,
+      error: { code: "internal" },
+    });
     expect(live.start).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
     expect(node.log).toHaveLength(1);
@@ -223,7 +323,10 @@ describe("edits", () => {
     });
     await debounce();
     expect(t.node.log).toEqual(["PUT /zones/z", "GET /zones"]);
-    expect(get(t.session.zones).doc).toMatchObject({ revision: 2, zones: [{ name: "Room" }] });
+    expect(get(t.session.zones).doc).toMatchObject({
+      revision: 2,
+      zones: [{ name: "Room" }],
+    });
   });
 
   it("stay, marked failed, until a retry gets through", async () => {
@@ -231,7 +334,10 @@ describe("edits", () => {
     t.node.fail = true;
     t.name("one");
     await debounce();
-    expect(get(t.session.show)).toMatchObject({ save: "failed", error: { code: "internal" } });
+    expect(get(t.session.show)).toMatchObject({
+      save: "failed",
+      error: { code: "internal" },
+    });
     expect(get(t.session.saveState)).toBe("failed");
     expect(t.scene()).toBe("one");
     // Another client's change doesn't take unsaved edits away
@@ -249,7 +355,9 @@ describe("edits", () => {
     t.node.fail = true;
     t.name("one");
     await debounce();
-    await expect(t.session.show.discard()).rejects.toMatchObject({ code: "internal" });
+    await expect(t.session.show.discard()).rejects.toMatchObject({
+      code: "internal",
+    });
     expect(t.scene()).toBe("one");
     expect(get(t.session.saveState)).toBe("failed");
   });
@@ -290,8 +398,16 @@ describe("the server's revision and id", () => {
     }
     t.handlers.state?.("online");
     await settle();
-    expect(t.notices).toEqual([{ reason: "restarted", documents: ["zones", "show", "providers", "sources"] }]);
-    expect(get(t.session.show).doc).toMatchObject({ server_id: "b", revision: 0 });
+    expect(t.notices).toEqual([
+      {
+        reason: "restarted",
+        documents: ["zones", "show", "providers", "sources"],
+      },
+    ]);
+    expect(get(t.session.show).doc).toMatchObject({
+      server_id: "b",
+      revision: 0,
+    });
     t.node.log.length = 0;
     t.handlers.state?.("online");
     await settle();
@@ -395,8 +511,16 @@ describe("the live channel of a session", () => {
         close(): void {}
       },
     );
-    vi.stubGlobal("document", { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    const client = createClient({ origin: "https://node.test:8777", key: "folo_c_test", fetch: fakeNode().fetch });
+    vi.stubGlobal("document", {
+      hidden: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    const client = createClient({
+      origin: "https://node.test:8777",
+      key: "folo_c_test",
+      fetch: fakeNode().fetch,
+    });
     const session = createSession({ client });
     session.start();
     await settle();
@@ -413,10 +537,17 @@ describe("live data", () => {
     t.handlers.state?.("online");
     t.handlers.status?.({ sources: {}, zones: {}, providers: {} });
     t.handlers.levels?.({ source: "local", surface: "main", layers: {} });
-    expect(get(t.session.live)).toMatchObject({ state: "online", levels: { main: { source: "local" } } });
+    expect(get(t.session.live)).toMatchObject({
+      state: "online",
+      levels: { main: { source: "local" } },
+    });
     expect(get(t.session.live).status).not.toBeNull();
     t.handlers.state?.("offline");
-    expect(get(t.session.live)).toEqual({ state: "offline", status: null, levels: {} });
+    expect(get(t.session.live)).toEqual({
+      state: "offline",
+      status: null,
+      levels: {},
+    });
   });
 });
 
@@ -505,7 +636,9 @@ describe("actions", () => {
     t.node.fail = true;
     t.name("mine");
     const action = vi.fn(async () => undefined);
-    await expect(t.session.run(action)).rejects.toMatchObject({ code: "unsaved" });
+    await expect(t.session.run(action)).rejects.toMatchObject({
+      code: "unsaved",
+    });
     expect(action).not.toHaveBeenCalled();
   });
 });
@@ -514,8 +647,15 @@ describe("signing in", () => {
   it("asks nothing more after a 401 at the first load, then loads", async () => {
     const node = fakeNode();
     node.locked = true;
-    const live: LiveClient = { start: vi.fn(), stop: vi.fn(), subscribe: vi.fn() };
-    const session = createSession({ client: createClient({ fetch: node.fetch }), live: () => live });
+    const live: LiveClient = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      subscribe: vi.fn(),
+    };
+    const session = createSession({
+      client: createClient({ fetch: node.fetch }),
+      live: () => live,
+    });
     session.start();
     await settle();
     expect(get(session.app)).toMatchObject({ loaded: false, signedOut: true });
@@ -526,7 +666,11 @@ describe("signing in", () => {
     expect(get(session.app).signedOut).toBe(true);
     node.locked = false;
     expect(await session.signedIn()).toBe(true);
-    expect(get(session.app)).toMatchObject({ loaded: true, signedOut: false, error: null });
+    expect(get(session.app)).toMatchObject({
+      loaded: true,
+      signedOut: false,
+      error: null,
+    });
     expect(live.start).toHaveBeenCalledOnce();
     session.stop();
   });
@@ -553,7 +697,11 @@ describe("signing in", () => {
     t.name("mine");
     await t.session.signOut();
     expect(t.node.log).toEqual(["PUT /show", "POST /auth/logout"]);
-    expect(get(t.session.app)).toMatchObject({ signedOut: true, loaded: false, system: null });
+    expect(get(t.session.app)).toMatchObject({
+      signedOut: true,
+      loaded: false,
+      system: null,
+    });
     expect(get(t.session.show).doc).toBeNull();
     t.node.locked = false;
     expect(await t.session.signedIn()).toBe(true);
@@ -600,13 +748,19 @@ describe("signing in", () => {
     Object.assign(t.node, { fail: false, locked: true });
     t.handlers.state?.("online");
     await settle();
-    expect(get(t.session.app)).toMatchObject({ signedOut: true, loaded: false });
+    expect(get(t.session.app)).toMatchObject({
+      signedOut: true,
+      loaded: false,
+    });
     await nextPerson(t);
   });
 
   it("drops the edits of the browser's other pages too, and lets them in with the next person", async () => {
     const sent: string[] = [];
-    const tabs: Tabs = { postMessage: (message) => sent.push(message), onmessage: null };
+    const tabs: Tabs = {
+      postMessage: (message) => sent.push(message),
+      onmessage: null,
+    };
     const t = await setup({ tabs });
     const hear = async (data: TabMessage): Promise<void> => {
       tabs.onmessage?.({ data } as MessageEvent);
@@ -625,7 +779,10 @@ describe("signing in", () => {
     t.node.locked = false;
     t.node.log.length = 0;
     await hear("entered");
-    expect(get(t.session.app)).toMatchObject({ signedOut: false, loaded: true });
+    expect(get(t.session.app)).toMatchObject({
+      signedOut: false,
+      loaded: true,
+    });
     expect(t.node.log).toEqual(["GET /state"]);
     expect(sent).toEqual([]);
     await t.session.signOut();
@@ -637,7 +794,10 @@ describe("signing in", () => {
     const t = await setup({ tabs });
     t.node.state.zones.zones.push({ id: "z2", name: "Hall" } as never);
     t.node.state.zones.revision++;
-    t.handlers.configChanged?.({ document: "zones", revision: t.node.state.zones.revision });
+    t.handlers.configChanged?.({
+      document: "zones",
+      revision: t.node.state.zones.revision,
+    });
     await settle();
     for (const [index, id] of ["z", "z2"].entries()) {
       t.session.zones.edit(id, (zones) => {
@@ -675,7 +835,10 @@ describe("signing in", () => {
     t.node.hold = false;
     await left;
     expect(t.node.log).not.toContain("POST /auth/logout");
-    expect(get(t.session.app)).toMatchObject({ signedOut: false, loaded: true });
+    expect(get(t.session.app)).toMatchObject({
+      signedOut: false,
+      loaded: true,
+    });
   });
 
   it("is forgotten when it failed and the person carries on, in every page", async () => {
@@ -686,7 +849,9 @@ describe("signing in", () => {
         for (const data of ["leaving", "stuck"]) tabs.onmessage?.({ data } as MessageEvent);
       } else {
         t.node.logout = () => json({ error: { code: "internal", message: "no" } }, 500);
-        await expect(t.session.signOut()).rejects.toMatchObject({ code: "internal" });
+        await expect(t.session.signOut()).rejects.toMatchObject({
+          code: "internal",
+        });
       }
       t.name("still here");
       await debounce();
@@ -716,7 +881,11 @@ describe("an edit refused for the key's scope", () => {
     change(t, 0, (zone) => (zone.targets = ["bulb"]));
     await debounce();
     expect(puts(t)).toEqual(["PUT /zones/z"]);
-    expect(t.session.zones.value?.zones[0]).toEqual({ id: "z", name: "Desk" });
+    expect(t.session.zones.value?.zones[0]).toEqual({
+      id: "z",
+      name: "Desk",
+      flash_limiter: { enabled: true },
+    });
     expect(get(t.session.saveState)).toBe("saved");
     const told = [{ document: "zones", id: "z", name: "Desk", fields: ["targets"] }];
     expect(get(t.session.refusals)).toEqual(told);
@@ -737,7 +906,11 @@ describe("an edit refused for the key's scope", () => {
 
   it("stays refused when a newer edit meets the end of the session", async () => {
     const t = await setup();
-    Object.assign(t.node, { refuseZones: true, endsWithRefusal: true, hold: true });
+    Object.assign(t.node, {
+      refuseZones: true,
+      endsWithRefusal: true,
+      hold: true,
+    });
     change(t, 0, (zone) => (zone.targets = ["bulb"]));
     await debounce();
     // The same zone again, before the answer: the refused part is still in it
@@ -750,8 +923,16 @@ describe("an edit refused for the key's scope", () => {
     await t.session.signedIn();
     await debounce();
     expect(puts(t)).toHaveLength(1);
-    expect(t.node.state.zones.zones[0]).toEqual({ id: "z", name: "Desk" });
-    expect(t.session.zones.value?.zones[0]).toEqual({ id: "z", name: "Desk" });
+    expect(t.node.state.zones.zones[0]).toEqual({
+      id: "z",
+      name: "Desk",
+      flash_limiter: { enabled: true },
+    });
+    expect(t.session.zones.value?.zones[0]).toEqual({
+      id: "z",
+      name: "Desk",
+      flash_limiter: { enabled: true },
+    });
     expect(get(t.session.refusals)).toEqual([
       { document: "zones", id: "z", name: "Room", fields: ["name", "targets"] },
     ]);
@@ -761,7 +942,10 @@ describe("an edit refused for the key's scope", () => {
     const t = await setup();
     t.node.state.zones.zones.push({ id: "z2", name: "Hall" } as never);
     t.node.state.zones.revision++;
-    t.handlers.configChanged?.({ document: "zones", revision: t.node.state.zones.revision });
+    t.handlers.configChanged?.({
+      document: "zones",
+      revision: t.node.state.zones.revision,
+    });
     await settle();
     t.node.refuseZones = "z";
     change(t, 0, (zone) => (zone.targets = ["bulb"]));
@@ -777,5 +961,147 @@ describe("the live topics", () => {
     const { live, session } = await setup();
     expect(live.subscribe).toHaveBeenCalledWith("status");
     session.stop();
+  });
+});
+
+describe("the photosensitivity warning", () => {
+  it("is answered after this page's edits are saved, and the zones are read back", async () => {
+    const { node, session } = await setup();
+    expect(get(session.app).flashWarning?.held).toBe(true);
+    session.zones.edit("z", (doc) => {
+      if (doc.zones[0]) doc.zones[0].name = "Shelf";
+    });
+    await session.answerWarning(true);
+    expect(node.log).toEqual(["PUT /zones/z", "GET /zones", "POST /system/flash-warning", "GET /state"]);
+    expect(get(session.app).flashWarning).toEqual({
+      answered: true,
+      held: false,
+      limiter: true,
+      answered_at: 1,
+    });
+  });
+
+  it("follows an answer given elsewhere", async () => {
+    const { node, session, handlers } = await setup();
+    node.state.flash_warning = {
+      answered: true,
+      held: false,
+      limiter: false,
+      answered_at: 2,
+    };
+    handlers.configChanged?.({ document: "system", revision: 1 });
+    await settle();
+    expect(get(session.app).flashWarning?.answered).toBe(true);
+  });
+});
+
+describe("a zone's flash limiter", () => {
+  const rename = ({ session }: Awaited<ReturnType<typeof setup>>, name: string): void =>
+    session.zones.edit("z", (doc) => {
+      if (doc.zones[0]) doc.zones[0].name = name;
+    });
+  const limit = ({ session }: Awaited<ReturnType<typeof setup>>, enabled: boolean): void =>
+    session.zones.edit(limiterOf("z"), (doc) => {
+      if (doc.zones[0]) doc.zones[0].flash_limiter.enabled = enabled;
+    });
+  const stored = ({ node }: Awaited<ReturnType<typeof setup>>) => node.state.zones.zones[0];
+
+  it("isn't sent with other edits, so an old page can't turn it off", async () => {
+    const page = await setup();
+    limit(page, false);
+    await page.session.zones.flush();
+    // Turned on elsewhere; this page hasn't heard of it
+    const zone = stored(page);
+    if (zone)
+      page.node.state.zones = {
+        ...page.node.state.zones,
+        revision: 9,
+        zones: [{ ...zone, flash_limiter: { enabled: true } }],
+      };
+    rename(page, "Shelf");
+    expect(await page.session.zones.flush()).toBe(true);
+    expect(stored(page)).toMatchObject({
+      name: "Shelf",
+      flash_limiter: { enabled: true },
+    });
+    expect(page.session.zones.value?.zones[0]?.flash_limiter.enabled).toBe(true);
+  });
+
+  it("is switched off by the person, also after this page's own edits", async () => {
+    const page = await setup();
+    rename(page, "Shelf");
+    await page.session.zones.flush();
+    limit(page, false);
+    expect(await page.session.zones.flush()).toBe(true);
+    expect(stored(page)?.flash_limiter.enabled).toBe(false);
+    limit(page, true);
+    await page.session.zones.flush();
+    expect(stored(page)?.flash_limiter.enabled).toBe(true);
+    expect(page.limiterKept).not.toHaveBeenCalled();
+  });
+
+  it("stays on when the zones changed elsewhere, and the other edits are kept", async () => {
+    const page = await setup();
+    page.node.state.zones = { ...page.node.state.zones, revision: 9 };
+    rename(page, "Shelf");
+    limit(page, false);
+    expect(await page.session.zones.flush()).toBe(true);
+    expect(stored(page)).toMatchObject({
+      name: "Shelf",
+      flash_limiter: { enabled: true },
+    });
+    expect(page.session.zones.value?.zones[0]?.flash_limiter.enabled).toBe(true);
+    expect(page.limiterKept).toHaveBeenCalledTimes(1);
+  });
+
+  const puts = (page: Awaited<ReturnType<typeof setup>>) => page.node.log.filter((line) => line.startsWith("PUT"));
+
+  it("reaches the node by its own name, without another edit of the zone", async () => {
+    const page = await setup();
+    for (const enabled of [false, true]) {
+      page.node.log.length = 0;
+      limit(page, enabled);
+      expect(await page.session.zones.flush()).toBe(true);
+      expect(puts(page)).toEqual(["PUT /zones/z"]);
+      expect(stored(page)?.flash_limiter.enabled).toBe(enabled);
+      expect(page.session.zones.value?.zones[0]?.flash_limiter.enabled).toBe(enabled);
+    }
+  });
+
+  it("is taken back when the key may not switch it, and the zone's other edits are saved", async () => {
+    const page = await setup();
+    page.node.control = true;
+    rename(page, "Shelf");
+    limit(page, false);
+    expect(await page.session.zones.flush()).toBe(false);
+    expect(stored(page)).toMatchObject({
+      name: "Shelf",
+      flash_limiter: { enabled: true },
+    });
+    expect(page.session.zones.value?.zones[0]?.flash_limiter.enabled).toBe(true);
+    expect(get(page.session.refusals)).toEqual([
+      { document: "zones", id: "z", name: "Shelf", fields: ["flash_limiter"] },
+    ]);
+    // Nothing of it is left to send under the next key
+    expect(get(page.session.saveState)).toBe("saved");
+    page.node.log.length = 0;
+    page.node.control = false;
+    expect(await page.session.zones.flush()).toBe(true);
+    expect(puts(page)).toEqual([]);
+  });
+
+  it("isn't sent with an edit of the zone that was refused", async () => {
+    const page = await setup();
+    page.node.refuseZones = true;
+    rename(page, "Shelf");
+    limit(page, false);
+    await page.session.zones.flush();
+    expect(puts(page)).toEqual(["PUT /zones/z"]);
+    expect(get(page.session.refusals)).toHaveLength(1);
+    expect(get(page.session.saveState)).toBe("saved");
+    expect(page.session.zones.value?.zones[0]).toMatchObject({
+      name: "Desk",
+      flash_limiter: { enabled: true },
+    });
   });
 });

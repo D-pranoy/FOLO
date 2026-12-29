@@ -193,6 +193,8 @@ fn loopback_clients_need_a_key_and_the_commands_send_it() {
     assert_eq!(node.call("GET", "/system/status", control, None).0, 403);
     // Also those that came with other branches
     assert_eq!(node.folo(&home, &["identity"]).0, 0);
+    let answered = node.folo(&home, &["flash-warning", "--limiter", "on"]);
+    assert_eq!(answered.0, 0, "{}", answered.1);
     // It can't become what it wouldn't start as, and stays a controller
     let switch = Some(r#"{"code": "folo://join", "become_source": true}"#);
     let (status, answer) = node.call("POST", "/system/join", Some(&key), switch);

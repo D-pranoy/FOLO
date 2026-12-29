@@ -9,7 +9,7 @@ use folo_settings::Launch;
 use folo_supervisor::EngineCommand;
 
 use crate::cli::{EXIT_FAILED, EXIT_NOT_HERE, EXIT_OK, HAS_LOCAL_SOURCE, LocationArgs, locate};
-use crate::{lock, logs};
+use crate::{flash_warning, lock, logs};
 
 const LEGACY: &str = "studio.json";
 
@@ -67,8 +67,15 @@ pub fn first_run(engine: &EngineCommand, home: &Path, cwd: &Path, data: &Path) {
         return;
     };
     log::info!("first run: importing {}", studio.display());
-    match migrate(engine, &studio, data) {
-        Ok(()) => log::info!("imported {}", studio.display()),
+    // The warning may have been answered before there were zones (ADR-0049 D15)
+    let imported = flash_warning::around_import(data, || migrate(engine, &studio, data));
+    match imported {
+        Ok(held) => {
+            log::info!("imported {}", studio.display());
+            if let Some(why) = held {
+                log::warn!("{why}");
+            }
+        }
         Err(why) => log::error!("importing {} failed: {why}", studio.display()),
     }
 }
@@ -110,13 +117,18 @@ pub fn command(location: &LocationArgs, path: Option<PathBuf>) -> u8 {
     };
     logs::init(log::LevelFilter::Info);
     let engine = EngineCommand::find(&place.exe_dir);
-    match migrate(&engine, &studio, &folders.data) {
-        Ok(()) => {
+    let imported =
+        flash_warning::around_import(&folders.data, || migrate(&engine, &studio, &folders.data));
+    match imported {
+        Ok(held) => {
             println!(
                 "imported {} into {}",
                 studio.display(),
                 folders.data.display()
             );
+            if let Some(why) = held {
+                eprintln!("{why}");
+            }
             EXIT_OK
         }
         Err(why) => {

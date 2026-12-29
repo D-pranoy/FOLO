@@ -4,7 +4,7 @@
   import { characterKeys, setCharacterKeys } from "../a11y/shortcuts";
   import Switch from "../components/Switch.svelte";
   import { routeHref } from "../logic/routes";
-  import type { Session } from "../stores/session";
+  import { limiterOf, type Session } from "../stores/session";
   import LedCount from "../zones/LedCount.svelte";
 
   interface Props {
@@ -26,10 +26,11 @@
     ),
   );
 
-  // A zone is saved by its id, so each one is edited by itself
+  // A zone is saved by its id, so each one is edited by itself. Only an edit
+  // with this name sends the limiter (ADR-0049 D22)
   function limit(enabled: boolean): void {
     for (const each of $zones.doc?.zones ?? []) {
-      zones.edit(each.id, (doc) => {
+      zones.edit(limiterOf(each.id), (doc) => {
         const target = doc.zones.find((z) => z.id === each.id);
         if (target) target.flash_limiter.enabled = enabled;
       });

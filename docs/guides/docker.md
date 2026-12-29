@@ -68,7 +68,7 @@ For a program, make a key of its own that can be revoked ([client API](../specs/
 
 ## Answer the flash warning
 
-> **This step needs a version that isn't here yet** (the flash warning hold, a proposed decision). With it, a new controller drives no light until somebody has answered the warning at the top of this guide, and an updated one asks once too. In a version without the command, skip this step.
+A new controller drives no light until somebody has answered the warning at the top of this guide, and an updated one asks once too.
 
 Read the warning, then answer it in the browser or here, with the flash limiter `on` or `off`:
 

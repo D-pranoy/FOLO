@@ -26,9 +26,9 @@ use crate::access::{self, AuditLine, Caller, needs_admin};
 use crate::cli::LOOPBACK_NEEDS_KEY;
 use crate::node::Node;
 use crate::{
-    api, apply_api, asking, auth_api, backup_api, clients_api, cors, found, ingest, ingest_api,
-    join, join_requests, library_api, live, pairing, source_links, switching, system_api, ui,
-    updates,
+    api, apply_api, asking, auth_api, backup_api, clients_api, cors, flash_warning, found, ingest,
+    ingest_api, join, join_requests, library_api, live, pairing, source_links, switching,
+    system_api, ui, updates,
 };
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
@@ -264,6 +264,10 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(access_routes())
         .merge(update_routes())
         .route(&v1("/system"), get(api::system).put(system_api::put))
+        .route(
+            &v1("/system/flash-warning"),
+            get(flash_warning::get).post(flash_warning::post),
+        )
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
         .merge(joining_routes())

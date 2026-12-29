@@ -152,11 +152,14 @@ Each node has a home folder holding `node.toml`, and a data folder holding the d
 | `folo controllers [--json]` | The controllers that the running source finds over mDNS, with their fingerprints. The names prove nothing (ADR-0058 D3). | 0 when it searched, also without a find; 1 on a failure; 3 when no node runs |
 | `folo ask [<fingerprint>]`, `folo ask --address <address> --public-key <key>` | Asks a controller to let the running source in without an invite: found by its fingerprint, picked from a list without one, or given in full. Shows the 6-digit code, and asks a person to type `yes` if the controller shows the same one; needs a terminal for its input and output (ADR-0058 D7). `folo ask --cancel` ends a request that was left open. | 0 when paired, or cancelled with `--cancel`; 1 when refused, stopped or on a failure; 3 when no node runs |
 | `folo identity [--json]` | The running controller's name, fingerprint, public key and addresses, for a person at a source (ADR-0058 D8) | 0 when printed; 1 on a failure; 3 when no node runs |
+| `folo flash-warning [--limiter on\|off]` | Prints the photosensitivity warning and whether the light output waits for its answer. With `--limiter` it answers the warning on the running node ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md) D11). | 0 when printed or answered; 1 on a failure; 3 when no node runs |
 | `folo pair reset` | Makes a source forget its controller, that controller's configuration and any waiting invite; it keeps its identity. The node must be stopped. | 0 when it isn't paired any more; 1 on a failure; 3 while the node runs |
 
 A usage error exits with status 2.
 
 **First run:** a node whose data folder has no `zones.json` imports the first `studio.json` it finds, in its home and then in its working directory, with `folo-source migrate-v1` (ADR-0034 D10, [ADR-0010](../decisions/ADR-0010-settings-persistence-and-migration.md) D5).
+
+**Held light output:** a controller drives no light until the photosensitivity warning is answered, once, also one that was set up with an earlier version ([ADR-0049](../decisions/ADR-0049-holding-light-output-until-the-warning-is-answered.md), proposed): in the interface, with `folo flash-warning --limiter on|off`, or over the [client API](../specs/client-api.md#the-photosensitivity-warning). It logs a warning at each start until then. No setting, variable or flag answers it. In Docker, run the command with `docker exec`.
 
 ## Supervision
 
@@ -200,4 +203,5 @@ A usage error exits with status 2.
   - managed or foreground launch, and the launch that chose the folders
   - the deployment overrides with their sources
   - pairing state, supervised workers, providers
+  - the photosensitivity warning: whether it is answered, and whether the light output is held until it is
 - `GET /api/v1/health` needs no authentication and reveals no configuration.

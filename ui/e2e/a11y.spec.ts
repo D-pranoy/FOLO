@@ -14,6 +14,7 @@ interface Layer {
 }
 
 interface State {
+  flash_warning: object;
   show: { revision: number; scenes: { layers_by_role: Record<string, Layer[]> }[] };
   zones: {
     revision: number;
@@ -64,9 +65,10 @@ const packFile = (path: string): object =>
   JSON.parse(readFileSync(new URL(`../../packs/folo/${path}`, import.meta.url), "utf8")) as object;
 
 /** A node that keeps the show and the zone it is sent, and can be told to refuse them. */
-async function node(page: Page, presets: object[] = []) {
+async function node(page: Page, presets: object[] = [], answered = true) {
   const now = JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
   now.providers = { ...now.providers, providers: [wled, hyperion] };
+  if (!answered) now.flash_warning = { answered: false, held: true, limiter: false, answered_at: 0 };
   const zone = now.zones.zones[0];
   if (!zone) throw new Error("the fixture has a zone");
   zone.targets = [strip];
@@ -75,6 +77,11 @@ async function node(page: Page, presets: object[] = []) {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1", "");
     if (path === "/state") return route.fulfill({ json: now });
+    if (path === "/system/flash-warning") {
+      const { limiter } = request.postDataJSON() as { limiter: boolean };
+      now.flash_warning = { answered: true, held: false, limiter, answered_at: 1766600000 };
+      return route.fulfill({ json: now.flash_warning });
+    }
     if (request.method() === "POST") server.posts.push(path);
     if (request.method() === "PUT" && server.refuse) {
       return route.fulfill({ status: 500, json: { error: { code: "internal", message: "no" } } });
@@ -626,7 +633,7 @@ test.describe("in a browser that has not been set up", () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 
   test("going to the page never leads past the first run and its warning", async ({ page }) => {
-    await node(page);
+    await node(page, [], false);
     await page.goto("/");
     const skip = button(page, "Go to the page");
     const warning = page.getByRole("heading", { name: "Flashing lights" });

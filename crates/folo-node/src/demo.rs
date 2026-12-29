@@ -23,7 +23,7 @@ use folo_supervisor::capture::CaptureCommand;
 use serde_json::{Value, json};
 
 use crate::cli::{EXIT_FAILED, EXIT_USAGE, LocationArgs, RunArgs};
-use crate::node;
+use crate::{flash_warning, node};
 
 /// The demo's port: not the default one, where a real node may run.
 pub const DEFAULT_PORT: u16 = 8778;
@@ -182,6 +182,8 @@ impl Demo {
             std::fs::write(&path, value.to_string())
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
+        // Simulated devices only, so the light output isn't held (ADR-0049 D19)
+        flash_warning::seed_demo(&self.home).map_err(|e| e.to_string())?;
         let secrets = json!({"providers": {
             "hue": {"app_key": USERNAME, "client_key": CLIENT_KEY},
         }});

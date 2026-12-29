@@ -284,6 +284,8 @@ struct Client {
     sent: HashMap<(String, String, u16), u64>,
     /// The revision of each document as last told.
     revisions: HashMap<&'static str, u64>,
+    /// The answers to the photosensitivity warning told (ADR-0049 D9).
+    warning_seen: u64,
     /// The newest library event told (ADR-0038 D28).
     library_seen: u64,
     /// The number of the newest change of the update table told (ADR-0052 D18).
@@ -293,6 +295,7 @@ struct Client {
 impl Client {
     fn new(node: &Node) -> Self {
         let mut client = Self {
+            warning_seen: node.flash_warning.changes(),
             library_seen: node.library.last_event(),
             updates_seen: node.updates.last_change(),
             ..Self::default()
@@ -353,8 +356,13 @@ impl Client {
         let mut out = Vec::new();
         let documents = DOCUMENTS.map(|(doc, name)| (name, revision(node, doc)));
         let system = (SYSTEM, api::system_revision(node));
+        // An answer to the photosensitivity warning leaves the setting's revision as it is
+        let answers = node.flash_warning.changes();
+        let answered = answers != self.warning_seen;
+        self.warning_seen = answers;
         for (name, revision) in documents.into_iter().chain([system]) {
-            if self.revisions.insert(name, revision) != Some(revision) {
+            let changed = self.revisions.insert(name, revision) != Some(revision);
+            if changed || (answered && name == SYSTEM) {
                 let data = json!({"document": name, "revision": revision});
                 out.push(text(&json!({"type": "config_changed", "data": data})));
             }

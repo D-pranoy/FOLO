@@ -6,6 +6,8 @@
 //! as in `api.rs`: `engine_ten` fills its surfaces with 10, `engine_two_hundred`
 //! with 200.
 
+mod support;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -151,6 +153,7 @@ impl Home {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("folo-multi-{}", folo_store::new_id()));
         std::fs::create_dir_all(&path).unwrap();
+        support::answer_the_warning(&path);
         Self(path)
     }
 }

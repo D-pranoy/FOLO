@@ -6,6 +6,7 @@ import { expect, type Page, test } from "@playwright/test";
 interface State {
   info: { role: string };
   providers: { revision: number; providers: object[] };
+  flash_warning: object;
 }
 
 const read = (): State => JSON.parse(readFileSync(new URL("./fixtures/state.json", import.meta.url), "utf8")) as State;
@@ -26,9 +27,11 @@ const local = {
   },
 };
 
-async function node(page: Page, role: string) {
+/** A new controller's warning isn't answered yet, unless it is `answered`. */
+async function node(page: Page, role: string, answered = role !== "controller") {
   const state = read();
   state.info.role = role;
+  if (!answered) state.flash_warning = { answered: false, held: true, limiter: false, answered_at: 0 };
   let asked: Record<string, unknown> | null = null;
   let owned = false;
   const sent: string[] = [];
@@ -40,6 +43,11 @@ async function node(page: Page, role: string) {
     const path = new URL(request.url()).pathname.replace("/api/v1", "");
     if (method !== "GET") sent.push(`${method} ${path}`);
     if (path === "/state") return route.fulfill({ json: state });
+    if (path === "/system/flash-warning" && method === "POST") {
+      const { limiter } = request.postDataJSON() as { limiter: boolean };
+      state.flash_warning = { answered: true, held: false, limiter, answered_at: 1766600000 };
+      return route.fulfill({ json: state.flash_warning });
+    }
     if (path === "/sources/local") return route.fulfill({ json: local });
     if (path === "/sources/local/inputs") {
       const screens = [{ id: "one", name: "Display", width: 2560, height: 1440, primary: true }];
@@ -212,7 +220,7 @@ test("a new browser opened at a task sees the warning first", async ({ page }) =
 });
 
 test("the first run pairs the bridge it found, and comes back to its step", async ({ page }) => {
-  const server = await node(page, "controller");
+  const server = await node(page, "controller", true);
   const bridge = { kind: "hue", id: "001788fffe000001", name: "Hall bridge", address: "bridge.test" };
   await page.route("**/api/v1/providers/discover", (route) => route.fulfill({ json: [bridge] }));
   await page.route("**/api/v1/providers/w1/hue/pair", (route) =>
@@ -272,7 +280,8 @@ test("the warning is one press away in every setup opened again", async ({ page 
   await button(page, "Flashing lights").click();
   await expect(heading(page, "Flashing lights")).toBeVisible();
   await expect(button(page, "Flashing lights")).toHaveCount(0);
-  await button(page, "Continue without it").click();
+  await expect(button(page, "Continue without it")).toHaveCount(0);
+  await button(page, "Continue").click();
   // Back to where it was
   await expect(heading(page, "This computer's job")).toBeVisible();
   // Left half way, it opens again further on, and the warning is still there

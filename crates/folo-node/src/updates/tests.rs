@@ -1179,7 +1179,7 @@ async fn an_approval_doesnt_outlive_its_owner() {
 }
 
 /// The next start in this process would take a trial that goes on for a failed
-/// one: the node waits for its end.
+/// one: the node waits for its end, whether or not its lights are held.
 #[tokio::test]
 async fn starting_over_waits_for_the_trial_of_a_new_version() {
     let releases = Releases::new().await;
@@ -1191,6 +1191,8 @@ async fn starting_over_waits_for_the_trial_of_a_new_version() {
         releases.service(dir, "1.1.0").applying(applier)
     });
     let node = &setup.node;
+    // Nobody has answered the photosensitivity warning here: that isn't unwell
+    assert!(node.flash_warning.held());
     Updates::after_start(node).await;
     let short = Duration::from_millis(300);
     let waits = tokio::time::timeout(short, node.updates.undisturbed()).await;

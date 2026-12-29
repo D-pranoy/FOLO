@@ -497,6 +497,11 @@ async fn a_token_never_reaches_another_zones_surface_with_the_same_id() {
 /// long that took: what the provider was sent, after the adapters.
 async fn strobed(limiter: bool) -> (usize, Duration) {
     let setup = Setup::new(REMOTE);
+    // Unanswered, the photosensitivity warning holds the light output (ADR-0049)
+    let answer = json!({"limiter": false});
+    let path = "/system/flash-warning";
+    let answered = setup.ask(LOCAL, "POST", path, &[], &answer).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
     let provider = json!({"id": "rec", "name": "Recorder", "kind": "hyperion",
         "settings": {"kind": "hyperion"}});
     let made = setup.ask(LOCAL, "POST", "/providers", &[], &provider).await;

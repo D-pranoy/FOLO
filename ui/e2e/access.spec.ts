@@ -513,15 +513,16 @@ test("a refused edit is named, and asked for only once", async ({ page }) => {
     puts++;
     return route.fulfill({ status: 403, json: { error: { code: "insufficient_scope", message: "no" } } });
   });
-  // An admin once chose the limiter for every zone here; the key has lost its scope since
   await page.addInitScript(() => {
     const closed = { done: ["warning"], closed: true };
-    const limiter = { on: true, zones: [] };
-    localStorage.setItem("folo.wizards", JSON.stringify({ controller: closed, client: closed, limiter }));
+    localStorage.setItem("folo.wizards", JSON.stringify({ controller: closed, client: closed }));
   });
   await page.goto("/");
   await field(page).fill(ADMIN);
   await button(page, "Sign in").click();
+  // An admin turns the limiter on for every zone, but the key has lost its scope since
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("switch", { name: "Limit flashes in all zones" }).click({ force: true });
   await expect(page.getByRole("alert")).toContainText("weren't saved and were taken back");
   await expect(page.getByRole("alert")).toContainText("flash limiter");
   // A change elsewhere makes the page look at the zones again

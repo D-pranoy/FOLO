@@ -32,6 +32,7 @@
   import { toast } from "./lib/stores/toasts";
   import { commitTyped } from "./lib/typing";
   import FirstRun from "./lib/wizards/FirstRun.svelte";
+  import HeldOutput from "./lib/wizards/HeldOutput.svelte";
   import { BUILT } from "./lib/wizards/registry";
   import TaskLinks from "./lib/wizards/TaskLinks.svelte";
   import { fits, taskHref, taskOf, TASKS, type TaskId } from "./lib/wizards/tasks";
@@ -40,6 +41,8 @@
     ...(typeof BroadcastChannel === "undefined" ? {} : { tabs: new BroadcastChannel("folo.session") }),
     onNotice: ({ reason }) =>
       toast(reason === "restarted" ? "Reloaded: the controller restarted" : "Reloaded: changed elsewhere"),
+    onLimiterKept: () =>
+      toast("The flash limiter is still on: the zones changed elsewhere. Switch it again if you want."),
   });
   const { app, live, saveState } = session;
 
@@ -68,6 +71,7 @@
   // before the photosensitivity warning is answered, whatever the address says
   let settingUp = $state(true);
   let warned = $state(false);
+  let leftWarning = $state(false);
   let hostsOpen = $state(false);
   // What the page shows waits for the key's scope, and so does the setup
   const ready = $derived(inside && !!$scope && !!setupScope);
@@ -219,12 +223,16 @@
   <main>
     <HostMenu own={$app.info} bind:open={hostsOpen} />
     <Refused {session} />
+    {#if inside && $app.info?.role === "controller" && $app.flashWarning}
+      <HeldOutput warning={$app.flashWarning} {...leftWarning ? { onreview: () => firstRun?.review() } : {}} />
+    {/if}
     {#if inside && setupScope}
       <!-- Without admin access there is nothing to set up here but the warning -->
       <FirstRun
         bind:this={firstRun}
         bind:open={settingUp}
         bind:warned
+        bind:left={leftWarning}
         {session}
         paused={!!Task}
         {...setupScope === "control" ? { flow: "client" as const, pages: { connect: connected } } : {}}

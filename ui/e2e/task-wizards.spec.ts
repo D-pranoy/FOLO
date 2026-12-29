@@ -65,7 +65,8 @@ async function controller(page: Page) {
       return route.fulfill({ json: { active: true, conflicts: [] } });
     }
     if (path.startsWith("/zones/") && method === "PUT") {
-      state.zones.zones = state.zones.zones.map((z) => (path === `/zones/${z.id}` ? (body as Zone) : z));
+      // What the page leaves out stays: the flash limiter (ADR-0049 D21)
+      state.zones.zones = state.zones.zones.map((z) => (path === `/zones/${z.id}` ? { ...z, ...(body as Zone) } : z));
       state.zones.revision++;
       return route.fulfill({ json: body as object });
     }

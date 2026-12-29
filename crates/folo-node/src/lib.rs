@@ -24,6 +24,7 @@ pub mod defaults;
 #[cfg(feature = "demo")]
 pub mod demo;
 mod discovery;
+pub mod flash_warning;
 pub mod found;
 pub mod hue_sync;
 pub mod import;
