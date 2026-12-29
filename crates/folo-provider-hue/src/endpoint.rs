@@ -16,6 +16,14 @@ pub struct Endpoint {
     pub dtls_port: u16,
 }
 
+/// Whether `text` has a character no host has. Any of them could move the rest of the address
+/// into another part of the URL; a URL reader takes a backslash for a slash.
+fn not_a_host(text: &str) -> bool {
+    text.contains(|c: char| {
+        c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '@' | '%' | '?' | '#')
+    })
+}
+
 impl Endpoint {
     /// The HTTPS port of a bridge.
     pub const HTTPS_PORT: u16 = 443;
@@ -46,7 +54,7 @@ impl Endpoint {
         if address.is_empty() {
             return Err(ProviderError::Failed("the bridge has no address".into()));
         }
-        if address.contains(['/', '@', '%', ' ', '?', '#']) {
+        if not_a_host(address) {
             return Err(ProviderError::Failed(format!(
                 "bad bridge address {address:?}"
             )));
@@ -68,7 +76,7 @@ impl Endpoint {
     }
 
     fn with_port(host: &str, port: Option<&str>) -> Result<Self, ProviderError> {
-        if host.is_empty() || host.contains(['/', '@', '%', ' ', '?', '#']) {
+        if host.is_empty() || not_a_host(host) {
             return Err(ProviderError::Failed(format!(
                 "bad bridge address {host:?}"
             )));
@@ -129,6 +137,8 @@ mod tests {
         assert!(Endpoint::parse("host:abc").is_err());
         assert!(Endpoint::parse("host/path").is_err());
         assert!(Endpoint::parse("user@host").is_err());
+        assert!(Endpoint::parse("host\\path").is_err());
+        assert!(Endpoint::parse("host\tname").is_err());
         assert!(Endpoint::parse("fe80::1%eth0").is_err());
     }
 }

@@ -10,8 +10,11 @@
     kinds: readonly Kind[];
     /** With the id of the device's new instance. */
     onadded: (id: string) => void;
-    /** Pairs a Hue bridge step by step, once that wizard is there. */
-    onpair?: () => void;
+    /**
+     * Pairs a Hue bridge step by step, once that wizard is there. A typed one
+     * has no id yet, which that wizard asks for.
+     */
+    onpair?: (bridge: { id: string; name: string; address: string }) => void;
   }
 
   let { session, kinds, onadded, onpair }: Props = $props();
@@ -69,7 +72,7 @@
     {#if isAdded(providers, device)}
       <span class="note">Added</span>
     {:else if device.kind === "hue" && onpair}
-      <button type="button" class="btn" aria-label={`Pair ${device.name}`} onclick={onpair}>Pair</button>
+      <button type="button" class="btn" aria-label={`Pair ${device.name}`} onclick={() => onpair(device)}>Pair</button>
     {:else}
       <button
         type="button"
@@ -88,7 +91,9 @@
   class="row"
   onsubmit={(event) => {
     event.preventDefault();
-    void add(newProvider(kind, "", address));
+    // Added without its id, a bridge could never be paired
+    if (kind === "hue" && onpair) onpair({ id: "", name: "", address: address.trim() });
+    else void add(newProvider(kind, "", address));
   }}
 >
   {#if kinds.length > 1}
@@ -99,7 +104,9 @@
     </select>
   {/if}
   <input class="grow" aria-label="Address" placeholder="Or its address" maxlength="255" bind:value={address} />
-  <button type="submit" class="btn" disabled={!address.trim() || !!busy}>Add</button>
+  <button type="submit" class="btn" disabled={!address.trim() || !!busy}>
+    {kind === "hue" && onpair ? "Pair" : "Add"}
+  </button>
 </form>
 {#if failed}<p class="error" role="alert">{failed}</p>{/if}
 

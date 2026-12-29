@@ -11,6 +11,7 @@
   import ConfirmChange from "../devices/ConfirmChange.svelte";
   import type { Session } from "../stores/session";
   import { toast, undoToast } from "../stores/toasts";
+  import HueSync from "../wizards/hue/HueSync.svelte";
   import AddLights from "./AddLights.svelte";
   import { activate, BOUNDS, newZone, TYPES, type ZoneType } from "./draft";
   import { clash, layOut, type Candidate } from "./lights";
@@ -265,6 +266,9 @@
             <ZoneLight {session} {zone} />
           {/key}
         </Card>
+        {#key zone.id}
+          <HueSync {session} {zone} />
+        {/key}
         <Panel title="Test">
           {#key zone.id}
             <TestPatterns {session} {zone} />

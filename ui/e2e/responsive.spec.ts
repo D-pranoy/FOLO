@@ -281,6 +281,8 @@ const STEPS: [name: string, address: string, stored: object][] = [
   ["add WLED, check", "/#/setup/add-wled", { "add-wled": { at: "check" }, "add-wled-draft": { provider: "w1" } }],
   ["add a source, how", "/#/setup/add-source", {}],
   ["add a source, join", "/#/setup/add-source", { "add-source": { at: "join" } }],
+  ["pair a bridge, find", "/#/setup/pair-hue", {}],
+  ["pair a bridge, button", "/#/setup/pair-hue", { "pair-hue-draft": { instance: "h1" } }],
 ];
 
 for (const [size, { viewport, touch }] of Object.entries(SIZES)) {
@@ -324,6 +326,30 @@ for (const [size, { viewport, touch }] of Object.entries(SIZES)) {
         if (touch) expect.soft(await small(page.locator("body")), name).toEqual([]);
       }
       expect(problems).toEqual([]);
+    });
+
+    test(`Hue screens fit in their pages${touch ? ", and fingers hit their controls" : ""}`, async ({ page }, info) => {
+      await node(page);
+      const wizard = page.locator(".wizard");
+      const fits = async (name: string): Promise<void> => {
+        await page.screenshot({
+          path: `screenshots/responsive/${info.project.name}-${size}-${name}.png`,
+          fullPage: true,
+        });
+        expect.soft(await overflowing(page), name).toEqual([]);
+        if (touch) expect.soft(await small(page.locator("body")), name).toEqual([]);
+      };
+      await settled(page, "devices");
+      await page.getByRole("button", { name: "Who uses it" }).click();
+      await expect(page.getByText("Television area", { exact: false }).first()).toBeVisible();
+      await fits("hue-use");
+      await page.getByRole("button", { name: "Pair a Hue bridge" }).click();
+      await expect(wizard.getByRole("heading")).toBeInViewport();
+      await fits("hue-pair");
+      await settled(page, "zone-setup");
+      await page.getByRole("group", { name: "Hue sync" }).getByRole("button", { name: "Two-way" }).click();
+      await expect(wizard.getByRole("radio", { name: /Television area/ })).toBeVisible();
+      await fits("hue-sync-area");
     });
   });
 }

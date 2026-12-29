@@ -22,6 +22,7 @@
   import { LOCAL } from "../sources/sources";
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
+  import { startPairing, type PairingDraft } from "./hue/draft";
   import { BUILT } from "./registry";
   import ScenePicker from "./ScenePicker.svelte";
   import { taskHref, TASKS, type TaskId } from "./tasks";
@@ -54,7 +55,12 @@
   let picked = $state("");
   const zone = $derived(all.find((z) => z.id === picked) ?? all[0]);
 
-  const pair = BUILT["pair-hue"] ? (): void => void (location.hash = taskHref("pair-hue")) : undefined;
+  const pair = BUILT["pair-hue"]
+    ? (from: Partial<PairingDraft>): void => {
+        startPairing({ instance: "", ...from });
+        location.hash = taskHref("pair-hue");
+      }
+    : undefined;
 </script>
 
 {#snippet task(id: TaskId)}
@@ -97,14 +103,26 @@
     {const status = $derived(stateOf(provider, $live.status))}
     <div class="row">
       <span>{provider.name} <span class="note">{KIND_NAMES[provider.kind]}</span></span>
-      <Pill label={status.label} status={status.pill} />
+      <!-- A bridge's error may say what to do, which a pill has no room for -->
+      <Pill label={provider.kind === "hue" && status.pill === "err" ? "Error" : status.label} status={status.pill} />
+      {#if pair && provider.kind === "hue" && provider.enabled && status.pill !== "ok"}
+        <button
+          type="button"
+          class="btn"
+          aria-label={`Pair ${provider.name}`}
+          onclick={() => pair({ instance: provider.id })}
+        >
+          Pair
+        </button>
+      {/if}
     </div>
+    {#if provider.kind === "hue" && status.pill === "err"}<p role="status">{status.label}</p>{/if}
   {/each}
   <FindDevices
     {session}
     kinds={["hyperion", "wled", "hue"]}
     onadded={() => undefined}
-    {...pair ? { onpair: pair } : {}}
+    {...pair ? { onpair: ({ id, name, address }) => pair({ bridge: { id, name, address } }) } : {}}
   />
 {:else if page === "zone"}
   {#each all as each (each.id)}

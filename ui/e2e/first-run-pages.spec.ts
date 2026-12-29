@@ -198,6 +198,53 @@ test("a new browser opened at a task sees the warning first", async ({ page }) =
   await expect(heading(page, "What is this zone for?")).toBeVisible();
 });
 
+test("the first run pairs the bridge it found, and comes back to its step", async ({ page }) => {
+  const server = await node(page, "controller");
+  const bridge = { kind: "hue", id: "001788fffe000001", name: "Hall bridge", address: "bridge.test" };
+  await page.route("**/api/v1/providers/discover", (route) => route.fulfill({ json: [bridge] }));
+  await page.route("**/api/v1/providers/w1/hue/pair", (route) =>
+    route.fulfill({ json: { state: "waiting", message: "Press the link button on the bridge", seconds_left: 29 } }),
+  );
+  await page.route("**/api/v1/providers/hue/probe", (route) =>
+    route.fulfill({
+      json: { bridge_id: bridge.id, name: "Hall bridge", model: "BSB002", address: "192.0.2.4", signed: true },
+    }),
+  );
+  await page.addInitScript(() => {
+    const stored = { controller: { at: "lights", done: ["welcome", "warning", "role", "audio"] } };
+    if (!localStorage.getItem("folo.wizards")) localStorage.setItem("folo.wizards", JSON.stringify(stored));
+  });
+  await page.goto("/");
+  await expect(heading(page, "Find lights")).toBeVisible();
+  // A typed one goes there too, where its address is asked which bridge it is
+  await page.getByRole("combobox", { name: "Kind of device" }).selectOption("hue");
+  await page.getByRole("textbox", { name: "Address" }).fill("192.0.2.4");
+  await button(page, "Pair").click();
+  await expect(heading(page, "Is this your bridge?")).toBeFocused();
+  await expect(page).toHaveTitle("Pair a Hue bridge · FOLO");
+  await expect(page.getByText("This is what the device at 192.0.2.4 says of itself.")).toBeVisible();
+  await button(page, "Finish later").click();
+  await expect(heading(page, "Find lights")).toBeFocused();
+  expect(server.sent).toEqual([]);
+
+  await button(page, "Search the network").click();
+  await button(page, "Pair Hall bridge").click();
+  await expect(heading(page, "Press the button on the bridge")).toBeFocused();
+  await expect(page.getByText(/control the lights of Hall bridge/)).toBeVisible();
+  // It is added, so a reload doesn't ask for it again
+  await page.reload();
+  await expect(page.getByText(/control the lights of Hall bridge/)).toBeVisible();
+  await button(page, "Start").click();
+  await expect(page.getByRole("timer")).toHaveText("29 s left");
+  // The pressed button is gone, but not the focus
+  await expect(heading(page, "Press the button on the bridge")).toBeFocused();
+  await button(page, "Finish later").click();
+  await expect(heading(page, "Find lights")).toBeFocused();
+  await expect(button(page, "Pair Hall bridge")).toBeVisible();
+  expect(server.sent.filter((what) => what === "POST /providers")).toHaveLength(1);
+  expect(server.problems).toEqual([]);
+});
+
 test("the warning is one press away in every setup opened again", async ({ page }) => {
   await node(page, "controller");
   await page.goto("/");

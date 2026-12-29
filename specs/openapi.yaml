@@ -277,6 +277,23 @@ paths:
                 type: array
                 items: {$ref: 'schema/api.json#/$defs/DiscoveredDevice'}
         default: {$ref: '#/components/responses/Error'}
+  /providers/hue/probe:
+    post:
+      tags: [providers]
+      operationId: probeHueBridge
+      summary: Which Hue bridge answers at an address
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'schema/api.json#/$defs/HueProbeRequest'}
+      responses:
+        '200':
+          description: The bridge, as it names itself. Nothing is stored.
+          content:
+            application/json:
+              schema: {$ref: 'schema/api.json#/$defs/HueBridge'}
+        default: {$ref: '#/components/responses/Error'}
   /providers/{id}/admin/{action}:
     parameters:
       - {$ref: '#/components/parameters/Id'}
