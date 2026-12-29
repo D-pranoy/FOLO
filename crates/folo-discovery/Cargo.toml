@@ -19,6 +19,8 @@ folo-pairing = { path = "../folo-pairing" }
 log = "0.4"
 mdns-sd = { version = "0.21", default-features = false, features = ["logging"] }
 tokio = { version = "1", features = ["rt"] }
+# Which characters of a stranger's name draw over others (record.rs)
+unicode-width = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

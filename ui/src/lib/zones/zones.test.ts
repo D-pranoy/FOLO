@@ -4,7 +4,7 @@ import { mockNode } from "../devices/mock-node";
 import { activate, BOUNDS, newZone } from "./draft";
 import { heightOf, reverse, rotate, setHeight } from "./fixes";
 import { clash, hyperionLight, layOut, wledLights } from "./lights";
-import { createPatterns, LIVE_RENEW_MS, type PatternState } from "./patterns";
+import { createPatterns, LIVE_RENEW_MS, ROOM_SWEEPS, type PatternState } from "./patterns";
 
 const info = {
   name: "Desk strip",
@@ -97,6 +97,15 @@ describe("test patterns", () => {
     patterns.revoke();
     expect(await patterns.run("sweep")).toBe(false);
     expect(node.sent.map((s) => s.body)).toEqual([{ pattern: "sweep", target: "strip", seconds: 6 }]);
+  });
+
+  it("sweeps the room in each direction, over every light", async () => {
+    const { node, patterns } = setup();
+    patterns.allow();
+    for (const [pattern] of ROOM_SWEEPS) await patterns.run(pattern);
+    expect(node.sent.map((s) => s.body)).toEqual(
+      ["left_right", "front_back", "floor_ceiling"].map((pattern) => ({ pattern, target: "", seconds: 6 })),
+    );
   });
 
   it("renews the positions until hidden", async () => {

@@ -1,13 +1,14 @@
 //! The provider kinds a node registers (RB-10, RB-12, RB-13), and what it keeps of their
 //! credentials in `secrets.json` ([security](../../docs/architecture/security.md)).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use folo_protocol::generated::{ProviderInstanceKind, ProviderSecrets};
 use folo_provider::Registry;
 use folo_provider_hue::areas::AreaStore;
-use folo_provider_hue::trust::{Fingerprint, PinStore, fingerprint_hex, parse_fingerprint};
+use folo_provider_hue::trust::{Fingerprint, PinStore, parse_fingerprint};
 use folo_provider_hue::{HueKind, HueOptions};
 use folo_provider_hyperion::HyperionKind;
 use folo_provider_wled::{DEFAULT_RATE_HZ as WLED_RATE_HZ, WledKind};
@@ -19,13 +20,23 @@ use serde_json::{Map, Value};
 pub struct SecretsFile {
     dir: PathBuf,
     server_id: String,
-    one_at_a_time: Mutex<()>,
+    /// Shared by all that write this folder's file: a node that starts over in
+    /// its process has a new `SecretsFile`, and a late write of the old one
+    /// must not undo one of the new.
+    one_at_a_time: Arc<Mutex<()>>,
     /// The providers' credentials as last read or written. The output makes
     /// providers from these: it steps 60 times a second and waits for no disk.
     /// `None` until the file has been read once.
     credentials: Mutex<Option<Value>>,
     #[cfg(test)]
     update_started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+/// The lock of the secrets in `dir`, the same for everybody in this process.
+fn lock_of(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(locks.entry(dir.to_path_buf()).or_default())
 }
 
 impl SecretsFile {
@@ -41,7 +52,7 @@ impl SecretsFile {
         Arc::new(Self {
             dir: dir.to_path_buf(),
             server_id: server_id.to_owned(),
-            one_at_a_time: Mutex::new(()),
+            one_at_a_time: lock_of(dir),
             credentials: Mutex::new(None),
             #[cfg(test)]
             update_started: Mutex::new(None),
@@ -162,6 +173,45 @@ impl SecretsFile {
             log::warn!("provider {instance}: its credentials can't be kept: {error}");
         }
     }
+
+    /// Keeps what a pairing with the Hue bridge `bridge_id` gave: the instance's old keys and
+    /// the bridge's old pin go, in the same write as the new ones come. So do the keys of the
+    /// `others`, the instances with the same bridge, that were given under another certificate.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the file can't be read or written; nothing has changed then.
+    pub fn keep_pairing(
+        &self,
+        instance: &str,
+        bridge_id: &str,
+        held: &ProviderSecrets,
+        others: &[String],
+    ) -> Result<(), StoreError> {
+        let new = serde_json::to_value(held).unwrap_or_default();
+        let bridge = bridge_id.to_ascii_lowercase();
+        self.update(|secrets| {
+            let pins = object_at(secrets, "pinned_certificates");
+            match new.get("certificate_sha256") {
+                Some(certificate) if !certificate.is_null() => {
+                    pins.insert(bridge, certificate.clone());
+                }
+                // Signify signed it: an unsigned certificate is news from now on
+                _ => {
+                    pins.remove(&bridge);
+                }
+            }
+            let providers = object_at(secrets, "providers");
+            for other in others {
+                let same = providers.get(other).is_none_or(|keys| {
+                    keys.get("certificate_sha256") == new.get("certificate_sha256")
+                });
+                if !same {
+                    providers.remove(other);
+                }
+            }
+            providers.insert(instance.to_owned(), new);
+        })
+    }
 }
 
 fn object_at<'a>(value: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
@@ -201,27 +251,6 @@ impl PinStore for SecretsPins {
         let secrets = self.secrets.read();
         let found = secrets["pinned_certificates"][bridge_id.to_ascii_lowercase()].as_str()?;
         parse_fingerprint(found)
-    }
-
-    fn pin(&self, bridge_id: &str, fingerprint: Fingerprint) {
-        let id = bridge_id.to_ascii_lowercase();
-        let kept = self.secrets.update(|secrets| {
-            object_at(secrets, "pinned_certificates")
-                .insert(id.clone(), Value::String(fingerprint_hex(&fingerprint)));
-        });
-        if let Err(error) = kept {
-            log::warn!("bridge {id}: its confirmed certificate can't be kept: {error}");
-        }
-    }
-
-    fn unpin(&self, bridge_id: &str) {
-        let id = bridge_id.to_ascii_lowercase();
-        let kept = self.secrets.update(|secrets| {
-            object_at(secrets, "pinned_certificates").remove(&id);
-        });
-        if let Err(error) = kept {
-            log::warn!("bridge {id}: its confirmed certificate can't be forgotten: {error}");
-        }
     }
 }
 
@@ -318,11 +347,17 @@ mod tests {
     }
 
     #[test]
-    fn pins_are_kept_by_lowercase_bridge_id_and_forgotten() {
+    fn a_pairing_replaces_the_keys_and_the_pin_of_its_bridge() {
         let (dir, secrets) = secrets_in_new_dir();
         let pins = SecretsPins::new(Arc::clone(&secrets));
         assert_eq!(pins.pinned("ECB5FAFFFE000001"), None);
-        pins.pin("ECB5FAFFFE000001", [7; 32]);
+        let held = |value: Value| serde_json::from_value::<ProviderSecrets>(value).unwrap();
+        let unsigned = held(json!({
+            "app_key": "old", "client_key": "psk", "certificate_sha256": "07".repeat(32),
+        }));
+        secrets
+            .keep_pairing("hue", "ECB5FAFFFE000001", &unsigned, &[])
+            .unwrap();
         // a new store over the same file sees it: it was written, not held
         let again = SecretsPins::new(SecretsFile::in_dir(&dir, "abcd1234"));
         assert_eq!(again.pinned("ecb5fafffe000001"), Some([7; 32]));
@@ -331,8 +366,25 @@ mod tests {
             stored["pinned_certificates"]["ecb5fafffe000001"],
             "07".repeat(32)
         );
-        pins.unpin("ecb5fafffe000001");
+        // One Signify signed: nothing of the earlier pairing is left, here or with another
+        // instance of the bridge; what an instance of another bridge has isn't touched
+        secrets
+            .keep_pairing("elsewhere", "ecb5fafffe000002", &unsigned, &[])
+            .unwrap();
+        secrets
+            .keep_pairing("second", "ecb5fafffe000001", &unsigned, &["hue".into()])
+            .unwrap();
+        let stored = folo_store::read_secrets(&dir).unwrap();
+        assert_eq!(stored["providers"]["hue"]["app_key"], "old");
+        let signed = held(json!({"app_key": "new"}));
+        secrets
+            .keep_pairing("hue", "ecb5fafffe000001", &signed, &["second".into()])
+            .unwrap();
         assert_eq!(again.pinned("ecb5fafffe000001"), None);
+        let stored = folo_store::read_secrets(&dir).unwrap();
+        assert_eq!(stored["providers"]["hue"], json!({"app_key": "new"}));
+        assert_eq!(stored["providers"]["second"], Value::Null);
+        assert_eq!(stored["providers"]["elsewhere"]["app_key"], "old");
         let _ = std::fs::remove_dir_all(dir);
     }
 

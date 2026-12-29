@@ -3,18 +3,25 @@
   import Row from "../components/Row.svelte";
   import type { Session } from "../stores/session";
   import type { Source } from "../stores/source";
+  import { programsFor, type IngestToken } from "./ingest";
   import { move, rankedSurfaces, sourceName, type Ranked } from "./sources";
 
   interface Props {
     session: Session;
     sources: readonly Source[];
+    /** The programs that ingest frames: sources of the surfaces they may draw on. */
+    programs: readonly IngestToken[];
   }
 
-  let { session, sources }: Props = $props();
+  let { session, sources, programs }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const zones = session.zones;
   const surfaces = $derived(rankedSurfaces($zones.doc?.zones ?? []));
+
+  const nameOf = (id: string): string => sourceName(sources, id, programs);
+  const addable = (at: Ranked): { id: string }[] =>
+    [...sources, ...programsFor(programs, at.zoneId, at.surfaceId)].filter((s) => !at.sources.includes(s.id));
 
   function write(at: Ranked, next: string[]): void {
     zones.edit(at.zoneId, (doc) => {
@@ -33,42 +40,44 @@
     {#each at.sources as id, i (id)}
       <Row>
         <span class="note mono">{i + 1}</span>
-        <span class="grow">{sourceName(sources, id)}</span>
-        <button
-          type="button"
-          class="btn"
-          aria-label={`Move ${sourceName(sources, id)} up in ${at.title}`}
-          disabled={i === 0}
-          onclick={() => write(at, move(at.sources, i, -1))}
-        >
-          ↑
-        </button>
-        <button
-          type="button"
-          class="btn"
-          aria-label={`Move ${sourceName(sources, id)} down in ${at.title}`}
-          disabled={i === at.sources.length - 1}
-          onclick={() => write(at, move(at.sources, i, 1))}
-        >
-          ↓
-        </button>
-        <button
-          type="button"
-          class="btn"
-          aria-label={`Remove ${sourceName(sources, id)} from ${at.title}`}
-          onclick={() =>
-            write(
-              at,
-              at.sources.filter((s) => s !== id),
-            )}
-        >
-          Remove
-        </button>
+        <span class="grow">{nameOf(id)}</span>
+        <span class="moves">
+          <button
+            type="button"
+            class="btn"
+            aria-label={`Move ${nameOf(id)} up in ${at.title}`}
+            disabled={i === 0}
+            onclick={() => write(at, move(at.sources, i, -1))}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            class="btn"
+            aria-label={`Move ${nameOf(id)} down in ${at.title}`}
+            disabled={i === at.sources.length - 1}
+            onclick={() => write(at, move(at.sources, i, 1))}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            class="btn"
+            aria-label={`Remove ${nameOf(id)} from ${at.title}`}
+            onclick={() =>
+              write(
+                at,
+                at.sources.filter((s) => s !== id),
+              )}
+          >
+            Remove
+          </button>
+        </span>
       </Row>
     {:else}
       <p class="note">No source drives this surface.</p>
     {/each}
-    {#if sources.some((s) => !at.sources.includes(s.id))}
+    {#if addable(at).length}
       <select
         aria-label={`Add a source to ${at.title}`}
         value=""
@@ -79,8 +88,8 @@
         }}
       >
         <option value="">Add a source…</option>
-        {#each sources.filter((s) => !at.sources.includes(s.id)) as source (source.id)}
-          <option value={source.id}>{sourceName(sources, source.id)}</option>
+        {#each addable(at) as source (source.id)}
+          <option value={source.id}>{nameOf(source.id)}</option>
         {/each}
       </select>
     {/if}
@@ -101,8 +110,14 @@
     font-size: 12.5px;
   }
 
+  /* Together on a row of their own when the name needs the width */
+  .moves {
+    display: flex;
+    gap: 8px;
+  }
+
   .grow {
-    flex: 1;
+    flex: 1 1 140px;
     min-width: 0;
     overflow-wrap: anywhere;
   }

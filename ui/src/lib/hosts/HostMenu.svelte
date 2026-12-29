@@ -4,6 +4,7 @@
   the camera needs a secure page.
 -->
 <script lang="ts">
+  import { opened as opening } from "../a11y/focus";
   import CodePaste from "../codes/CodePaste.svelte";
   import { fingerprint, type Code } from "../codes/link";
   import ConfirmButton from "../components/ConfirmButton.svelte";
@@ -130,61 +131,67 @@
 {/if}
 
 {#if open}
-  <Panel title="Controllers">
-    {#if own}
-      <Row selected>
-        <span class="grow">
-          <bdi>{own.name}</bdi>
-          <span class="note">This page, <span class="mono">{fingerprint(own.id)}</span></span>
-        </span>
-      </Row>
-    {/if}
-    {#each hosts as host (host.id)}
-      <Row>
-        <span class="grow">
-          <bdi>{host.name || "Unnamed controller"}</bdi>
-          <span class="note mono">{fingerprint(host.id)}</span>
-          <span class="note mono">{host.addresses.join(", ")}</span>
-        </span>
-        {@render link(host, firstAddress(host), "Open", `Open ${host.name} at ${firstAddress(host)}`)}
-        <ConfirmButton label="Remove" confirm="Remove it?" about={host.name} onconfirm={() => remove(host)} />
-      </Row>
-    {/each}
-    <h3 class="section-label">Add a controller</h3>
-    <p class="note">
-      On the other controller, open System and add a device. Then paste the link here. Add only codes you made yourself.
-    </p>
-    {#key taken}
-      <CodePaste kind="connect" action="Add" oncode={add} />
-    {/key}
-    {#if asking}
-      {const change = $derived(asking)}
-      <div class="change" role="alert">
-        <p>
-          This code gives <bdi>{change.old.name || "a controller you know"}</bdi> other addresses. Nothing in a code proves
-          that it comes from that controller: a false address can lead to a copy of its page that takes your key.
+  <div id="controllers" {@attach opening(".list", () => (open = false))}>
+    <!-- The focus goes to the list, so that no field opens an on-screen keyboard -->
+    <div class="list" role="group" aria-label="Controllers" tabindex="-1">
+      <Panel title="Controllers">
+        {#if own}
+          <Row selected>
+            <span class="grow">
+              <bdi>{own.name}</bdi>
+              <span class="note">This page, <span class="mono">{fingerprint(own.id)}</span></span>
+            </span>
+          </Row>
+        {/if}
+        {#each hosts as host (host.id)}
+          <Row>
+            <span class="grow">
+              <bdi>{host.name || "Unnamed controller"}</bdi>
+              <span class="note mono">{fingerprint(host.id)}</span>
+              <span class="note mono">{host.addresses.join(", ")}</span>
+            </span>
+            {@render link(host, firstAddress(host), "Open", `Open ${host.name} at ${firstAddress(host)}`)}
+            <ConfirmButton label="Remove" confirm="Remove it?" about={host.name} onconfirm={() => remove(host)} />
+          </Row>
+        {/each}
+        <h3 class="section-label">Add a controller</h3>
+        <p class="note">
+          On the other controller, open System and add a device. Then paste the link here. Add only codes you made
+          yourself.
         </p>
-        <dl>
-          <dt>Now</dt>
-          <dd class="mono">{change.old.addresses.join(", ")}</dd>
-          <dt>In the code</dt>
-          <dd class="mono">{change.next.addresses.join(", ")}</dd>
-          {#if newAddresses(change).length}
-            <dt>Not known before</dt>
-            <dd class="mono warning">{newAddresses(change).join(", ")}</dd>
-          {/if}
-        </dl>
-        <p>Replace them only if you made this code yourself, on that controller.</p>
-        <div class="choices">
-          <button type="button" class="btn" onclick={() => (asking = null)}>Keep the old ones</button>
-          <button type="button" class="btn danger" onclick={() => replace(change)}>Replace the addresses</button>
-        </div>
-      </div>
-    {/if}
-    {#if message}<p class="note" role="status">{message}</p>{/if}
-    {#if failed}<p class="warning" role="alert">{failed}</p>{/if}
-    <p class="note">The list stays in this browser, for this controller's page. Keys aren't kept in it.</p>
-  </Panel>
+        {#key taken}
+          <CodePaste kind="connect" action="Add" oncode={add} />
+        {/key}
+        {#if asking}
+          {const change = $derived(asking)}
+          <div class="change" role="alert">
+            <p>
+              This code gives <bdi>{change.old.name || "a controller you know"}</bdi> other addresses. Nothing in a code proves
+              that it comes from that controller: a false address can lead to a copy of its page that takes your key.
+            </p>
+            <dl>
+              <dt>Now</dt>
+              <dd class="mono">{change.old.addresses.join(", ")}</dd>
+              <dt>In the code</dt>
+              <dd class="mono">{change.next.addresses.join(", ")}</dd>
+              {#if newAddresses(change).length}
+                <dt>Not known before</dt>
+                <dd class="mono warning">{newAddresses(change).join(", ")}</dd>
+              {/if}
+            </dl>
+            <p>Replace them only if you made this code yourself, on that controller.</p>
+            <div class="choices">
+              <button type="button" class="btn" onclick={() => (asking = null)}>Keep the old ones</button>
+              <button type="button" class="btn danger" onclick={() => replace(change)}>Replace the addresses</button>
+            </div>
+          </div>
+        {/if}
+        {#if message}<p class="note" role="status">{message}</p>{/if}
+        {#if failed}<p class="warning" role="alert">{failed}</p>{/if}
+        <p class="note">The list stays in this browser, for this controller's page. Keys aren't kept in it.</p>
+      </Panel>
+    </div>
+  </div>
 {/if}
 
 <style>
