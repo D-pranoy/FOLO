@@ -107,25 +107,21 @@ export const isOn = (zone: Zone, live: LiveStatus | null): boolean =>
   zone.active && live?.zones[zone.id]?.active !== false;
 
 /** Whether the zone has all that capture waits for (ADR-0037 D3). */
-export function showsScreen(
-  zone: Zone,
-  show: ShowDocument,
-  source: { id: string; surfaces: readonly string[] },
-  live: LiveStatus | null,
-): boolean {
-  return (
-    isOn(zone, live) &&
-    screenSurfaces(zone, show).some((s) => s.sources[0] === source.id && source.surfaces.includes(s.id))
-  );
+export function showsScreen(zone: Zone, show: ShowDocument, source: { id: string }, live: LiveStatus | null): boolean {
+  return isOn(zone, live) && screenSurfaces(zone, show).some((s) => s.sources[0] === source.id);
 }
 
 /**
  * The other sources whose screens the node has captured for the surface too:
- * those it is assigned to, wherever they come in its order, with a screen on.
+ * those it names, wherever they come in its order, and those that list it, with
+ * a screen on (ADR-0057 D1, D2).
  */
 export const alsoCaptured = (surface: Surface, sources: readonly Source[], chosen: string): Source[] =>
   sources.filter(
-    (s) => s.id !== chosen && s.surfaces.includes(surface.id) && s.inputs.screens.some((each) => each.enabled),
+    (s) =>
+      s.id !== chosen &&
+      (surface.sources.includes(s.id) || s.surfaces.includes(surface.id)) &&
+      s.inputs.screens.some((each) => each.enabled),
   );
 
 const SCENE = "Screen sync";

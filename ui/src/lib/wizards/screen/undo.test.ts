@@ -52,7 +52,7 @@ function after() {
         {
           id: "local",
           name: "Source",
-          surfaces: ["s1", "panel"],
+          surfaces: ["s1"],
           inputs: { screens: [screen("one", true), screen("two", false)] },
         },
       ],
@@ -73,7 +73,6 @@ function change(docs: Documents, over: Partial<Change> = {}): Change {
     surface: "panel",
     screens: { was: ["two"], now: "one" },
     on: activation(before, zones, "tv", ["music"]),
-    assigned: true,
     order: { was: ["desk", "local"], now: ["local", "desk"] },
     scene: { was: "calm", now: "copy", copy: canonical(docs.show.scenes[1]) },
     ...over,
@@ -152,7 +151,6 @@ describe("takeBack", () => {
     expect(zoneOf(docs, "tv")?.surfaces).toMatchObject([{ sources: ["desk", "local"] }]);
     expect(docs.show.active).toEqual({ tv: "calm", music: "calm" });
     expect(docs.show.scenes.map((s) => s.id)).toEqual(["calm"]);
-    expect(docs.sources.sources[0]?.surfaces).toEqual(["s1"]);
     expect(enabled(docs)).toEqual(["two"]);
     session.stop();
   });
@@ -183,8 +181,6 @@ describe("takeBack", () => {
     // The wizard's goes off, and none on
     expect(enabled(docs)).toEqual(["three"]);
     expect([zoneOf(docs, "music")?.active, zoneOf(docs, "bar")?.active]).toEqual([false, true]);
-    // What only the wizard had added goes all the same
-    expect(docs.sources.sources[0]?.surfaces).toEqual(["s1"]);
     session.stop();
   });
 
@@ -225,7 +221,6 @@ describe("takeBack", () => {
     expect(first.failed).toEqual(["TV may still play the added scene"]);
     expect(undoneText(first)).toMatch(/^Not undone yet: TV may/);
     expect(enabled(docs)).toEqual(["two"]);
-    expect(docs.sources.sources[0]?.surfaces).toEqual(["s1"]);
     expect(zoneOf(docs, "tv")?.active).toBe(false);
     delete fail.path;
     expect(await takeBack(session, noted)).toEqual({ left: [], failed: [] });

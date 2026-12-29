@@ -162,18 +162,17 @@ describe("the zone", () => {
 
   it("has all that capture waits for, or not", () => {
     const doc = show();
-    const source = { id: "local", surfaces: ["panel"] };
+    const source = { id: "local" };
     expect(showsScreen(zone(), doc, source, null)).toBe(false);
     putScreen(doc, zone(), "canvas.screen", ids());
     expect(showsScreen(zone(), doc, source, null)).toBe(true);
     expect(showsScreen(zone({ active: false }), doc, source, null)).toBe(false);
-    expect(showsScreen(zone(), doc, { id: "local", surfaces: [] }, null)).toBe(false);
     // On in the file, but an earlier zone has its lights
     const held = live(status({ protected: true }));
     held.zones.tv = { active: false, ambient: 0, quiet_s: 0 };
     expect(showsScreen(zone(), doc, source, held)).toBe(false);
     expect(zoneNotice(zone(), doc, held)).toBeUndefined();
-    expect(showsScreen(zone(), doc, { id: "desk", surfaces: ["panel"] }, null)).toBe(false);
+    expect(showsScreen(zone(), doc, { id: "desk" }, null)).toBe(false);
   });
 });
 
