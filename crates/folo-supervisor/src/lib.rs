@@ -24,7 +24,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-pub use link::{LinkSocket, Message, Request, RpcError};
+pub use link::{LinkReader, LinkSocket, LinkWriter, Message, Request, RpcError, SplitSocket};
 
 /// The engine's environment variables for the link (ADR-0032 D2).
 pub const ENV_URL: &str = "FOLO_SOURCE_LINK";
@@ -234,16 +234,25 @@ pub(crate) struct Shared {
     pub events: mpsc::UnboundedSender<(u64, Event)>,
     /// Counts the surface frames taken, and the links made and ended, so the output task
     /// steps when one arrives.
-    pub arrivals: watch::Sender<u64>,
+    pub arrivals: Arc<watch::Sender<u64>>,
     /// Counts the links made and ended.
     pub links: watch::Sender<u64>,
     events_in: Mutex<Option<mpsc::UnboundedReceiver<(u64, Event)>>>,
+    /// Who is at the other end, for the log.
+    pub peer: String,
+    /// Another machine's source: its link has heartbeats and more patience
+    /// (ADR-0041 D1).
+    pub remote: bool,
     /// The capture agent's screen frames, which the engine's link forwards.
     pub screen: ScreenFrames,
 }
 
 impl Shared {
     fn new() -> Self {
+        Self::of("the effect engine".into(), false, Arc::default())
+    }
+
+    fn of(peer: String, remote: bool, arrivals: Arc<watch::Sender<u64>>) -> Self {
         let (events, events_in) = mpsc::unbounded_channel();
         Self {
             state: Mutex::new(State {
@@ -264,7 +273,9 @@ impl Shared {
             generation: watch::channel(0).0,
             events,
             events_in: Mutex::new(Some(events_in)),
-            arrivals: watch::channel(0).0,
+            arrivals,
+            peer,
+            remote,
             links: watch::channel(0).0,
             screen: ScreenFrames::new(),
         }
@@ -316,6 +327,9 @@ impl Shared {
 struct Control {
     wanted: bool,
     shutdown: bool,
+    /// How often the engine was to be stopped and started again without a
+    /// configuration.
+    rests: u64,
 }
 
 /// A handle the node's server uses to serve the link's endpoint.
@@ -327,16 +341,32 @@ pub struct LinkEndpoint {
 impl LinkEndpoint {
     /// Serves one connection to `/api/v1/source-link` until it ends. Only a
     /// `loopback` client may link as the local engine (ADR-0035 D1).
-    pub async fn serve<S: LinkSocket>(&self, socket: S, loopback: bool) {
+    pub async fn serve<S: LinkSocket + SplitSocket>(&self, socket: S, loopback: bool) {
         link::serve(&self.shared, socket, loopback).await;
     }
 }
 
-/// The effect engine's supervisor.
-pub struct Supervisor {
+/// The node's end of a source's link: its own effect engine's, or another
+/// machine's. It holds the configuration the source should have and the newest
+/// of what it sent, linked or not.
+#[derive(Clone)]
+pub struct SourceLink {
     shared: Arc<Shared>,
+}
+
+/// The effect engine's supervisor. It is its engine's [`SourceLink`] too.
+pub struct Supervisor {
+    link: SourceLink,
     control: watch::Sender<Control>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl std::ops::Deref for Supervisor {
+    type Target = SourceLink;
+
+    fn deref(&self) -> &SourceLink {
+        &self.link
+    }
 }
 
 impl Supervisor {
@@ -348,6 +378,7 @@ impl Supervisor {
         let (control, control_rx) = watch::channel(Control {
             wanted,
             shutdown: false,
+            rests: 0,
         });
         let events = shared.take_events();
         let task = tokio::spawn(supervise(
@@ -359,7 +390,7 @@ impl Supervisor {
             events,
         ));
         Self {
-            shared,
+            link: SourceLink { shared },
             control,
             task: Mutex::new(Some(task)),
         }
@@ -380,9 +411,63 @@ impl Supervisor {
         self.shared.screen.clone()
     }
 
+    /// Takes the configuration away. An engine that had one is stopped, and
+    /// started again without it: it opens its inputs with the first one it
+    /// gets and has no way to close them, so only its end stops it listening.
+    pub fn rest(&self) {
+        if self.shared.config.borrow().is_none() {
+            return;
+        }
+        self.set_config(None);
+        self.control.send_modify(|c| c.rests += 1);
+    }
+
     /// Starts or stops the engine (`local_source.enabled`, the role).
     pub fn set_wanted(&self, wanted: bool) {
         self.control.send_modify(|c| c.wanted = wanted);
+    }
+
+    /// The worker's state.
+    #[must_use]
+    pub fn status(&self) -> WorkerStatus {
+        self.shared.lock().status
+    }
+
+    /// Stops the engine and the supervision.
+    pub async fn shutdown(&self) {
+        self.control.send_modify(|c| c.shutdown = true);
+        let task = self
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_for_tests() -> Arc<Shared> {
+        Arc::new(Shared::new())
+    }
+}
+
+impl SourceLink {
+    /// A link for another machine's source, which moves the same `arrivals`.
+    #[must_use]
+    pub fn for_remote(&self, peer: String) -> Self {
+        let shared = Shared::of(peer, true, Arc::clone(&self.shared.arrivals));
+        // Nobody supervises it: its events go nowhere
+        drop(shared.take_events());
+        Self {
+            shared: Arc::new(shared),
+        }
+    }
+
+    /// Serves the encrypted connection of a source that has been let in, until
+    /// it ends or a newer one takes its place.
+    pub async fn serve<S: SplitSocket>(&self, socket: S) {
+        link::serve_remote(&self.shared, socket).await;
     }
 
     /// The configuration the engine gets, without its revision; `None`
@@ -410,12 +495,6 @@ impl Supervisor {
             }
         }
         self.shared.config.send_replace(config);
-    }
-
-    /// The worker's state.
-    #[must_use]
-    pub fn status(&self) -> WorkerStatus {
-        self.shared.lock().status
     }
 
     /// Reads the configuration the engine gets, without its revision.
@@ -456,6 +535,22 @@ impl Supervisor {
     ///
     /// [`RequestError`]: no engine linked, no answer in time, or an error answer.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RequestError> {
+        self.request_within(REQUEST_TIMEOUT, method, params).await
+    }
+
+    /// [`request`](Self::request) that waits for its answer at most `within`,
+    /// for what takes a source longer.
+    ///
+    /// # Errors
+    ///
+    /// As [`request`](Self::request). After [`RequestError::Timeout`], and
+    /// after a link that ended meanwhile, the source may have done it.
+    pub async fn request_within(
+        &self,
+        within: Duration,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RequestError> {
         let requests = self.shared.lock().requests.clone();
         let Some(requests) = requests else {
             return Err(RequestError::Offline);
@@ -469,29 +564,11 @@ impl Supervisor {
         if requests.send(call).is_err() {
             return Err(RequestError::Offline);
         }
-        match tokio::time::timeout(REQUEST_TIMEOUT, answer).await {
+        match tokio::time::timeout(within, answer).await {
             Err(_) => Err(RequestError::Timeout),
             Ok(Err(_)) => Err(RequestError::Offline),
             Ok(Ok(result)) => result.map_err(RequestError::Rpc),
         }
-    }
-
-    /// Stops the engine and the supervision.
-    pub async fn shutdown(&self) {
-        self.control.send_modify(|c| c.shutdown = true);
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(task) = task {
-            let _ = task.await;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn shared_for_tests() -> Arc<Shared> {
-        Arc::new(Shared::new())
     }
 }
 
@@ -548,6 +625,7 @@ async fn watch_run(
     child: &mut Child,
     pid: u32,
     control: &mut watch::Receiver<Control>,
+    rests: u64,
     events: &mut mpsc::UnboundedReceiver<(u64, Event)>,
 ) -> (Ending, bool) {
     let mut linked_at: Option<Instant> = None;
@@ -583,7 +661,7 @@ async fn watch_run(
             },
             changed = control.changed() => {
                 let now = *control.borrow_and_update();
-                if changed.is_err() || now.shutdown || !now.wanted {
+                if changed.is_err() || now.shutdown || !now.wanted || now.rests != rests {
                     break Ending::Stop { shutdown: changed.is_err() || now.shutdown };
                 }
             }
@@ -604,19 +682,19 @@ async fn supervise(
     let mut attempt = 0u32;
     loop {
         // Wait until the engine is wanted.
-        loop {
+        let rests = loop {
             let now = *control.borrow_and_update();
             if now.shutdown {
                 return;
             }
             if now.wanted {
-                break;
+                break now.rests;
             }
             shared.set_status(WorkerState::Stopped, 0);
             if control.changed().await.is_err() {
                 return;
             }
-        }
+        };
         while events.try_recv().is_ok() {}
         let token = launch_token();
         shared.lock().token = Some(token.clone());
@@ -638,7 +716,7 @@ async fn supervise(
         shared.set_status(WorkerState::Starting, pid);
         log::info!("started the effect engine (process {pid})");
         let (ending, healthy) =
-            watch_run(&shared, &mut child, pid, &mut control, &mut events).await;
+            watch_run(&shared, &mut child, pid, &mut control, rests, &mut events).await;
         match ending {
             Ending::Stop { shutdown } => {
                 stop(&shared, &mut child).await;

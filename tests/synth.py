@@ -1,33 +1,36 @@
 """
 Deterministic synthetic audio for the golden tests (RB-01 step 6).
 
-Everything is made in float64, quantized to 16 bits and handed over as the
-float32 frames WASAPI delivers. The quantization absorbs the last-bit
-differences of sin, exp and FFTs between platforms, so the same code gives
-the same samples everywhere. Noise comes from Generator.random(), whose
-stream numpy keeps stable.
+The instruments and song() are in folo_source/inputs/synth.py, which the
+demo player streams too; the signals only the tests need are here.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
 
 import numpy as np
-import numpy.typing as npt
 
-RATE = 48000
-PACKET = 480  # frames per packet, as the studio's capture delivers them
+from folo_source.inputs.synth import (
+    CHORDS,
+    PACKET,
+    RATE,
+    Capture,
+    Floats,
+    Song,
+    capture,
+    hat,
+    kick,
+    place,
+    song,
+    stereo,
+    time_axis,
+    tone,
+    white_noise,
+)
 
-Floats = npt.NDArray[np.float64]
-Capture = npt.NDArray[np.float32]
-
-
-def capture(stereo: Floats) -> Capture:
-    """Quantizes frames x 2 in -1..1 to 16 bits and returns them as float32."""
-    q = np.clip(np.round(stereo * 32768.0), -32768.0, 32767.0)
-    return (q / 32768.0).astype(np.float32)
+__all__ = ['PACKET', 'RATE', 'Capture', 'Song', 'capture', 'song', 'tone']
 
 
 def pcm16(frames: Capture) -> bytes:
@@ -41,21 +44,9 @@ def packets(frames: Capture) -> Iterator[Capture]:
         yield frames[start : start + PACKET]
 
 
-def _time(seconds: float) -> Floats:
-    return np.arange(round(seconds * RATE), dtype=np.float64) / RATE
-
-
-def _mono(x: Floats) -> Floats:
-    return np.column_stack((x, x))
-
-
-def _noise(rng: np.random.Generator, n: int) -> Floats:
-    return rng.random(n) * 2.0 - 1.0
-
-
 def _pink(rng: np.random.Generator, n: int) -> Floats:
     """Pink noise (1/f power) with an RMS of 1."""
-    spectrum = np.fft.rfft(_noise(rng, n))
+    spectrum = np.fft.rfft(white_noise(rng, n))
     f = np.fft.rfftfreq(n, 1.0 / RATE)
     scale = np.zeros_like(f)
     scale[f >= 10.0] = 1.0 / np.sqrt(f[f >= 10.0])
@@ -63,48 +54,7 @@ def _pink(rng: np.random.Generator, n: int) -> Floats:
     return pink / np.sqrt(np.mean(pink**2))
 
 
-def _env(n: int, decay: float) -> Floats:
-    """An exponential decay over n samples, `decay` seconds to 1/e."""
-    return np.exp(-np.arange(n, dtype=np.float64) / (decay * RATE))
-
-
-def _place(out: Floats, at: float, sound: Floats) -> None:
-    """Adds a mono sound to frames x 2 at `at` seconds."""
-    start = round(at * RATE)
-    if start >= len(out):
-        return
-    end = min(len(out), start + len(sound))
-    out[start:end] += sound[: end - start, None]
-
-
 # ---------------------------------------------------------------- instruments
-
-
-def kick(gain: float = 0.8) -> Floats:
-    t = _time(0.4)
-    freq = 50.0 + 70.0 * np.exp(-t / 0.03)
-    phase = 2.0 * np.pi * np.cumsum(freq) / RATE
-    return gain * np.sin(phase) * np.exp(-t / 0.25)
-
-
-def snare(rng: np.random.Generator, gain: float = 0.45) -> Floats:
-    t = _time(0.25)
-    noise = _noise(rng, len(t))
-    noise[1:] -= noise[:-1] * 0.6  # brighter
-    body = np.sin(2.0 * np.pi * 180.0 * t) * np.exp(-t / 0.08)
-    return gain * (0.7 * noise * np.exp(-t / 0.12) + 0.5 * body)
-
-
-def hat(rng: np.random.Generator, gain: float = 0.18) -> Floats:
-    n = round(0.08 * RATE)
-    noise = _noise(rng, n + 1)
-    return gain * (noise[1:] - noise[:-1]) * _env(n, 0.025)
-
-
-def tone(freq: float, seconds: float, gain: float, decay: float, attack: float = 0.005) -> Floats:
-    t = _time(seconds)
-    rise = np.minimum(1.0, t / attack) if attack > 0 else np.ones_like(t)
-    return gain * np.sin(2.0 * np.pi * freq * t) * rise * np.exp(-t / decay)
 
 
 def piano_note(freq: float, seconds: float, gain: float) -> Floats:
@@ -115,17 +65,9 @@ def piano_note(freq: float, seconds: float, gain: float) -> Floats:
     )
 
 
-def strum(freqs: tuple[float, ...], seconds: float, gain: float) -> Floats:
-    """A chord struck at once and held, with a short release at the end."""
-    t = _time(seconds)
-    shape = np.clip(np.minimum(t / 0.01, (seconds - t) / 0.05), 0.0, 1.0) * np.exp(-t / 3.0)
-    chord = sum((np.sin(2.0 * np.pi * f * t + i) for i, f in enumerate(freqs)), np.zeros_like(t))
-    return gain * chord * shape
-
-
 def pad(freqs: tuple[float, ...], seconds: float, gain: float) -> Floats:
     """A slow chord with soft attack and release."""
-    t = _time(seconds)
+    t = time_axis(seconds)
     shape = np.minimum(1.0, np.minimum(t / 1.5, (seconds - t) / 1.5))
     chord = sum((np.sin(2.0 * np.pi * f * t + i) for i, f in enumerate(freqs)), np.zeros_like(t))
     return gain * chord * np.clip(shape, 0.0, 1.0)
@@ -136,11 +78,11 @@ def pad(freqs: tuple[float, ...], seconds: float, gain: float) -> Floats:
 
 def sweep(seconds: float = 3.0, lo: float = 20.0, hi: float = 20000.0, gain: float = 0.5) -> Floats:
     """A log sine sweep on both channels."""
-    t = _time(seconds)
+    t = time_axis(seconds)
     k = math.log(hi / lo)
     phase = 2.0 * math.pi * lo * seconds / k * (np.exp(t / seconds * k) - 1.0)
     fade = np.clip(np.minimum(t, seconds - t) / 0.05, 0.0, 1.0)
-    return _mono(gain * np.sin(phase) * fade)
+    return stereo(gain * np.sin(phase) * fade)
 
 
 def kicks(seconds: float = 3.0, bpm: float = 120.0, seed: int = 1) -> Floats:
@@ -149,8 +91,8 @@ def kicks(seconds: float = 3.0, bpm: float = 120.0, seed: int = 1) -> Floats:
     out = np.zeros((round(seconds * RATE), 2))
     beat = 60.0 / bpm
     for i in range(int(seconds / beat) + 1):
-        _place(out, i * beat, kick())
-        _place(out, i * beat + beat / 2.0, hat(rng))
+        place(out, i * beat, kick())
+        place(out, i * beat + beat / 2.0, hat(rng))
     return out
 
 
@@ -162,7 +104,7 @@ def pink_bursts(seconds: float = 3.0, seed: int = 2) -> Floats:
     t = np.arange(n) / RATE
     level = np.where(t < seconds / 3, 0.01, np.where(t < 2 * seconds / 3, 0.1, 0.4))
     bursts = np.where((t % 0.6) < 0.15, 4.0, 1.0)
-    return _mono(np.clip(noise * level * bursts * 0.3, -1.0, 1.0))
+    return stereo(np.clip(noise * level * bursts * 0.3, -1.0, 1.0))
 
 
 def silence(seconds: float = 1.0) -> Floats:
@@ -171,7 +113,7 @@ def silence(seconds: float = 1.0) -> Floats:
 
 def antiphase(seconds: float = 2.0) -> Floats:
     """Tones with the right channel inverted: a mono mix would cancel them."""
-    t = _time(seconds)
+    t = time_axis(seconds)
     x = (
         0.3 * np.sin(2.0 * np.pi * 100.0 * t)
         + 0.2 * np.sin(2.0 * np.pi * 1000.0 * t)
@@ -189,78 +131,6 @@ def medley(gain: float = 1.0) -> Floats:
 # ---------------------------------------------------------------- songs
 
 
-@dataclass
-class Song:
-    """A synthetic song and its true beats."""
-
-    frames: Capture
-    beats: list[float]  # seconds
-    bars: list[float]  # first beats of the bars, seconds
-    # Spans (seconds) without drums, where no beat can be heard
-    breaks: list[tuple[float, float]] = field(default_factory=list[tuple[float, float]])
-
-
-CHORDS = (
-    (220.0, 277.18, 329.63),  # A
-    (196.0, 246.94, 293.66),  # G
-    (174.61, 220.0, 261.63),  # F
-    (164.81, 207.65, 246.94),  # E
-)
-BASS = (55.0, 49.0, 43.65, 41.2)
-
-
-def song(
-    bpm: float,
-    bars: int,
-    style: str = 'four',
-    seed: int = 3,
-    end_bpm: float | None = None,
-    breakdown: tuple[int, int] | None = None,
-    swing: float = 0.0,
-) -> Song:
-    """
-    Kick, snare, hats, a bass note per beat and a chord per bar. `style`:
-    'four' (a kick on every beat) or 'rock' (kicks on 1 and 3, and the "and"
-    of 3). `end_bpm` drifts the tempo linearly. `breakdown` (first bar, bar
-    after the last) leaves the drums and bass out. `swing` delays every
-    second eighth by that share of an eighth.
-    """
-    rng = np.random.default_rng(seed)
-    count = bars * 4
-    end = bpm if end_bpm is None else end_bpm
-    beats: list[float] = []
-    t = 1.0
-    for i in range(count):
-        beats.append(t)
-        tempo = bpm + (end - bpm) * i / max(1, count - 1)
-        t += 60.0 / tempo
-    length = t + 1.5
-    out = np.zeros((round(length * RATE), 2))
-    breaks: list[tuple[float, float]] = []
-    for i, at in enumerate(beats):
-        bar, beat = divmod(i, 4)
-        period = (beats[i + 1] if i + 1 < count else t) - at
-        if beat == 0:
-            _place(out, at, strum(CHORDS[bar % 4], period * 4, 0.06))
-        if breakdown is not None and breakdown[0] <= bar < breakdown[1]:
-            if beat == 0 and bar == breakdown[0]:
-                breaks.append((at, beats[min(count - 1, breakdown[1] * 4)]))
-            continue
-        # The bass restrikes the bar's note on every beat: only the bar start changes it
-        _place(out, at, tone(BASS[bar % 4], period, 0.35, 0.3))
-        if style == 'four' or beat in (0, 2):
-            _place(out, at, kick())
-        if style == 'rock' and beat == 2:
-            _place(out, at + period / 2.0, kick(0.6))
-        if beat in (1, 3):
-            _place(out, at, snare(rng))
-        _place(out, at, hat(rng))
-        _place(out, at + period / 2.0 * (1.0 + swing), hat(rng, 0.12))
-    peak = float(np.max(np.abs(out)))
-    frames = capture(out * (0.7 / peak))
-    return Song(frames, beats, beats[::4], breaks)
-
-
 def pads(seconds: float = 20.0, seed: int = 4, noise_db: float | None = -50.0) -> Capture:
     """
     Slow chords that overlap and change at uneven times: no beat. A pink
@@ -274,19 +144,19 @@ def pads(seconds: float = 20.0, seed: int = 4, noise_db: float | None = -50.0) -
     while at < seconds:
         length = 3.0 + 4.0 * float(rng.random())
         chord = CHORDS[int(rng.random() * 4)]
-        _place(out, at, pad(chord, length, 0.12))
+        place(out, at, pad(chord, length, 0.12))
         at += 1.3 + 2.9 * float(rng.random())
     out *= 0.6 / float(np.max(np.abs(out)))
     if noise_db is not None:
-        out += _mono(_pink(rng, len(out)) * 0.6 * 10.0 ** (noise_db / 20.0))
+        out += stereo(_pink(rng, len(out)) * 0.6 * 10.0 ** (noise_db / 20.0))
     return capture(out)
 
 
 def two_tones(seconds: float = 20.0) -> Capture:
     """A steady, perfectly clean fifth (220 and 330 Hz): the tracker locks onto it."""
-    t = _time(seconds)
+    t = time_axis(seconds)
     x = 0.2 * np.sin(2.0 * np.pi * 220.0 * t) + 0.2 * np.sin(2.0 * np.pi * 329.63 * t)
-    return capture(_mono(x))
+    return capture(stereo(x))
 
 
 def piano(seconds: float = 20.0, seed: int = 5) -> Capture:
@@ -296,7 +166,7 @@ def piano(seconds: float = 20.0, seed: int = 5) -> Capture:
     at = 0.2
     while at < seconds:
         semitone = int(rng.random() * 36)
-        _place(out, at, piano_note(110.0 * 2.0 ** (semitone / 12.0), 1.5, 0.25))
+        place(out, at, piano_note(110.0 * 2.0 ** (semitone / 12.0), 1.5, 0.25))
         # exponential gaps, mean 1/3 s
         at += -math.log(1.0 - float(rng.random())) / 3.0 + 0.02
     return capture(out * (0.6 / float(np.max(np.abs(out)))))
@@ -323,7 +193,7 @@ def speech(seconds: float = 20.0, seed: int = 6) -> Capture:
         at += 0.3 + 0.9 * float(rng.random())
     pitch = 0.3 * np.sin(2.0 * np.pi * 140.0 * t + 3.0 * np.sin(2.0 * np.pi * 0.7 * t))
     x = (noise * 0.15 + pitch) * voiced
-    return capture(_mono(x * (0.6 / float(np.max(np.abs(x))))))
+    return capture(stereo(x * (0.6 / float(np.max(np.abs(x))))))
 
 
 def gap() -> Floats:

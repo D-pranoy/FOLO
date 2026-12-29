@@ -1,6 +1,6 @@
 # Spatial model, zones and projection
 
-Status: Accepted · Implementation: Partial (activation, defaults on creation, element positions, kernels, gather plans and mappings, run per zone by the node's output; not yet the Hue conversion)
+Status: Accepted · Implementation: Partial (activation, defaults on creation, element positions, kernels, gather plans and mappings, run per zone by the node's output, and the Hue conversion in the Hue provider's zone sync)
 
 Decided in [ADR-0006](../decisions/ADR-0006-spatial-model-zones-and-projection.md) and, for activation, defaults and the details of projection, [ADR-0036](../decisions/ADR-0036-controller-output.md).
 
@@ -22,7 +22,7 @@ A **zone** is a spatial setup: a room, a TV corner, a desk. A controller has any
 - A target may be a member of several zones.
 - **At any moment, at most one active zone drives a given target.** Activating a zone that shares targets with an active zone asks before taking them over.
 - Zones that share no targets run at the same time.
-- **Shared targets:** two targets are shared when they have the same id, **or** drive overlapping `(provider instance, address range)` within one provider instance: overlapping LED ranges, or at least one Hue channel in common. Two instances that happen to reach the same physical device aren't detected.
+- **Shared targets:** two targets **on one provider instance** are shared when they have the same id **or** overlapping addresses: overlapping LED ranges, or at least one Hue channel in common. The same id on two instances is two targets, since every WLED device calls its strip `strip` ([ADR-0046](../decisions/ADR-0046-same-target-id.md)). Two instances that happen to reach the same physical device aren't detected.
 - **Taking over:** activating a zone whose targets are shared with active zones answers with those zones as `conflicts` and changes nothing. With `take_over`, the conflicting zones are **deactivated entirely**, not only their shared targets, and the zone is activated ([client API](../specs/client-api.md#zone-activation)).
 - **Activation is stored, the effective state is derived.** The zone's `active` flag (default true) is stored and survives restarts. The **effective** state is the stored flag minus the losers of this check: when active zones share a target, the one that comes first in `zones.json` keeps it, and each later one is effectively inactive, with a warning in the log. The check runs on every load and every write of a zone, so:
   - of the zones that share a target, the one first in `zones.json` keeps it, whether the write added a zone or changed one; a new zone goes last, so a new zone that shares a target with an active one comes up effectively inactive, and nothing is refused
@@ -30,7 +30,7 @@ A **zone** is a spatial setup: a room, a TV corner, a desk. A controller has any
   - the file's flag isn't rewritten by the check; `GET /zones` gives the stored one, and `ZoneActivation.active` and the live channel give the effective one
 - **Details of the check:**
   - it goes through the zones in file order and a zone that lost holds nothing for the zones after it, so a chain of overlaps silences only the zones that must be
-  - a target with no provider instance yet shares a target only by id; one bound to an instance without an address has the default address (LED 0, one LED)
+  - a target with no provider instance yet shares a target only by id, and only with others that have none; one bound to an instance without an address has the default address (LED 0, one LED)
   - Hue channels are compared with channels only, and LED ranges with LED ranges, so a channel target and a range target on one instance never share
   - `take_over` also deactivates the other zones that are active in the file and share a target, the suppressed ones included, so the zone can't lose a target to a zone that comes before it in the file; its answer has no `conflicts`, since none is left
 - Only effectively active zones are rendered by the effect engine and driven by the controller ([control plane](control-plane.md#supervision)).
@@ -76,18 +76,29 @@ Zone types create default surfaces with **roles**, which scenes bind to ([conten
 
 ### Defaults
 
-Defaults are applied only when a zone is created through the API (a target added to an existing zone is not covered yet: the API has no such call apart from replacing the zone, and replacing never applies defaults), **never when a document is loaded or migrated**, so a migrated setup stays as the migration made it ([configuration model](../specs/config-model.md#migration-from-the-current-studiojson-version-1)):
+Defaults are applied only when a zone is created through the API (replacing a zone never applies them, so a client that adds a target to an existing zone writes its mapping itself: [below](#adding-a-target-to-an-existing-zone)), **never when a document is loaded or migrated**, so a migrated setup stays as the migration made it ([configuration model](../specs/config-model.md#migration-from-the-current-studiojson-version-1)):
 - `canvas.room`: 64 × 36 cells on the floor plane, covering the room, with **row 0 on the +y side**: the plane's origin is the corner at `(−x/2, +y/2, 0)`, with `u` along +x and `v` along −y.
 - `canvas.screen` (zones of type `screen` whose reference is a TV): 64 × 36 cells on the TV's plane, which comes from the reference object. At orientation 0 the TV faces the room: its centre is `reference.position`, its screen's normal points towards −y, and a viewer looking along +y sees +x to the right. Its rectangle has the origin corner at the top left as the viewer sees it, `(−w/2, 0, +h/2)` from the centre, with `u = (w, 0, 0)` and `v = (0, 0, −h)`, `w` and `h` being the reference's `size`. `orientation` then turns the rectangle about its centre: `yaw` about +z (counter-clockwise seen from above), then `pitch` about the TV's own x axis, then `roll` about its own y axis, in degrees. A zone whose reference isn't a TV has no `canvas.screen`. The default `reference.position` is `(0, 0, 0)`, the centre of the floor.
 - `strip.<target>`: one strip surface per line target, with the target's element count as its resolution.
 - One default mapping for each new target: a manual 1:1 mapping from its `strip.<target>` surface for a line target. For any other target, a plane mapping from `canvas.screen` in a `screen` zone with a TV (area kernel, edge `clamp`, so lights beside the screen sample its nearest edge), and from `canvas.room` otherwise.
-- A new surface lists the source `local`.
+- A new surface lists the source `local`. In the controller-only build, which has no local source, it lists the paired sources in the order of `sources.json`, and none while there are none ([ADR-0055](../decisions/ADR-0055-controller-image.md) D12, proposed).
 
 The node applies them in `POST /zones`, to each of `surfaces` and `mappings` the client left out of the body (an empty list counts as sent), after clamping. Edits (`PUT`), loading and migration never do. Choices the text above doesn't fix:
 - Surface and mapping ids are generated like any missing id. The roles are what scenes bind to.
 - The `canvas.room` plane is as wide and deep as the zone's `bounds` (`u = (x, 0, 0)`, `v = (0, −y, 0)`); the `canvas.screen` plane is the TV's rectangle turned by `Rz(yaw) · Rx(pitch) · Ry(roll)`, right-handed, about its centre.
 - A `strip.<target>` is unplaced (`placement` `none`), and a line target's manual mapping covers all its elements (`geometry.count`).
 - Only a zone that omits `mappings` gets default ones, and only for targets whose surface exists, so the 64-surface limit leaves the line targets past it unmapped. A `strip.<id>` role that would pass 64 characters is shortened: the start of the id and a hash of the whole id (FNV-1a, 8 hex digits) after a `-`, so it is deterministic and unique within the zone, with a warning in the log naming the zone and target. A `display` target no mapping. A `null` counts as left out. The `music`, `desk`, `room` and `custom` types differ in no default; only `screen` with a TV adds `canvas.screen`.
+
+### Adding a target to an existing zone
+
+The defaults give each line target a surface of its own, and a scene binds its strip role to one of them, so a second strip added that way would stay dark under the scene that plays. The UI therefore maps a target it adds onto a surface the zone's active scene has layers for (provisional):
+- **A line** takes its own `strip.<target>` when the scene has layers for that role, else the first strip surface the scene plays on, with one manual range from all of its cells (`cells_width` when set) to all of the line's elements, so the strip shows the whole scene over its length.
+- **A point or a grid** gets two mappings with `max`, so that it follows a scene of either kind: a plane mapping from the canvas the scene plays on, else from the zone's default canvas (`canvas.screen` in a screen zone with a TV, else `canvas.room`), and a manual range from such a strip surface, or the zone's first one, of which a point shows the mean. A missing `canvas.screen` is made, with a black background; a missing `canvas.room` only when the zone has no strip.
+- **A strip role of the scene without a surface** (its light was taken out of an older zone) becomes the role of a new strip surface for the line.
+- **Where the scene reaches nothing, or none plays,** the target shares the zone's first strip surface, else it gets what the defaults above would give it, and the UI says that it stays dark until a scene reaches it.
+- **The surfaces are chosen once,** when the target is added, and not again when another scene is applied.
+- **Taking a target out** removes its mappings and the strip surface that only it showed. The strip the scene plays on stays when no other strip has a target, so that the next one shows the scene again.
+- **A target the zone has already** (the same id, or overlapping addresses on one instance) is refused.
 
 ## Mappings and projection
 

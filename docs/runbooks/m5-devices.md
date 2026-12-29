@@ -1,6 +1,6 @@
 # M5 Devices
 
-Status: Accepted · Implementation: Partial (RB-13 steps 1–10)
+Status: Accepted · Implementation: Partial (RB-12 steps 1–8 and RB-13 steps 1–10; the live verification of both remains)
 
 ## RB-12: WLED provider
 
@@ -24,13 +24,13 @@ Status: Accepted · Implementation: Partial (RB-13 steps 1–10)
 9. **Live verification** per the [testing policy](../process/testing-policy.md).
 
 **Done when:** the fake suites are green and live verification has passed.
-**Status:** steps 1–8 are built in `crates/folo-provider-wled` ([WLED, Implementation](../integrations/wled.md#implementation)), with the fake device in its `testing` module. Step 9 is a person's. The node does not register the kind yet: RB-08's controller output does, with `WledKind::new()` and `DEFAULT_RATE_HZ`.
+**Status:** steps 1–8 are built in `crates/folo-provider-wled` ([WLED, Implementation](../integrations/wled.md#implementation)), with the fake device in its `testing` module. Step 9 is a person's. The node registers the kind and gives a new instance `DEFAULT_RATE_HZ`.
 
 ## RB-13: Hue provider and zone sync
 
 **Goal:** Hue entertainment streaming, managed configurations, zone sync and basic administration.
 **Depends on:** RB-08 step 6 (the [provider interface](../architecture/providers.md)).
-**Status:** steps 1–10 are done in `crates/folo-provider-hue` (see the [implementation notes](../integrations/hue.md#implementation-notes)). Zone sync runs when the `zone_sync` action is called; the node's automatic two-way sync and its use of the zone's stored `hue_sync` remain, as does step 11.
+**Status:** steps 1–10 are done in `crates/folo-provider-hue` (see the [implementation notes](../integrations/hue.md#implementation-notes)). The node syncs linked zones by itself from their stored `hue_sync` ([Hue](../integrations/hue.md#implementation-notes)); steps 3, 6 and 8 have their [UI](../integrations/hue.md#screens). Step 11 remains.
 
 1. **Fake bridge first:**
    - a REST double: `/api/config`, `/api` pairing (link-button states), `/auth/v1`, CLIP v2 resources and entertainment configuration CRUD, the event stream

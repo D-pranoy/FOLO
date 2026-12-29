@@ -1,25 +1,21 @@
 {
   "id": "ledfx-lava-lamp",
   "schema_version": 2,
-  "description": "LedFx-inspired. Slow blobs of color drift along the strip; the bass nudges them faster and brighter.",
+  "description": "LedFx-inspired. Large soft blobs of color drift slowly along, brighter with the lows.",
   "hints": {
-    "tempo": "Slow",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-lava-lamp",
     "name": "Lava lamp",
     "tags": [
-      "LedFx",
-      "Ambient",
-      "Lo-fi",
-      "Chill"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "Lava",
+          "name": "Blobs",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"

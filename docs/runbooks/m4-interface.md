@@ -1,11 +1,21 @@
 # M4 Interface
 
-Status: Accepted · Implementation: Partial (RB-11 steps 1 to 5)
+Status: Accepted · Implementation: Partial (RB-11 as noted there)
 
 ## RB-11: User interface
 
 **Goal:** the new UI with full parity, the glass visual design, Hue-style zone setup, wizards and touch-first layouts.
 **Depends on:** RB-07, RB-08, RB-09.
+**Status:**
+- **Steps 1 to 7** are done.
+- **Step 8:** every section has its page. Missing: Hue administration beyond pairing, sync and who uses the bridge, and a WLED PIN (Devices); start at sign-in (System); the flash limiter of one zone (Zones). Home and Scenes list only zones with a strip.
+- **Step 9:** type, lights with badges, adding and taking out lights later, dragging and drawing on the map, heights, grid wiring, the test patterns and the quick fixes are done. Missing: Hyperion's positions.
+- **Step 10:** the wizard frame and the first runs with the flash warning are done, and so are the tasks add a source, create a zone, add WLED, pair a Hue bridge and set up screen sync, with the protected-content banner. Missing: adding a device as a task, and start at sign-in (RB-19).
+- **Step 11** is done.
+- **Step 12** is done.
+- **Step 13** is done for pasted codes (`ui/src/lib/hosts`). Scanning isn't: a browser on plain HTTP has no camera.
+- **Step 14:** demo mode is done (`folo run --demo`). The browser tests run against a mocked node so far.
+- **Step 15** remains.
 
 1. **Scaffold `ui/`:** Vite, Svelte 5, TypeScript strict, ESLint (flat config) and Prettier, vitest, Playwright; no CDN; system fonts. The build output is served by the controller.
 2. **Visual design foundation** per the [visual design specification](../specs/visual-design.md):
@@ -45,11 +55,11 @@ Status: Accepted · Implementation: Partial (RB-11 steps 1 to 5)
    - placement map: drag, draw, grids, height snaps, imported positions
    - the live position test pattern (after confirmation); identify and sweeps; quick fixes
 10. **Wizards:** first run for controller, source and client; the add-WLED, pair-Hue, add-source, create-zone, add-device and enable-screen-sync tasks. One decision per screen; skippable and resumable.
-    - **Screen sync** ([RB-14](m6-screen.md)): pick the screen, the operating system's consent step, a black-bar preview drawn from the reported bars over the zone's surface, and start at sign-in. The screen's state comes from the source's `screen` status, which carries no pixels.
+    - **Screen sync** ([RB-14](m6-screen.md)): pick the screen, the operating system's consent step, a black-bar preview drawn from the reported bars over the zone's surface, and start at sign-in. The screen's state comes from the source's `screen` status, which carries no pixels. The steps are in [user interface](../architecture/ui.md#wizards). Start at sign-in waits for RB-19, which brings its API.
     - **Protected content:** a banner on the zone when the status says `protected`; the Windows privacy-setting hint when the status gives a `settings_uri`.
 11. **Responsive and touch:**
     - breakpoints at 600 and 1024 px; bottom navigation and glass bottom sheets on phones
-    - 48 dp targets; no hover-only controls; previews while pressed or active; long-press menus; pinch and pan; steppers
+    - 48 dp targets; no hover-only controls; previews while pressed; long-press menus; pinch and pan; steppers
 12. **Accessibility:** keyboard paths for canvas edits, focus management, `aria-controls`, contrast fixes.
 13. **Hosts:** the in-UI host switcher for browser clients, which navigates to other controllers' UIs. Hosts are added by scanning or pasting a connect code.
 14. **End-to-end tests:**

@@ -6,6 +6,7 @@ type Schemas = components["schemas"];
 
 export type State = Schemas["State"];
 export type Info = Schemas["Info"];
+export type FlashWarning = Schemas["FlashWarning"];
 export type ZonesDocument = Schemas["zones"];
 export type ShowDocument = Schemas["show"];
 export type ProvidersDocument = Schemas["providers"];

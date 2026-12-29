@@ -1,25 +1,21 @@
 {
   "id": "ledfx-marching",
   "schema_version": 2,
-  "description": "LedFx-inspired. Narrow bands of color march along the strip and lurch ahead on the beat.",
+  "description": "LedFx-inspired. Short blobs of color march along, faster and brighter with the lows.",
   "hints": {
-    "tempo": "Medium",
     "source": "LedFx"
   },
   "scene": {
     "id": "ledfx-marching",
     "name": "Marching",
     "tags": [
-      "LedFx",
-      "Hip-hop",
-      "R&B",
-      "Chill"
+      "LedFx"
     ],
     "layers_by_role": {
       "strip.main": [
         {
           "id": "1",
-          "name": "March",
+          "name": "Blobs",
           "effect": {
             "id": "audio-visualizer",
             "version": "1.0.0"

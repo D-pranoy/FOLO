@@ -12,16 +12,24 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{delete, get, post};
 use folo_pairing::noise::MAX_MESSAGE;
 use folo_supervisor::capture::{self, MAX_MESSAGE_BYTES};
 use folo_supervisor::link::{HANDSHAKE_TIMEOUT, SUBPROTOCOL};
-use folo_supervisor::{LinkSocket, Message};
+use folo_supervisor::{LinkReader, LinkSocket, LinkWriter, Message, SplitSocket};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::json;
 use tokio::net::TcpListener;
 
+use crate::access::{self, AuditLine, Caller, needs_admin};
+use crate::cli::LOOPBACK_NEEDS_KEY;
 use crate::node::Node;
-use crate::{api, apply_api, backup_api, join, library_api, live, source_links, ui};
+use crate::{
+    api, apply_api, asking, auth_api, backup_api, clients_api, cors, flash_warning, found, ingest,
+    ingest_api, join, join_requests, library_api, live, pairing, source_links, switching,
+    system_api, ui, updates,
+};
 
 /// The client API's body limit (docs/specs/client-api.md#conventions).
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -40,13 +48,22 @@ const ZIP_ROUTES: [(Method, &str); 2] = [
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 /// Endpoints other machines may call without a key: they use their own
 /// proofs, or reveal nothing (ADR-0035 D1).
-const WITHOUT_KEY: [&str; 5] = [
-    "/api/v1/health",
-    "/api/v1/source-link",
-    "/api/v1/capture-link",
-    "/api/v1/auth/login",
-    "/api/v1/auth/requests",
+const WITHOUT_KEY: [(Method, &str); 7] = [
+    (Method::GET, "/api/v1/health"),
+    (Method::GET, "/api/v1/source-link"),
+    (Method::GET, "/api/v1/capture-link"),
+    // They check an ingest token themselves, which no other route takes (ADR-0050 D2)
+    (Method::GET, ingest::SURFACES),
+    (Method::GET, ingest::LOCAL),
+    (Method::POST, "/api/v1/auth/login"),
+    (Method::POST, "/api/v1/auth/requests"),
 ];
+/// What answers loopback clients only (api.rs `loopback_only`) and changes
+/// nothing. Where those need a key, it must be an admin's: it was for the
+/// owner of the machine (ADR-0055 D8).
+const LOOPBACK_ONLY: [&str; 2] = ["/api/v1/system/status", "/api/v1/system/join-request"];
+/// The live channel also takes a key in its first message (live.rs).
+const LIVE: &str = "/api/v1/live";
 /// The UI's Content Security Policy (docs/architecture/security.md#rules).
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; \
@@ -69,19 +86,6 @@ pub async fn serve(
     )
     .with_graceful_shutdown(stop)
     .await
-}
-
-/// An endpoint whose subsystem arrives with `runbook` (ADR-0035 D2).
-fn later(runbook: &'static str) -> impl Fn() -> std::future::Ready<Response> + Clone {
-    move || std::future::ready(api::not_implemented(runbook))
-}
-
-fn later_get(runbook: &'static str) -> MethodRouter<Arc<Node>> {
-    get(later(runbook))
-}
-
-fn later_post(runbook: &'static str) -> MethodRouter<Arc<Node>> {
-    post(later(runbook))
 }
 
 /// The content library's paths (RB-09), apart for `router`'s length.
@@ -112,6 +116,110 @@ fn library_routes() -> Router<Arc<Node>> {
             get(library_api::preview),
         )
         .route(&v1("/library/items"), get(library_api::items))
+}
+
+/// The paths of client access (RB-15), apart for `router`'s length.
+fn access_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(
+            &v1("/clients"),
+            get(clients_api::clients).post(clients_api::issue),
+        )
+        .route(
+            &v1("/clients/{id}"),
+            get(clients_api::client).delete(clients_api::revoke),
+        )
+        .route(&v1("/auth/login"), post(auth_api::login))
+        .route(&v1("/auth/logout"), post(auth_api::logout))
+        .route(
+            &v1("/auth/requests"),
+            get(auth_api::requests).post(auth_api::request),
+        )
+        .route(&v1("/auth/requests/{id}/approve"), post(auth_api::approve))
+        .route(&v1("/auth/requests/{id}/reject"), post(auth_api::reject))
+}
+
+/// The paths of ingest (RB-16 step 8), apart for `router`'s length.
+fn ingest_routes() -> Router<Arc<Node>> {
+    Router::new()
+        .route(ingest::SURFACES, get(ingest::surfaces))
+        .route(ingest::LOCAL, get(ingest::local))
+        .route(
+            "/api/v1/ingest/tokens",
+            get(ingest_api::tokens).post(ingest_api::issue),
+        )
+        .route("/api/v1/ingest/tokens/{id}", delete(ingest_api::revoke))
+}
+
+/// The updates' paths (RB-17), apart for `router`'s length.
+fn update_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/updates"), get(updates::api::list))
+        .route(&v1("/updates/check"), post(updates::api::check))
+        .route(&v1("/updates/approve"), post(updates::api::approve_several))
+        .route(&v1("/updates/{node}/approve"), post(updates::api::approve))
+        .route(&v1("/updates/{node}/skip"), post(updates::api::skip))
+        .route(
+            &v1("/updates/policy"),
+            get(updates::api::policy).put(updates::api::put_policy),
+        )
+}
+
+/// The sources' paths, apart for `router`'s length.
+fn source_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/sources"), get(api::sources))
+        .route(
+            &v1("/sources/{id}"),
+            get(api::source)
+                .put(api::put_source)
+                .delete(source_links::unpair),
+        )
+        .route(&v1("/sources/{id}/inputs"), get(api::source_inputs))
+        .route(&v1("/sources/{id}/media"), get(api::source_media))
+        .route(&v1("/sources/{id}/media/art"), get(api::source_media_art))
+        .route(
+            &v1("/sources/{id}/media/control"),
+            post(api::source_media_control),
+        )
+        .route(
+            &v1("/sources/invites"),
+            get(source_links::invites).post(source_links::create_invite),
+        )
+        .route(
+            &v1("/sources/invites/{id}"),
+            delete(source_links::cancel_invite),
+        )
+        .route(&v1("/sources/handover"), post(switching::hand_over))
+        .route(&v1("/sources/join-requests"), get(join_requests::list))
+        .route(
+            &v1("/sources/join-requests/{id}/approve"),
+            post(join_requests::approve),
+        )
+        .route(
+            &v1("/sources/join-requests/{id}/reject"),
+            post(join_requests::reject),
+        )
+}
+
+/// The paths of joining a controller, apart for `router`'s length.
+fn joining_routes() -> Router<Arc<Node>> {
+    let v1 = |path: &str| format!("/api/v1{path}");
+    Router::new()
+        .route(&v1("/system/join"), post(join::join))
+        .route(&v1("/system/leave"), post(switching::leave))
+        .route(
+            &v1("/system/join-request"),
+            get(asking::state)
+                .post(asking::start)
+                .delete(asking::cancel),
+        )
+        .route(&v1("/system/join-request/confirm"), post(asking::confirm))
+        .route(&v1("/system/controllers/discover"), post(found::discover))
+        .route(&v1("/system/identity"), get(source_links::identity))
 }
 
 /// Every path of specs/openapi.yaml, with the methods it lists.
@@ -149,58 +257,28 @@ pub fn router(node: Arc<Node>) -> Router {
             &v1("/providers/{id}/admin/{action}"),
             get(api::get_provider_admin).post(api::post_provider_admin),
         )
-        .route(&v1("/providers/{id}/hue/pair"), later_post("RB-13"))
-        .route(&v1("/sources"), get(api::sources))
-        .route(
-            &v1("/sources/{id}"),
-            get(api::source).put(api::put_source).delete(later("RB-16")),
-        )
-        .route(&v1("/sources/{id}/inputs"), get(api::source_inputs))
-        .route(&v1("/sources/{id}/media"), get(api::source_media))
-        .route(&v1("/sources/{id}/media/art"), get(api::source_media_art))
-        .route(
-            &v1("/sources/{id}/media/control"),
-            post(api::source_media_control),
-        )
-        .route(&v1("/sources/invites"), post(source_links::create_invite))
-        .route(&v1("/sources/join-requests"), later_get("RB-16"))
-        .route(
-            &v1("/sources/join-requests/{id}/approve"),
-            later_post("RB-16"),
-        )
-        .route(
-            &v1("/sources/join-requests/{id}/reject"),
-            later_post("RB-16"),
-        )
+        .route(&v1("/providers/hue/probe"), post(pairing::hue_probe))
+        .route(&v1("/providers/{id}/hue/pair"), post(pairing::hue_pair))
+        .merge(source_routes())
         .merge(library_routes())
-        .route(&v1("/clients"), later_get("RB-15").post(later("RB-15")))
+        .merge(access_routes())
+        .merge(update_routes())
+        .route(&v1("/system"), get(api::system).put(system_api::put))
         .route(
-            &v1("/clients/{id}"),
-            later_get("RB-15").delete(later("RB-15")),
+            &v1("/system/flash-warning"),
+            get(flash_warning::get).post(flash_warning::post),
         )
-        .route(&v1("/updates"), later_get("RB-17"))
-        .route(&v1("/updates/{node}/approve"), later_post("RB-17"))
-        .route(&v1("/updates/{node}/skip"), later_post("RB-17"))
-        .route(
-            &v1("/updates/policy"),
-            later_get("RB-17").put(later("RB-17")),
-        )
-        .route(&v1("/system"), get(api::system).put(later("RB-15")))
         .route(&v1("/system/status"), get(api::system_status))
         .route(&v1("/system/reload"), post(api::system_reload))
-        .route(&v1("/system/join"), post(join::join))
+        .merge(joining_routes())
         .route(&v1("/system/logs"), get(api::system_logs))
         .route(&v1("/system/backup"), get(backup_api::backup))
         .route(
             &v1("/system/restore"),
             post(backup_api::restore).layer(DefaultBodyLimit::max(RESTORE_BODY_LIMIT)),
         )
-        .route(&v1("/auth/login"), later_post("RB-15"))
-        .route(&v1("/auth/logout"), later_post("RB-15"))
-        .route(&v1("/auth/requests"), later_post("RB-15"))
-        .route(&v1("/auth/requests/{id}/approve"), later_post("RB-15"))
         .route(&v1("/live"), get(live::live))
-        .route(&v1("/ingest/surfaces"), later_get("RB-16"))
+        .merge(ingest_routes())
         .route(&v1("/source-link"), get(source_link))
         .route(&v1("/capture-link"), get(capture_link))
         // Only requests a route takes; the rest get their 404 or 405
@@ -242,28 +320,53 @@ async fn headers(request: Request, next: Next) -> Response {
     response
 }
 
-/// The Host and Origin checks, the client's address and authentication, in that order
-/// (docs/specs/client-api.md#request-checks).
+/// [`checked`], sending a session in use its cookie again once a day, so a
+/// browser keeps it as long as the node keeps the session (ADR-0044 D4).
 async fn guard(
     State(node): State<Arc<Node>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Response {
+    let headers = request.headers().clone();
+    let app = cors::app_origin(&request);
+    let mut by_session = false;
+    let mut response = checked(&node, peer, request, next, app, &mut by_session).await;
+    if let Some(origin) = app {
+        cors::let_read(origin, response.headers_mut());
+    }
+    // Logging out sets the cookie itself
+    if by_session
+        && !response.headers().contains_key(header::SET_COOKIE)
+        && let Some(cookie) = node.access.renewed_cookie(&headers)
+    {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+/// The Host and Origin checks, the client's address and authentication, in that order
+/// (docs/specs/client-api.md#request-checks). `app` is the app's origin the
+/// request came from, if it did; `by_session` tells whether the request relied
+/// on its session.
+async fn checked(
+    node: &Arc<Node>,
+    peer: SocketAddr,
+    mut request: Request,
+    next: Next,
+    app: Option<&'static str>,
+    by_session: &mut bool,
+) -> Response {
     let remote_access = node.settings().settings.remote_access.enabled;
-    if !host_allowed(&node, request.headers()) {
+    if !host_allowed(node, request.headers()) {
         return error(
             StatusCode::FORBIDDEN,
             "host_not_allowed",
             "the Host header isn't allowed",
         );
     }
-    if !origin_allowed(&node, request.headers()) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "origin_not_allowed",
-            "requests from other sites aren't served",
-        );
+    if app.is_none() && !origin_allowed(node, request.headers()) {
+        return other_site();
     }
     // A dual-stack listener sees 127.0.0.1 as ::ffff:127.0.0.1
     let ip = peer.ip().to_canonical();
@@ -276,21 +379,78 @@ async fn guard(
             "this client's address isn't served",
         );
     }
-    let path = request.uri().path();
-    if !loopback && path.starts_with("/api/") && !WITHOUT_KEY.contains(&path) {
-        // Client keys and sessions arrive with RB-15; until then none is valid
-        return error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "a client key is needed",
-        );
+    if app.is_some() && cors::is_preflight(&request) {
+        return cors::preflight();
     }
-    next.run(request).await
+    let path = request.uri().path();
+    let open = !path.starts_with("/api/")
+        || WITHOUT_KEY
+            .iter()
+            .any(|(method, open)| method == request.method() && *open == path);
+    // An app always needs its key: `tauri://localhost` only looks like a loopback
+    // name, and its cookies aren't this site's
+    let local = loopback && !LOOPBACK_NEEDS_KEY && app.is_none();
+    let caller = if local && by_loopback_names(request.headers()) {
+        Caller::local()
+    } else if open {
+        return next.run(request).await;
+    } else if let Some(key) = access::bearer(request.headers()) {
+        match node.access.check(node, ip, key).await {
+            Ok(caller) => caller,
+            Err(denied) => return denied.response(),
+        }
+    } else if app.is_none()
+        && let Some(caller) = node.access.session(node, request.headers()).await
+    {
+        if !own_origin(request.headers()) {
+            return other_site();
+        }
+        *by_session = true;
+        caller
+    } else if path == LIVE {
+        return next.run(request).await;
+    } else {
+        return access::unauthorized();
+    };
+    let admin_only = needs_admin(request.method(), path)
+        || (LOOPBACK_NEEDS_KEY && LOOPBACK_ONLY.contains(&path));
+    if open || !admin_only {
+        request.extensions_mut().insert(caller);
+        return next.run(request).await;
+    }
+    if request.method().is_safe() {
+        if !caller.admin {
+            return access::insufficient_scope();
+        }
+        request.extensions_mut().insert(caller);
+        return next.run(request).await;
+    }
+    let mut line = AuditLine::new(node, caller.name(), request.method(), path);
+    if !caller.admin {
+        let refused = access::insufficient_scope();
+        line.answered(refused.status());
+        return refused;
+    }
+    request.extensions_mut().insert(caller);
+    // On a task of its own: a client that hangs up drops this future, and a
+    // change that has begun must end, with its line in the log (ADR-0044 D7)
+    let answer = tokio::spawn(async move {
+        let response = next.run(request).await;
+        line.answered(response.status());
+        response
+    });
+    answer.await.unwrap_or_else(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the request failed",
+        )
+    })
 }
 
 /// The private ranges remote access serves (docs/architecture/security.md#rules):
 /// RFC 1918, link-local and unique-local IPv6.
-fn private(ip: IpAddr) -> bool {
+pub(crate) fn private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
@@ -324,18 +484,60 @@ async fn json_only(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// The loopback names, plus `remote_access.allowed_hosts` while remote
-/// access is on (docs/architecture/security.md).
+/// The loopback names, and while remote access is on also the node's names
+/// and private addresses (docs/architecture/security.md): DNS rebinding needs
+/// a name of the attacker's, so an address is safe here (ADR-0044 D9).
 fn host_allowed(node: &Node, headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };
-    name_allowed(node, host_name(host))
+    let name = host_name(host);
+    let address = || name.parse::<IpAddr>().is_ok_and(private);
+    name_allowed(node, name) || (node.settings().settings.remote_access.enabled && address())
+}
+
+fn other_site() -> Response {
+    error(
+        StatusCode::FORBIDDEN,
+        "origin_not_allowed",
+        "requests from other sites aren't served",
+    )
+}
+
+/// Whether a request names the node by a loopback name only, in its `Host` and
+/// in its `Origin` when it has one. A page can't have such a name from
+/// elsewhere, while a LAN name could be taken over on the LAN: a client on
+/// this machine that uses one needs a key like any other (ADR-0044 D9).
+pub(crate) fn by_loopback_names(headers: &HeaderMap) -> bool {
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    let loopback = |authority: &str| LOOPBACK_HOSTS.contains(&host_name(authority));
+    let origin = text(header::ORIGIN).and_then(|o| o.split_once("://"));
+    text(header::HOST).is_some_and(loopback)
+        && (!headers.contains_key(header::ORIGIN) || origin.is_some_and(|(_, o)| loopback(o)))
+}
+
+/// Whether an `Origin`, when there is one, is the node's own, port included:
+/// cookies don't tell ports apart, so a session needs it (ADR-0044 D4).
+fn own_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let authority = origin.to_str().ok().and_then(|o| o.split_once("://"));
+    authority
+        .zip(host)
+        .is_some_and(|((_, authority), host)| authority.eq_ignore_ascii_case(host))
 }
 
 /// Whether a browser's `Origin` header, when it sends one, names the node
 /// the way the Host check allows: a page on another site can't use the API
 /// or the live channel through a loopback client (`null` origins included).
+/// A private address must be the request's own `Host`: otherwise a page on any
+/// device of the LAN would pass.
 fn origin_allowed(node: &Node, headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
@@ -346,6 +548,7 @@ fn origin_allowed(node: &Node, headers: &HeaderMap) -> bool {
         .and_then(|o| o.split_once("://"))
         .map(|(_, rest)| rest.split('/').next().unwrap_or_default());
     authority.is_some_and(|a| !a.is_empty() && name_allowed(node, host_name(a)))
+        || own_origin(headers)
 }
 
 fn name_allowed(node: &Node, name: &str) -> bool {
@@ -353,13 +556,19 @@ fn name_allowed(node: &Node, name: &str) -> bool {
         return true;
     }
     let settings = node.settings();
-    settings.settings.remote_access.enabled
-        && settings
-            .settings
-            .remote_access
-            .allowed_hosts
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(name))
+    let remote = &settings.settings.remote_access;
+    let same = |other: &str| other.eq_ignore_ascii_case(name);
+    remote.enabled
+        && (remote.allowed_hosts.iter().any(|host| same(host))
+            || same(&node.name)
+            || same(&local_name(&node.name)))
+}
+
+/// The computer's name as mDNS gives it: its first label with `.local`, so
+/// `pc.example.com` is `pc.local`.
+pub(crate) fn local_name(name: &str) -> String {
+    let label = name.split('.').next().unwrap_or_default();
+    format!("{label}.local")
 }
 
 /// The name in a Host header, without its port or IPv6 brackets.
@@ -424,7 +633,8 @@ async fn source_link(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     upgrade: Result<WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
-    let loopback = peer.ip().to_canonical().is_loopback();
+    // Where loopback isn't trusted there is no engine either: strangers all
+    let loopback = !LOOPBACK_NEEDS_KEY && peer.ip().to_canonical().is_loopback();
     if !loopback && node.role != "controller" {
         return source_links::not_a_controller(StatusCode::FORBIDDEN);
     }
@@ -434,7 +644,7 @@ async fn source_link(
     let mut turn = None;
     if !loopback {
         // Strangers may send little, and few of them at once (ADR-0040 D8)
-        turn = node.sources.handshake_turn();
+        turn = node.sources.handshake_turn(peer.ip());
         if turn.is_none() {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -450,9 +660,14 @@ async fn source_link(
         .protocols([SUBPROTOCOL])
         .on_upgrade(move |socket| async move {
             let mut socket = Socket::new(socket);
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()).await {
+            let evicted = turn.as_mut().map(|(_, evicted)| evicted);
+            let first = tokio::select! {
+                first = tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()) => first,
+                () = source_links::until_evicted(evicted) => Ok(None),
+            };
+            match first {
                 Ok(Some(Message::Binary(first))) => {
-                    source_links::serve(node, socket.socket, &first, turn).await;
+                    source_links::serve(node, socket.socket, &first, peer.ip(), turn).await;
                 }
                 Ok(Some(first)) => {
                     socket.first = Some(first);
@@ -473,7 +688,7 @@ async fn capture_link(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     upgrade: Result<WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
-    let loopback = peer.ip().to_canonical().is_loopback();
+    let loopback = !LOOPBACK_NEEDS_KEY && peer.ip().to_canonical().is_loopback();
     if !loopback {
         return error(
             StatusCode::FORBIDDEN,
@@ -546,9 +761,66 @@ impl LinkSocket for Socket {
     }
 }
 
+impl SplitSocket for Socket {
+    type Reader = SocketReader;
+    type Writer = SocketWriter;
+
+    fn split(self) -> (Self::Reader, Self::Writer) {
+        let (writer, stream) = self.socket.split();
+        let first = self.first;
+        (SocketReader { stream, first }, SocketWriter(writer))
+    }
+}
+
+/// The reading half of a [`Socket`].
+pub struct SocketReader {
+    stream: SplitStream<WebSocket>,
+    first: Option<Message>,
+}
+
+impl LinkReader for SocketReader {
+    async fn recv(&mut self) -> Option<Message> {
+        if let Some(first) = self.first.take() {
+            return Some(first);
+        }
+        loop {
+            match self.stream.next().await?.ok()? {
+                ws::Message::Text(text) => return Some(Message::Text(text.as_str().to_owned())),
+                ws::Message::Binary(bytes) => return Some(Message::Binary(bytes.to_vec())),
+                ws::Message::Ping(_) | ws::Message::Pong(_) => {}
+                ws::Message::Close(_) => return None,
+            }
+        }
+    }
+}
+
+/// The writing half of a [`Socket`].
+pub struct SocketWriter(SplitSink<WebSocket, ws::Message>);
+
+impl LinkWriter for SocketWriter {
+    async fn send(&mut self, message: Message) -> bool {
+        let message = match message {
+            Message::Text(text) => ws::Message::Text(text.into()),
+            Message::Binary(bytes) => ws::Message::Binary(bytes.into()),
+        };
+        self.0.send(message).await.is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computers_mdns_name_is_its_first_label() {
+        for (name, local) in [
+            ("tv", "tv.local"),
+            ("tv.local", "tv.local"),
+            ("TV.example.com", "TV.local"),
+        ] {
+            assert_eq!(local_name(name), local);
+        }
+    }
 
     #[test]
     fn host_names_lose_their_port_and_brackets() {
@@ -670,8 +942,7 @@ mod tests {
 
     #[tokio::test]
     async fn with_remote_access_the_lan_needs_a_key_for_the_api() {
-        // Health and the UI's files need no key; the rest of the API does,
-        // and no key is valid before RB-15
+        // Health and the UI's files need no key; the rest of the API does
         let (status, _, body) = ask(REMOTE, LAN_PEER, get("/api/v1/health", "tv.local:8777")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let (status, headers, _) = ask(REMOTE, LAN_PEER, get("/", "tv.local:8777")).await;
@@ -689,7 +960,11 @@ mod tests {
         let (status, _, body) = ask(&source, LAN_PEER, link()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"]["code"], "not_a_controller");
-        for path in ["/api/v1/state", "/api/v1/system/status", "/api/v1/live"] {
+        for path in [
+            "/api/v1/state",
+            "/api/v1/system/status",
+            "/api/v1/auth/requests",
+        ] {
             let (status, headers, body) = ask(REMOTE, LAN_PEER, get(path, "tv.local")).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
             assert_eq!(body["error"]["code"], "unauthorized");
@@ -753,18 +1028,70 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
+    /// The status reads `secrets.json`. A disk that takes its time must hold up
+    /// that request only, not the thread every link and timer runs on: this
+    /// test has just one.
     #[tokio::test]
-    async fn later_subsystems_answer_501_with_their_run_book() {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri("/api/v1/updates")
-            .header(header::HOST, "localhost")
-            .body(Body::empty())
-            .unwrap();
-        let (status, _, body) = ask("", "127.0.0.1:50000", request).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(body["error"]["code"], "not_implemented");
-        assert_eq!(body["error"]["details"]["runbook"], "RB-17");
+    async fn a_slow_secrets_file_holds_up_nothing_but_the_status() {
+        let dir = Dir::new();
+        let node = crate::node::for_tests(&dir.0, "");
+        let secrets = Arc::clone(&node.secrets);
+        let (held, holding) = std::sync::mpsc::channel();
+        let slow = std::time::Duration::from_secs(2);
+        let writer = std::thread::spawn(move || {
+            secrets.update(|_| {
+                held.send(()).unwrap();
+                std::thread::sleep(slow);
+            })
+        });
+        holding.recv().unwrap();
+        let started = std::time::Instant::now();
+        let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let status = router(Arc::clone(&node))
+            .layer(MockConnectInfo(peer))
+            .oneshot(get("/api/v1/system/status", "localhost"));
+        let status = tokio::spawn(status);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Nor any other request, all of which look at the settings
+        let health = router(Arc::clone(&node))
+            .layer(MockConnectInfo(peer))
+            .oneshot(get("/api/v1/health", "localhost"));
+        assert_eq!(health.await.unwrap().status(), StatusCode::OK);
+        assert!(started.elapsed() < slow / 2, "the thread was held up");
+        assert_eq!(status.await.unwrap().unwrap().status(), StatusCode::OK);
+        writer.join().unwrap().unwrap();
+        node.capture.shutdown().await;
+        node.supervisor.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_lan_reaches_the_node_by_its_names_and_addresses() {
+        for (host, status) in [
+            ("test:8777", 200),
+            ("TEST.local:8777", 200),
+            ("192.168.1.5:8777", 200),
+            ("[fd00::5]:8777", 200),
+            ("8.8.8.8:8777", 403),
+            ("test.evil.example", 403),
+        ] {
+            let (answer, _, _) = ask(REMOTE, LAN_PEER, get("/api/v1/health", host)).await;
+            assert_eq!(answer.as_u16(), status, "{host}");
+            let (answer, _, _) = ask("", "127.0.0.1:1", get("/api/v1/health", host)).await;
+            assert_eq!(answer, StatusCode::FORBIDDEN, "{host}");
+        }
+        // A page served by another device of the LAN isn't the node's
+        for (host, origin, status) in [
+            ("192.168.1.5:8777", "http://192.168.1.5:8777", 200),
+            ("192.168.1.5:8777", "http://192.168.1.9", 403),
+            ("localhost:8777", "http://192.168.1.9", 403),
+            ("localhost:8777", "http://test.local:8777", 200),
+        ] {
+            let mut request = get("/api/v1/health", host);
+            let origin_header = origin.parse().unwrap();
+            request.headers_mut().insert(header::ORIGIN, origin_header);
+            let (answer, _, _) = ask(REMOTE, "127.0.0.1:1", request).await;
+            assert_eq!(answer.as_u16(), status, "{host} {origin}");
+        }
     }
 
     #[test]

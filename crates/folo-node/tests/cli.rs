@@ -74,9 +74,42 @@ fn status_without_a_node_reads_the_files_and_changes_nothing() {
 }
 
 #[test]
-fn reload_without_a_node_exits_with_3() {
+fn health_without_a_node_exits_with_1() {
     let home = Home::new();
-    assert_eq!(status_code(&folo(&home.0, &["reload"])), 3);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let output = folo(&home.0, &["health", "--port", &port.to_string()]);
+    assert_eq!(status_code(&output), 1, "{output:?}");
+    assert_eq!(entries(&home.0), Vec::<String>::new());
+}
+
+#[test]
+fn commands_for_a_running_node_exit_with_3_without_one() {
+    let home = Home::new();
+    for command in ["reload", "controllers", "ask", "identity"] {
+        assert_eq!(status_code(&folo(&home.0, &[command])), 3, "{command}");
+    }
+}
+
+#[test]
+fn the_flash_warning_is_answered_on_a_running_node_only() {
+    let home = Home::new();
+    for args in [
+        &["flash-warning"][..],
+        &["flash-warning", "--limiter", "off"],
+    ] {
+        let output = folo(&home.0, args);
+        assert_eq!(status_code(&output), 3, "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.starts_with("Photosensitivity warning."), "{text}");
+    }
+    assert_eq!(entries(&home.0), Vec::<String>::new());
+    // A new home would be held, and `folo status` says so
+    let output = folo(&home.0, &["status"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("light output is off"), "{text}");
+    assert!(text.contains("folo flash-warning"), "{text}");
 }
 
 #[test]
@@ -88,17 +121,27 @@ fn import_without_a_studio_json_fails() {
 }
 
 #[test]
-fn later_commands_say_so_and_usage_errors_exit_with_2() {
+fn usage_errors_exit_with_2() {
     let home = Home::new();
-    for args in [&["token", "show"][..], &["pair", "reset"]] {
-        let output = folo(&home.0, args);
-        assert_eq!(status_code(&output), 1, "{args:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("arrives with RB-1"),
-            "{args:?}"
-        );
-    }
     for args in [&["--bogus"][..], &["--port", "9000", "status"]] {
         assert_eq!(status_code(&folo(&home.0, args)), 2, "{args:?}");
     }
+}
+
+#[test]
+fn the_master_key_is_shown_and_rotated_from_its_file() {
+    let home = Home::new();
+    let key_of = |output: &Output| {
+        assert_eq!(status_code(output), 0, "{output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    // No node has run here: there's no key to show, and none is made
+    assert_eq!(status_code(&folo(&home.0, &["token", "show"])), 1);
+    std::fs::create_dir_all(home.0.join("data")).unwrap();
+    let first = key_of(&folo(&home.0, &["token", "rotate"]));
+    assert!(first.starts_with("folo_c_") && first.len() == 50);
+    assert_eq!(key_of(&folo(&home.0, &["token", "show"])), first);
+    let second = key_of(&folo(&home.0, &["token", "rotate"]));
+    assert_ne!(first, second);
+    assert_eq!(key_of(&folo(&home.0, &["token", "show"])), second);
 }

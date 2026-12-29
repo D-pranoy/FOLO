@@ -16,11 +16,26 @@ workspace = true
 name = "folo"
 path = "src/main.rs"
 
+# `--no-default-features` is the controller-only build of the Docker image
+# (ADR-0055 D1, RB-22): it starts no effect engine and no capture agent.
+[features]
+default = ["demo", "local-source"]
+# Running an effect engine and a capture agent on this machine, and so the
+# source role, a controller's local source and importing a studio.json
+local-source = []
+# `folo run --demo`, with the providers' fake devices
+demo = ["local-source", "folo-provider-hue/testing", "folo-provider-hyperion/testing"]
+
+[[test]]
+name = "demo"
+required-features = ["demo"]
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 folo-controller = { path = "../folo-controller" }
+folo-discovery = { path = "../folo-discovery" }
 folo-identity = { path = "../folo-identity" }
 folo-library = { path = "../folo-library" }
 folo-pairing = { path = "../folo-pairing" }
@@ -32,22 +47,47 @@ folo-provider-wled = { path = "../folo-provider-wled" }
 folo-settings = { path = "../folo-settings" }
 folo-store = { path = "../folo-store" }
 folo-supervisor = { path = "../folo-supervisor" }
+folo-update = { path = "../folo-update" }
+folo-update-apply = { path = "../folo-update-apply" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 gethostname = "1"
 getrandom = { version = "0.3", features = ["std"] }
+# The maintenance window's time zones, the same names on every platform (updates/policy.rs)
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 semver = "1"
 log = { version = "0.4", features = ["std"] }
+# Asks GitHub for releases (updates/feed.rs), as the Hue provider asks its bridges
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = "0.29"
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+# Throwing away what was typed before a question (ask_cli.rs)
+rustix = { version = "1", features = ["termios"] }
 
 [target.'cfg(windows)'.dependencies]
-# Taking Ctrl+C back (node.rs), and the stop test's console helper
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+# Taking Ctrl+C back (node.rs), emptying the console's input (ask_cli.rs), and
+# the stop test's console helper
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
 folo-capture-core = { path = "../folo-capture-core" }
-serde = "1"
-sha2 = "0.10"
+# The Hue tests run the provider's fake bridge (tests/hue_*.rs)
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+hex = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
+openssl = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Signs the update tests' releases, with a key made for each run
+minisign = "0.11"
+tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+folo-provider-hue = { path = "../folo-provider-hue", features = ["testing"] }
 folo-provider-hyperion = { path = "../folo-provider-hyperion", features = ["testing"] }

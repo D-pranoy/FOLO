@@ -16,7 +16,7 @@ workspace = true
 # The ScreenCast portal and PipeWire backend. It needs the development files of
 # PipeWire 1.0 or newer to build: the `pipewire` crate doesn't build against
 # Ubuntu 22.04's 0.3.48, which is why the feature is off by default (ADR-0037 D22).
-portal = ["gpu", "dep:ashpd", "dep:futures-util", "dep:pipewire", "dep:tokio"]
+portal = ["gpu", "dep:ashpd", "dep:futures-util", "dep:pipewire", "pipewire/v0_3_33", "dep:tokio"]
 # The EGL and OpenGL ES downscaler of DMA-BUF frames. It loads the system's
 # libraries at run time, so it needs nothing to build against.
 gpu = ["dep:glow", "dep:khronos-egl"]
